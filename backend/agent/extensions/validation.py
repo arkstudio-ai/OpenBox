@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import MemberDescriptorType
 from typing import Any, Callable
 
 from . import contracts
@@ -78,13 +79,20 @@ _INTERFACES: dict[str, _Interface] = {
     "timing port": _Interface("TimingPort", methods=("start_run", "finish_run", "start_dependency")),
     "recovery hook": _Interface("RecoveryHook", ("name",), ("recover",)),
     "prompt section": _Interface("PromptSection", ("name", "order"), ("render",), optional=("required",)),
-    "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",), optional=("check_batch", "batch_guidance")),
+    # A catalog's optional members are looked up on the catalog that has them: the
+    # position before another catalog's tool (agent.extensions.catalog_tools), the
+    # turn's workflow and title (agent/tools/catalogue_sources.py), and the members
+    # the kernel reads from the catalog registered under a known name ("builtin",
+    # "skill", "mcp", "video": agent/hooks.py, agent/tools/).
+    "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",), optional=(
+        "check_batch", "batch_guidance", "insert_before", "turn_workflow", "fallback_workflow", "session_title",
+        "use_asset_references", "patch_targets", "scope", "listing", "from_snapshot", "deferred_description",
+        "resident_prompt_for_scope", "discover", "resource_tool", "resource_subject", "activity_reader")),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
-                            optional=("withholds", "intent_packs", "resident_candidates")),
+                            optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
     "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),
     "tool admission": _Interface("ToolAdmission", ("name",), ("admit",), optional=_STAGE_OPTIONAL),
     "tool wrapper": _Interface("ToolWrapper", ("name", "order"), ("wrap",), optional=_STAGE_OPTIONAL),
-    "tool finisher": _Interface("ToolFinisher", ("name",), ("finish",), optional=_STAGE_OPTIONAL),
     "question continuation": _Interface("ContinuationHandler", ("kind",), ("apply_locked",),
                                         optional=("tools", "asked")),
     "answer interpreter": _Interface("AnswerInterpreter", ("name", "order"), ("interpret_locked",)),
@@ -94,7 +102,8 @@ _INTERFACES: dict[str, _Interface] = {
                                    optional=("claimed",)),
     "context isolation": _Interface("ContextIsolation", ("name", "withheld"), ("isolated",)),
     "transient output": _Interface("TransientOutput", ("name", "tool_ids"), ("operation", "guard")),
-    "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh")),
+    "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh"),
+                                     optional=("request_needs_refresh",)),
     "inbox handler": _Interface("InboxSubscription", ("name",), ("apply_locked",)),
     "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
     "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),
@@ -104,7 +113,8 @@ _INTERFACES: dict[str, _Interface] = {
     "run participant": _Interface("RunParticipant", ("name",), optional=(
         "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished",
         "read_continuation", "claim_kinds")),
-    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
+    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",),
+                               optional=("validate_request", "revision_fragment")),
     "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
         "bind_locked", "waiting_locked", "deadline_changed", "changed_locked", "check_read", "visible", "take_reply",
@@ -128,17 +138,23 @@ _INTERFACES: dict[str, _Interface] = {
         "view_tools",
         "view_fragments", "project_history", "guard_history_part", "request_built", "request_context",
         "model_request_context", "single_candidate", "ends_turn", "select_turn_locked", "claimed_locked",
-        "message_finished_locked")),
+        "message_finished_locked"), optional=("authorize_tool", "authorize_input_reference")),
     "session creation": _Interface("SessionCreation", ("name",), ("created_locked",)),
     "tool restriction": _Interface("ToolRestriction", ("name",), ("state", "admits", "admits_call", "instruction",
                                                                   "refusal")),
     "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
+    "effect reconciler": _Interface("EffectReconciler", methods=("reconcile",),
+                                    optional=("can_reconcile_without_handle",)),
+    "file delivery": _Interface("FileDelivery", methods=("record_locked",)),
+    "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
 }
 
 
 def _label(item) -> str:
     for attribute in ("name", "kind"):
         value = _member(item, attribute)
+        if isinstance(value, MemberDescriptorType):  # a slotted dataclass field
+            value = getattr(item, attribute, None)
         if isinstance(value, str):
             return value
     return type(item).__name__

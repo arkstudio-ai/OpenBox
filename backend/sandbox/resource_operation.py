@@ -52,8 +52,8 @@ def _physical_driver(ctx):
 def _tool_scope():
     scope = _current_tool_scope.get()
     if scope is not None:
-        from agent.driver import _current_lease
-        lease = _current_lease.get()
+        from agent.driver import current_lease
+        lease = current_lease()
         if lease is not None and (lease.session_id, lease.run_id, lease.generation) != scope.ctx.run_fence:
             # A child Driver has its own provider checkpoint and tool scopes.
             # Do not attribute its startup work to an inherited parent call.
@@ -70,8 +70,8 @@ def _bound_operation():
 def _explicit_operation():
     operation = _current_operation.get()
     if operation is not None:
-        from agent.driver import _current_lease
-        lease = _current_lease.get()
+        from agent.driver import current_lease
+        lease = current_lease()
         if lease is not None and (lease.session_id, lease.run_id, lease.generation) != (
                 operation.claim.session_id, operation.claim.run_id, operation.claim.run_generation):
             return None

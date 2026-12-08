@@ -42,8 +42,8 @@ class DesktopLowSpace(effects.EffectNotDispatchableError):
 
 def runtime_read_lease(sandbox):
     """A pre-tool Driver read must not join another caller's background IO."""
-    from agent.driver import _current_lease
-    lease = _current_lease.get()
+    from agent.driver import current_lease
+    lease = current_lease()
     desktop = getattr(sandbox, "desktop_id", None)
     if (lease is not None and isinstance(desktop, str) and desktop
             and operations._bound_operation() is None and operations._tool_scope() is None):
@@ -196,8 +196,8 @@ async def run_runtime_operation(sandbox, *, session_id, user_id, stage, key=None
     Non-Driver management and Docker paths still need separate physical
     adapters. This helper does not certify those paths or human exclusivity.
     """
-    from agent.driver import _current_lease
-    lease = _current_lease.get()
+    from agent.driver import current_lease
+    lease = current_lease()
     desktop_id = getattr(sandbox, "desktop_id", None)
     if lease is None or not isinstance(desktop_id, str) or not desktop_id:
         if before_request is not None:

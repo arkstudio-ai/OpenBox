@@ -26,7 +26,7 @@ from db.models.message import Message
 from db.models.part import Part
 from memory.redaction import redact_credentials
 from session.agent_event_log import append_agent_event_locked
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 
 log = create_logger("assistant.results")
 SUMMARY_CHARS = 4000
@@ -325,7 +325,7 @@ async def deliver_task_result(result_id: str) -> dict | None:
         if target is None:
             return None
         try:
-            main = await _lock_fenced(db, target.assistant_session_id, target.user_id)
+            main = await lock_fenced(db, target.assistant_session_id, target.user_id)
         except LookupError:
             result = await db.scalar(select(TaskResult).where(TaskResult.id == result_id).with_for_update())
             if result.delivery_state != "processed":

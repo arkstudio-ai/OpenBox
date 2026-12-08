@@ -222,7 +222,7 @@ async def test_facade_request_resolution_error(unified, monkeypatch, on):
     unified(on)
     sent: list = []
     monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([], sent))
-    monkeypatch.setattr(llm, "_get_provider_kwargs", _unresolvable)
+    monkeypatch.setattr(llm, "provider_kwargs", _unresolvable)
     wrapper = _Wrapper()
 
     async def run(channel):
@@ -244,7 +244,7 @@ async def test_facade_request_resolution_error(unified, monkeypatch, on):
 async def test_stream_llm_settles_an_unresolvable_responses_request(unified, monkeypatch, on):
     """Through ``stream_llm``: on, the error event settles the meter and reaches the caller; off, it raises."""
     unified(on)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", _unresolvable)
+    monkeypatch.setattr(llm, "provider_kwargs", _unresolvable)
     metered: list = []
 
     class Meter:
@@ -325,7 +325,7 @@ async def test_gateway_observation_applies_the_idle_deadline(unified, monkeypatc
     observations = _Observations(monkeypatch)
     sent: list = []
     monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([_Stalled(200)], sent))
-    monkeypatch.setattr(llm, "_get_provider_kwargs",
+    monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "api_base": "https://gw.invalid/v1"})
     with use(_registry(_Wrapper())):
         events = [event async for event in llm._stream_responses_api(
@@ -381,7 +381,7 @@ async def test_a_silent_reasoning_phase_keeps_the_first_progress_deadline(unifie
                         lambda self: SimpleNamespace(first_progress=2.0, idle=0.1))
     observations = _Observations(monkeypatch)
     monkeypatch.setattr("agent.gateway.responses_client", lambda: _Client([_SilentReasoning(200)], []))
-    monkeypatch.setattr(llm, "_get_provider_kwargs",
+    monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "api_base": "https://gw.invalid/v1"})
     with use(_registry(_Wrapper())):
         events = _events([event async for event in llm._stream_responses_api(
@@ -396,7 +396,7 @@ async def _run_native_stream(monkeypatch, lines_for):
     tools, native_plan, budget = _native()
     monkeypatch.setattr("agent.gateway.responses_client",
                         lambda: _Client([_Response(200, lines_for(native_plan))], []))
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: dict(PROVIDER))
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(PROVIDER))
     recorded: list = []
 
     async def record(status, reason=""):

@@ -101,7 +101,7 @@ def scripted_provider(loop_harness, monkeypatch):  # noqa: F811
         return stream()
     monkeypatch.setattr(litellm, "acompletion", completion)
     monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 100)
     monkeypatch.setattr(UsageMeter, "start", AsyncMock(return_value=None))

@@ -209,7 +209,7 @@ def sheet(frames):
 
 async def decide(ctx, evidence, url, asset_id, starts, ends, *, references=None):
     import litellm
-    from agent.model.llm import _get_provider_kwargs
+    from agent.model.llm import provider_kwargs
     from trajectory.capture import capture_service_dispatch, service_scope
 
     model = vision_contract.selected_model(getattr(ctx, "model_id", None))
@@ -269,7 +269,7 @@ async def decide(ctx, evidence, url, asset_id, starts, ends, *, references=None)
                 max_tokens=6200,
                 timeout=75,
                 tools=[{"type": "function", "function": function}],
-                **vision_contract.request_options(model, "choose_cut", _get_provider_kwargs(model)),
+                **vision_contract.request_options(model, "choose_cut", provider_kwargs(model)),
             )
             async with service_scope(ctx, asset_urls={url: asset_id, **(references or {})}):
                 async with capture_service_dispatch(

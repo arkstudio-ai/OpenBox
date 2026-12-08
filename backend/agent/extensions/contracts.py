@@ -329,14 +329,6 @@ class ToolWrapper(Protocol):
     async def wrap(self, call: ToolCall, proceed: Callable[[], Any]) -> Any: ...
 
 
-class ToolFinisher(Protocol):
-    """Post-execute: sees a body's result (never its exception) and returns the result to keep."""
-
-    name: str
-
-    async def finish(self, call: ToolCall, result: Any) -> Any: ...
-
-
 # Question continuations (question/continuation.py). An answered or dismissed
 # durable question is applied inside the transaction that locked its Session;
 # every handler receives that transaction's ``db`` and writes only through it.

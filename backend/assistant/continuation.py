@@ -313,8 +313,8 @@ async def enqueue(task_id):
         found = await db.get(AssistantTask, task_id)
         if found is None:
             return None
-        from session.internal_parts import _lock_fenced
-        await _lock_fenced(db, found.assistant_session_id, found.user_id)
+        from session.internal_parts import lock_fenced
+        await lock_fenced(db, found.assistant_session_id, found.user_id)
         main = await _authority(db, user_id=found.user_id, workspace_id=found.workspace_id,
             main_id=found.assistant_session_id)
         task, execution = await task_locked(db, user_id=main.user_id, workspace_id=main.workspace_id,

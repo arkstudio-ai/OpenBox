@@ -445,8 +445,8 @@ class SandboxClient:
             headers["X-OpenBox-Desktop-Lease"] = self._header_value(trace.lease_token, 160)
         from sandbox.managed_cache import enabled as managed_cache_enabled
         if managed_cache_enabled():
-            from agent.driver import _current_lease
-            lease = _current_lease.get()
+            from agent.driver import current_lease
+            lease = current_lease()
             if lease is not None:
                 headers.update({"X-OpenBox-Cache-Task": lease.session_id,
                                 "X-OpenBox-Cache-Run": lease.run_id,
@@ -567,7 +567,7 @@ class SandboxClient:
 
     async def _authorize_request(self, request: httpx.Request) -> None:
         from question.runtime import assert_current
-        from agent.driver import _current_lease
+        from agent.driver import current_lease
 
         # Stopping a command is cleanup, not a new effect: it must still reach
         # the sandbox after Stop or a takeover revoked the run that started the
@@ -575,7 +575,7 @@ class SandboxClient:
         # still apply.
         if not stops_command(request):
             await assert_current("tool")
-            lease = _current_lease.get()
+            lease = current_lease()
             if lease is not None:
                 await lease.assert_current()
                 if request.url.path != "/desktop/lease/release":

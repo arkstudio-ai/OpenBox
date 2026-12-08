@@ -4,6 +4,8 @@ Before this, the registry defaulted to empty and every lookup quietly answered
 "nothing registered": a process that forgot to install it ran model calls
 unmetered, turns without Task holds and assistant sessions as plain ones.
 """
+import re
+
 import pytest
 
 import kernel_plugins
@@ -15,10 +17,11 @@ def _plugin_names(registry):
     return [plugin.name for plugin in registry.plugins]
 
 
-def test_the_production_list_has_every_required_role():
+def test_the_production_list_has_every_required_registration():
     registry = kernel_plugins.production_extensions()
-    assert kernel_plugins.missing(registry) == []
+    assert registry.missing_required() == []
     assert kernel_plugins.verify(registry) is registry
+    assert {plugin.name for plugin in registry.plugins} - registry.required_plugins == {"memory"}
 
 
 def test_main_and_the_tests_install_that_same_list(kernel_extensions):
@@ -85,66 +88,92 @@ def test_assistant_private_tools_have_a_declared_session_policy(kernel_extension
 
 
 def _without_plugin(dropped):
+    """The production list without ``dropped``, every other plugin added as production adds it."""
+    production = kernel_plugins.production_extensions()
     registry = KernelExtensions()
-    for plugin in kernel_plugins.production_extensions().plugins:
+    for plugin in production.plugins:
         if plugin.name != dropped:
-            registry.add(type(plugin)())
+            registry.add(type(plugin)(), required=plugin.name in production.required_plugins)
     return registry
 
 
-@pytest.mark.parametrize("dropped, role", [
-    ("billing", "model meter"),
-    ("assistant", "Task hold check"),
-    ("memory.cleanup", "transient memory output"),
-    ("memory.cleanup", "memory_forget"),
-    ("sandbox", "resource fence"),
-    ("trajectory", "turn observer"),
-    ("trajectory", "call wrapper"),
-    ("tool.builtin", "built-in tool catalogue"),
-    ("notifications", "notices of waiting cards"),
-    ("tool.products", "desktop takeover"),
-    ("light.prompt", "persona"),
-    ("project", "project brief"),
-    ("platform.tool_packs", "general tool packs"),
-    ("video", "video tool pack"),
-    ("image", "paid image effect reconciler"),
-    ("trends", "the trends tools"),
-    ("publish", "the publishing tools"),
-    ("autopilot", "the marketing automation tools"),
-])
-def test_a_registry_without_a_required_plugin_does_not_start(dropped, role):
-    with pytest.raises(RuntimeError, match=role):
-        kernel_plugins.verify(_without_plugin(dropped))
+def _rendered_without(monkeypatch, dropped):
+    from scripts import kernel_docs
+
+    registry = _without_plugin(dropped)
+    monkeypatch.setattr(kernel_plugins, "production_extensions", lambda: registry)
+    return kernel_docs.render_required_registrations()
 
 
-@pytest.mark.parametrize("slot, name, role", [
-    ("run_participants", "assistant.control", "Task run participant"),
-    ("run_participants", "assistant.report_stop", "report stop"),
-    ("run_participants", "notifications.runs", "notices of finished runs"),
-    ("question_interactions", "assistant.requests", "part in durable questions"),
-    ("question_interactions", "video.review_quote", "server price"),
-    ("question_interactions", "notifications.questions", "notices of waiting cards"),
-    ("approval_interactions", "assistant.permission_requests", "durable permission requests"),
-    ("approval_interactions", "notifications.approvals", "notices of waiting approvals"),
-    ("answer_interpreters", "assistant.placement", "answer interpreters"),
-    ("recovery_hooks", "billing.image_settlements", "delivered image charges"),
-    ("tool_wrappers", "assistant.budget.deadline", "tool stages"),
-    ("agent_choices", "assistant.plans", "plan decision"),
-    ("follow_throughs", "assistant.follow_through", "follow-through"),
-    ("tool_restrictions", "assistant.task_recovery", "tool restrictions"),
+@pytest.mark.parametrize("dropped, registration", [
+    ("billing", "`model_meter`：`billing.usage_meter`"),
+    ("assistant", "`hold_checks`：`assistant.scheduling`"),
+    ("memory.cleanup", "`transient_outputs`：`memory.transient_reads`"),
+    ("sandbox", "`tool_wrappers`：`sandbox.resource_scope`"),
+    ("trajectory", "`recorder`：`TrajectoryRecorder`"),
+    ("tool.builtin", "`builtin`（`patch_targets`）"),
+    ("notifications", "`notifications.questions`"),
+    ("tool.products", "`desktop_takeover`"),
+    ("light.prompt", "`light.persona`"),
+    ("project", "`project.brief`"),
+    ("platform.tool_packs", "`platform.delivery`"),
+    ("video", "`video_model_switch`"),
+    ("image", "`image_gen`"),
+    ("trends", "`tool_catalogs`：`trends`"),
+    ("publish", "`publish.douyin`"),
+    ("autopilot", "`tool_catalogs`：`autopilot`"),
 ])
-def test_a_role_a_plugin_stopped_registering_is_caught(slot, name, role):
+def test_dropping_a_required_plugin_changes_the_committed_table(monkeypatch, dropped, registration):
+    """Dropping a plugin from the list removes its row, so the page check fails until review sees it."""
+    from scripts import kernel_docs
+
+    committed = kernel_docs.PLUGIN_PAGE.read_text(encoding="utf-8")
+    assert f"| `{dropped}` |" in committed and registration in committed
+    table = _rendered_without(monkeypatch, dropped)
+    assert f"| `{dropped}` |" not in table and registration not in table
+    assert not kernel_docs.is_current(kernel_docs.PLUGIN_PAGE)
+
+
+def test_a_required_plugin_that_registers_nothing_refuses_startup():
+    class Empty:
+        name = "empty"
+
+        def register(self, registry):
+            pass
+
+    registry = kernel_plugins.production_extensions().add(Empty(), required=True)
+    with pytest.raises(RuntimeError, match="required plugin 'empty'"):
+        kernel_plugins.verify(registry)
+
+
+@pytest.mark.parametrize("slot, name", [
+    ("run_participants", "assistant.control"),
+    ("run_participants", "assistant.report_stop"),
+    ("run_participants", "notifications.runs"),
+    ("question_interactions", "assistant.requests"),
+    ("question_interactions", "video.review_quote"),
+    ("question_interactions", "notifications.questions"),
+    ("approval_interactions", "assistant.permission_requests"),
+    ("approval_interactions", "notifications.approvals"),
+    ("answer_interpreters", "assistant.placement"),
+    ("recovery_hooks", "billing.image_settlements"),
+    ("tool_wrappers", "assistant.budget.deadline"),
+    ("agent_choices", "assistant.plans"),
+    ("follow_throughs", "assistant.follow_through"),
+    ("tool_restrictions", "assistant.task_recovery"),
+])
+def test_a_registration_a_plugin_stopped_making_is_caught(slot, name):
     """The review's probe: verify passed without the assistant's run participant and question interaction.
 
-    Roles are checked by name, so it does not help that another plugin's
-    registration still fills the same slot (the run participants, the
+    Registrations are checked by slot and name, so it does not help that another
+    plugin's registration still fills the same slot (the run participants, the
     question and approval interactions, the interpreters, the wrappers).
     """
     registry = kernel_plugins.production_extensions()
     kept = tuple(item for item in getattr(registry, slot) if item.name != name)
     assert len(kept) == len(getattr(registry, slot)) - 1
     setattr(registry, slot, kept)
-    with pytest.raises(RuntimeError, match=role):
+    with pytest.raises(RuntimeError, match=re.escape(f"{slot} '{name}'")):
         kernel_plugins.verify(registry)
 
 
@@ -163,13 +192,13 @@ def test_missing_transaction_or_misplaced_recovery_registration_refuses_startup(
 
     registry = kernel_plugins.production_extensions()
     del registry.inbox_handlers[TurnResult]
-    with pytest.raises(RuntimeError, match="transaction handlers"):
+    with pytest.raises(RuntimeError, match="'TurnResult: assistant.task_result'"):
         kernel_plugins.verify(registry)
 
     registry = kernel_plugins.production_extensions()
     early = registry.recovery_groups.pop(RecoveryPhase.BEFORE_DRIVER)
     registry.recovery_groups[RecoveryPhase.BEFORE_INBOX_WAKE] += early
-    with pytest.raises(RuntimeError, match="before-wake recovery"):
+    with pytest.raises(RuntimeError, match="'BEFORE_DRIVER: resource_leases_held'"):
         kernel_plugins.verify(registry)
 
 
@@ -179,24 +208,24 @@ def test_an_extra_voice_verifier_refuses_production_startup():
 
     registry = kernel_plugins.production_extensions()
     verifier, = registry.inbox_handlers[VoiceInput]
-    registry.add_inbox_handler(VoiceInput, InboxSubscription("custom.voice", verifier.apply_locked))
-    with pytest.raises(RuntimeError, match="transaction handlers"):
-        kernel_plugins.verify(registry)
+    with pytest.raises(ValueError, match="one recording verifier, 'assistant.voice'"):
+        registry.add_inbox_handler(VoiceInput, InboxSubscription("custom.voice", verifier.apply_locked))
 
 
 @pytest.mark.parametrize("name,method", [
-    ("builtin", "tools"), ("builtin", "patch_targets"),
-    ("skill", "tools"), ("skill", "scope"), ("skill", "listing"), ("skill", "from_snapshot"), ("skill", "deferred_description"),
-    ("mcp", "tools"), ("mcp", "discover"), ("mcp", "resource_tool"), ("mcp", "resource_subject"),
-    ("light", "tools"), ("light", "turn_workflow"), ("light", "fallback_workflow"), ("light", "session_title"),
+    ("builtin", "patch_targets"),
+    ("skill", "scope"), ("skill", "listing"), ("skill", "from_snapshot"), ("skill", "deferred_description"),
+    ("mcp", "discover"), ("mcp", "resource_tool"), ("mcp", "resource_subject"),
+    ("light", "turn_workflow"), ("light", "fallback_workflow"), ("light", "session_title"),
     ("light", "use_asset_references"), ("video", "activity_reader"),
     ("image", "check_batch"), ("image", "batch_guidance"),
 ])
-def test_production_catalogues_require_the_methods_the_kernel_calls(monkeypatch, name, method):
+def test_production_catalogues_keep_the_optional_methods_the_kernel_calls(monkeypatch, name, method):
+    """A required registration includes the optional methods it implemented when it was added."""
     registry = kernel_plugins.production_extensions()
     catalog = next(item for item in registry.tool_catalogs if item.name == name)
     monkeypatch.delattr(type(catalog), method)
-    with pytest.raises(RuntimeError, match=rf"{name}\.{method}"):
+    with pytest.raises(RuntimeError, match=rf"tool_catalogs '{name}' with [^(]*\b{method}\b"):
         kernel_plugins.verify(registry)
 
 
@@ -204,7 +233,7 @@ def test_production_catalogue_methods_must_be_callable(monkeypatch):
     registry = kernel_plugins.production_extensions()
     builtin = next(item for item in registry.tool_catalogs if item.name == "builtin")
     monkeypatch.setattr(builtin, "patch_targets", "unsupported")
-    with pytest.raises(RuntimeError, match=r"builtin\.patch_targets"):
+    with pytest.raises(RuntimeError, match=r"tool_catalogs 'builtin' with patch_targets"):
         kernel_plugins.verify(registry)
 
 
@@ -224,7 +253,7 @@ def test_production_requires_the_task_participant_to_read_its_continuations(monk
     registry = kernel_plugins.production_extensions()
     participant = next(item for item in registry.run_participants if item.name == "assistant.control")
     monkeypatch.setattr(participant, "read_continuation", None)
-    with pytest.raises(RuntimeError, match="Task run participant"):
+    with pytest.raises(RuntimeError, match=r"run_participants 'assistant.control' with [^(]*read_continuation"):
         kernel_plugins.verify(registry)
 
 

@@ -426,8 +426,8 @@ class ObservedProvider:
         if remaining <= estimated:
             self.limit_hit = self.limit_hit or "tokens"
         if self.limit_hit:
-            from agent.driver import _current_lease
-            lease = _current_lease.get()
+            from agent.driver import current_lease
+            lease = current_lease()
             if lease is not None:
                 lease.abort.set()
             yield {"type": "error", "error": BudgetExceeded(f"evaluation limit reached: {self.limit_hit}")}

@@ -157,7 +157,7 @@ def _harness(monkeypatch, scenario: str):
     monkeypatch.setattr(loop, "resolve_step_tools", tools)
     monkeypatch.setattr(loop, "get_agent", lambda _name: AgentDef(name="build", description="test"))
     monkeypatch.setattr(litellm, "acompletion", no_title)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
     # Timer-driven SQL (the abort poll every 0.5 s, hold observation, streaming
     # checkpoints, lease-check reuse) depends on wall time, not on the turn's

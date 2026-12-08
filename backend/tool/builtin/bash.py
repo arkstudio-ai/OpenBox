@@ -209,14 +209,14 @@ async def _judge_idle_command(
     ``MAX_IDLE_JUDGES`` bounds how long that can go on.
     """
     from agent.model.llm import (
-        _get_provider_kwargs, _get_variant_kwargs, metered_completion, model_capabilities, reasoning_profile,
+        provider_kwargs, _get_variant_kwargs, metered_completion, model_capabilities, reasoning_profile,
         request_output_tokens,
     )
     from core.config import get_config
 
     config = get_config()
     model_id = config.model
-    provider_kwargs = _get_provider_kwargs(model_id)
+    provider = provider_kwargs(model_id)
     # The configured model is usually a reasoning model. Its reasoning tokens
     # count against max_tokens, so a budget of a few tokens left no visible
     # answer at all. Ask for its lightest effort and leave room to think.
@@ -249,7 +249,7 @@ Reply with one word only: wait, kill, or success"""
             messages=[{"role": "user", "content": prompt}],
             max_tokens=request_output_tokens(model_id, variant, JUDGE_OUTPUT_TOKENS),
             **reasoning,
-            **provider_kwargs,
+            **provider,
         )
         raw_answer = (response.choices[0].message.content or "").strip()
         # A reasoning block cut off by the token limit has no closing tag.

@@ -133,7 +133,7 @@ async def test_a_kernel_without_plugins_runs_a_turn_records_nothing_and_adds_no_
         return chunks()
 
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
     await update_session("s1", user_id="u1", title="bench", model="openai/gpt-4o")
 

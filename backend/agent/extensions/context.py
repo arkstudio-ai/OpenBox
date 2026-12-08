@@ -9,11 +9,12 @@ from .contracts import (
     CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS, ContextStep, ContextTurn, FULL_HISTORY, Meter,
     PromptRequest, ReadScope, Settlement,
 )
-from .registry import extensions, require_installed
+from .registry import dispatcher, extensions, require_installed
 
 log = create_logger("agent.extensions")
 
 
+@dispatcher("declared")
 async def render_prompt_sections(request: PromptRequest, *, start: int | None = None,
                                  stop: int | None = None) -> list[str]:
     """Registered sections with ``start <= order < stop``, by order then registration.
@@ -43,6 +44,7 @@ async def render_prompt_sections(request: PromptRequest, *, start: int | None = 
 # ---------------------------------------------------------------------------
 
 
+@dispatcher("open")
 def claim_context(lease, batch) -> None:
     """A woken run claimed its input: providers may start the turn's work before the run starts.
 
@@ -61,6 +63,7 @@ def claim_context(lease, batch) -> None:
                           getattr(provider, "name", type(provider).__name__))
 
 
+@dispatcher("propagate")
 def open_context_runs(session_id: str) -> tuple:
     """``(provider, run)`` for every provider, in registration order.
 
@@ -78,6 +81,7 @@ def open_context_runs(session_id: str) -> tuple:
     return tuple(runs)
 
 
+@dispatcher("declared")
 def prefetch_context(runs: Sequence, turn: ContextTurn) -> None:
     """Let each provider start the turn's work early, under its declared failure policy.
 
@@ -112,6 +116,7 @@ async def _contribution(provider, run, step: ContextStep):
         raise
 
 
+@dispatcher("declared")
 async def gather_context(runs: Sequence, step: ContextStep) -> tuple:
     """Every provider's contribution to this step, gathered concurrently, in registration order.
 
@@ -128,6 +133,7 @@ async def gather_context(runs: Sequence, step: ContextStep) -> tuple:
     return tuple(contribution for contribution in found if contribution is not None)
 
 
+@dispatcher("open")
 def close_context_runs(runs: Sequence) -> None:
     """End each provider's run state; one failure never stops the rest or the run's own release."""
     for provider, run in runs:
@@ -137,6 +143,7 @@ def close_context_runs(runs: Sequence) -> None:
             log.exception("Context run not closed provider=%s", provider.name)
 
 
+@dispatcher("propagate")
 def context_read_scope(contributions: Sequence) -> ReadScope:
     """The step's read scope: full history only when every contribution allows it."""
     for contribution in contributions:
@@ -146,11 +153,13 @@ def context_read_scope(contributions: Sequence) -> ReadScope:
     return FULL_HISTORY
 
 
+@dispatcher("propagate")
 def context_isolated(session) -> bool:
     """Whether a registered isolation policy cuts this session off from the person's context."""
     return any(isolation.isolated(session) for isolation in extensions().context_isolations)
 
 
+@dispatcher("propagate")
 def withheld_tools(session) -> frozenset[str]:
     """Tool names and ids this session never gets under its persistent isolation policies."""
     withheld: frozenset[str] = frozenset()
@@ -160,6 +169,7 @@ def withheld_tools(session) -> frozenset[str]:
     return withheld
 
 
+@dispatcher("closed")
 def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
     """The transient read a tool part performed, or None.
 
@@ -182,6 +192,7 @@ def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
     return None
 
 
+@dispatcher("propagate")
 def guard_transient_part(part: dict, *, verified: bool) -> dict:
     """A request's copy of a history part after every transient-output guard."""
     for declaration in extensions().transient_outputs:
@@ -189,6 +200,7 @@ def guard_transient_part(part: dict, *, verified: bool) -> dict:
     return part
 
 
+@dispatcher("propagate")
 async def project_history(messages: list, *, ctx=None, session_id: str | None = None, user_id: str | None = None,
                           for_compaction: bool = False) -> list:
     """A request's history after every history projection; unchanged when none is registered."""
@@ -198,6 +210,7 @@ async def project_history(messages: list, *, ctx=None, session_id: str | None = 
     return messages
 
 
+@dispatcher("propagate")
 def history_needs_refresh(messages: Sequence[Any], *, ctx=None) -> bool:
     for projection in extensions().history_projections:
         check = getattr(projection, "request_needs_refresh", None)
@@ -209,6 +222,7 @@ def history_needs_refresh(messages: Sequence[Any], *, ctx=None) -> bool:
     return False
 
 
+@dispatcher("propagate")
 async def settle_participants_locked(db, settlement: Settlement) -> None:
     """Every settlement participant, in registration order, inside the caller's transaction."""
     from .inbox import apply_inbox_locked
@@ -221,6 +235,7 @@ async def settle_participants_locked(db, settlement: Settlement) -> None:
 # ---------------------------------------------------------------------------
 
 
+@dispatcher("propagate")
 async def start_model_meter(*, model_id: str, session_id: str | None, user_id: str | None,
                             message_id: str | None, kind: str) -> Meter | None:
     """The call's open meter, None when it is not metered; raises when the call is refused."""
@@ -231,6 +246,7 @@ async def start_model_meter(*, model_id: str, session_id: str | None, user_id: s
                              message_id=message_id, kind=kind)
 
 
+@dispatcher("propagate")
 def long_context_cutoff(model_id: str) -> int | None:
     meter = extensions().model_meter
     return None if meter is None else meter.long_context_cutoff(model_id)

@@ -112,8 +112,8 @@ def spoken_language(value, current_request):
 
 def provider_settings(config):
     """Resolve the same configured gateway for transport and cache isolation."""
-    from agent.model.llm import _get_provider_kwargs
-    provider = _get_provider_kwargs(config.read_router_model)
+    from agent.model.llm import provider_kwargs
+    provider = provider_kwargs(config.read_router_model)
     root, key = (provider.get("api_base") or "").rstrip("/"), provider.get("api_key")
     if config.read_router_url:
         root, key = config.read_router_url.rstrip("/"), os.getenv("MEMORY_READ_ROUTER_API_KEY")

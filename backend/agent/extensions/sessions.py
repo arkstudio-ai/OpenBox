@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 from .contracts import PLAIN_SESSION_KIND, SessionKindPolicy, ToolRestriction
-from .registry import extensions
+from .registry import dispatcher, extensions
 
 
 # ---------------------------------------------------------------------------
@@ -12,12 +12,14 @@ from .registry import extensions
 # ---------------------------------------------------------------------------
 
 
+@dispatcher("propagate")
 def session_kind(subject: Any) -> SessionKindPolicy:
     """The policy of a kind (a ``Session.kind`` value, or anything with ``.kind``); plain when unregistered."""
     kind = subject if isinstance(subject, str) or subject is None else getattr(subject, "kind", None)
     return extensions().session_kinds.get(kind or "normal", PLAIN_SESSION_KIND)
 
 
+@dispatcher("propagate")
 def agent_session_kind(agent_name: str | None) -> SessionKindPolicy | None:
     """The registered kind that binds this agent, or None."""
     if not agent_name:
@@ -28,17 +30,20 @@ def agent_session_kind(agent_name: str | None) -> SessionKindPolicy | None:
     return None
 
 
+@dispatcher("propagate")
 def reserved_agents() -> frozenset[str]:
     """Agents bound to a registered kind: no session of another kind runs them."""
     return frozenset(policy.bound_agent for policy in extensions().session_kinds.values()
                      if policy.bound_agent is not None)
 
 
+@dispatcher("propagate")
 def owner_only_kinds() -> tuple[str, ...]:
     """Kinds only their owner ever sees, in registration order."""
     return tuple(kind for kind, policy in extensions().session_kinds.items() if policy.owner_only)
 
 
+@dispatcher("propagate")
 def reserved_tools(kind: str | None) -> frozenset[str]:
     """Tool ids reserved to registered kinds other than ``kind``."""
     reserved: frozenset[str] = frozenset()
@@ -48,6 +53,7 @@ def reserved_tools(kind: str | None) -> frozenset[str]:
     return reserved
 
 
+@dispatcher("propagate")
 def guard_history_part(part: dict, *, projected_kind: str | None = None) -> dict:
     """A request's copy of a history part after every kind's guard.
 
@@ -59,16 +65,19 @@ def guard_history_part(part: dict, *, projected_kind: str | None = None) -> dict
     return part
 
 
+@dispatcher("propagate")
 async def session_created_locked(db, row, *, source_session_id: str | None = None) -> None:
     """Every session creation participant, in registration order, inside the caller's transaction."""
     for participant in extensions().session_creations:
         await participant.created_locked(db, row, source_session_id=source_session_id)
 
 
+@dispatcher("propagate")
 def tool_restrictions() -> tuple[ToolRestriction, ...]:
     return extensions().tool_restrictions
 
 
+@dispatcher("propagate")
 async def suggestion_context(user_id: str) -> list[str]:
     """Every auxiliary context's text for next-step suggestions, in registration order."""
     parts = []
@@ -79,5 +88,6 @@ async def suggestion_context(user_id: str) -> list[str]:
     return parts
 
 
+@dispatcher("propagate")
 def reaction_reasons() -> frozenset[str]:
     return extensions().reaction_reasons

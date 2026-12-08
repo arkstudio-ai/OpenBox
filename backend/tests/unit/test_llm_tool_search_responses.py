@@ -701,7 +701,7 @@ def test_official_openai_default_endpoint_is_shared_by_wire_binding_and_gate(
     assert LLM.provider_api_base("openai/gpt-5.4", config=config) == (
         "https://api.openai.com/v1"
     )
-    assert LLM._get_provider_kwargs("openai/gpt-5.4")["api_base"] == (
+    assert LLM.provider_kwargs("openai/gpt-5.4")["api_base"] == (
         "https://api.openai.com/v1"
     )
     binding = LLM.provider_tool_binding(
@@ -891,7 +891,7 @@ async def test_real_responses_adapter_wire_stream_and_usage_contract(monkeypatch
     captures = []
     monkeypatch.setattr(
         LLM,
-        "_get_provider_kwargs",
+        "provider_kwargs",
         lambda _model: {
             "api_key": "secret-not-in-assertions",
             "api_base": "https://api.openai.com/v1",
@@ -1030,7 +1030,7 @@ async def test_real_native_stream_waits_for_reveal_before_public_tool_call(monke
     captures = []
     monkeypatch.setattr(
         LLM,
-        "_get_provider_kwargs",
+        "provider_kwargs",
         lambda _model: {
             "api_key": "secret-not-in-assertions",
             "api_base": "https://api.openai.com/v1",
@@ -1099,7 +1099,7 @@ async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_reques
     captures = []
     monkeypatch.setattr(
         LLM,
-        "_get_provider_kwargs",
+        "provider_kwargs",
         lambda _model: {
             "api_key": "secret-not-in-assertions",
             "api_base": "https://api.openai.com/v1",
@@ -1182,7 +1182,7 @@ async def test_real_responses_adapter_never_replays_after_first_sse_event(monkey
     captures = []
     monkeypatch.setattr(
         LLM,
-        "_get_provider_kwargs",
+        "provider_kwargs",
         lambda _model: {
             "api_key": "secret-not-in-assertions",
             "api_base": "https://api.openai.com/v1",
@@ -1251,7 +1251,7 @@ async def test_real_native_stream_fails_closed_without_one_matching_completed(
     captures = []
     monkeypatch.setattr(
         LLM,
-        "_get_provider_kwargs",
+        "provider_kwargs",
         lambda _model: {
             "api_key": "secret-not-in-assertions",
             "api_base": "https://api.openai.com/v1",

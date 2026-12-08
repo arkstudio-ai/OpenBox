@@ -320,8 +320,8 @@ async def accept_control_command(*, user_id: str, workspace_id: str, main_id: st
         await begin_session_write(db)
         main = await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=main_id)
         await lock_actor(db, user_id)
-        from session.internal_parts import _lock_fenced
-        main = await _lock_fenced(db, main_id, user_id)
+        from session.internal_parts import lock_fenced
+        main = await lock_fenced(db, main_id, user_id)
         await require_membership(db, user_id, workspace_id)
         command = await db.scalar(select(AssistantCommand).where(
             AssistantCommand.actor_user_id == user_id, AssistantCommand.workspace_id == workspace_id,
@@ -466,8 +466,8 @@ async def acknowledge_effects(*, user_id: str, workspace_id: str, main_id: str, 
         await begin_session_write(db)
         main = await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=main_id)
         await lock_actor(db, user_id)
-        from session.internal_parts import _lock_fenced
-        main = await _lock_fenced(db, main_id, user_id)
+        from session.internal_parts import lock_fenced
+        main = await lock_fenced(db, main_id, user_id)
         await require_membership(db, user_id, workspace_id)
         command = await db.scalar(select(AssistantCommand).where(
             AssistantCommand.actor_user_id == user_id, AssistantCommand.workspace_id == workspace_id,

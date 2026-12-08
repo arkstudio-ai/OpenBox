@@ -406,7 +406,7 @@ async def test_closing_consumer_closes_provider_reader_and_records_cancel(monkey
     async def completion(**kwargs):
         return provider()
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _: {})
     stream = llm._stream_litellm_direct("provider/model", [], [], {}, trace_ctx=context())
     assert (await anext(stream))["text"] == "prefix"
     await stream.aclose()

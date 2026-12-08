@@ -443,10 +443,9 @@ class ToolHooks(ToolPermissionPolicy):
         blocked = await refusal(tool_id, args, self.session_id, self.user_id)
         if blocked is not None:
             return ToolDispatchOutcome(blocked)
-        # This call's admissions, wrappers and finishers, once each; a define_tool
-        # body it reaches runs only the body (agent.extensions.staged_tool_call).
-        from agent.extensions import (ToolCall, admit_tool_call, finish_tool_call, run_tool_call,
-                                      staged_tool_call, stops_tool_call)
+        # This call's admissions and wrappers, once each; a define_tool body it
+        # reaches runs only the body (agent.extensions.staged_tool_call).
+        from agent.extensions import ToolCall, admit_tool_call, run_tool_call, staged_tool_call, stops_tool_call
         call = ToolCall(tool_id, args, ctx, part_id)
         await admit_tool_call(call)
 
@@ -476,8 +475,7 @@ class ToolHooks(ToolPermissionPolicy):
 
             with staged_tool_call(ctx, part_id, validated):
                 async def run_body():
-                    result = await run_tool_call(call, partial(execute_fn, args, ctx))
-                    return await finish_tool_call(call, result)
+                    return await run_tool_call(call, partial(execute_fn, args, ctx))
 
                 if request_context is not None:
                     async with request_context(

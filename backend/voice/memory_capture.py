@@ -194,14 +194,14 @@ async def capture_final(scope, *, text: str, item_id: str, provider_session: int
     from memory.policy import resolve_access_scope
     from memory.service import lock_memory_authority
     from memory.settings import saving_paused_locked
-    from session.internal_parts import begin_session_write, _lock_fenced
+    from session.internal_parts import begin_session_write, lock_fenced
 
     identity = source_id(user_id=scope.user_id, workspace_id=scope.workspace_id,
         session_id=scope.main_session_id, call_id=scope.call_id,
         provider_session=provider_session, item_id=item_id)
     async with get_db_session() as db:
         await begin_session_write(db)
-        session = await _lock_fenced(db, scope.main_session_id, scope.user_id)
+        session = await lock_fenced(db, scope.main_session_id, scope.user_id)
         await lock_memory_authority(db, user_id=scope.user_id)
         await _authority(db, user_id=scope.user_id, workspace_id=scope.workspace_id, main_id=session.id)
         if session.parent_id:

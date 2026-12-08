@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, Awaitable, Literal
 from pydantic import BaseModel, Field
 
 from agent.extensions import (
-    ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, finish_tool_call, plugin_state, run_tool_call,
+    ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, plugin_state, run_tool_call,
     set_plugin_state,
 )
 from core.log import create_logger
@@ -477,7 +477,7 @@ def define_tool(
                 "timing_source": "producer_monotonic"}, context=trace)
         stream = recording.tool_body(ctx, trace, tool=tool_id, owner=wrapped_execute)
         # Guards, admissions, then the body inside the registered wrappers,
-        # then the finishers, each once (docs/kernel-refactor/tool-pipeline.md).
+        # each once (docs/kernel-refactor/tool-pipeline.md).
         call = ToolCall(tool_id, args, ctx, ctx.part_id)
         await ctx.assert_dispatch_allowed()
         await admit_tool_call(call)
@@ -485,7 +485,6 @@ def define_tool(
         recording.retain_full_output(ctx, None)
         result = await run_tool_call(call, lambda: execute(validated, ctx))
         duration = time.monotonic() - ctx._body_started
-        result = await finish_tool_call(call, result)
         # The execution result is recorded before the length limits apply.
         if trace is not None:
             await stream.finish(recording.retained_output(ctx, result.output), title=result.title,

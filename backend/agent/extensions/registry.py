@@ -12,12 +12,64 @@ from .contracts import (
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
-    ToolCatalog, ToolFinisher, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
+    ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
-from .validation import IncompleteRegistration, _background_services, _checked, _defining, _implements, _member
+from .validation import (
+    _INTERFACES, IncompleteRegistration, _background_services, _checked, _defining, _implements, _label, _member,
+)
 
 log = create_logger("agent.extensions")
+
+
+# ---------------------------------------------------------------------------
+# Dispatchers and their failure policies
+# ---------------------------------------------------------------------------
+
+#: What a dispatcher does when a registration it calls raises. Rendered, with
+#: every dispatcher, into docs/kernel-refactor/plugin-interfaces.md
+#: (backend/scripts/kernel_docs.py).
+FAILURES = {
+    "propagate": "异常原样到调用方，不吞、不换类型；`_locked` 的随调用方事务回滚",
+    "open": "记日志，跳过出错的这一个，其余照常，当作它没有意见",
+    "closed": "记日志，按拒绝或收窄处理（失败即关闭）",
+    "declared": "每个注册自己声明（上下文提供者的 `failure`、提示段的 `required`、插件加入时的 `required`）",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Dispatcher:
+    """One call point that calls registered plugins, and what it does when one raises."""
+
+    module: str
+    name: str
+    failure: str
+    line: int
+    summary: str
+
+
+#: Every dispatcher, by qualified name (agent.extensions.<module>.<name>).
+DISPATCHERS: dict[str, Dispatcher] = {}
+
+
+def dispatcher(failure: str):
+    """Declare a function as a dispatcher with ``failure`` (a key of ``FAILURES``) as its policy.
+
+    The declaration describes the body, which implements the policy itself;
+    tests/unit/test_kernel_structure.py requires one on every function of this
+    package that reads the registry.
+    """
+    if failure not in FAILURES:
+        raise ValueError(f"unknown failure policy {failure!r}; one of {', '.join(FAILURES)}")
+
+    def declare(function):
+        doc = (function.__doc__ or "").strip().splitlines()
+        DISPATCHERS[f"{function.__module__}.{function.__qualname__}"] = Dispatcher(
+            function.__module__, function.__qualname__, failure, function.__code__.co_firstlineno,
+            doc[0] if doc else "")
+        function.failure = failure
+        return function
+    return declare
 
 
 # ---------------------------------------------------------------------------
@@ -29,6 +81,42 @@ log = create_logger("agent.extensions")
 class _SettlementCallback:
     name: str
     settled_locked: Callable[[Any, Settlement], Awaitable[Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class Registration:
+    """One thing a plugin registered: the registry slot, its name there and the optional methods it implements."""
+
+    plugin: str
+    slot: str
+    name: str
+    members: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        with_members = f" with {', '.join(self.members)}" if self.members else ""
+        return f"{self.slot} {self.name!r}{with_members} ({self.plugin})"
+
+
+#: Slots that are not registrations.
+_NOT_SLOTS = frozenset({"plugins", "required_plugins", "registrations", "_sealed"})
+#: Singleton slots and the value that means "none registered".
+_EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "timing": None,
+                "execution_space": None, "model_meter": None, "file_delivery": None}
+#: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
+_SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
+                    "recovery_groups": "recovery hook", "reaction_reasons": None}
+
+
+def _slot_interface(slot: str) -> str | None:
+    return _SLOT_INTERFACES[slot] if slot in _SLOT_INTERFACES else slot.replace("_", " ").removesuffix("s")
+
+
+def _entry(slot: str, name: str, item) -> tuple[str, str, tuple[str, ...]]:
+    """``(slot, name, optional methods item implements)``."""
+    what = _slot_interface(slot)
+    optional = _INTERFACES[what].optional if what else ()
+    return slot, name, tuple(member for member in optional
+                             if _implements(item, member) and callable(getattr(item, member, None)))
 
 
 @dataclass
@@ -53,7 +141,6 @@ class KernelExtensions:
     tool_admissions: tuple[ToolAdmission, ...] = ()
     #: Outermost first (sorted by ``order`` at registration).
     tool_wrappers: tuple[ToolWrapper, ...] = ()
-    tool_finishers: tuple[ToolFinisher, ...] = ()
     question_continuations: Mapping[str, ContinuationHandler] = field(default_factory=dict)
     #: Sorted by ``order`` at registration.
     answer_interpreters: tuple[AnswerInterpreter, ...] = ()
@@ -87,6 +174,10 @@ class KernelExtensions:
     #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
     reaction_reasons: frozenset[str] = frozenset()
     plugins: tuple[Plugin, ...] = ()
+    #: Plugins added with ``required=True``: the product cannot run without them.
+    required_plugins: frozenset[str] = frozenset()
+    #: What each plugin registered, in registration order (``add`` records it).
+    registrations: tuple[Registration, ...] = ()
     _sealed: bool = field(default=False, repr=False)
 
     # Non-default phases of the existing recovery and Inbox registration points.
@@ -101,15 +192,21 @@ class KernelExtensions:
         self._open()
         if adapter in self.effect_reconcilers:
             raise ValueError(f"external-effect reconciler already registered: {adapter}")
-        if not callable(getattr(reconciler, "reconcile", None)):
-            raise IncompleteRegistration(f"external-effect reconciler {adapter!r} requires reconcile")
+        _checked(reconciler, "effect reconciler")
         self.effect_reconcilers = {**self.effect_reconcilers, adapter: reconciler}
 
     def _open(self) -> None:
         if self._sealed:
             raise RuntimeError("kernel extensions are registered only at startup")
 
-    def add(self, plugin: Plugin) -> "KernelExtensions":
+    def add(self, plugin: Plugin, *, required: bool = False) -> "KernelExtensions":
+        """Let ``plugin`` register, and record what it registered.
+
+        ``required``: the product cannot run without this plugin. Everything it
+        registers is then required (``required_registrations``, listed in
+        docs/kernel-refactor/plugin-interfaces.md), and its ``startup`` failing
+        stops startup instead of being logged.
+        """
         self._open()
         _checked(plugin, "plugin")
         if any(existing.name == plugin.name for existing in self.plugins):
@@ -118,12 +215,51 @@ class KernelExtensions:
         if taken:
             raise ValueError(f"plugin {plugin.name!r} declares background services another plugin declares: "
                              + ", ".join(sorted(taken)))
+        before = set(self._registered())
         try:
             plugin.register(self)
         except IncompleteRegistration as error:
             raise IncompleteRegistration(f"plugin {plugin.name!r}: {error}") from None
+        self.registrations = (*self.registrations, *(
+            Registration(plugin.name, *entry) for entry in self._registered() if entry not in before))
         self.plugins = (*self.plugins, plugin)
+        if required:
+            self.required_plugins = self.required_plugins | {plugin.name}
         return self
+
+    def _registered(self) -> list[tuple[str, str, tuple[str, ...]]]:
+        """``_entry`` of everything registered so far, in slot and registration order."""
+        found = []
+        for slot in self.__dataclass_fields__:
+            if slot in _NOT_SLOTS:
+                continue
+            value = getattr(self, slot)
+            if slot in _EMPTY_SLOTS:
+                if value is not _EMPTY_SLOTS[slot]:
+                    found.append(_entry(slot, _label(value), value))
+            elif slot == "reaction_reasons":
+                found += [_entry(slot, reason, reason) for reason in sorted(value)]
+            elif slot in ("recovery_groups", "inbox_handlers"):
+                found += [_entry(slot, f"{getattr(key, 'name', None) or getattr(key, '__name__', key)}: {_label(item)}",
+                                 item) for key, items in value.items() for item in items]
+            elif isinstance(value, Mapping):
+                found += [_entry(slot, str(key), item) for key, item in value.items()]
+            else:
+                found += [_entry(slot, _label(item), item) for item in value]
+        return found
+
+    def required_registrations(self) -> tuple[Registration, ...]:
+        """Everything a required plugin registered."""
+        return tuple(item for item in self.registrations if item.plugin in self.required_plugins)
+
+    def missing_required(self) -> list[str]:
+        """Each required registration no longer in the registry, and each required plugin that registered nothing."""
+        present = set(self._registered())
+        gaps = [item.describe() for item in self.required_registrations()
+                if (item.slot, item.name, item.members) not in present]
+        registering = {item.plugin for item in self.registrations}
+        gaps += [f"anything from the required plugin {name!r}" for name in sorted(self.required_plugins - registering)]
+        return gaps
 
     def set_recorder(self, recorder: Recorder) -> None:
         self._open()
@@ -146,7 +282,9 @@ class KernelExtensions:
     def add_recovery_hook(self, hook: RecoveryHook, *, phase: RecoveryPhase = RecoveryPhase.BEFORE_EFFECTS) -> None:
         self._open()
         phase = RecoveryPhase(phase)
-        hook = _checked(hook, "recovery hook")
+        # Names are unique across the phases: recovery reports count by name.
+        hook = _unique((*self.recovery_hooks, *(item for hooks in self.recovery_groups.values() for item in hooks)),
+                       hook, "recovery hook")
         if phase == RecoveryPhase.BEFORE_EFFECTS:
             self.recovery_hooks = (*self.recovery_hooks, hook)
         else:
@@ -155,7 +293,7 @@ class KernelExtensions:
 
     def add_prompt_section(self, section: PromptSection) -> None:
         self._open()
-        self.prompt_sections = (*self.prompt_sections, _checked(section, "prompt section"))
+        self.prompt_sections = (*self.prompt_sections, _unique(self.prompt_sections, section, "prompt section"))
 
     def add_tool_catalog(self, catalog: ToolCatalog) -> None:
         self._open()
@@ -180,10 +318,6 @@ class KernelExtensions:
         self._open()
         added = (*self.tool_wrappers, _unique(self.tool_wrappers, wrapper, "tool wrapper"))
         self.tool_wrappers = tuple(sorted(added, key=lambda item: item.order))  # stable: ties keep registration
-
-    def add_tool_finisher(self, finisher: ToolFinisher) -> None:
-        self._open()
-        self.tool_finishers = (*self.tool_finishers, _unique(self.tool_finishers, finisher, "tool finisher"))
 
     def add_question_continuation(self, handler: ContinuationHandler) -> None:
         self._open()
@@ -248,17 +382,20 @@ class KernelExtensions:
             participant = _SettlementCallback(handler.name, handler.apply_locked)
             self.settlement_participants = (*self.settlement_participants, participant)
             return
+        from .inbox import VoiceInput
+
         handlers = self.inbox_handlers.get(transition, ())
         handler = _unique(handlers, handler, "inbox handler")
+        if transition is VoiceInput and handlers:
+            # bind_voice_locked needs exactly one verifier; refuse the second at startup, not on a recording.
+            raise ValueError(f"voice input has one recording verifier, {_label(handlers[0])!r}; "
+                             f"{handler.name!r} cannot be another")
         self.inbox_handlers = {**self.inbox_handlers, transition: (*handlers, handler)}
 
     def add_settlement_participant(self, participant: SettlementParticipant) -> None:
         """Register a settlement-only participant through the original public entry point."""
         self._open()
-        if not hasattr(participant, "name"):
-            raise IncompleteRegistration("settlement participant lacks name")
-        if not _implements(participant, "settled_locked") or not callable(participant.settled_locked):
-            raise IncompleteRegistration(f"settlement participant {participant.name!r} lacks settled_locked")
+        _checked(participant, "settlement participant")
         subscription = InboxSubscription(participant.name, participant.settled_locked)
         _unique(self.settlement_participants, subscription, "inbox handler")
         self.settlement_participants = (*self.settlement_participants, participant)
@@ -267,9 +404,7 @@ class KernelExtensions:
         self._open()
         if self.file_delivery is not None:
             raise IncompleteRegistration("file delivery participant already registered")
-        if not _implements(delivery, "record_locked"):
-            raise IncompleteRegistration("file delivery participant lacks record_locked")
-        self.file_delivery = delivery
+        self.file_delivery = _checked(delivery, "file delivery")
 
     def set_model_meter(self, meter: ModelMeter) -> None:
         self._open()
@@ -359,6 +494,7 @@ class KernelExtensions:
         """Every name a plugin declared for a background stop operation (``Plugin.background_services``)."""
         return frozenset(name for plugin in self.plugins for name in _background_services(plugin))
 
+    @dispatcher("propagate")
     def mount(self, app) -> None:
         """Let plugins add their routes, at the position the entry point calls this."""
         for plugin in self.plugins:
@@ -366,11 +502,17 @@ class KernelExtensions:
             if mount is not None:
                 mount(app)
 
+    @dispatcher("declared")
     async def startup(self, app) -> None:
-        """Each plugin's ``startup``, in registration order; one that fails is logged and the rest go on."""
-        for plugin in self.plugins:
-            await _lifecycle(plugin, "startup", app)
+        """Each plugin's ``startup``, in registration order.
 
+        A required plugin's failure reaches the caller and stops startup; an
+        optional one's is logged and the rest go on.
+        """
+        for plugin in self.plugins:
+            await _lifecycle(plugin, "startup", app, propagate=plugin.name in self.required_plugins)
+
+    @dispatcher("open")
     async def start_background(self, app) -> None:
         """Plugins' background workers, after the kernel's own background services started.
 
@@ -379,6 +521,7 @@ class KernelExtensions:
         for plugin in self.plugins:
             await _lifecycle(plugin, "start_background", app)
 
+    @dispatcher("open")
     def stop_background(self, app, *, reserved: frozenset[str] = frozenset()) -> dict[str, Any]:
         """Plugins' named stop operations, for the entry point to run alongside its own.
 
@@ -406,6 +549,7 @@ class KernelExtensions:
                 stops[name] = operation
         return stops
 
+    @dispatcher("open")
     async def shutdown(self, app) -> None:
         """Each plugin's ``shutdown``, in reverse registration order; one that fails is logged and the rest go on."""
         for plugin in reversed(self.plugins):
@@ -416,8 +560,8 @@ class KernelExtensions:
 KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
 
 
-async def _lifecycle(plugin, hook: str, app) -> None:
-    """Run one plugin's lifecycle hook; its failure is logged and never stops another plugin's."""
+async def _lifecycle(plugin, hook: str, app, *, propagate: bool = False) -> None:
+    """Run one plugin's lifecycle hook; its failure is logged and, unless ``propagate``, never stops another's."""
     call = getattr(plugin, hook, None)
     if call is None:
         return
@@ -425,6 +569,8 @@ async def _lifecycle(plugin, hook: str, app) -> None:
         await call(app)
     except Exception:
         log.exception("Plugin %s failed plugin=%s", hook, plugin.name)
+        if propagate:
+            raise
 
 
 def _unique(registered, item, what: str):

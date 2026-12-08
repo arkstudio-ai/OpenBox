@@ -26,7 +26,7 @@ from memory.extraction import MemoryExtractionWorker
 from memory.policy import resolve_access_scope
 from memory.retrieval import authorized_documents
 from models.message import TextPart
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 from session.session import create_assistant_message, create_session, save_part, update_message_info
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_automatic_knowledge import Verifier
@@ -81,7 +81,7 @@ async def platform_turn(owner, main, origin, text):
     """
     async with get_db_session() as db:
         await begin_session_write(db)
-        locked = await _lock_fenced(db, main.id, owner)
+        locked = await lock_fenced(db, main.id, owner)
         await inbox.accept_inbox_item_locked(db, locked, delivery="followup", prompt=text,
             client_id=uuid4().hex, origin=origin, origin_ref={"task_id": f"task-{uuid4().hex[:8]}"})
     return await run_turn(owner, main.id)

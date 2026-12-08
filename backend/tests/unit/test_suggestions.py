@@ -286,7 +286,7 @@ async def test_forced_suggestion_output_disables_supported_thinking(chat, monkey
         monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
     monkeypatch.setattr(UsageMeter, "start", start)
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr(suggestions, "stream_llm", llm.stream_llm)
     async with runtime.transaction(chat[1], chat[0]) as (_, session, _):
         session.variant = llm.reasoning_profile(model).default_variant

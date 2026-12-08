@@ -170,7 +170,7 @@ async def prepare_locked(db, main, binding, command, now):
     row.continuation = {**row.continuation, "revision_command_id": command.id}
     invalidated = await runtime.invalidate_locked(db, execution)
     session.status = "idle"
-    runtime._after_commit(db, lambda: runtime.publish_invalidated(invalidated))
+    runtime.after_commit(db, lambda: runtime.publish_invalidated(invalidated))
     return task, session
 
 

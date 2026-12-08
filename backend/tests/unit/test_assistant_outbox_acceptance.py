@@ -29,7 +29,7 @@ async def test_pa10_workers_recheck_pending_under_lock_and_replay_one_attempt(mo
     init_engine(url.render_as_string(hide_password=False))
     readers, observed = set(), []
     both_read_pending = asyncio.Event()
-    original_lock = results._lock_fenced
+    original_lock = results.lock_fenced
 
     async def rendezvous(db, *args, **kwargs):
         # These queries use each production worker's own live transaction.
@@ -41,7 +41,7 @@ async def test_pa10_workers_recheck_pending_under_lock_and_replay_one_attempt(mo
         await asyncio.wait_for(both_read_pending.wait(), 5)
         return await original_lock(db, *args, **kwargs)
 
-    monkeypatch.setattr(results, "_lock_fenced", rendezvous)
+    monkeypatch.setattr(results, "lock_fenced", rendezvous)
     workers = [asyncio.create_task(results.deliver_task_result(result_id)) for _ in range(2)]
     try:
         first, second = await asyncio.wait_for(asyncio.gather(*workers), 10)
@@ -50,7 +50,7 @@ async def test_pa10_workers_recheck_pending_under_lock_and_replay_one_attempt(mo
             if not worker.done():
                 worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
-        monkeypatch.setattr(results, "_lock_fenced", original_lock)
+        monkeypatch.setattr(results, "lock_fenced", original_lock)
     assert len(readers) == 2 and observed == ["pending", "pending"]
     assert first == second and first["result_id"] == result_id and first["report_attempt"] == 1
     # Lose the response and every connection again. Replay must not advance

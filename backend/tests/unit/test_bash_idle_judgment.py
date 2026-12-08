@@ -370,7 +370,7 @@ async def test_judge_preserves_run_fences_instead_of_turning_them_into_kill(monk
         "provider_error": lambda: RuntimeError("provider unavailable"),
     }[failure]()
     monkeypatch.setattr(config, "get_config", lambda: SimpleNamespace(model="fixture"))
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda model: {})
     monkeypatch.setattr(llm, "metered_completion", AsyncMock(side_effect=error))
 
     if failure == "provider_error":
@@ -391,7 +391,7 @@ def _judge_answers(monkeypatch, content, model="openai/gpt-6.2-sol"):
     completion = AsyncMock(return_value=SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=content))]))
     monkeypatch.setattr(config, "get_config", lambda: settings)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda model: {})
     monkeypatch.setattr(llm, "metered_completion", completion)
     return completion
 

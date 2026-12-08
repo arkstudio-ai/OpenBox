@@ -1162,9 +1162,9 @@ async def _insert_user_message_locked(
     await mark_recording_in_tx(db, execution, user_id=user_id, session_id=session_id, context=trace)
     if new_turn:
         invalidated = await runtime.invalidate_locked(db, execution)
-        runtime._after_commit(db, lambda: runtime.publish_invalidated(invalidated))
+        runtime.after_commit(db, lambda: runtime.publish_invalidated(invalidated))
         from session.status import discard_pending_abort
-        runtime._after_commit(db, lambda: discard_pending_abort(session_id))
+        runtime.after_commit(db, lambda: discard_pending_abort(session_id))
     msg_row = MessageORM(
         id=msg_id,
         session_id=session_id,
@@ -1303,7 +1303,7 @@ async def create_assistant_message(
 async def create_assistant_message_locked(db, session_row, parent_id, *, model_id=None, agent=None,
                                           run_fence=None, step_start=None, finish=None) -> MessageInfo:
     """Append under the owning Session lock and publish only after commit."""
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
     from session.agent_event_log import append_message_events_locked, append_part_event_locked, ensure_surface_seed_locked
 
     session_id, user_id = session_row.id, session_row.user_id
@@ -1391,7 +1391,7 @@ async def create_assistant_message_locked(db, session_row, parent_id, *, model_i
         if step_start is not None:
             _publish_part(step_start, is_new=True, user_id=user_id, run_fence=run_fence)
 
-    _after_commit(db, publish)
+    after_commit(db, publish)
 
     return info
 
@@ -1569,7 +1569,7 @@ async def save_parts(parts: Sequence[MessagePart], *, is_new: bool = False, user
 async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, user_id: str,
                            run_fence: RunFence | None) -> None:
     """Persist under prepare_agent_event_write's owned fence and publish on commit."""
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
     from session.agent_event_log import (
         append_part_event_locked, ensure_surface_seed_locked, json_safe_copy, sanitize_public_part_data,
     )
@@ -1657,7 +1657,7 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
         # This attempt and its receipt commit together, even if backoff is interrupted.
         totals = await _add_step_tokens_locked(db, session_id, user_id, session_row.token_usage,
                                                session_row.model, part.usage, update_context=False)
-        _after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
+        after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
     # A repeated create of the same stable Part is an idempotent retry,
     # while a later update that returns A -> B -> A is three real events.
     if not is_new or created_now:
@@ -1678,7 +1678,7 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
         {"part": part_dict, "operation": "created" if is_new else "updated"},
         message_role=message_row.role, message_id=msg_id, part_id=part.id)
 
-    _after_commit(db, lambda: _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence))
+    after_commit(db, lambda: _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence))
 
 
 def _publish_part(part: MessagePart, *, is_new: bool, user_id: str, run_fence: RunFence | None) -> None:

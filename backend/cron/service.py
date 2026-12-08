@@ -93,7 +93,7 @@ class CronService:
         from bus.events import CRON_JOB_CREATED
         from cron.records import check_quota_locked, new_job
         from db.models.user import User
-        from question.runtime import _after_commit
+        from question.runtime import after_commit
 
         await db.scalar(select(User.id).where(User.id == user_id).with_for_update(key_share=True))
         await check_quota_locked(db, user_id, create.project_id)
@@ -101,8 +101,8 @@ class CronService:
         db.add(row)
         event = {"userId": user_id, "jobId": row.id, "projectId": create.project_id,
                  "sessionId": create.session_id, "name": create.name}
-        _after_commit(db, lambda: arm_timer(self._state))
-        _after_commit(db, lambda: bus.publish(CRON_JOB_CREATED, event))
+        after_commit(db, lambda: arm_timer(self._state))
+        after_commit(db, lambda: bus.publish(CRON_JOB_CREATED, event))
         return {"id": row.id, "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None}
 
     async def update(

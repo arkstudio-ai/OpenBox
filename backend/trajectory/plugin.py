@@ -50,8 +50,11 @@ async def start_trajectory(app, mode: str) -> None:
         return
     # The first get_emitter() creates the spool directory and the writer
     # thread; that file I/O belongs here, never on a request path.
-    from trajectory.emitter import get_emitter
-    get_emitter()
+    try:
+        from trajectory.emitter import get_emitter
+        get_emitter()
+    except Exception as e:
+        log.warning(f"Trajectory spool emitter did not start: {type(e).__name__}: {e}")
     try:
         from trajectory.meta_sync import start_meta_sync
         start_meta_sync()

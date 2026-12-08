@@ -52,7 +52,7 @@ def provider(monkeypatch):
     monkeypatch.setattr(UsageMeter, "start", start)
     monkeypatch.setattr(llm, "_stream_litellm_direct", adapter)
     monkeypatch.setattr(llm, "_stream_responses_api", adapter)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr(litellm, "acompletion", completion)
     monkeypatch.setattr(litellm, "drop_params", litellm.drop_params)
     # Every check below must reach the database rather than reuse an earlier one.

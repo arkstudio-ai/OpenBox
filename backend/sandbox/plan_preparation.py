@@ -2,7 +2,7 @@
 from pathlib import PurePosixPath
 import shlex
 
-from agent.driver import _current_lease
+from agent.driver import current_lease
 from assistant import resource_control as controls
 from sandbox.runtime_operation import run_runtime_operation
 
@@ -11,7 +11,7 @@ async def prepare_plan_file(sandbox, *, path, session_id, user_id,
                             create_directory, step=0, run_fence=None):
     probe = f"test -f {shlex.quote(path)} && echo exists || echo missing"
     mkdir = f"mkdir -p -- {shlex.quote(str(PurePosixPath(path).parent))}"
-    lease = _current_lease.get()
+    lease = current_lease()
     desktop = getattr(sandbox, "desktop_id", None)
     physical = lease is not None and isinstance(desktop, str) and bool(desktop)
 

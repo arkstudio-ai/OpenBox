@@ -97,7 +97,7 @@ Writes a file to the local filesystem.
 
 Usage:
 - This tool will overwrite the existing file if there is one at the provided path.
-- If this is an existing file, read it with the Read tool first. If the file changed since your last read, it is still overwritten and the result warns you to re-read it.
+- For an existing file, Read it first. If it changed since that read, it is still overwritten and the result warns you to re-read it.
 - ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
 - NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the user.
 - Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked."""

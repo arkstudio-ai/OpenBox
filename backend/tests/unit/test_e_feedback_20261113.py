@@ -64,6 +64,23 @@ def test_only_paid_generation_is_gated():
     assert not spends("video_generate", {"action": "status"}) and not spends("video_generate", {"action": "validate"})
     assert spends("video_compose", {"action": "replace_music"})
     assert not spends("question", {}) and not spends("video_compose", None)
+    assert not spends("image_gen", {"action": "models"}) and not spends("video_generate", {})
+
+
+def test_the_products_say_which_of_their_calls_spend():
+    """The skip gate lists no product tool: image and video register their paying actions."""
+    from agent import extensions as ext
+    from question.skip_gate import spends
+
+    registry = ext.KernelExtensions()
+    registry.add_spending_tool("poster_print", {"order"}, default_action="order")
+    with pytest.raises(ValueError, match="already registered"):
+        registry.add_spending_tool("poster_print", {"order"})
+    with pytest.raises(TypeError, match="paying actions"):
+        registry.add_spending_tool("free", ())
+    with ext.use(registry):
+        assert spends("poster_print", {}) and not spends("poster_print", {"action": "preview"})
+        assert not spends("image_gen", {"prompt": "海报"})
 
 
 async def test_a_skipped_card_blocks_spending_until_the_user_speaks_again():

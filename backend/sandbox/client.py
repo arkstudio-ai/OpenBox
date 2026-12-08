@@ -613,6 +613,15 @@ class SandboxClient:
         from sandbox.resource_operation import prepare_computer_input
         return await prepare_computer_input(ctx, args, part_id=part_id)
 
+    async def capture_request_context_locked(self, db, session, *, images, run_fence):
+        """Freeze this desktop's control snapshot (and the observations shown) with the model request."""
+        if not self.desktop_id:
+            return None
+        if not isinstance(self.desktop_id, str) or len(self.desktop_id) > 128:
+            raise ValueError("Invalid provider desktop identity")
+        from assistant.resource_control import capture_desktop_context_locked
+        return await capture_desktop_context_locked(db, session, self.desktop_id, images=images, run_fence=run_fence)
+
     async def resolve_permission_paths(self, ctx, tool_id, args, targets):
         from sandbox.resource_operation import resolve_permission_paths
         return await resolve_permission_paths(ctx, tool_id, args, targets, files=self)

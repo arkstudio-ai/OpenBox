@@ -33,7 +33,7 @@ from .registry import (
 from .tools import (
     STOPS_TOOL_CALL, admit_pack_tools, admit_tool_call, catalog_tools, check_before_call,
     check_tool_guards, claim_staged_call, pack_tools, plugin_state,
-    run_tool_call, set_plugin_state, staged_tool_call, stops_tool_call, tool_control_exceptions,
+    run_tool_call, set_plugin_state, spending_tools, staged_tool_call, stops_tool_call, tool_control_exceptions,
 )
 from .context import (
     claim_context, close_context_runs, context_isolated, context_read_scope, gather_context,
@@ -54,11 +54,13 @@ from .interactions import (
     take_question_reply, verify_decisions_locked,
 )
 from .runs import (
-    chat_route, choose_agent, follow_through_reminder, handled_claim_kinds, hold_locked, hold_of, outcome_of,
+    chat_route, choose_agent, effect_adapters, follow_through_reminder, handled_claim_kinds, hold_locked, hold_of,
+    outcome_of,
     refusal_of, refused, require_handled_claims, require_unheld, require_unheld_locked,
     run_recovery_hooks,
 )
 from .sessions import (
-    agent_session_kind, guard_history_part, owner_only_kinds, reaction_reasons, reserved_agents,
-    reserved_tools, session_created_locked, session_kind, suggestion_context, tool_restrictions,
+    agent_session_kind, evidence_kinds, guard_history_part, owner_only_kinds, reaction_reasons,
+    reserved_agents, reserved_tools, session_created_locked, session_kind, suggestion_context,
+    tool_restrictions,
 )

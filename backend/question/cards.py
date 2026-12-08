@@ -128,8 +128,8 @@ async def ask_card(
 ) -> NoReturn:
     """File the card for the running tool call and suspend it until the user answers.
 
-    The tool must be listed in question.question.QUESTION_TOOL_CONTINUATIONS
-    with continuation "question". Raises QuestionSuspended (control flow).
+    The tool must be a registered question tool (``KernelExtensions.add_question_tools``).
+    Raises QuestionSuspended (control flow).
     """
     from question.question import Question, QuestionOption, ask
 

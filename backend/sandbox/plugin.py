@@ -2,8 +2,10 @@
 
 The tool wrapper that fences every sandbox request a tool body makes
 (``sandbox.resource_operation.run_tool_resource_scope``), the outermost
-wrapper around the body, as ``define_tool`` called it before; and the system
-prompt's sections about the workspace (sandbox/prompt.py).
+wrapper around the body, as ``define_tool`` called it before; the execution
+space; the effect adapters of the desktop requests it sends; the evidence
+kind its runtime operations append; and the system prompt's sections about
+the workspace (sandbox/prompt.py).
 
 The method resolves the sandbox function when it is called, so the same
 function runs with the same arguments and a test that patches it still
@@ -39,6 +41,35 @@ class SandboxExecutionSpace:
         return ctx.sandbox
 
 
+#: The ledger adapters of physical desktop requests: a tool's sandbox calls,
+#: their preparation, the runtime's own requests and computer input.
+DESKTOP_ADAPTERS = ("sandbox_tool", "sandbox_preparation", "sandbox_runtime", "computer")
+
+
+class DesktopEffects:
+    """Requests sent to a physical desktop under its resource control (assistant/resource_control.py).
+
+    No provider can be asked whether a lost request happened, so recovery parks
+    its unknown outcome and only the owner, after looking at the desktop,
+    releases it.
+    """
+
+    owner_acknowledgeable = True
+    can_reconcile_without_handle = False
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    async def validate_locked(self, db, fence, *, tenant_id, session_id, require_open=True, effect=None,
+                              consume=False):
+        from assistant import resource_control as controls
+        if effect is None:
+            await controls.validate_locked(db, fence, user_id=tenant_id, session_id=session_id,
+                                           require_open=require_open)
+        else:
+            await controls.validate_effect_locked(db, effect, consume_observation=consume)
+
+
 class SandboxPlugin:
     name = "sandbox"
 
@@ -46,5 +77,9 @@ class SandboxPlugin:
         from sandbox.prompt import SECTIONS
         registry.set_execution_space(SandboxExecutionSpace())
         registry.add_tool_wrapper(ToolResourceScope())
+        for adapter in DESKTOP_ADAPTERS:
+            registry.add_effect_adapter(DesktopEffects(adapter))
+        # The runtime request a desktop operation recorded (sandbox/runtime_operation.py).
+        registry.add_evidence_kinds({"resource.runtime_requested"})
         for section in SECTIONS:
             registry.add_prompt_section(section)

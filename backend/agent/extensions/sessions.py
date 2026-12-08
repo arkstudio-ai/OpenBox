@@ -91,3 +91,9 @@ async def suggestion_context(user_id: str) -> list[str]:
 @dispatcher("propagate")
 def reaction_reasons() -> frozenset[str]:
     return extensions().reaction_reasons
+
+
+@dispatcher("propagate")
+def evidence_kinds() -> frozenset[str]:
+    """Agent event kinds products registered as evidence only (the event fold skips them)."""
+    return extensions().evidence_kinds

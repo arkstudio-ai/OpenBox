@@ -16,11 +16,32 @@ request, hashes it without persisting prompt bytes, then appends
 ``model.requested`` with an expected sequence+digest compare-and-swap.  Event
 drift forces a fresh projection and payload build; a stale payload is never
 sent after its checkpoint.
+
+Kinds.  The kernel lists its own kinds; a product registers the evidence kinds
+it appends at startup (``KernelExtensions.add_evidence_kinds``).  Evidence is
+what no projection is built from, and append marks it ``ignorable: true`` in
+the payload.  The fold skips an unknown kind that carries the mark and refuses
+one that does not, so a session written by a newer release, or by a product
+this process does not run, still loads after a rollback.
+
+Versions.  Three stored formats carry a version: the event payload, the
+public Surface seed and the model Surface seed.  Readers work in version N
+(``FORMAT_VERSIONS``) and accept N and N - 1: each step has one upgrade
+function from N - 1 to N (``FORMAT_UPGRADES``), which the fold applies as it
+reads; a value from before N - 1 is readable only while the older steps are
+kept.  ``project_private_event_state`` and ``rebuild_sql_read_model_from_events``
+still read stored payloads directly, so a bump checks them too.  Stored events
+are never rewritten, and prefix digests cite the stored bytes.
+A version no upgrade reaches, or one newer than N, is refused.  A bump takes
+two releases so a rollback never meets a version it cannot read: the first
+raises ``FORMAT_VERSIONS`` to N and adds the upgrade while writers keep
+writing N - 1 (the ``*_SCHEMA_VERSION`` constants); the second raises the
+writer's constant to N.
 """
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -35,7 +56,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import JSON, delete, event as sa_event, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.extensions import session_kind, transient_operation
+from agent.extensions import evidence_kinds, session_kind, transient_operation
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -50,6 +71,22 @@ from session.internal_parts import begin_session_write
 EVENT_SCHEMA_VERSION = 1
 SURFACE_SCHEMA_VERSION = 1
 MODEL_SURFACE_SCHEMA_VERSION = 1
+#: The version readers work in, per stored format: an event payload, a public
+#: Surface seed, a model Surface seed. Writers write the constants above, which
+#: may trail these by one step during a bump ("Versions" in the module doc).
+FORMAT_VERSIONS = {
+    "event": EVENT_SCHEMA_VERSION,
+    "surface": SURFACE_SCHEMA_VERSION,
+    "model_surface": MODEL_SURFACE_SCHEMA_VERSION,
+}
+#: One upgrade per step and format: ``FORMAT_UPGRADES[format][v](kind, value)``
+#: returns a new value at ``v + 1`` (``kind`` is the event's). Applied on read;
+#: nothing stored is rewritten. Empty while every format is at its first version.
+FORMAT_UPGRADES: dict[str, dict[int, Callable[[str, dict[str, Any]], dict[str, Any]]]] = {
+    "event": {},
+    "surface": {},
+    "model_surface": {},
+}
 RunFence = tuple[str, str, int]
 # Replay is pure CPU work. Keep a long transcript from stalling unrelated
 # SSE streams on the ASGI loop, as trajectory file hashing already does.
@@ -555,7 +592,9 @@ async def append_agent_event_locked(
         if not run_id or isinstance(generation, bool) or generation < 1:
             raise ValueError("Agent event run identity is invalid")
 
-    clean_payload = _json_copy({**dict(payload), "version": EVENT_SCHEMA_VERSION})
+    clean_payload = _json_copy({**_without_ignorable(payload), "version": EVENT_SCHEMA_VERSION})
+    if _ignorable(kind):
+        clean_payload[IGNORABLE] = True
     event_id = ascending("aevt")
     key = _event_key(
         kind=kind,
@@ -590,7 +629,7 @@ async def append_agent_event_locked(
                 and existing.message_id == message_id
                 and existing.part_id == part_id
                 and existing.tool_call_id == tool_call_id
-                and existing.payload == clean_payload
+                and _without_ignorable(existing.payload) == _without_ignorable(clean_payload)
             )
             if not expected:
                 raise AgentEventProjectionError("Agent event idempotency conflict")
@@ -747,7 +786,7 @@ async def ensure_model_seed_locked(
         AgentEvent.kind.in_(("surface.seed", "surface.model_seed")),
     ).order_by(AgentEvent.sequence).limit(2))).scalars().all()
     if markers:
-        if markers[0] == MODEL_SURFACE_SCHEMA_VERSION or len(markers) > 1:
+        if markers[0] in readable_versions("model_surface") or len(markers) > 1:
             return None
     else:
         # A new public seed includes the model snapshot. Logs with events but
@@ -1053,6 +1092,33 @@ def _model_exclusion_ids(payload: Mapping[str, Any]) -> tuple[str, ...]:
     return message_ids
 
 
+def readable_versions(format: str) -> frozenset[int]:
+    """The stored versions of ``format`` this reader accepts: the current one and each one its upgrades reach."""
+    current = FORMAT_VERSIONS[format]
+    accepted = {current}
+    while current - 1 in FORMAT_UPGRADES[format]:
+        current -= 1
+        accepted.add(current)
+    return frozenset(accepted)
+
+
+def _current_format(format: str, kind: str, value: Mapping[str, Any]) -> dict[str, Any] | None:
+    """``value`` in the current version of ``format``, upgraded one step at a time; None when unreadable."""
+    current = FORMAT_VERSIONS[format]
+    version = value.get("version")
+    if version == current:
+        return dict(value) if not isinstance(value, dict) else value
+    if not isinstance(version, int) or isinstance(version, bool) or version not in readable_versions(format):
+        return None
+    upgraded: Mapping[str, Any] = value
+    while version != current:
+        upgraded = FORMAT_UPGRADES[format][version](kind, _json_copy(upgraded))
+        version += 1
+        if not isinstance(upgraded, Mapping) or upgraded.get("version") != version:
+            raise AgentEventProjectionError(f"{format} upgrade did not produce version {version}")
+    return dict(upgraded)
+
+
 def model_excluded_message_ids(
     events: Iterable[AgentEvent | Mapping[str, Any]],
 ) -> frozenset[str]:
@@ -1062,10 +1128,9 @@ def model_excluded_message_ids(
         if str(_event_value(event, "kind")) != "surface.model_exclusion":
             continue
         payload = _event_value(event, "payload")
-        if (
-            not isinstance(payload, Mapping)
-            or payload.get("version") != EVENT_SCHEMA_VERSION
-        ):
+        payload = (_current_format("event", "surface.model_exclusion", payload)
+                   if isinstance(payload, Mapping) else None)
+        if payload is None:
             raise AgentEventProjectionError(
                 "model Surface exclusion has an unsupported payload"
             )
@@ -1087,7 +1152,9 @@ _MODEL_SEED_KINDS = frozenset({"surface.seed", "surface.model_seed", "surface.mo
 # compaction replacement describes which projected Surface range its
 # summary shadows, while the compatible SQL Surface continues to keep
 # the visible transcript rows.  Fork lineage likewise never inserts or
-# removes a Message by itself.
+# removes a Message by itself.  These are the kernel's own: a product
+# registers the evidence kinds it appends at startup
+# (``KernelExtensions.add_evidence_kinds``).
 _EVIDENCE_EVENT_KINDS = frozenset({
     "turn.started",
     "turn.finished",
@@ -1097,52 +1164,40 @@ _EVIDENCE_EVENT_KINDS = frozenset({
     "surface.model_import",
     "provider.transcript",
     "model.requested",
-    "resource.runtime_requested",
-    "resource.observed",
     "attachment.delivery_failed",
     "session.forked",
     "inbox.accepted",
     "inbox.claimed",
     "inbox.canceled",
     "inbox.settled",
-    "assistant.submission.accepted",
-    "assistant.isolation.created",
-    "assistant.task.linked",
-    "assistant.queue.claimed",
-    "assistant.continuation.queued",
-    "assistant.continuation.resolved",
-    "assistant.continuation.sources_projected",
-    "assistant.budget.started",
-    "assistant.budget.request",
-    "assistant.budget.tool",
-    "assistant.task.changed",
-    "assistant.submission.applied",
-    "assistant.control.changed",
-    "assistant.request.changed",
-    "assistant.permission.asked",
-    "assistant.permission.closed",
-    "assistant.request.displayed",
-    "assistant.control.accepted",
-    "assistant.control.observed",
-    "assistant.control.resumed",
-    "assistant.control.blocked",
-    "assistant.execution.completed",
-    "assistant.result.accepted",
-    "assistant.result.processed",
-    "assistant.report.failed",
-    "assistant.report.sources_read",
-    "assistant.report.sources_projected",
-    "assistant.result.sources_read",
-    "assistant.history.read",
-    "assistant.business.read",
-    "assistant.message.committed",
-    "assistant.context.consumed",
-    "assistant.decision.proposed",
-    "assistant.decision.recorded",
-    "assistant.compaction.requested",
-    "assistant.compaction.consumed",
-    "assistant.compaction.committed",
 })
+#: Evidence the model fold or the turn map still reads: a reader that did not
+#: know one of these would project something else, so none is ignorable.
+_PROJECTED_EVIDENCE_KINDS = frozenset({
+    "turn.started", "surface.replacement", "surface.model_seed", "surface.model_import", "provider.transcript",
+})
+#: Every kind the kernel itself appends or projects.
+_KERNEL_EVENT_KINDS = _EVIDENCE_EVENT_KINDS | _PART_EVENT_KINDS | _MODEL_SEED_KINDS | {
+    "message.created", "message.updated", "surface.messages_removed", "surface.model_exclusion",
+}
+#: Payload flag of an event no projection is built from. A reader that does not
+#: know its kind skips it instead of failing: a newer writer's evidence (or one a
+#: product registered only there) must not make the session unreadable after a
+#: rollback. The kernel sets it at append, from the kind; callers cannot.
+IGNORABLE = "ignorable"
+
+
+def _ignorable(kind: str) -> bool:
+    """Whether an event of ``kind`` is written as skippable evidence."""
+    if kind in _PROJECTED_EVIDENCE_KINDS:
+        return False
+    return kind in _EVIDENCE_EVENT_KINDS or (kind not in _KERNEL_EVENT_KINDS and kind in evidence_kinds())
+
+
+def _without_ignorable(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in payload.items() if key != IGNORABLE}
+
+
 # Digests of the newest prefixes, for a caller that compares two adjacent ones.
 _RECENT_DIGESTS = 256
 
@@ -1284,12 +1339,14 @@ class EventFold:
         elif session_id != self.session_id:
             raise AgentEventProjectionError("Agent event stream crosses Session ids")
         kind = str(_event_value(event, "kind"))
-        payload = _json_copy(_event_value(event, "payload"))
-        if payload.get("version") != EVENT_SCHEMA_VERSION:
+        stored = _json_copy(_event_value(event, "payload"))
+        payload = _current_format("event", kind, stored)
+        if payload is None:
             raise AgentEventProjectionError("unsupported Agent event payload version")
         state_bytes = None
         if self.model:
-            # Hash before the public fold takes ownership of payload objects.
+            # Hash before the public fold takes ownership of payload objects. The
+            # digest cites the stored bytes, not an upgraded copy.
             state_bytes = _canonical_bytes({
                 "sequence": sequence,
                 "event_key": str(_event_value(event, "event_key")),
@@ -1301,7 +1358,7 @@ class EventFold:
                 "message_id": _event_value(event, "message_id"),
                 "part_id": _event_value(event, "part_id"),
                 "tool_call_id": _event_value(event, "tool_call_id"),
-                "payload": payload,
+                "payload": stored,
             })
             self._note_known_messages(payload)
         self._apply_public(kind, payload)
@@ -1353,7 +1410,8 @@ class EventFold:
             if self.seeded or self.messages or self.parts:
                 raise AgentEventProjectionError("Surface seed must be the first state event")
             surface = payload.get("surface")
-            if not isinstance(surface, dict) or surface.get("version") != SURFACE_SCHEMA_VERSION:
+            surface = _current_format("surface", kind, surface) if isinstance(surface, dict) else None
+            if surface is None:
                 raise AgentEventProjectionError("invalid Surface seed")
             if str(surface.get("session_id")) != session_id:
                 raise AgentEventProjectionError("Surface seed targets another Session")
@@ -1426,7 +1484,11 @@ class EventFold:
                 self.excluded_message_ids.update(excluded)
             return
 
-        if kind in _EVIDENCE_EVENT_KINDS:
+        if kind in _EVIDENCE_EVENT_KINDS or kind in evidence_kinds():
+            return
+        if payload.get(IGNORABLE) is True:
+            # Evidence of a kind this reader does not know: a newer release, or a
+            # product this process does not run, wrote it. Nothing is projected from it.
             return
         raise AgentEventProjectionError(f"unsupported Agent event kind: {kind}")
 
@@ -1737,8 +1799,8 @@ def event_prefix_digest(
 def _validate_model_seed(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise AgentEventProjectionError("model Surface seed is missing")
-    seed = _json_copy(value)
-    if seed.get("version") != MODEL_SURFACE_SCHEMA_VERSION:
+    seed = _current_format("model_surface", "", _json_copy(value))
+    if seed is None:
         raise AgentEventProjectionError("unsupported model Surface seed version")
     if not isinstance(seed.get("part_replay"), Mapping):
         raise AgentEventProjectionError("invalid model ToolPart seed")
@@ -3128,8 +3190,7 @@ async def checkpoint_model_request(
     step_id: str | None = None,
     message_id: str | None = None,
     kind_context: dict | None = None,
-    resource_desktop_id: str | None = None,
-    resource_images: list[dict] | None = None,
+    resource_context: Callable[[AsyncSession, Session], Awaitable[dict | None]] | None = None,
 ) -> CanonicalModelSurface:
     """CAS and cite the exact Event prefix immediately before dispatch.
 
@@ -3139,6 +3200,8 @@ async def checkpoint_model_request(
     re-project and rebuild instead of sending the stale payload. A projected
     candidate lets dispatch reuse its detached model view once this lock
     confirms the same immutable head. Other callers receive a fresh view.
+    ``resource_context`` binds the request to its execution space in this
+    transaction (agent.execution_space.request_context_capture).
     """
     digests = {
         "provider_binding_digest": provider_binding_digest,
@@ -3203,12 +3266,10 @@ async def checkpoint_model_request(
         if kind_context:
             # What the session's kind records of its step view (agent.extensions.SessionKindPolicy).
             payload.update(session_kind(session_row).model_request_context(kind_context) or {})
-        if resource_desktop_id is not None:
-            if not isinstance(resource_desktop_id, str) or not 1 <= len(resource_desktop_id) <= 128:
-                raise ValueError("Invalid provider desktop identity")
-            from assistant.resource_control import capture_desktop_context_locked
-            payload["resource_context"] = await capture_desktop_context_locked(
-                db, session_row, resource_desktop_id, images=resource_images, run_fence=run_fence)
+        if resource_context is not None:
+            context = await resource_context(db, session_row)
+            if context is not None:
+                payload["resource_context"] = context
         await append_agent_event_locked(
             db,
             session_row,

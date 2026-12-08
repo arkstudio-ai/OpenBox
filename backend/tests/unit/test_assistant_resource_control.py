@@ -71,7 +71,7 @@ async def resource(request):
 
 async def prepare(resource, *, key="operation", fence=None):
     control, run, _, _ = resource
-    return await effects.prepare_effect(run, adapter="resource-test", provider="local-test", operation="input",
+    return await effects.prepare_effect(run, adapter="sandbox_tool", provider="local-test", operation="input",
         logical_key=key, request_payload={"key": key}, resource_fence=fence or control)
 
 

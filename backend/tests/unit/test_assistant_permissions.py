@@ -115,6 +115,7 @@ async def test_the_assistant_cannot_answer_an_approval_card(call):
                       options_hash=request.assistant["options_hash"],
                       source_ref={"kind": "assistant", "session_id": call.scope["main_id"]})
     waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
 
 
 async def test_permission_requests_of_the_previous_release_are_closed_once(call, monkeypatch):

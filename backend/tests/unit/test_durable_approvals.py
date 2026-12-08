@@ -244,7 +244,9 @@ async def test_a_dead_runs_card_waits_and_its_answer_resumes_the_turn(state, act
         assert await third is None
     else:
         assert (await card(third)).part_id == "c3"
+        # The waiter must not outlive this test's database.
         third.cancel()
+        await asyncio.gather(third, return_exceptions=True)
 
 
 async def test_an_answer_the_waiter_could_not_apply_before_losing_its_lease_is_applied_once(state, monkeypatch):

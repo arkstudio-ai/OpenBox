@@ -163,8 +163,10 @@ class AssistantApi {
     await _get('/api/agent/session/${Uri.encodeComponent(id)}'),
   );
 
-  Future<Map<String, dynamic>> requests(String kind, {String? cursor}) =>
-      _get('/api/assistant/requests', {'kind': kind, 'cursor': ?cursor});
+  /// The followed tasks' pending questions. A tool call waiting for approval
+  /// is one of them (docs/plans/durable-approvals.md).
+  Future<Map<String, dynamic>> requests({String? cursor}) =>
+      _get('/api/assistant/requests', {'kind': 'question', 'cursor': ?cursor});
 
   /// Questions waiting in the user's other conversations (not followed).
   Future<Map<String, dynamic>> waitingQuestions() =>
@@ -173,19 +175,19 @@ class AssistantApi {
   /// The conversations the assistant follows, for "我的任务".
   Future<Map<String, dynamic>> watch() => _get('/api/assistant/watch');
 
-  Future<Map<String, dynamic>> reviewRequest(String kind, String id) =>
-      _get('/api/assistant/requests/$kind/${Uri.encodeComponent(id)}/review');
+  Future<Map<String, dynamic>> reviewRequest(String id) => _get(
+    '/api/assistant/requests/question/${Uri.encodeComponent(id)}/review',
+  );
 
   Future<Map<String, dynamic>> requestDisplayed(String token) =>
       _post('/api/assistant/requests/displayed', {'display_token': token});
 
   Future<Map<String, dynamic>> reply(
-    String kind,
     String id,
     Map<String, dynamic> body, {
     bool reject = false,
   }) => _post(
-    '/api/agent/$kind/${Uri.encodeComponent(id)}${reject ? '/reject' : ''}',
+    '/api/agent/question/${Uri.encodeComponent(id)}${reject ? '/reject' : ''}',
     body,
   );
 

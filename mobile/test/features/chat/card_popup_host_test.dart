@@ -31,9 +31,6 @@ class _FakeApi extends ChatApi {
 
   @override
   Future<List<QuestionRequest>> listQuestions() async => [];
-
-  @override
-  Future<List<PermissionRequest>> listPermissions() async => [];
 }
 
 /// What backend `tool/video_model_card.py` files, as `question.asked` carries it.
@@ -141,7 +138,7 @@ Future<(_FakeApi, ProviderContainer)> _mount(
     ],
   );
   addTearDown(container.dispose);
-  container.read(pendingProvider.notifier).seed(const [], questions);
+  container.read(pendingProvider.notifier).seed(questions);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
@@ -253,15 +250,13 @@ void main() {
     expect(find.textContaining(RegExp(r'^Waits 01:(29|30)$')), findsOneWidget);
 
     // The run died: the server clears live_deadline and the card waits on.
-    container.read(pendingProvider.notifier).seed(const [], [
-      _approvalCard('a1'),
-    ]);
+    container.read(pendingProvider.notifier).seed([_approvalCard('a1')]);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('approval-card-detail')), findsOneWidget);
     expect(find.byKey(const Key('approval-card-countdown')), findsNothing);
 
     final past = DateTime.now().toUtc().subtract(const Duration(seconds: 1));
-    container.read(pendingProvider.notifier).seed(const [], [
+    container.read(pendingProvider.notifier).seed([
       _approvalCard('a1', liveDeadline: past.toIso8601String()),
     ]);
     await tester.pumpAndSettle();

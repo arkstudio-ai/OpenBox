@@ -196,10 +196,6 @@
         "title": "Confirm before it runs",
         "body": "These are the steps it intends to take. Run as planned, ask for a rewrite, or edit."
       },
-      "permission": {
-        "title": "This step needs your nod",
-        "body": "\"Allow\" lets this one through; \"Always allow\" stops asking. Unsure? Deny."
-      },
       "videoReview": {
         "title": "Review the cut before posting",
         "body": "Watch, change lines, regenerate any segment here; publish when you're happy."

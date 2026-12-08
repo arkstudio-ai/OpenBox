@@ -15,16 +15,14 @@ import '../../../shared/router/paths.dart';
 import '../../../shared/utils/error_text.dart';
 import '../../../shared/ws/ws_client.dart';
 import '../api/assistant_api.dart';
+import '../cards/server_card.dart';
 import '../state/question_draft.dart';
 import '../state/question_fold.dart';
 import 'assistant_request_review.dart';
-import 'cards/permission_card.dart';
 import 'cards/question_dock.dart';
 
-const _kinds = ['question', 'permission'];
-
-/// One kind of pending request, as last read: the pages loaded so far and
-/// the first page's reply receipts.
+/// The pending questions, as last read: the pages loaded so far and the
+/// first page's reply receipts.
 class _Requests {
   List<Map<String, dynamic>> items = [], receipts = [];
   String? cursor;
@@ -36,7 +34,8 @@ class _Requests {
 
 /// What waits on the user across the conversations the assistant follows,
 /// at the end of the assistant conversation like a secretary's "these need
-/// you" (web `AssistantRequests`): the original question and approval cards,
+/// you" (web `AssistantRequests`): the original question cards — a tool call
+/// waiting for approval is one of them (docs/plans/durable-approvals.md) —
 /// plus questions waiting in the user's other conversations. Only a reply
 /// that failed gets a line; nothing renders when nothing waits.
 class AssistantRequests extends ConsumerStatefulWidget {
@@ -49,7 +48,7 @@ class AssistantRequests extends ConsumerStatefulWidget {
 }
 
 class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
-  final _requests = {for (final kind in _kinds) kind: _Requests()};
+  final _questions = _Requests();
   List<Map<String, dynamic>> _waiting = [];
   bool _waitingLoading = false;
   bool _waitingReload = false;
@@ -66,22 +65,17 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
     Future.microtask(_loadAll);
     _timer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!ref.read(appVisibleProvider)) return;
-      for (final kind in _kinds) {
-        unawaited(_load(kind));
-      }
+      unawaited(_load());
       // Other conversations' questions are a slower, secondary read.
       if (++_ticks % 6 == 0) unawaited(_loadWaiting());
     });
     _ws = ref.read(wsClientProvider).events.listen((event) {
       if (event.type == '__connected' ||
           event.type.startsWith('assistant.') ||
-          event.type.startsWith('question.') ||
-          event.type.startsWith('permission.')) {
+          event.type.startsWith('question.')) {
         if (!ref.read(appVisibleProvider)) return;
-        for (final kind in _kinds) {
-          unawaited(_load(kind));
-        }
-        if (!event.type.startsWith('permission.')) unawaited(_loadWaiting());
+        unawaited(_load());
+        unawaited(_loadWaiting());
       }
     });
     _bus = ref.read(appEventBusProvider).stream.listen((event) {
@@ -104,11 +98,11 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
   }
 
   Future<void> _loadAll() async {
-    await Future.wait([for (final kind in _kinds) _load(kind), _loadWaiting()]);
+    await Future.wait([_load(), _loadWaiting()]);
   }
 
-  Future<void> _load(String kind, {bool more = false}) async {
-    final state = _requests[kind]!;
+  Future<void> _load({bool more = false}) async {
+    final state = _questions;
     if (!_current) return;
     if (state.loading) {
       state.reload = true;
@@ -123,7 +117,7 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
       for (var index = 0; index < count; index++) {
         final page = await ref
             .read(assistantApiProvider(widget.scope))
-            .requests(kind, cursor: cursor);
+            .requests(cursor: cursor);
         if (!_current) return;
         items.addAll(asList(page['items']).whereType<Map<String, dynamic>>());
         if (index == 0) {
@@ -137,12 +131,10 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
       // A reply/change event during the read invalidates its old snapshot.
       // Read again immediately; do not revive a card until the next poll.
       if (state.reload) return;
-      if (kind == 'question') {
-        for (final item in items) {
-          ref
-              .read(questionDraftProvider.notifier)
-              .hydrate(QuestionRequest.fromJson(item));
-        }
+      for (final item in items) {
+        ref
+            .read(questionDraftProvider.notifier)
+            .hydrate(QuestionRequest.fromJson(item));
       }
       setState(() {
         state
@@ -167,7 +159,7 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
       if (mounted) setState(() => state.loading = false);
       if (_current && state.reload) {
         state.reload = false;
-        unawaited(_load(kind));
+        unawaited(_load());
       }
     }
   }
@@ -213,20 +205,16 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
     }
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
-    final questions = _requests['question']!;
-    final permissions = _requests['permission']!;
-    final error = questions.error ?? permissions.error;
-    final failed = [
-      ...questions.receipts,
-      ...permissions.receipts,
-    ].where((receipt) => receipt['state'] == 'failed').toList();
-    final count =
-        questions.items.length + permissions.items.length + _waiting.length;
+    final questions = _questions;
+    final error = questions.error;
+    final failed = questions.receipts
+        .where((receipt) => receipt['state'] == 'failed')
+        .toList();
+    final count = questions.items.length + _waiting.length;
     if (error == null &&
         count == 0 &&
         failed.isEmpty &&
-        questions.cursor == null &&
-        permissions.cursor == null) {
+        questions.cursor == null) {
       return const SizedBox.shrink();
     }
     final muted = TextStyle(fontSize: FontSizes.sm, color: t.n700);
@@ -286,33 +274,13 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
                     'question:${item['id']}:${asMap(item['assistant'])['request_revision']}',
                   ),
                   scope: widget.scope,
-                  kind: 'question',
                   item: item,
                   onOpen: _openConversation,
                 ),
               if (questions.cursor != null)
                 _TextLink(
                   label: i18n.t('chat:assistant.requests.more'),
-                  onTap: questions.loading
-                      ? null
-                      : () => _load('question', more: true),
-                ),
-              for (final item in permissions.items)
-                _Request(
-                  key: ValueKey(
-                    'permission:${item['id']}:${asMap(item['assistant'])['request_revision']}',
-                  ),
-                  scope: widget.scope,
-                  kind: 'permission',
-                  item: item,
-                  onOpen: _openConversation,
-                ),
-              if (permissions.cursor != null)
-                _TextLink(
-                  label: i18n.t('chat:assistant.requests.morePermissions'),
-                  onTap: permissions.loading
-                      ? null
-                      : () => _load('permission', more: true),
+                  onTap: questions.loading ? null : () => _load(more: true),
                 ),
               if (_waiting.isNotEmpty) ...[
                 Padding(
@@ -363,18 +331,16 @@ class _AssistantRequestsState extends ConsumerState<AssistantRequests> {
   }
 }
 
-/// One original question or approval card, with whose it is and where it
-/// runs.
+/// One original question card (an approval card among them), with whose it
+/// is and where it runs.
 class _Request extends ConsumerWidget {
   const _Request({
     super.key,
     required this.scope,
-    required this.kind,
     required this.item,
     required this.onOpen,
   });
   final AssistantScope scope;
-  final String kind;
   final Map<String, dynamic> item;
   final ValueChanged<String> onOpen;
 
@@ -389,24 +355,22 @@ class _Request extends ConsumerWidget {
     final project = asString(item['project_name'])?.trim() ?? '';
     final session = asString(item['session_id']);
     // The question dock carries its own side margin; line up with it.
-    final inset = EdgeInsets.symmetric(horizontal: kind == 'question' ? 12 : 0);
+    const inset = EdgeInsets.symmetric(horizontal: 12);
     final revision = asMap(item['assistant'])['request_revision'];
-    if (kind == 'question') {
-      // Put away with 「稍后再说」: the whole entry is the dock's one row, with
-      // no heading or review link to keep pushing the replies up.
-      final request = QuestionRequest.fromJson(item);
-      final fold = ref.watch(
-        questionFoldProvider.select((folds) => folds[request.id]),
+    final request = QuestionRequest.fromJson(item);
+    // Put away with 「稍后再说」: the whole entry is the dock's one row, with
+    // no heading or review link to keep pushing the replies up.
+    final fold = ref.watch(
+      questionFoldProvider.select((folds) => folds[request.id]),
+    );
+    if (questionFoldable(request) && (fold?.collapsed ?? request.folded)) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: QuestionDock(
+          key: ValueKey('${item['id']}:$revision'),
+          request: request,
+        ),
       );
-      if (questionFoldable(request) && (fold?.collapsed ?? request.folded)) {
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 2),
-          child: QuestionDock(
-            key: ValueKey('${item['id']}:$revision'),
-            request: request,
-          ),
-        );
-      }
     }
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -423,9 +387,9 @@ class _Request extends ConsumerWidget {
                       children: [
                         TextSpan(
                           text: i18n.t(
-                            kind == 'question'
-                                ? 'chat:assistant.requests.asks'
-                                : 'chat:assistant.requests.needsApproval',
+                            ServerCard.of(request)?.kind == 'approval'
+                                ? 'chat:assistant.requests.needsApproval'
+                                : 'chat:assistant.requests.asks',
                             vars: {'title': title},
                           ),
                         ),
@@ -449,16 +413,10 @@ class _Request extends ConsumerWidget {
               ],
             ),
           ),
-          if (kind == 'permission')
-            PermissionCard(
-              key: ValueKey('${item['id']}:$revision'),
-              request: PermissionRequest.fromJson(item),
-            )
-          else
-            QuestionDock(
-              key: ValueKey('${item['id']}:$revision'),
-              request: QuestionRequest.fromJson(item),
-            ),
+          QuestionDock(
+            key: ValueKey('${item['id']}:$revision'),
+            request: request,
+          ),
           if (item['assistant'] is Map<String, dynamic>)
             Padding(
               padding: inset,
@@ -466,7 +424,6 @@ class _Request extends ConsumerWidget {
                 alignment: Alignment.centerLeft,
                 child: AssistantRequestReviewButton(
                   scope: scope,
-                  kind: kind,
                   requestId: item['id'] as String,
                   binding: asMap(item['assistant']),
                 ),

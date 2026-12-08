@@ -237,8 +237,6 @@ class SuggestionApi extends ChatApi {
   }
 
   @override
-  Future<List<PermissionRequest>> listPermissions() async => [];
-  @override
   Future<List<QuestionRequest>> listQuestions() async => [];
 }
 

@@ -268,22 +268,8 @@ class ChatApi {
         .toList();
   }
 
-  Future<List<PermissionRequest>> listPermissions() async {
-    final resp = await _dio.get<List<dynamic>>('/api/agent/permission');
-    return (resp.data ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(PermissionRequest.fromJson)
-        .toList();
-  }
-
-  /// Backend-native actions: `once` | `always` | `reject`.
-  Future<void> replyPermission(String requestId, String action) async {
-    await _dio.post<dynamic>(
-      '/api/agent/permission/$requestId',
-      data: {'action': action},
-    );
-  }
-
+  /// Every pending card, approval cards included
+  /// (docs/plans/durable-approvals.md).
   Future<List<QuestionRequest>> listQuestions() async {
     final resp = await _dio.get<List<dynamic>>('/api/agent/question');
     return (resp.data ?? const [])

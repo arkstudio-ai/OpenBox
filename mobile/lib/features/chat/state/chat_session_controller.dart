@@ -304,7 +304,7 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
     if (_disposed) return;
     // All controllers share one ordering guard: an older reconnect response
     // must not replace questions already fetched by a newer request.
-    await ref.read(pendingProvider.notifier).refreshAll();
+    await ref.read(pendingProvider.notifier).refreshQuestions();
   }
 
   /// Re-read the newest window and merge it over what is held, so older

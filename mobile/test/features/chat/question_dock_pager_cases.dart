@@ -119,7 +119,7 @@ void _registerPagerCases() {
     await tester.tap(find.text('Confirm'));
     await tester.pumpAndSettle();
     container.read(pendingProvider.notifier).addQuestion(_request('gone'));
-    container.read(pendingProvider.notifier).seed([], [_request('gone')]);
+    container.read(pendingProvider.notifier).seed([_request('gone')]);
     await tester.pumpAndSettle();
     expect(find.byType(QuestionDock), findsNothing);
     expect(container.read(questionDraftProvider), isEmpty);

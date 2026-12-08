@@ -174,7 +174,7 @@ Future<(_FakeApi, _FakeLightApi)> _mount(
     ],
   );
   addTearDown(container.dispose);
-  container.read(pendingProvider.notifier).seed(const [], [request]);
+  container.read(pendingProvider.notifier).seed([request]);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,

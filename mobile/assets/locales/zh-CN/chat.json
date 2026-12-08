@@ -109,16 +109,12 @@
   "permission": {
     "title": "请求权限",
     "body": "助手想要执行以下操作：",
-    "allow": "允许",
-    "allowAlways": "始终允许",
-    "deny": "拒绝",
     "targets": "本次目标：{{targets}}",
     "alwaysScopeProjectAll": "始终允许后，仅在当前项目的同类运行环境（沙箱或云电脑）中不再询问 {{tool}} 操作",
     "alwaysScopeProject": "始终允许只记住这些目标，仅在当前项目的同类运行环境（沙箱或云电脑）中有效：{{patterns}}",
     "alwaysNotRemembered": "目标含通配符，始终允许只对本次生效，下次仍会询问",
     "details": "查看完整操作参数",
-    "countdown": "{{time}} 内未处理，助手将按未授权继续",
-    "expired": "这条授权请求已过期（5 分钟内未处理），助手已按未授权继续，不需要再点。"
+    "countdown": "{{time}} 内未处理，助手将按未授权继续"
   },
   "question": {
     "title": "助手想确认",
@@ -618,7 +614,6 @@
       "review": "看完整内容后用文字回复",
       "reviewHint": "完整看完下面的内容后，可以直接在输入框里回复我。",
       "reviewed": "已完整展示，可以在输入框里回复；说“可以”只代表同意这一次。",
-      "morePermissions": "再看几条批准请求",
       "replyUncertain": "回复是否送达还不确定，请用同样的选项再提交一次。",
       "receipts": "最近的回复回执",
       "questionReceipts": "最近的问答回执",

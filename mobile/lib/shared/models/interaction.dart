@@ -1,59 +1,5 @@
 import 'json.dart';
 
-/// Mirrors `PermissionRequest` (frontend-v2 `shared/types/api.ts:250-258`).
-class PermissionRequest {
-  const PermissionRequest({
-    required this.id,
-    required this.sessionId,
-    required this.tool,
-    this.action,
-    this.input,
-    this.title,
-    this.createdAt,
-    this.expiresAt,
-    this.assistant,
-    this.patterns = const [],
-    this.always = const [],
-  });
-
-  factory PermissionRequest.fromJson(Map<String, dynamic> json) =>
-      PermissionRequest(
-        id: asString(json['id']) ?? '',
-        sessionId: asString(json['session_id']) ?? '',
-        tool: asString(json['tool']) ?? '',
-        action: asString(json['action']),
-        input: json['input'],
-        title: asString(json['title']),
-        createdAt: asDate(json['created_at']),
-        expiresAt: asDate(json['expires_at']),
-        assistant: json['assistant'] is Map<String, dynamic>
-            ? asMap(json['assistant'])
-            : null,
-        patterns: asList(json['patterns']).whereType<String>().toList(),
-        always: asList(json['always']).whereType<String>().toList(),
-      );
-
-  final String id;
-  final String sessionId;
-  final String tool;
-  final String? action;
-  final dynamic input;
-  final String? title;
-  final DateTime? createdAt;
-
-  /// Server-side expiry of an assistant-linked request (5 minutes); after it
-  /// the backend answers every reply with 410 and the agent has moved on.
-  final DateTime? expiresAt;
-  final Map<String, dynamic>? assistant;
-  final List<String> patterns;
-  final List<String> always;
-
-  bool get isExpired {
-    final at = expiresAt;
-    return at != null && !at.isAfter(DateTime.now());
-  }
-}
-
 /// Mirrors `QuestionItem` / `QuestionRequest` (`shared/types/api.ts:278-286`).
 class QuestionOption {
   const QuestionOption({required this.label, this.description});

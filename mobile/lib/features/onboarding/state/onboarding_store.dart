@@ -23,7 +23,6 @@ abstract final class Guides {
   static const credits = 'credits';
   static const cardQuestion = 'card_question';
   static const cardPlan = 'card_plan';
-  static const cardPermission = 'card_permission';
   static const cardVideoReview = 'card_video_review';
   static const industryKey = 'industry';
 }

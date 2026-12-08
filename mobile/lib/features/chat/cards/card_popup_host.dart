@@ -48,7 +48,7 @@ class _CardPopupHostState extends ConsumerState<CardPopupHost> {
 
   void _seed() {
     if (!mounted || ref.read(authProvider).user == null) return;
-    unawaited(ref.read(pendingProvider.notifier).refreshAll());
+    unawaited(ref.read(pendingProvider.notifier).refreshQuestions());
   }
 
   ServerCard? _next(PendingState pending) {

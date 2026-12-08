@@ -148,8 +148,10 @@ class TestApi extends AssistantApi {
   Future<AssistantTask> task(String id) async => (await snapshot()).tasks.first;
 
   @override
-  Future<Map<String, dynamic>> requests(String kind, {String? cursor}) async =>
-      {'items': <Map<String, dynamic>>[], 'receipts': <Map<String, dynamic>>[]};
+  Future<Map<String, dynamic>> requests({String? cursor}) async => {
+    'items': <Map<String, dynamic>>[],
+    'receipts': <Map<String, dynamic>>[],
+  };
 
   @override
   Future<Map<String, dynamic>> waitingQuestions() async => {'items': waiting};
@@ -262,12 +264,11 @@ class TestApi extends AssistantApi {
 
   @override
   Future<Map<String, dynamic>> reply(
-    String kind,
     String id,
     Map<String, dynamic> body, {
     bool reject = false,
   }) async {
-    replies.add({'kind': kind, 'id': id, 'reject': reject, ...body});
+    replies.add({'id': id, 'reject': reject, ...body});
     await replyGate?.future;
     if (failReply) {
       throw ApiError(status: 503, code: 'NETWORK', message: 'Lost reply');
@@ -276,7 +277,7 @@ class TestApi extends AssistantApi {
       'command_id': 'reply-command',
       'state': 'accepted',
       'request_id': id,
-      'request_kind': kind,
+      'request_kind': 'question',
       'reply_id': body['reply_id'],
       'assistant_session_id': 'main',
       'request_revision': body['expected_request_revision'],

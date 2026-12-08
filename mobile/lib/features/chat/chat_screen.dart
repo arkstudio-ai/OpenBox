@@ -16,7 +16,6 @@ import 'state/stream_store.dart';
 import 'utils/suggestions.dart';
 import 'utils/turn_view.dart';
 import 'widgets/assistant_turn.dart';
-import 'widgets/cards/permission_card.dart';
 import 'widgets/cards/question_dock.dart';
 import 'widgets/chat_flow.dart';
 import 'widgets/composer/chat_composer_layout.dart';
@@ -60,7 +59,7 @@ class ChatInputState {
   /// topic chat counts as one).
   final int userTurns;
 
-  /// A question or permission card is waiting at the end of the transcript.
+  /// A question card is waiting at the end of the transcript.
   final bool hasPendingInput;
 }
 
@@ -235,7 +234,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     });
     final rows = buildChatRows(messages);
     final olderCount = _olderCount(rows, canLoadOlder: sessionState.hasMore);
-    final permissions = pending.permissionsOf(sessionId);
     final questions = pending.questionsOf(sessionId);
 
     // Internal compaction requests must not force a reader back to the bottom.
@@ -301,17 +299,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         },
       if (busy && (rows.isEmpty || rows.last is UserRowData))
         TypingRow(retry: retry),
-      // Keyed by request id (web `key={p.id}` / `key={q.id}`): without it a
-      // card sliding into the slot a just-answered one left behind is updated
-      // in place and inherits its state.
-      for (final permission in permissions)
-        PermissionCard(key: ValueKey(permission.id), request: permission),
       // At the end of the transcript, inside the scroller, because it reads as
       // the next turn in the conversation. It used to sit below the list as a
       // sibling of it, and a tall one — a segment approval carries three
       // scripts and their prompts — took the whole column: the list is an
       // Expanded, so it was free to shrink to nothing and the conversation
       // could not be scrolled at all while the run waited.
+      //
+      // Keyed by request id (web `key={q.id}`): without it a card sliding
+      // into the slot a just-answered one left behind is updated in place and
+      // inherits its state.
       for (final question in questions)
         QuestionDock(key: ValueKey(question.id), request: question),
       // A Light page's card is the whole prompt; the "agent is waiting"
@@ -439,8 +436,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   status: status,
                   returned: _returned,
                   userTurns: rows.whereType<UserRowData>().length,
-                  hasPendingInput:
-                      permissions.isNotEmpty || questions.isNotEmpty,
+                  hasPendingInput: questions.isNotEmpty,
                   voiceInput: conversationVoiceInput(
                     ref,
                     sessionKey: sessionId,
@@ -474,8 +470,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   status,
                   readOnly: readOnly,
                   hasRunError: runError != null,
-                  hasPendingInput:
-                      permissions.isNotEmpty || questions.isNotEmpty,
+                  hasPendingInput: questions.isNotEmpty,
                 ),
                 onSend: (text, attachments, selectedSkills) => ref
                     .read(chatSessionProvider(sessionId).notifier)

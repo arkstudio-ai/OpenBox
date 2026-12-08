@@ -10,6 +10,7 @@ import 'package:bossip_mobile/features/chat/widgets/assistant_report.dart';
 import 'package:bossip_mobile/features/chat/widgets/assistant_requests.dart';
 import 'package:bossip_mobile/features/chat/widgets/assistant_task_receipts.dart';
 import 'package:bossip_mobile/features/chat/widgets/assistant_tasks.dart';
+import 'package:bossip_mobile/features/chat/widgets/cards/question_dock.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/models/interaction.dart';
@@ -31,6 +32,66 @@ final binding = {
   'request_revision': List.filled(64, 'a').join(),
   'options_hash': List.filled(64, 'b').join(),
 };
+
+/// What `GET /api/assistant/requests?kind=question` lists: a question and a
+/// Task's approval card, which is a question too
+/// (docs/plans/durable-approvals.md).
+final _requests = <Map<String, dynamic>>[
+  {
+    'id': 'question',
+    'session_id': 'execution',
+    'assistant': binding,
+    'task_title': 'Campaign plan',
+    'project_name': 'Project Orchard',
+    'questions': [
+      {
+        'question': 'Which audience?',
+        'options': [
+          {'label': 'Existing customers'},
+        ],
+        'custom': false,
+      },
+    ],
+  },
+  {
+    'id': 'approval',
+    'session_id': 'execution',
+    'assistant': binding,
+    'task_title': 'Release check',
+    'project_name': 'Project Orchard',
+    'questions': [
+      {
+        'question': 'Run this command?',
+        'custom': false,
+        'options': [
+          {'label': 'Allow once'},
+          {'label': 'Always allow'},
+          {'label': 'Deny'},
+        ],
+        'detail': {
+          'kind': 'approval',
+          'present': 'sheet',
+          'options': [
+            {'id': 'once'},
+            {'id': 'always'},
+            {'id': 'reject', 'role': 'cancel'},
+          ],
+          'tool': 'shell',
+          'patterns': ['test-command'],
+          'always': ['test-command *'],
+          'input': {'command': 'test-command'},
+          'live_deadline': null,
+        },
+      },
+    ],
+  },
+];
+
+/// The submit button of the question card that offers [option].
+Finder _confirmFor(String option) => find.descendant(
+  of: find.ancestor(of: find.text(option), matching: find.byType(QuestionDock)),
+  matching: find.widgetWithText(FilledButton, 'Confirm'),
+);
 
 class _RequestsApi extends TestApi {
   bool assetUnavailable = false;
@@ -64,40 +125,17 @@ class _RequestsApi extends TestApi {
   Completer<void>? holdNextRequests;
   int questionReads = 0;
   @override
-  Future<Map<String, dynamic>> requests(String kind, {String? cursor}) async {
-    final hold = kind == 'question' ? holdNextRequests : null;
-    if (kind == 'question') {
-      questionReads++;
-      holdNextRequests = null;
-    }
+  Future<Map<String, dynamic>> requests({String? cursor}) async {
+    final hold = holdNextRequests;
+    questionReads++;
+    holdNextRequests = null;
     final value = <String, dynamic>{
-      'items': replies.any((r) => r['kind'] == kind)
-          ? <Map<String, dynamic>>[]
-          : [
-              {
-                'id': kind,
-                'session_id': 'execution',
-                'assistant': binding,
-                'task_title': 'Campaign plan',
-                'project_name': 'Project Orchard',
-                if (kind == 'permission') ...{
-                  'tool': 'shell',
-                  'input': {'command': 'test-command'},
-                  'always': ['test-command *'],
-                } else
-                  'questions': [
-                    {
-                      'question': 'Which audience?',
-                      'options': [
-                        {'label': 'Existing customers'},
-                      ],
-                      'custom': false,
-                    },
-                  ],
-              },
-            ],
+      'items': [
+        for (final item in _requests)
+          if (!replies.any((r) => r['id'] == item['id'])) item,
+      ],
       'receipts': [
-        for (final r in replies.where((r) => r['kind'] == kind))
+        for (final r in replies)
           {
             'command_id': 'reply-${r['id']}',
             'state': 'accepted',
@@ -141,16 +179,11 @@ class _LegacyApi extends ChatApi {
   @override
   Future<List<QuestionRequest>> listQuestions() async => [];
   @override
-  Future<List<PermissionRequest>> listPermissions() async => [];
-  @override
   Future<void> replyQuestion(
     String id,
     List<List<String>> answers, {
     List<List<String>>? attachments,
   }) async => throw StateError('Assistant question used unversioned reply');
-  @override
-  Future<void> replyPermission(String id, String action) async =>
-      throw StateError('Assistant permission used unversioned reply');
   @override
   Future<QuestionRequest> saveQuestionDraft(
     String id,
@@ -263,7 +296,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Existing customers'));
         await tester.pumpAndSettle();
-        final confirm = find.widgetWithText(FilledButton, 'Confirm');
+        final confirm = _confirmFor('Existing customers');
         await tester.ensureVisible(confirm);
         await tester.pumpAndSettle();
         await tester.tap(confirm);
@@ -300,7 +333,7 @@ void main() {
       f.ws.frames.add(const WsEvent('question.asked', {}));
       await tester.pump();
       final reads = api.questionReads;
-      api.replies.add({'id': 'question', 'kind': 'question'});
+      api.replies.add({'id': 'question'});
       f.ws.frames.add(const WsEvent('question.replied', {}));
       await tester.pump();
       hold.complete();
@@ -478,9 +511,9 @@ void main() {
     },
   );
 
-  for (final kind in ['question', 'permission']) {
+  for (final approval in [false, true]) {
     testWidgets(
-      '$kind card shows its target and submits the versioned reply from the main entry',
+      '${approval ? 'approval' : 'question'} card shows its target and submits the versioned reply from the main entry',
       (tester) async {
         final api = _RequestsApi();
         final f = await _mount(
@@ -488,37 +521,35 @@ void main() {
           const SingleChildScrollView(child: AssistantRequests(scope: scope)),
           server: api,
         );
-        final source = kind == 'question'
-            ? '"Campaign plan" is asking you · Project Orchard'
-            : '"Campaign plan" needs your approval · Project Orchard';
-        // One attention card for both kinds.
+        final source = approval
+            ? '"Release check" needs your approval · Project Orchard'
+            : '"Campaign plan" is asking you · Project Orchard';
+        final option = approval ? 'Allow once' : 'Existing customers';
+        // One attention card for both.
         expect(find.text('2 things need you'), findsOneWidget);
         expect(find.text(source), findsOneWidget);
-        if (kind == 'question') {
-          await tester.tap(find.text('Existing customers'));
-          await tester.pumpAndSettle();
-          await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
-        } else {
-          expect(find.textContaining('test-command *'), findsOneWidget);
-          await tester.ensureVisible(
-            find.widgetWithText(FilledButton, 'Allow'),
-          );
-          await tester.pumpAndSettle();
-          await tester.tap(find.widgetWithText(FilledButton, 'Allow'));
-        }
+        // The approval card says what would run and what Always allow keeps.
+        expect(find.byKey(const Key('approval-card-detail')), findsOneWidget);
+        expect(find.text('shell'), findsOneWidget);
+        expect(find.textContaining('test-command *'), findsOneWidget);
+        await tester.ensureVisible(find.text(option));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(option));
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(_confirmFor(option));
+        await tester.pumpAndSettle();
+        await tester.tap(_confirmFor(option));
         await tester.pumpAndSettle();
         expect(
           api.replies.single['expected_request_revision'],
           binding['request_revision'],
         );
         expect(api.replies.single['source_ref'], {'kind': 'card'});
-        if (kind == 'question') {
-          expect(api.replies.single['answers'], [
-            ['Existing customers'],
-          ]);
-        } else {
-          expect(api.replies.single['action'], 'once');
-        }
+        expect(api.replies.single['id'], approval ? 'approval' : 'question');
+        // Answered by option text, like any question.
+        expect(api.replies.single['answers'], [
+          [option],
+        ]);
         // An accepted reply needs no line of its own, and receipts never
         // show their command ids.
         expect(find.text(source), findsNothing);

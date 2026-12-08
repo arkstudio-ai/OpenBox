@@ -1,6 +1,7 @@
 """Skill catalogues reported by a scoped sandbox client."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -16,6 +17,23 @@ from skill.registry import (
 #: Rows reported individually when a desktop carries malformed packages; the
 #: registry bounds each provider's diagnostics.
 _MAX_REJECTED_ROW_DIAGNOSTICS = 32
+_EXPERIENCE_PACKAGE = re.compile(r"experience-[0-9a-z]{20}")
+
+
+def experience_skill_name(experience_id: str) -> str:
+    """The personal Skill name an enabled experience is published under."""
+    return "experience-" + experience_id[-20:].lower()
+
+
+def is_experience_package(row: Mapping[str, Any]) -> bool:
+    """Whether a desktop row is an experience copy (see experience_skill_name).
+
+    Only the personal library can prove that the experience is still enabled
+    and its evidence current, so the plain desktop provider never lists these
+    rows. A copy left behind by a retired or forgotten experience therefore
+    cannot come back as an ordinary user Skill.
+    """
+    return any(_EXPERIENCE_PACKAGE.fullmatch(str(row.get(key) or "")) for key in ("install_dir", "name"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,7 +254,9 @@ class SandboxCatalogueSkillProvider:
     async def observe_all(self, scope: ScopeKey) -> SkillProviderSnapshot:
         """Every well-formed desktop row, for the personal library to narrow by ownership.
 
-        Malformed rows are reported once, by this provider's own observation.
+        Experience copies are included: that ownership join is the only way
+        they reach the agent. Malformed rows are reported once, by this
+        provider's own observation.
         """
         return await self._observe(scope, library=True)
 
@@ -245,6 +265,8 @@ class SandboxCatalogueSkillProvider:
         candidates: list[SkillCandidate] = []
         rejected: list[SkillDiagnostic] = []
         for row in state.skills:
+            if not library and is_experience_package(row):
+                continue
             candidate = _candidate(row, scope)
             try:
                 # The registry rejects a whole snapshot that breaks the

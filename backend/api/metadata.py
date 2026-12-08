@@ -292,6 +292,16 @@ async def list_skills(current_user: dict = Depends(get_current_user),
                             container = refreshed
                     except Exception:
                         pass
+                if library_available:
+                    # The same sync removes experience copies whose grant was
+                    # retired or revoked since they were restored here.
+                    try:
+                        from memory.experiences import remove_revoked_copies
+
+                        removed = set(await remove_revoked_copies(client, user_id, workspace_id, container))
+                        container = [item for item in container if item.get("install_dir") not in removed]
+                    except Exception:
+                        pass
                 merged.extend({**item, **catalogue_policy(item)} for item in container if app_skill(item))
     except Exception:
         pass

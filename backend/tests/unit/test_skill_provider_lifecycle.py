@@ -1144,3 +1144,27 @@ async def test_one_malformed_desktop_row_is_dropped_without_hiding_the_others(ba
         assert skipped and all(item.skill == "broken-pack" and "broken-pack" in item.message for item in skipped)
     finally:
         await registry.dispose()
+
+
+@pytest.mark.parametrize("granted", [False, True])
+async def test_experience_copy_is_listed_only_while_its_grant_is_live(granted):
+    """A retired experience's surviving desktop copy must not load as a plain user Skill."""
+    from skill.providers.sandbox import experience_skill_name
+
+    name = experience_skill_name("experience_01JABCDEFGHJKMNPQRSTVWXYZ")
+    registry = _desktop_registry(
+        [{"name": name, "description": "Method", "source": "container", "install_dir": name},
+         {"name": "remote", "description": "Other", "source": "container", "install_dir": "remote"}],
+        # list_owned_skills drops an experience whose grant is no longer live.
+        owned=[{"id": "lib-1", "name": name, "install_dir": name}] if granted else [],
+    )
+    try:
+        snapshot = (await registry.snapshot(ScopeKey(user_id="alice"))).for_invocation()
+        selected = snapshot.selection(name)
+        assert snapshot.selection("remote") is not None
+        if granted:
+            assert selected.provider_id == "personal-user-library"
+        else:
+            assert selected is None and name not in {skill.name for skill in snapshot.skills}
+    finally:
+        await registry.dispose()

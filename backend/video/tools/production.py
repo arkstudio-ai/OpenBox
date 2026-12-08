@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
@@ -31,7 +32,9 @@ from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video import jobs as video_jobs, ready as video_ready, transcription, transfer
 from video.catalog import product_presets, quality_models
 from video.providers import ark, generation
-from video.tools.receipts import job_lines as _job_lines, reuse_origin_lines as _reuse_origin_lines
+from video.tools.receipts import (
+    job_lines as _job_lines, reuse_origin_lines as _reuse_origin_lines, tool_job_lines as _tool_job_lines,
+)
 
 # Older hosts import these operation helpers from the tool module.
 from video.jobs import (
@@ -158,7 +161,12 @@ class VideoGenerateArgs(BaseModel):
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
-        default_factory=list, max_length=200, description="await_ready: omit to wait for this run’s entire batch.")
+        default_factory=list, max_length=200, description=(
+            "await_ready: omit to wait for this run’s entire batch."))
+    # Fixed-template slots: the fixed-template-video skill states when to use
+    # these, so the always-sent schema carries no description for them.
+    template_slot: str | None = Field(default=None, max_length=16)
+    template_retry: bool | None = None
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180, description=(
         "Reuse on retry; change only for a requested fresh take."
     ))
@@ -244,7 +252,7 @@ class VideoGenerateArgs(BaseModel):
                 raise ValueError("validate requires prompt")
             return self
         if self.action == "submit":
-            if not self.idempotency_key:
+            if not (self.idempotency_key or self.template_slot):
                 raise ValueError("submit requires idempotency_key to prevent duplicate billing")
             if not self.prompt:
                 raise ValueError("submit requires prompt")
@@ -779,10 +787,21 @@ async def _resolve_open_submission(
     watermark_default = False if guided_choice else settings.default_watermark
     generate_audio = audio_default if args.generate_audio is None else args.generate_audio
     watermark = watermark_default if args.watermark is None else args.watermark
+    if watermark and ctx.workspace_id:
+        from assets.watermark import requires_delivery_watermark
+        from db.base import get_db_session
+
+        async with get_db_session() as db:
+            watermark = not await requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id)
     channel = getattr(declared, "channel", "")
     native_h3 = channel in {"comfyui", "jusuanhub"}
     form = (getattr(session_row, "light_production", None) or {}) if getattr(ctx, "guided_video_render", False) else {}
     run = form.get("run") or {}
+    if template := plugin_state(ctx, "video.fixed_template"):
+        if run.get("job_prefix") != template.prefix:
+            raise _RequestError("The confirmed template run changed. Resume the current run in the App.")
+        if args.shot is not None:
+            duration = max(duration, template.minimum_take_duration(args.shot))
     output_language = getattr(ctx, "production_output_language", "") or run.get("output_language")
     prompt, spoken_line = resolve_spoken_line(
         args.prompt or "", spoken_line=args.spoken_line, no_speech=args.no_speech,
@@ -1232,10 +1251,9 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
         inputs, roles = await _resolve_open_inputs(approved["input_assets"], ctx)
         await _prepare_provider_inputs(target, approved, inputs, roles, ctx)
     except Exception as exc:
-        return ToolResult(
-            title="This request would be rejected",
-            output=generation.public_error(exc),
-            metadata={"valid": False, "error": True, **({"frame_validation": True} if isinstance(exc, FrameValidationError) else {})},
+        return ToolResult.failure(
+            "This request would be rejected", generation.public_error(exc), "video_validation_failed",
+            valid=False, validation_failed=True, **({"frame_validation": True} if isinstance(exc, FrameValidationError) else {}),
         )
 
     duration = approved["duration"]
@@ -1634,9 +1652,66 @@ def _job_flags(job):
     return _submission_flags(job.status, ambiguous=video_jobs.submission_unknown(job))
 
 
+async def _fixed_shot_request(args: VideoGenerateArgs, ctx: ToolContext) -> VideoGenerateArgs | ToolResult:
+    from agent.extensions import plugin_state
+    from light.fixed_template import shot_jobs
+
+    template = plugin_state(ctx, "video.fixed_template")
+    number = template.slot_number(args.template_slot, args.shot)
+    attempt = 0
+    existing = (await shot_jobs(ctx, template)).get(number) if args.action == "submit" else None
+    if existing:
+        attempt, job = existing
+        can_retry = job.status in {"failed", "cancelled"}
+        if args.template_retry and template.perfect_film and job.status == "completed":
+            from video import shot_review
+
+            can_retry = (await shot_review.states(ctx, [job.id])).get(job.id) == "ready"
+        if not args.template_retry or not can_retry:
+            asset = await video_jobs.job_asset(job)
+            attached = await video_jobs.attach_completed(job, ctx) if job.status == "completed" else False
+            details = {"job_id": job.id, "shot": number, "status": job.status, "reused": True, **_job_flags(job)}
+            output = "\n".join(await _tool_job_lines(job, ctx, asset, attached=attached))
+            if job.status in {"failed", "cancelled"}:
+                return ToolResult.failure("Existing template shot did not complete", output, "video_shot_failed", **details)
+            return ToolResult(title="Using existing template shot", output=output, metadata=details)
+        if video_jobs.submission_unknown(job):
+            raise ValueError("The provider may have accepted this paid task. Reconcile its existing job before retrying.")
+        attempt += 1
+    elif args.template_retry:
+        raise ValueError("This template slot has no completed review or failed attempt to retry.")
+
+    assets = args.input_assets
+    roles = template.input_roles(number)
+    if roles is not None:
+        if len(assets) != len(roles):
+            raise ValueError(f"Template slot cut-{number} needs {len(roles)} assets in this order: {roles}.")
+        assets = [asset.model_copy(update={"role": role}) for asset, role in zip(assets, roles, strict=True)]
+    return args.model_copy(update={
+        "shot": number, "idempotency_key": template.shot_key(number, attempt), "input_assets": assets,
+    })
+
+
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
+    from agent.extensions import plugin_state
+
+    template = plugin_state(ctx, "video.fixed_template")
+    if (args.template_slot or args.template_retry) and (not template or args.action not in {"submit", "validate"}):
+        return ToolResult.failure("Template slot unavailable", "Open the current fixed-template render.", "invalid_template_slot")
+    if template and args.action in {"submit", "validate"}:
+        try:
+            bound = await _fixed_shot_request(args, ctx)
+        except ValueError as exc:
+            return ToolResult.failure("Template shot refused", str(exc), "invalid_template_shot", validation_failed=True)
+        if isinstance(bound, ToolResult):
+            return bound
+        args = bound
     if args.action == "models":
-        return await _execute_models(ctx, args.model_scope)
+        result = await _execute_models(ctx, args.model_scope)
+        if template:
+            result.output += "\nConfirmed template slots: " + json.dumps(template.slots(), ensure_ascii=False)
+            result.metadata["template_slots"] = template.slots()
+        return result
     if args.action == "prepare_template":
         from video.storyboard_template import prepare
 
@@ -1654,22 +1729,40 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     if args.action == "status" and not args.job_id:
         return await _execute_list(ctx)
     if args.action == "await_ready":
-        ids = list(dict.fromkeys(args.job_ids + ([args.job_id] if args.job_id else [])))
+        previous = []
+        confirmed_slots = {}
         wait_options = {}
-        if not ids:
-            ids = await video_ready.current_batch("segment", ctx)
-            if isinstance(ids, ToolResult):
-                return ids
-            wait_options["wait_all"] = True
-        jobs = await video_ready.wait_for_ready("segment", ids, ctx, wait_seconds=args.wait_seconds, **wait_options)
+        if template:
+            from light.fixed_template import shot_jobs
+
+            slots = await shot_jobs(ctx, template)
+            all_jobs = [job for _, job in slots.values()]
+            confirmed_slots = {job.id: slot for slot, (_, job) in slots.items()}
+            previous = [job for job in all_jobs if job.status in _SEGMENT_TERMINAL
+                        and not (job.request_data or {}).get("background_review")]
+            ids = [job.id for job in all_jobs if job not in previous]
+            if not ids and not previous:
+                return ToolResult.failure("No video jobs to wait for", "Submit a shot before waiting for its result.",
+                                          "missing_video_jobs")
+        else:
+            ids = list(dict.fromkeys(args.job_ids + ([args.job_id] if args.job_id else [])))
+            if not ids:
+                ids = await video_ready.current_batch("segment", ctx)
+                if isinstance(ids, ToolResult):
+                    return ids
+                wait_options["wait_all"] = True
+        jobs = (await video_ready.wait_for_ready("segment", ids, ctx, wait_seconds=args.wait_seconds, **wait_options)
+                if ids else [])
         if isinstance(jobs, ToolResult):
             return jobs
+        jobs = previous + jobs
         from video import shot_review
         reviewed_ids = [job.id for job in jobs if (job.request_data or {}).get("background_review") and job.status == "completed"]
         reviews = await shot_review.owned(ctx, jobs=reviewed_ids) if reviewed_ids else {}
         receipts = []
         for job in jobs:
-            receipt = {"job_id": job.id, "shot": (job.request_data or {}).get("shot"), "status": job.status}
+            number = confirmed_slots.get(job.id, (job.request_data or {}).get("shot"))
+            receipt = {"job_id": job.id, "shot": number, "status": job.status}
             if job.status == "completed":
                 shown = await video_jobs.attach_completed(job, ctx)
                 receipt["shown_in_chat"] = shown
@@ -1692,6 +1785,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             receipts.append(receipt)
         received = {job.id for job in jobs}
         batch = {"jobs": receipts, "pending_job_ids": [key for key in ids if key not in received]}
+        if any("error" in receipt for receipt in receipts):
+            return ToolResult.failure("A shot did not complete", json.dumps(batch, ensure_ascii=False),
+                                      "video_shot_failed", preserve_output=True, **batch)
+        if any("review_error" in receipt for receipt in receipts):
+            return ToolResult.failure("A shot review did not complete", json.dumps(batch, ensure_ascii=False),
+                                      "video_shot_review_failed", preserve_output=True, **batch)
         return ToolResult(title="Shot results ready for review", output=json.dumps(batch, ensure_ascii=False, separators=(",", ":")),
                           metadata={**batch, "error": any("error" in receipt for receipt in receipts)})
     if args.action == "validate":
@@ -1709,10 +1808,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         try:
             target, settings = generation.configured_target(None)
         except Exception as exc:
-            return ToolResult(
-                title="Video generation is not configured",
-                output=generation.public_error(exc),
-            )
+            return ToolResult.failure("Video generation is not configured", generation.public_error(exc),
+                                      "video_not_configured")
 
         async def failed_submission(exc):
             log.warning("video submit/reconcile failed job_id=%s model=%s error_type=%s accepted=%s",
@@ -1749,7 +1846,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             if current.status == "completed"
                             else "Video generation accepted; reconciliation pending"
                         ),
-                        output="\n".join(_job_lines(current, current_asset)),
+                        output="\n".join(await _tool_job_lines(current, ctx, current_asset)),
                         metadata={
                             "job_id": current.id,
                             "status": current.status, **_job_flags(current),
@@ -1813,7 +1910,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                               "failure_code": "video_submit_outcome_unknown", "outcome_unknown": True, "do_not_retry": True,
                               "submission_outcome": "ambiguous", "do_not_resubmit": True},
                 )
-            return ToolResult(title="Video generation submit failed", output=generation.public_error(exc), metadata={"error": True})
+            code = "video_submission_refused" if isinstance(exc, _RequestError) else "video_submission_failed"
+            return ToolResult.failure("Video generation submit failed", generation.public_error(exc), code,
+                                      validation_failed=isinstance(exc, _RequestError))
 
         try:
             approved = await _resolve_open_submission(args, ctx)
@@ -1957,6 +2056,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     )
             # Same-key reconciliation takes precedence over a different take
             # still running with identical content (possibly in another chat).
+            if template and admitted and admitted.session_id != (ctx.session_id or None):
+                raise _RequestError("This template slot belongs to a different conversation.")
             if admitted is None and ctx.run_id:
                 earlier = await video_jobs.interrupted_batch_generations(ctx, request_hash)
                 if earlier:
@@ -2015,7 +2116,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 )
             if not created:
                 attached = await video_jobs.attach_completed(job, ctx) if job.status == "completed" else False
-                lines = _job_lines(job, asset, attached=attached)
+                lines = await _tool_job_lines(job, ctx, asset, attached=attached)
                 ambiguous_submit = video_jobs.submission_unknown(job)
                 if ambiguous_submit:
                     lines.extend(
@@ -2152,7 +2253,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             elif state in {"failed", "cancelled"}:
                 await video_jobs.mark_asset(job.output_asset_id, status="failed")
                 job = await video_jobs.owned_job(job.id, ctx, "segment")
-            lines = _job_lines(job, asset, attached=attached)
+            lines = await _tool_job_lines(job, ctx, asset, attached=attached)
             if video_ready.managed(job) and job.status not in _SEGMENT_TERMINAL:
                 video_ready.watch(job)
                 if not (job.request_data or {}).get("background_review"):
@@ -2168,17 +2269,16 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             workspace_path = await video_jobs.try_materialize(job, ctx)
             if workspace_path:
                 lines.append(f"workspace_path={workspace_path}")
-            return ToolResult(
-                title=("Video ready" if job.status == "completed" else "Video generation submitted"),
-                output="\n".join(lines),
-                metadata={
-                    "job_id": job.id,
-                    "status": job.status,
-                    "asset_id": asset.id if asset and asset.status == "ready" else None,
-                    **_job_flags(job), "workspace_path": workspace_path,
-                    "retry_after_seconds": 5,
-                },
-            )
+            metadata = {
+                "job_id": job.id, "status": job.status,
+                "asset_id": asset.id if asset and asset.status == "ready" else None,
+                **_job_flags(job), "workspace_path": workspace_path, "retry_after_seconds": 5,
+            }
+            if job.status in {"failed", "cancelled"}:
+                code = (job.result_data or {}).get("failure_code") or "video_shot_failed"
+                return ToolResult.failure("Video generation did not complete", "\n".join(lines), code, **metadata)
+            return ToolResult(title="Video ready" if job.status == "completed" else "Video generation submitted",
+                              output="\n".join(lines), metadata=metadata)
         except InsufficientMediaCredits as exc:
             return ToolResult(
                 title="积分不足，视频未提交",
@@ -2217,11 +2317,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         except Exception as exc:
             if "job" in locals() and created:
                 return await failed_submission(exc)
-            return ToolResult(title="Video generation submit failed", output=generation.public_error(exc), metadata={"error": True})
+            code = "video_submission_refused" if isinstance(exc, _RequestError) else "video_submission_failed"
+            return ToolResult.failure("Video generation submit failed", generation.public_error(exc), code,
+                                      validation_failed=isinstance(exc, _RequestError))
 
     job = await video_jobs.owned_job(args.job_id or "", ctx, "segment")
     if not job:
-        return ToolResult(title="Video job not found", output="No owned segment job has that job_id.", metadata={"error": True})
+        return ToolResult.failure("Video job not found", "No owned segment job has that job_id.", "video_job_not_found")
     if args.action == "cancel" and video_jobs.submission_unknown(job):
         return ToolResult(title="Video submission needs reconciliation",
                           output=f"job_id={job.id}\nThe provider has not confirmed acceptance or cancellation.",
@@ -2231,7 +2333,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         asset = await video_jobs.job_asset(job)
         return ToolResult(
             title="Video generation already finished",
-            output="\n".join(_job_lines(job, asset)),
+            output="\n".join(await _tool_job_lines(job, ctx, asset)),
             metadata={"job_id": job.id, "status": job.status},
         )
     if args.action == "cancel" and job.status == "finalizing":
@@ -2279,7 +2381,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         )
         await video_jobs.mark_asset(job.output_asset_id, status="failed")
         job = await video_jobs.owned_job(job.id, ctx, "segment")
-        return ToolResult(title="Video generation cancelled", output="\n".join(_job_lines(job)))
+        return ToolResult(title="Video generation cancelled", output="\n".join(await _tool_job_lines(job, ctx)))
 
     is_wait = args.action == "wait"
     wait_seconds = video_ready.SHORT_WAIT_SECONDS if args.wait_seconds is None else args.wait_seconds
@@ -2392,7 +2494,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 timed_out = True
                 job = await video_jobs.owned_job(job.id, ctx, "segment")
                 break
-            return ToolResult(title="Video status check failed", output=generation.public_error(exc), metadata={"error": True})
+            return ToolResult.failure("Video status check failed", generation.public_error(exc), "video_status_failed")
         if not is_wait or job.status in _SEGMENT_TERMINAL:
             break
         if args.after_version and version > args.after_version:
@@ -2422,7 +2524,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         )
     transfer_delay = transfer.retry_after(job)
     retry_delay = transfer_delay or round(poll_interval_seconds)
-    lines = _job_lines(job, asset, retry_after=retry_delay, attached=attached)
+    lines = await _tool_job_lines(job, ctx, asset, retry_after=retry_delay, attached=attached)
     if workspace_path:
         lines.append(f"workspace_path={workspace_path}")
     version = video_jobs.job_snapshot_version(job)
@@ -2487,8 +2589,6 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         "version": version,
         "retry_after_seconds": retry_delay,
     }
-    if job.status == "failed" and (getattr(job, "result_data", None) or {}).get("failure_code"):
-        metadata["failure_code"] = job.result_data["failure_code"]
     if workspace_path:
         metadata["workspace_path"] = workspace_path
     if polling_paused:
@@ -2499,6 +2599,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 "do_not_resubmit": True,
             }
         )
+    if job.status in {"failed", "cancelled"}:
+        code = (getattr(job, "result_data", None) or {}).get("failure_code") or "video_shot_failed"
+        return ToolResult.failure(title, "\n".join(lines), code, **metadata)
     return ToolResult(
         title=title,
         output="\n".join(lines),
@@ -2506,7 +2609,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     )
 
 
-def _transcription_lines(job) -> list[str]:
+def _transcription_lines(job, *, credits: str | None = None) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}"]
     result = job.result_data or {}
     transcript = result.get("transcript") if isinstance(result.get("transcript"), dict) else {}
@@ -2517,10 +2620,10 @@ def _transcription_lines(job) -> list[str]:
         for field in ("sentences", "words"):
             if transcript.get(field):
                 lines.append(field + "=" + json.dumps(transcript[field], ensure_ascii=False))
-    if result.get("credits") is not None:
+    if credits is not None:
         from billing.media import billing_status_lines
 
-        lines.append(f"credits={result['credits']}")
+        lines.append(f"credits={credits}")
         lines += billing_status_lines()
     source = (job.request_data or {}).get("source_asset_id")
     if source:
@@ -2528,6 +2631,14 @@ def _transcription_lines(job) -> list[str]:
     if job.error:
         lines.append(f"error={job.error}")
     return lines
+
+
+async def _tool_transcription_lines(job, ctx: ToolContext) -> list[str]:
+    from billing.denomination import ONE, present_tool_credits
+
+    credits = await present_tool_credits((job.result_data or {}).get("credits"), ctx.session_id,
+                                        usage_key=f"transcribe:{job.id}", recorded_ratio=ONE)
+    return _transcription_lines(job, credits=credits)
 
 
 async def _speech_language(explicit: str | None, user_id: str | None) -> str:
@@ -2538,8 +2649,40 @@ async def _speech_language(explicit: str | None, user_id: str | None) -> str:
     return speech_language(await stored_ui_language(user_id))
 
 
+async def _reserve_automatic_transcription(ctx: ToolContext, source, model: str, *, facts: dict | None = None) -> None:
+    from autopilot import ledger
+    from billing.media import quote_transcription
+
+    if ledger.get(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id) is None:
+        return
+    ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+    if facts is None:
+        facts = getattr(source, "meta", None) or {}
+        if not facts.get("duration_sec") and source.mime.startswith("video/"):
+            from video.media_probe import ensure_meta
+            facts = await ensure_meta(source.id, user_id=ctx.user_id) or {}
+    try:
+        duration = float(facts.get("duration_sec") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if duration <= 0 or not math.isfinite(duration):
+        raise _RequestError("自动运营无法预留转写预算：未能确定素材时长。")
+    price = quote_transcription(model, duration)
+    if price.credits is None:
+        raise _RequestError("自动运营无法预留转写预算：转写模型缺少可用报价。")
+    ledger.guard_paid_step(ctx.session_id, kind="transcription", credits=price.credits)
+
+
 async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> ToolResult:
     """Transcribe an owned audio/video asset directly, without sandbox extraction."""
+    from autopilot import ledger
+
+    if args.action in {"submit", "retry"}:
+        try:
+            ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+        except ledger.BudgetStop as exc:
+            return ToolResult(title="Transcription refused", output=str(exc), metadata={"budget_stop": True})
+
     try:
         target = transcription.configured_transcription_target()
         from core.config import get_config
@@ -2562,6 +2705,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 raise _RequestError(
                     f"asset '{args.asset_id}' is {source.mime}; transcription needs audio or a video with sound."
                 )
+            facts = getattr(source, "meta", None) or {}
             if source.mime.startswith("video/"):
                 # The ASR engine reads the video's sound track directly from
                 # the signed URL (measured 2026-11-02); no ffmpeg step.
@@ -2595,9 +2739,10 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             if not created:
                 return ToolResult(
                     title="Existing transcription job",
-                    output="\n".join(_transcription_lines(job)),
+                    output="\n".join(await _tool_transcription_lines(job, ctx)),
                     metadata={"job_id": job.id, "status": job.status, "idempotent_reuse": True},
                 )
+            await _reserve_automatic_transcription(ctx, source, target.model, facts=facts or {})
             await ctx.update_output("Transcribing the audio…")
             await video_jobs.update_job(job.id, status="transcribing", started_at=datetime.now(timezone.utc))
             audio_url = oss.presign_get(
@@ -2629,7 +2774,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             job = await video_jobs.owned_job(job.id, ctx, "stt")
             return ToolResult(
                 title="Transcription ready",
-                output="\n".join(_transcription_lines(job)),
+                output="\n".join(await _tool_transcription_lines(job, ctx)),
                 metadata={
                     "job_id": job.id,
                     "status": job.status,
@@ -2648,7 +2793,8 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                     error=generation.public_error(exc),
                     completed_at=datetime.now(timezone.utc),
                 )
-            return ToolResult(title="Transcription failed", output=generation.public_error(exc))
+            return ToolResult(title="Transcription failed", output=generation.public_error(exc),
+                              metadata={"budget_stop": True} if isinstance(exc, ledger.BudgetStop) else {})
 
     job = await video_jobs.owned_job(args.job_id or "", ctx, "stt")
     if not job:
@@ -2659,7 +2805,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
     if args.action == "cancel":
         if job.status in {"completed", "failed", "cancelled"}:
             return ToolResult(
-                title="Nothing to cancel", output="\n".join(_transcription_lines(job))
+                title="Nothing to cancel", output="\n".join(await _tool_transcription_lines(job, ctx))
             )
         await video_jobs.update_job(
             job.id,
@@ -2668,7 +2814,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             completed_at=datetime.now(timezone.utc),
         )
         job = await video_jobs.owned_job(job.id, ctx, "stt")
-        return ToolResult(title="Transcription cancelled", output="\n".join(_transcription_lines(job)))
+        return ToolResult(title="Transcription cancelled", output="\n".join(await _tool_transcription_lines(job, ctx)))
 
     if args.action == "retry":
         if job.status != "failed":
@@ -2681,6 +2827,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
             )
             if not source:
                 raise RuntimeError("the source audio asset is no longer available")
+            await _reserve_automatic_transcription(ctx, source, target.model)
             await video_jobs.update_job(job.id, status="transcribing", error=None, completed_at=None)
             audio_url = oss.presign_get(
                 source.oss_key, expires_sec=video_settings.provider_input_url_ttl_seconds
@@ -2707,14 +2854,15 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 error=generation.public_error(exc),
                 completed_at=datetime.now(timezone.utc),
             )
-            return ToolResult(title="Transcription retry failed", output=generation.public_error(exc))
+            return ToolResult(title="Transcription retry failed", output=generation.public_error(exc),
+                              metadata={"budget_stop": True} if isinstance(exc, ledger.BudgetStop) else {})
         job = await video_jobs.owned_job(job.id, ctx, "stt")
 
     # status / wait: the call itself is synchronous, so there is nothing to
     # poll — an in-flight row means another turn is mid-call.
     return ToolResult(
         title=("Transcription ready" if job.status == "completed" else "Transcription status"),
-        output="\n".join(_transcription_lines(job)),
+        output="\n".join(await _tool_transcription_lines(job, ctx)),
         metadata={"job_id": job.id, "status": job.status},
     )
 
@@ -2725,7 +2873,7 @@ VIDEO_GENERATE_DESCRIPTION = """\
 models lists capabilities; validate checks a shot without rendering. prepare_template loads a storyboard and frames. \
 Submit each confirmed shot once with an idempotency_key. Clarify ambiguous asset roles. \
 Use spoken_line or native H3 <d>[Chinese] …</d> for dialogue. \
-status without job_id lists chat jobs; await_ready returns receipts for outstanding IDs, including requested reviews. \
+status without job_id lists chat jobs; await_ready returns receipts, including requested reviews. \
 fetch materializes an owned video; attach delivers its playable card."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\

@@ -97,6 +97,22 @@ async def _execute_cron_job(job: dict) -> dict:
     trace_scope = bind(trace)
     trace_scope.__enter__()
     try:
+        from pydantic import ValidationError
+        from autopilot.template import is_marketing_template, parse_template
+
+        stored_template = job.get("template")
+        template = None
+        if is_marketing_template(stored_template):
+            try:
+                template = parse_template(stored_template)
+            except ValidationError as error:
+                if stored_template.get("version") in (None, 1):
+                    from cron.i18n import SUPPORTED_LOCALES, text
+
+                    error_locale = await resolve_locale(user_id, supported_locales=(*SUPPORTED_LOCALES, "vi-VN"))
+                    raise ValueError(text(error_locale, "legacy_marketing_template")) from error
+                raise
+
         # A missing per-desktop route is a scheduling skip, not an agent
         # failure. Check it before summary generation so the skip spends no
         # model tokens and reaches no retry path.
@@ -126,7 +142,13 @@ async def _execute_cron_job(job: dict) -> dict:
         await _attach_temp_session(run_id, temp_session_id, temp_trace, job)
 
         # 3. Build prompt and inject into temp session
-        prompt = _build_cron_prompt(job, context_summary, locale)
+        prompt_job = job
+        if template is not None:
+            from billing.denomination import tool_credit_ratio
+
+            divisor = await tool_credit_ratio(temp_session_id)
+            prompt_job = {**job, "template": template.public(divisor)}
+        prompt = _build_cron_prompt(prompt_job, context_summary, locale)
         with bind(temp_trace):
             await _inject_prompt(temp_session_id, user_id, prompt)
 
@@ -353,6 +375,15 @@ async def _get_session_summary(job: dict) -> str:
     return ""
 
 
+def _partner_job_model_override(job: dict) -> str | None:
+    from core.config import PRODUCT_CHAT_MODEL
+
+    model = job.get("model")
+    # Legacy jobs stored the product route even for /v1. Their job record
+    # has no reasoning variant to use as a marker for that fixed route.
+    return model if model != PRODUCT_CHAT_MODEL else None
+
+
 async def _generate_summary(messages, job: dict) -> str:
     """Generate a summary of conversation history using LLM."""
     from agent.context.history import to_llm_messages
@@ -371,11 +402,12 @@ async def _generate_summary(messages, job: dict) -> str:
     )
     llm_messages.append({"role": "user", "content": prompt})
 
-    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    from billing.partner import follows_partner_route, resolve_partner_turn
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
+    from session.session import get_session
 
     summary = ""
     try:
-        from session.session import get_session
         from tool.framework.tool import ToolContext
 
         # Same shape as compaction's summarizer call: a bare context is enough
@@ -383,6 +415,12 @@ async def _generate_summary(messages, job: dict) -> str:
         # the call reads. (This call used to omit ctx entirely, so summary
         # generation had never actually succeeded.)
         session = await get_session(job["session_id"], user_id=job["user_id"])
+        partner = await follows_partner_route(session)
+        model_id, variant = PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+        if partner:
+            model_id, variant = resolve_partner_turn(
+                _partner_job_model_override(job), None, get_config(), context="scheduled summary",
+            )
         ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"],
                           workspace_id=getattr(session, "workspace_id", None) or "")
         async for event in stream_llm(
@@ -390,10 +428,10 @@ async def _generate_summary(messages, job: dict) -> str:
             system=[],
             messages=llm_messages,
             tools={},
-            model_id=PRODUCT_CHAT_MODEL,
+            model_id=model_id,
             ctx=ctx,
             billing_kind="cron_summary",
-            variant=PRODUCT_CHAT_VARIANT,
+            variant=variant,
         ):
             if event["type"] == "text_delta":
                 summary += event["text"]
@@ -421,15 +459,19 @@ async def _update_summary_cache(job_id: str, summary: str, msg_id: str | None) -
 
 async def _create_temp_session(job: dict, locale: str = "zh-CN") -> str:
     """Create a temporary session for cron execution."""
-    from session.session import create_session
+    from billing.partner import follows_partner_route, resolve_partner_turn
+    from session.session import create_session, get_session
     from core.config import get_config
 
     # Resolve model: job override > notify session model > config default
     model = job.get("model") or ""
-    if not model and job.get("session_id"):
-        from session.session import get_session
+    if job.get("session_id"):
         main_session = await get_session(job["session_id"], user_id=job["user_id"])
-        if main_session and main_session.model:
+        if await follows_partner_route(main_session):
+            model = _partner_job_model_override(job)
+            if not model:
+                model, _ = resolve_partner_turn(main_session.model, main_session.variant, get_config())
+        elif main_session and not model:
             model = main_session.model
     if not model:
         config = get_config()

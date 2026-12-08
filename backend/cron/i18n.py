@@ -29,6 +29,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "schedule_interval": "Every {minutes} minutes",
         "scheduled_task": "Scheduled Task",
         "execute_now": "Execute the following task now:",
+        "legacy_marketing_template": (
+            "AUTOPILOT_TEMPLATE_VERSION_UNSUPPORTED. This marketing template predates video-credit budgets. "
+            "After upgrading the backend, confirm the budget in video credits and recreate the scheduled task."
+        ),
         "template_block": "Template (budget authorisation)",
         "template_note": (
             "This is a marketing-autopilot run. The fields below were authorised by the person when the task was created; "
@@ -72,6 +76,10 @@ _TEXTS: dict[str, dict[str, str]] = {
         "schedule_interval": "每 {minutes} 分钟",
         "scheduled_task": "定时任务",
         "execute_now": "现在立即执行以下任务:",
+        "legacy_marketing_template": (
+            "AUTOPILOT_TEMPLATE_VERSION_UNSUPPORTED。自动营销模板还是旧的预算版本。"
+            "后端升级后按视频积分重新确认预算，再重建定时任务。"
+        ),
         "template_block": "模版参数（预算授权）",
         "template_note": (
             "这是一次自动营销（marketing-autopilot）运行。下面的字段是用户创建任务时一次性授权的："
@@ -100,10 +108,16 @@ _TEXTS: dict[str, dict[str, str]] = {
         "runlog_title": "定时任务日志 · {date}",
         "runlog_silent": "无事可报。",
     },
+    "vi-VN": {
+        "legacy_marketing_template": (
+            "AUTOPILOT_TEMPLATE_VERSION_UNSUPPORTED. Mẫu tiếp thị này dùng đơn vị ngân sách cũ. "
+            "Sau khi nâng cấp máy chủ, hãy xác nhận lại ngân sách bằng điểm video và tạo lại tác vụ định kỳ."
+        ),
+    },
 }
 
 
-async def resolve_locale(user_id: str) -> str:
+async def resolve_locale(user_id: str, *, supported_locales: tuple[str, ...] = SUPPORTED_LOCALES) -> str:
     """The user's UI language, falling back to the deployment default."""
     try:
         from db.repository.preference_repo import PgPreferenceRepo
@@ -114,7 +128,7 @@ async def resolve_locale(user_id: str) -> str:
             # The web client persists its language switch as extra.locale
             # (frontend-v2 appearance store); older shapes are tolerated.
             lang = extra.get("locale") or extra.get("language") or prefs.get("language")
-            if lang in SUPPORTED_LOCALES:
+            if lang in supported_locales:
                 return lang
     except Exception as e:
         log.debug(f"Locale lookup failed for {user_id}: {e}")
@@ -122,7 +136,7 @@ async def resolve_locale(user_id: str) -> str:
     from core.config import get_config
 
     default = get_config().cron_default_locale
-    return default if default in SUPPORTED_LOCALES else "zh-CN"
+    return default if default in supported_locales else "zh-CN"
 
 
 def text(locale: str, key: str, **fmt) -> str:

@@ -33,7 +33,7 @@ const _languageSourceKey = 'bossip:device-language';
 
 /// Mobile-only namespaces live under assets/locales-mobile/ and are NOT
 /// mirrored from the web bundle (scripts/check_locales.sh ignores them).
-const _mobileNamespaces = ['onboarding', 'first_video', 'light'];
+const _mobileNamespaces = ['onboarding', 'first_video', 'light', 'app_update'];
 
 const _namespaces = [
   'admin',

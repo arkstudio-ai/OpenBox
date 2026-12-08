@@ -292,13 +292,10 @@ async def create_pending_job(
         watermark = None
         intermediate = kind == "segment" and bool(production_id or segment_id or request_data.get("shot"))
         if output_mime == "video/mp4" and not transient and not intermediate and ctx.workspace_id:
-            from assets.watermark import delivery_link, has_paid
-            from db.models.session import Session
+            from assets.watermark import delivery_link, requires_delivery_watermark
 
-            partner_key = await db.scalar(select(Session.api_key_id).where(
-                Session.id == ctx.session_id, Session.workspace_id == ctx.workspace_id,
-            )) if ctx.session_id else None
-            if not partner_key and not await has_paid(db, ctx.workspace_id):
+            # API-key sessions and the Task or scheduled sessions they start deliver the original.
+            if await requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id):
                 watermark = delivery_link(ctx.workspace_id, asset_id, key)
         asset = FileAsset(
             id=asset_id,
@@ -850,6 +847,11 @@ async def finalize_segment(
             return stored
         if transfer.retry_after(stored, now):
             return stored
+        from assets.watermark import publish_video, requires_delivery_watermark
+
+        if asset and asset.watermark and not await requires_delivery_watermark(db, asset.workspace_id, stored.session_id):
+            # The delivery exemption can change before a pending segment is recovered.
+            asset.watermark = None
         attempt = transfer.begin(result_data, now)
         result_data = {**result_data, "provider_status": data.get("status"), "transfer": attempt}
         stored.status, stored.result_data, stored.updated_at = "finalizing", result_data, now
@@ -858,8 +860,6 @@ async def finalize_segment(
     try:
         if not asset:
             raise RuntimeError("reserved output asset is missing")
-        from assets.watermark import publish_video
-
         oss = get_oss()
         watermark = getattr(asset, "watermark", None)
         output_key = watermark["original_key"] if watermark else asset.oss_key

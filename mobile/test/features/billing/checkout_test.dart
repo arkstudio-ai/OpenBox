@@ -21,6 +21,97 @@ class _Workspace extends ActiveWorkspaceController {
 }
 
 void main() {
+  test(
+    'requests monthly-only plans and parses both configured gifts',
+    () async {
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              expect(request.path, '/api/billing/plans');
+              expect(request.headers['X-Billing-Plans'], 'monthly-only');
+              handler.resolve(
+                Response(
+                  requestOptions: request,
+                  data: {
+                    'plans': [
+                      {
+                        'id': 'free',
+                        'prices_fen': {'monthly': 0},
+                        'signup_gift_credits': '6675',
+                        'completion_video_credits': '4725',
+                      },
+                    ],
+                  },
+                ),
+              );
+            },
+          ),
+        );
+      final plan = (await BillingApi(dio).getPlans()).plans.single;
+      expect(plan.signupGiftCredits, '6675');
+      expect(plan.completionVideoCredits, '4725');
+    },
+  );
+
+  testWidgets('shows an update message for the billing catalogue 426', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'bossip:lang': 'zh-CN'});
+    final (prefs, bundle) = (await tester.runAsync(
+      () async =>
+          (await SharedPreferences.getInstance(), await I18nBundle.load()),
+    ))!;
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            expect(request.path, '/api/billing/plans');
+            handler.reject(
+              DioException.badResponse(
+                statusCode: 426,
+                requestOptions: request,
+                response: Response(
+                  requestOptions: request,
+                  statusCode: 426,
+                  data: {
+                    'detail': {'code': 'BILLING_CLIENT_UPGRADE_REQUIRED'},
+                  },
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          activeWorkspaceProvider.overrideWith(_Workspace.new),
+          billingApiProvider.overrideWithValue(BillingApi(dio)),
+          billingBalanceProvider.overrideWith(
+            (_) async => const CreditBalance(
+              workspaceId: 'checkout-fixture',
+              balance: '41600',
+              mode: 'enforce',
+            ),
+          ),
+          billingSubscriptionProvider.overrideWith(
+            (_) async => BillingSubscription.fromJson({}),
+          ),
+          billingProvidersProvider.overrideWith((_) async => []),
+          i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
+        ],
+        child: MaterialApp(
+          theme: buildBossipTheme(BossipThemeName.default_, Brightness.light),
+          home: Scaffold(body: BillingPurchaseTab(onOpenOrders: () {})),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('请更新应用后再购买。'), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+  });
+
   for (final (topup, upgrade) in [
     (false, false),
     (true, false),

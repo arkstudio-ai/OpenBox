@@ -79,7 +79,7 @@ async def key_frames(ctx, plan, frames, anchor, materials):
         {"cast": plan.setting_and_cast, "product": plan.product,
          **{role: plan.shots[index - 1].model_dump() for index, role in SETUP_ROLES.items()},
          "image_order": [label for _, label in images]},
-        [asset for asset, _ in images], max_tokens=3000, timeout=55, reasoning_effort="high",
+        [asset for asset, _ in images], max_tokens=3000, timeout=55, reasoning_effort="medium",
     )
 
 
@@ -141,7 +141,7 @@ async def filmed_cut(ctx, plan, index, cut, duration, first_reference, incoming)
     for _ in range(2):
         answer = await reference_quality.ask(
             ctx, "choose_shortcut_action_cut", TakeCheck, guide, data, images,
-            max_tokens=3200, timeout=60, reasoning_effort="high",
+            max_tokens=3200, timeout=60, reasoning_effort="medium",
         )
         review = TakeCheck.model_validate(answer["report"])
         if not review.ok:

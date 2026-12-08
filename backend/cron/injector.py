@@ -175,29 +175,37 @@ async def _check_and_compact_if_needed(
 ) -> None:
     """Check if injecting would overflow context, compact if needed."""
     from session.session import get_session
-    from agent.context.compaction import is_overflow, get_model_context_limit
-    from models.message import TokenUsage
+    from agent.context.budget import RequestPrefix
+    from agent.context.compaction import get_model_context_limit
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 
     session = await get_session(session_id, user_id=user_id)
     if not session or not session.token_usage:
         return
 
+    from billing.partner import follows_partner_route, resolve_partner_turn
+
+    model_id, variant = PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    if await follows_partner_route(session):
+        from core.config import get_config
+
+        model_id, variant = resolve_partner_turn(session.model, session.variant, get_config())
+
     # Rough estimate: 1 token ≈ 4 chars
     inject_tokens = (len(job_name) + len(result_text)) // 4 + 100
     current_context = session.token_usage.context or 0
-    limit = session.token_usage.limit or get_model_context_limit(session.model or "")
+    limit = get_model_context_limit(model_id)
 
     # If injection would push past 90% of limit, compact first
     if current_context + inject_tokens > limit * 0.9:
         log.info(f"Compacting session {session_id} before cron injection (context={current_context}, inject~{inject_tokens}, limit={limit})")
         try:
             from agent.context.compaction import create_compaction, process_compaction
-            from core.config import get_config
             from session.session import get_messages
-            await create_compaction(session_id, auto=True, user_id=user_id)
+            await create_compaction(session_id, model_id=model_id, auto=True, user_id=user_id)
             messages = await get_messages(session_id, user_id=user_id)
-            model_id = session.model or get_config().model
-            await process_compaction(session_id, messages, model_id, auto=True, user_id=user_id)
+            await process_compaction(session_id, messages, model_id, auto=True, user_id=user_id,
+                                     prefix=RequestPrefix(variant=variant))
         except Exception as e:
             from question.runtime import RunRevoked
             if isinstance(e, RunRevoked):

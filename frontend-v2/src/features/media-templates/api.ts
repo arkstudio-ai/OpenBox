@@ -41,9 +41,11 @@ export interface Template extends Media {
 export interface Review extends Template {
   owner_id?: string
   original?: Media
-  input?: Record<string, unknown>
+  input?: Record<string, unknown> | null
   materials?: (Media | null)[]
   trial_result?: Media | null
+  trial_session_id?: string | null
+  admin_trial?: { session_id: string; status: Production["status"]; confirmed: boolean } | null
   decisions?: { decision: string; reviewer_id: string; reason: string; created_at: string }[]
 }
 

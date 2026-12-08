@@ -4,19 +4,21 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, cast, func, or_, select
 
 from audit import record
 from auth.middleware import require_admin
+from billing.denomination import video_ratio
 from billing.plans import plan_catalog
 from billing.admin import (CreditGrant, SubscriptionGrant, SubscriptionChange,
                            SubscriptionCancel, manage_billing, subscription_record)
-from billing.refunds import cancel_refund, quote_refund, refund_subscription
+from billing.refunds import quote_refund, refund_subscription, void_pending_refund
 from billing.service import BillingError, now
 from billing.subscriptions import active_subscription, utc
 from billing.meter import VIDEO
 from db.base import get_db_session
 from db.models.billing import (
+    CREDITS,
     BillingSubscription,
     CreditBalance,
     CreditLedger,
@@ -38,7 +40,7 @@ USAGE_WINDOW_DAYS = 30
 DETAIL_ORDER_LIMIT = 100
 DETAIL_LEDGER_LIMIT = 50
 ADMIN_ACTIONS = ("admin.grant_credits", "admin.grant_subscription", "admin.change_subscription",
-                 "admin.cancel_subscription", "admin.refund_order")
+                 "admin.cancel_subscription", "admin.refund_order", "admin.void_refund", "admin.requote_refund")
 ORDER_STATUSES = "pending|paid|cancelled"
 ORDER_KINDS = "topup|subscription"
 
@@ -48,9 +50,14 @@ class RefundRequest(BaseModel):
     expected_amount_fen: int = Field(ge=1, le=100_000_000)
 
 
+class VoidRefundRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    request_id: str = Field(min_length=1, max_length=64)
+
+
 def _refund_error(error: BillingError) -> HTTPException:
     status = {
-        "PAYMENT_ORDER_NOT_FOUND": 404, "REFUND_NOT_FOUND": 404, "REFUND_TOPUP_UNSUPPORTED": 422,
+        "PAYMENT_ORDER_NOT_FOUND": 404, "REFUND_TOPUP_UNSUPPORTED": 422,
         "REFUND_PROVIDER_UNSUPPORTED": 422, "PAYMENT_UNAVAILABLE": 503,
         "PAYMENT_QUERY_FAILED": 502, "PAYMENT_REFUND_UNCONFIRMED": 502,
         "PAYMENT_INVALID_RECEIPT": 502, "PAYMENT_INVALID_SIGNATURE": 502,
@@ -76,11 +83,10 @@ async def refund_order(order_id: str, body: RefundRequest, request: Request, adm
         raise _refund_error(error) from error
 
 
-@router.post("/orders/{order_id}/refund/cancel")
-async def cancel_order_refund(order_id: str, request: Request, admin: dict = Depends(require_admin)):
-    """Release a pending refund only after the payment channel confirms it did not pay out."""
+@router.post("/orders/{order_id}/refund/void")
+async def void_refund(order_id: str, body: VoidRefundRequest, request: Request, admin: dict = Depends(require_admin)):
     try:
-        return await cancel_refund(order_id, actor_id=admin["user_id"],
+        return await void_pending_refund(order_id, body.request_id, actor_id=admin["user_id"],
             ip_address=request.client.host if request.client else None,
             user_agent=(request.headers.get("user-agent") or "")[:512] or None)
     except BillingError as error:
@@ -400,14 +406,18 @@ async def get_workspace_billing(
         )).all()
         usage = (await db.execute(
             select(
+                UsageEvent.meter,
                 UsageEvent.status,
                 func.count(),
                 func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-                func.coalesce(func.sum(UsageEvent.credits), 0),
+                func.coalesce(func.sum(cast(case(
+                    (UsageEvent.meter == VIDEO, UsageEvent.credits * video_ratio() / UsageEvent.credits_per_cny),
+                    else_=UsageEvent.credits,
+                ), CREDITS)), 0),
             )
             .where(UsageEvent.workspace_id == workspace_id, UsageEvent.created_at >= since)
-            .group_by(UsageEvent.status)
-            .order_by(UsageEvent.status)
+            .group_by(UsageEvent.meter, UsageEvent.status)
+            .order_by(UsageEvent.meter, UsageEvent.status)
         )).all()
     catalog = plan_catalog()
     result = {
@@ -449,12 +459,13 @@ async def get_workspace_billing(
             "days": USAGE_WINDOW_DAYS,
             "items": [
                 {
+                    "meter": meter,
                     "status": status,
                     "events": events,
                     "total_tokens": int(tokens or 0),
                     "credits": _amount(credits or 0),
                 }
-                for status, events, tokens, credits in usage
+                for meter, status, events, tokens, credits in usage
             ],
         },
     }

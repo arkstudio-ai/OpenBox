@@ -126,8 +126,35 @@ async def _stop_background_services(**services) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    from core.config import get_config
+    from core.config import PRODUCT_CHAT_MODEL, get_config
     config = get_config()
+    if os.getenv("OPENBOX_REQUIRE_PRODUCT_CHAT", "1").strip() == "0":
+        log.warning(
+            "OPENBOX_REQUIRE_PRODUCT_CHAT=0 disables the startup model check for /v1-only deployments. "
+            "Consumer chat availability is not guaranteed on this deployment."
+        )
+    elif config.model_tiers.product_chat:
+        from agent.model.llm import provider_configuration_readiness, provider_configuration_slot
+
+        route = provider_configuration_readiness(PRODUCT_CHAT_MODEL, config)
+        if not route["ready"]:
+            slot = provider_configuration_slot(PRODUCT_CHAT_MODEL, config)
+            detail = (
+                f"Required chat model {PRODUCT_CHAT_MODEL} is unavailable: {route['reason']}. "
+                f"Configure api_key and the gateway base_url as needed under provider.{slot} in openbox.json."
+            )
+            if config.jwt_secret:
+                raise RuntimeError(detail)
+            log.error(detail)
+    from assets.watermark import WatermarkFontUnavailable, check_watermark_font
+
+    try:
+        check_watermark_font()
+    except WatermarkFontUnavailable as error:
+        # Unpaid deliveries cannot be published without it.
+        if config.jwt_secret:
+            raise RuntimeError(f"{error}. Rebuild the backend image with backend/assets/fonts.") from error
+        log.error(str(error))
     from billing.denomination import check_deployment_denomination
     from billing.plans import check_deployment_plans
 
@@ -450,7 +477,7 @@ def create_app() -> FastAPI:
     from api.admin_pricing import router as admin_pricing_router
     from api.admin_partners import router as admin_partners_router
     from api.admin_resellers import router as admin_resellers_router
-    from api.resellers import router as resellers_router
+    from api.resellers import invitation_router as reseller_invitations_router, router as resellers_router
     from api.admin_fleet import router as admin_fleet_router
     from api.admin_skills import router as admin_skills_router
     application.include_router(workspaces_router)
@@ -462,6 +489,7 @@ def create_app() -> FastAPI:
     application.include_router(admin_partners_router)
     application.include_router(admin_resellers_router)
     application.include_router(resellers_router)
+    application.include_router(reseller_invitations_router)
     # Plugin routes mount here, in registration order (the embedded admin
     # trajectory API first); none of them overlaps a route included above.
     application.state.kernel_extensions.mount(application)

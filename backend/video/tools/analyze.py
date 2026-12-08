@@ -34,6 +34,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
+from autopilot import ledger as autopilot_ledger
+from billing.gpt_quota import admit_gpt_operation, admitted_scope
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video.analysis import (
@@ -422,14 +424,62 @@ async def _retain_media(ctx: ToolContext, *, kind: str, seed: str, job, media_ur
     return media_ctx, asset_urls, retained_media
 
 
-def _lines(job, analysis: dict[str, Any] | None, *, cached: bool) -> list[str]:
+async def _analysis_credits(job, ctx: ToolContext) -> str | None:
+    from billing.denomination import ONE, read_ratio, tool_credit_ratio
+    from billing.partner import context_for_session
+
+    result = job.result_data or {}
+    credits = result.get("credits")
+    if credits is None or await tool_credit_ratio(ctx.session_id) == ONE:
+        return credits
+    basis = result.get("credits_per_cny")
+    if basis is None and not await context_for_session(job.session_id):
+        # Older descendant results without a denomination can only recover
+        # the separately identified transcription charge.
+        from sqlalchemy import select
+
+        from db.base import get_db_session
+        from db.models.billing import UsageEvent
+
+        async with get_db_session() as db:
+            row = (await db.execute(select(UsageEvent.credits, UsageEvent.credits_per_cny).where(
+                UsageEvent.idempotency_key == f"transcribe:{job.id}",
+            ))).one_or_none()
+        return _fmt(row.credits / row.credits_per_cny) if row and row.credits is not None else None
+    if basis is None:
+        # Before the result carried a denomination, the underlying usage rows
+        # were the only place that distinguished 1:1 from 300:1.
+        from sqlalchemy import or_, select
+
+        from db.base import get_db_session
+        from db.models.billing import UsageEvent
+
+        if not job.completed_at:
+            return None
+        kind = "video_screen_text" if job.kind == SCREEN_TEXT_KIND else "video_analyze"
+        async with get_db_session() as db:
+            ratios = (await db.scalars(select(UsageEvent.credits_per_cny).where(
+                UsageEvent.session_id == job.session_id, UsageEvent.credits.is_not(None),
+                or_(UsageEvent.idempotency_key == f"transcribe:{job.id}",
+                    (UsageEvent.kind == kind) & (UsageEvent.created_at >= job.created_at.replace(tzinfo=None))
+                    & (UsageEvent.created_at <= job.completed_at.replace(tzinfo=None))),
+            ).distinct())).all()
+        if len(ratios) != 1:
+            return None
+        basis = ratios[0]
+    return _fmt(Decimal(credits) / read_ratio(basis))
+
+
+def _lines(job, analysis: dict[str, Any] | None, *, cached: bool, credits: str | None) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}"]
     result = job.result_data or {}
     if cached:
         lines.append("cached=true")
-    for k in ("frames_used", "duration_sec", "transcript_chars", "credits"):
+    for k in ("frames_used", "duration_sec", "transcript_chars"):
         if result.get(k) is not None:
             lines.append(f"{k}={result[k]}")
+    if credits is not None:
+        lines.append(f"credits={credits}")
     if job.error:
         lines.append(f"error={job.error}")
     if analysis:
@@ -446,11 +496,33 @@ def _fmt(value) -> str | None:
 
 # ── execute ──────────────────────────────────────────────────────────────────
 
+async def _admit_analysis(ctx: ToolContext):
+    if autopilot_ledger.get(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id):
+        from billing.partner import spends_partner_credits
+        from db.base import get_db_session
+        from db.models.session import Session
+
+        async with get_db_session() as db:
+            session = await db.get(Session, ctx.session_id)
+            partner = await spends_partner_credits(db, session)
+        autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+        if partner:
+            # Retain the partner vision estimate independently of transcription.
+            autopilot_ledger.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio())
+    return await admit_gpt_operation(ctx.session_id, ctx.user_id)
+
+
 async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     from agent.vision import supports_vision
     from core.config import get_config
     from question.runtime import RunRevoked
 
+    if args.action != "status":
+        try:
+            autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
+        except autopilot_ledger.BudgetStop as exc:
+            return ToolResult(title="Analysis refused", output=str(exc),
+                              metadata={"status": "failed", "budget_stop": True})
     cfg = get_config().video_analysis
     retry_job = None
     model = None
@@ -481,11 +553,13 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
             metadata = {"job_id": job.id, "status": job.status, "model": job.model}
             if job.status == "failed" and job.session_id == ctx.session_id and report.get("analysis_retryable") is True:
                 metadata["retryable"] = True
+            credits = await _analysis_credits(job, ctx)
             if job.kind == SCREEN_TEXT_KIND:
-                return ToolResult(title="Screen text check", output="\n".join(_screen_text_lines(job, cached=False)),
+                return ToolResult(title="Screen text check",
+                                  output="\n".join(_screen_text_lines(job, cached=False, credits=credits)),
                                   metadata={**metadata, "screen_text": report.get("screen_text")})
             analysis = report.get("analysis")
-            return ToolResult(title="Video analysis", output="\n".join(_lines(job, analysis, cached=False)),
+            return ToolResult(title="Video analysis", output="\n".join(_lines(job, analysis, cached=False, credits=credits)),
                               metadata={**metadata, "analysis": analysis})
 
     model = model or selected_model(ctx.model_id)
@@ -519,7 +593,9 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     elif not args.force:
         cached = await _find_cached(ctx, key)
         if cached:
-            return ToolResult(title="Video analysis (cached)", output="\n".join(_lines(cached, (cached.result_data or {}).get("analysis"), cached=True)),
+            credits = await _analysis_credits(cached, ctx)
+            return ToolResult(title="Video analysis (cached)",
+                              output="\n".join(_lines(cached, (cached.result_data or {}).get("analysis"), cached=True, credits=credits)),
                               metadata={"job_id": cached.id, "status": "completed", "cached": True,
                                         "analysis": (cached.result_data or {}).get("analysis")})
     else:
@@ -532,7 +608,9 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         reserve_output=False,
     )
     if not created and job.status == "completed":
-        return ToolResult(title="Video analysis (cached)", output="\n".join(_lines(job, (job.result_data or {}).get("analysis"), cached=True)),
+        credits = await _analysis_credits(job, ctx)
+        return ToolResult(title="Video analysis (cached)",
+                          output="\n".join(_lines(job, (job.result_data or {}).get("analysis"), cached=True, credits=credits)),
                           metadata={"job_id": job.id, "status": "completed", "cached": True,
                                     "analysis": (job.result_data or {}).get("analysis")})
     if not created and not await video_jobs.claim_failed_analysis(retry_job or job):
@@ -541,18 +619,11 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
 
     saved_speech = (job.result_data or {}).get("transcription")
     workdir = None
-    try:
-        from autopilot import ledger as _autopilot
-
-        # Analysis ≈ one STT minute (0.05) + a vision call (~0.10): reserve against an
-        # autopilot run's cap before spending anything.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.15") * video_ratio(), note=f"analyze {seed[:60]}")
-    except _autopilot.BudgetStop as exc:
-        await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", result_data=job.result_data or {}, completed_at=datetime.now(timezone.utc))
-        return ToolResult(title="Analysis refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
+    quota_token = None
     transcript = {"text": saved_speech["text"]} if saved_speech else {}
     stt_credits = Decimal(saved_speech["credits"]) if saved_speech and saved_speech.get("credits") else None
     try:
+        quota_token = await _admit_analysis(ctx)
         if cloud_asset:
             frames, duration, _, has_audio = await _owned_frames(oss, ffmpeg_input, seed, ctx, cfg, frames_n)
             audio_url = (oss.presign_get(ffmpeg_input, expires_sec=get_config().video_generation.provider_input_url_ttl_seconds)
@@ -580,6 +651,11 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         media_ctx, asset_urls, retained_media = await _retain_media(ctx, kind=kind, seed=seed, job=job, media_urls=media_urls)
 
         if staged["audio_url"] and not saved_speech:
+            if autopilot_ledger.get(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id):
+                from billing.media import quote_transcription
+
+                price = quote_transcription(get_config().video_transcription.model, duration)
+                autopilot_ledger.guard_paid_step(ctx.session_id, kind="transcription", credits=price.credits or 0)
             await ctx.update_output("Transcribing…")
             try:
                 async with service_scope(media_ctx, job=job, asset_urls=asset_urls, retained_media=retained_media):
@@ -602,6 +678,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                 model_id=saved_speech["model"], duration_sec=saved_speech["duration_sec"])
             saved_speech = {**saved_speech, "credits": _fmt(stt_credits)}
 
+        autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
         await ctx.update_output("Reading the frames…")
         text, usage, llm_credits = await _complete(media_ctx, model=model, frames=staged["frames"], duration=duration,
                                                    transcript=str(transcript.get("text") or ""), timeout=cfg.timeout_seconds)
@@ -611,6 +688,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
             "analysis": analysis, "frames_used": len(staged["frames"]), "duration_sec": round(duration, 2),
             "transcript_chars": len(str(transcript.get("text") or "")), "transcript": transcript.get("text"),
             "transcript_error": transcript.get("error"), "usage": usage, "credits": _fmt(total) if total else None,
+            "credits_per_cny": str(video_ratio()),
             "oss_prefix": staged["prefix"],
         }
         # A retried key reuses the failed row: clear its old error so the
@@ -628,6 +706,8 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     except Exception as exc:
         return await _analysis_failure(job, exc, "Analysis failed", saved_speech=saved_speech)
     finally:
+        if quota_token is not None:
+            admitted_scope.reset(quota_token)
         if workdir:
             try:
                 await ctx.sandbox.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)
@@ -635,20 +715,24 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                 pass
 
     job = await video_jobs.owned_job(job.id, ctx, KIND)
-    return ToolResult(title=f"Video analysis · {analysis.get('form') or '—'}", output="\n".join(_lines(job, analysis, cached=False)),
-                      metadata={"job_id": job.id, "status": job.status, "model": model, "analysis": analysis, "credits": result["credits"]})
+    credits = await _analysis_credits(job, ctx)
+    return ToolResult(title=f"Video analysis · {analysis.get('form') or '—'}",
+                      output="\n".join(_lines(job, analysis, cached=False, credits=credits)),
+                      metadata={"job_id": job.id, "status": job.status, "model": model, "analysis": analysis, "credits": credits})
 
 
 # ── screen_text ──────────────────────────────────────────────────────────────
 
-def _screen_text_lines(job, *, cached: bool) -> list[str]:
+def _screen_text_lines(job, *, cached: bool, credits: str | None) -> list[str]:
     lines = [f"job_id={job.id}", f"status={job.status}"]
     result = job.result_data or {}
     if cached:
         lines.append("cached=true")
-    for k in ("frames_used", "duration_sec", "interval_sec", "credits"):
+    for k in ("frames_used", "duration_sec", "interval_sec"):
         if result.get(k) is not None:
             lines.append(f"{k}={result[k]}")
+    if credits is not None:
+        lines.append(f"credits={credits}")
     if job.error:
         lines.append(f"error={job.error}")
     report = result.get("screen_text")
@@ -658,13 +742,14 @@ def _screen_text_lines(job, *, cached: bool) -> list[str]:
     return lines
 
 
-def _screen_text_result(job, *, cached: bool) -> ToolResult:
+async def _screen_text_result(job, ctx: ToolContext, *, cached: bool) -> ToolResult:
     report = (job.result_data or {}).get("screen_text") or {}
     verdict = "有文字" if report.get("has_text") else "无文字"
+    credits = await _analysis_credits(job, ctx)
     return ToolResult(title=f"Screen text check · {verdict}" + (" (cached)" if cached else ""),
-                      output="\n".join(_screen_text_lines(job, cached=cached)),
+                      output="\n".join(_screen_text_lines(job, cached=cached, credits=credits)),
                       metadata={"job_id": job.id, "status": job.status, "model": job.model, "cached": cached or None,
-                                "screen_text": report or None, "credits": (job.result_data or {}).get("credits")})
+                                "screen_text": report or None, "credits": credits})
 
 
 async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *, model: str, retry_job=None) -> ToolResult:
@@ -702,7 +787,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
     elif not args.force:
         cached = await _find_cached(ctx, key, SCREEN_TEXT_KIND)
         if cached:
-            return _screen_text_result(cached, cached=True)
+            return await _screen_text_result(cached, ctx, cached=True)
     else:
         key = f"{key}:part:{ctx.part_id or uuid4().hex}"
 
@@ -713,21 +798,15 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         reserve_output=False,
     )
     if not created and job.status == "completed":
-        return _screen_text_result(job, cached=True)
+        return await _screen_text_result(job, ctx, cached=True)
     if not created and not await video_jobs.claim_failed_analysis(retry_job or job):
         return ToolResult(title="Screen text check pending", output="A check of this video is already in progress.",
                           metadata={"job_id": job.id, "status": "in_progress", "model": model})
 
     workdir = None
+    quota_token = None
     try:
-        from autopilot import ledger as _autopilot
-
-        # One vision call, no STT: reserve less than a full analysis.
-        _autopilot.guard_paid_step(ctx.session_id, kind="analysis", credits=Decimal("0.10") * video_ratio(), note=f"screen_text {seed[:60]}")
-    except _autopilot.BudgetStop as exc:
-        await video_jobs.update_job(job.id, status="failed", error=f"budget stop: {exc}", result_data={}, completed_at=datetime.now(timezone.utc))
-        return ToolResult(title="Screen text check refused", output=str(exc), metadata={"job_id": job.id, "status": "failed", "budget_stop": True})
-    try:
+        quota_token = await _admit_analysis(ctx)
         floor = min(cfg.min_frames, SCREEN_TEXT_MIN_FRAMES)
         prefix = None
         if cloud_asset:
@@ -753,6 +832,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         interval = round(interval, 2)
         media_ctx, _asset_urls, _retained = await _retain_media(ctx, kind=kind, seed=seed, job=job, media_urls=frames)
         prompt_text = SCREEN_TEXT_PROMPT.format(n=len(frames), interval=interval, duration=round(duration, 1))
+        autopilot_ledger.require_running(ctx.session_id, workspace_id=ctx.workspace_id, user_id=ctx.user_id)
         await ctx.update_output("Reading the frames for text…")
         text, usage, credits = await _complete(media_ctx, model=model, frames=frames, duration=duration,
                                                transcript="", timeout=cfg.timeout_seconds, prompt_text=prompt_text,
@@ -761,6 +841,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
         result = {
             "screen_text": report, "frames_used": len(frames), "duration_sec": round(duration, 2),
             "interval_sec": interval, "usage": usage, "credits": _fmt(credits) if credits else None,
+            "credits_per_cny": str(video_ratio()),
             "oss_prefix": prefix,
         }
         await video_jobs.update_job(job.id, status="completed", error=None, result_data=result,
@@ -774,6 +855,8 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
     except Exception as exc:
         return await _analysis_failure(job, exc, "Screen text check failed")
     finally:
+        if quota_token is not None:
+            admitted_scope.reset(quota_token)
         try:
             if workdir:
                 await ctx.sandbox.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)
@@ -781,7 +864,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
             pass
 
     job = await video_jobs.owned_job(job.id, ctx, SCREEN_TEXT_KIND)
-    return _screen_text_result(job, cached=False)
+    return await _screen_text_result(job, ctx, cached=False)
 
 
 async def _interrupt_analysis(job, saved_speech=None):
@@ -812,6 +895,8 @@ async def _analysis_failure(job, exc, title, *, saved_speech=None) -> ToolResult
         detail += f' 用户确认重试后，只调用 video_analyze(action="retry", job_id="{job.id}")，沿用原分析模型。'
     from billing.gpt_quota import GPTQuotaExceeded
     quota = {"code": exc.code, "reset_at": exc.reset_at} if isinstance(exc, GPTQuotaExceeded) else {}
+    if isinstance(exc, autopilot_ledger.BudgetStop):
+        quota["budget_stop"] = True
     return ToolResult(title=title, output=detail,
                       metadata={"job_id": job.id, "status": "failed", "model": job.model, "retryable": can_retry, **quota})
 
@@ -834,8 +919,9 @@ Pass `source` as an owned asset_id, a workspace path, or a direct media URL. \
 Frames are sampled with ffmpeg in the sandbox and shown to a vision model \
 together with the transcript; the result is cached per source. Fewer than the \
 configured minimum of frames is an error — the tool never analyses from text \
-alone. Costs: transcription per minute plus the vision call's tokens \
-(reported as credits=).
+alone. Transcription uses video credits. Vision uses GPT quota for consumers \
+and video credits for /v1 scheduled or active marketing-autopilot runs. The \
+autopilot reserves these video charges and refuses new analysis once stopped.
 
 `action="screen_text"` answers one question about a clip: does any text \
 appear in the picture (captions, titles, watermarks, logos, text on objects)? \
@@ -845,7 +931,7 @@ copied verbatim including misspellings. Owned workspace assets are sampled \
 directly from storage. Use it to resolve uncertain picture text, including accidental \
 subtitles, when the existing visual review is insufficient. A \
 retake written to the same workspace path is checked afresh (cache key \
-includes the file's md5). Cost: one vision call (credits=). \
+includes the file's md5). Cost: one vision call. \
 Use retry(job_id) after the user retries a failed analysis of an owned asset. \
 It reuses the saved chat model and never submits video generation."""
 

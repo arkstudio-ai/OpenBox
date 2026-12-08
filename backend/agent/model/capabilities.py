@@ -7,9 +7,12 @@ how prompt caching is expressed. ``model_capabilities`` resolves them into one
 ``ModelCapabilities`` record that the facade (``agent.llm``) attaches to each
 request, so an adapter reads a field instead of matching the model name again.
 
-Configuration wins where it exists today: ``models[].max_tokens`` lowers the
-output allowance, ``models[].context_limit`` sets the context window and
-``models[].vision`` the image input. Everything else is the built-in rule.
+Declarations win over the built-in rules: ``models[].context_limit`` sets the
+context window and ``models[].vision`` the image input, and the limits a
+product tier declares (``core.config.declared_model_limits``) replace the
+guess from the id. ``models[].max_tokens`` only lowers the output allowance,
+and one response never takes more than half the window. Everything else is the
+built-in rule.
 
 Pure: no I/O beyond reading the loaded configuration, no provider calls.
 """
@@ -19,7 +22,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, declared_model_limits
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -89,7 +92,8 @@ def get_model_context_limit(model_id: str) -> int:
 
     Priority:
     1. Config models[].context_limit (user override in openbox.json)
-    2. Model-family heuristic (built-in defaults)
+    2. The window a product tier declares for the model
+    3. Model-family heuristic (built-in defaults)
     """
     # 1. Check config for per-model override
     try:
@@ -101,7 +105,10 @@ def get_model_context_limit(model_id: str) -> int:
     except Exception:
         pass
 
-    # 2. Model-family heuristic
+    declared = declared_model_limits(model_id)
+    if declared is not None:
+        return declared[1]
+    # 3. Model-family heuristic
     return _heuristic_context_limit(model_id)
 
 
@@ -269,7 +276,10 @@ _OUTPUT_RULES: tuple[tuple[tuple[str, ...], int], ...] = (
 
 
 def _builtin_max_output_tokens(model_id: str) -> int:
-    """Built-in per-family output allowance; other models get 32K."""
+    """The declared output allowance, else the per-family one; other models get 32K."""
+    declared = declared_model_limits(model_id)
+    if declared is not None:
+        return declared[0]
     model_lower = model_id.lower()
     for names, limit in _OUTPUT_RULES:
         if any(name in model_lower for name in names):
@@ -298,10 +308,13 @@ def _get_max_output_tokens(model_id: str) -> int:
     built-in values are not verified (a value over the provider's limit is a
     400 on every request), and an entry that omits the field carries
     ``ModelConfig``'s 200,000 default, which must not become a request value.
+    One response never takes more than half the context window, so a small
+    configured window keeps room for the input.
     """
     builtin = _builtin_max_output_tokens(model_id)
     configured = _configured_max_tokens(model_id)
-    return min(builtin, configured) if configured else builtin
+    allowance = min(builtin, configured) if configured else builtin
+    return min(allowance, max(256, get_model_context_limit(model_id) // 2))
 
 
 # -- Reasoning ---------------------------------------------------------------------

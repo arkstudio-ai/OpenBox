@@ -17,7 +17,10 @@ class BillingApi {
   }
 
   Future<BillingPlans> getPlans() async {
-    final response = await _dio.get<Map<String, dynamic>>('/api/billing/plans');
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/api/billing/plans',
+      options: Options(headers: {'X-Billing-Plans': 'monthly-only'}),
+    );
     return BillingPlans.fromJson(response.data ?? const {});
   }
 

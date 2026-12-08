@@ -93,7 +93,7 @@ class PlanCatalog(BaseModel):
         public = self.model_dump(mode="json", exclude={
             "plans": {"__all__": {"gpt_weekly_allowance", "gpt_lifetime_allowance",
                 "gpt_completed_lifetime_allowance", "settlement_price_fen", "payment_fee_fen",
-                "signup_video_credits", "completion_video_credits", "monthly_video_credits"}},
+                "signup_video_credits", "monthly_video_credits"}},
         })
         ratio = read_ratio(self.topup.credits_per_yuan)
         for plan, row in zip(self.plans, public["plans"]):

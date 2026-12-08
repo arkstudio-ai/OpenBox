@@ -20,7 +20,9 @@ def job_lines(
     queue_position: int | None = None,
     retry_after: int | None = 5,
     attached: bool | None = None,
+    credits: str | None = None,
 ) -> list[str]:
+    """The job's receipt. ``credits`` is the charge as this session reads it (``tool_job_lines``)."""
     lines = [f"job_id={job.id}", f"status={job.status}", *reuse_origin_lines(job)]
     if (getattr(job, "request_data", None) or {}).get("background_review"):
         lines.append("background_review=true; use await_ready with all outstanding IDs for picture, speech and timings.")
@@ -69,7 +71,6 @@ def job_lines(
                 "handoff_instruction=use the attached final-video card or "
                 "action=attach; never construct a markdown URL from path or asset_id"
             )
-    credits = (job.result_data or {}).get("credits") if isinstance(getattr(job, "result_data", None), dict) else None
     if credits is not None and job.status == "completed":
         from billing.media import billing_status_lines
 
@@ -90,3 +91,19 @@ def job_lines(
             ]
         )
     return lines
+
+
+async def tool_job_lines(job, ctx, asset=None, *, retry_after: int | None = 5, attached: bool | None = None) -> list[str]:
+    """``job_lines`` with the recorded charge in the credits this session is billed in."""
+    from billing.denomination import ONE, present_tool_credits, snapshot_ratio
+
+    result = getattr(job, "result_data", None) or {}
+    if job.status != "completed" or result.get("credits") is None:
+        return job_lines(job, asset, retry_after=retry_after, attached=attached)
+    prefix = "compose" if getattr(job, "kind", None) == "compose" else "generate"
+    quote = (job.request_data or {}).get("billing_quote") or {}
+    credits = await present_tool_credits(
+        result["credits"], ctx.session_id, usage_key=f"{prefix}:{job.id}",
+        recorded_ratio=snapshot_ratio(quote.get("snapshot")) if quote else ONE,
+    )
+    return job_lines(job, asset, retry_after=retry_after, attached=attached, credits=credits)

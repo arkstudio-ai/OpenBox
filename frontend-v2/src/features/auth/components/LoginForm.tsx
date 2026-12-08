@@ -1,9 +1,10 @@
 import { LegalConsent } from "@/shared/legal/LegalLinks"
 import { stageLegalConsent } from "@/shared/legal/consent"
 import { useState, type FormEvent } from "react"
-import { Link } from "react-router"
+import { Link, useLocation } from "react-router"
 import { useTranslation } from "react-i18next"
 import { paths } from "@/shared/router/paths"
+import { stateReturnPath } from "@/shared/router/returnPath"
 import { cn } from "@/shared/lib/cn"
 import { useLogin, useCompleteAuth, useRegistrationEnabled } from "@/features/auth/api/auth"
 import { useAuthErrorMessage } from "@/features/auth/lib/errors"
@@ -12,6 +13,7 @@ import { SsoButton } from "@/features/auth/components/SsoButton"
 
 /** Card content for the login route (AuthShell supplies the card shell). */
 export function LoginForm() {
+  const location = useLocation()
   const { t } = useTranslation(["auth", "legal"])
   const login = useLogin()
   const registrationOpen = useRegistrationEnabled()
@@ -105,7 +107,8 @@ export function LoginForm() {
       <SsoButton accepted={accepted} />
 
       {registrationOpen && (
-        <Link to={paths.register} className="text-a700 hover:text-ink mt-3.5 text-xs">
+        <Link to={{ pathname: paths.register, search: location.search }}
+          state={{ from: stateReturnPath(location.state) }} className="text-a700 hover:text-ink mt-3.5 text-xs">
           {t("noAccount")}
         </Link>
       )}

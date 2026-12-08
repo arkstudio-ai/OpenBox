@@ -132,6 +132,11 @@ def start(lease, batch) -> None:
 
 
 async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, Any] | None:
+    from agent.agent import get_agent
+    from agent.context.pressure import _find_pending_compaction
+    from agent.extensions.runs import choose_agent
+    from agent.turn_state import resolve_agent_name
+    from billing.partner import follows_partner_route, resolve_partner_turn
     from core.config import PRODUCT_CHAT_MODEL, get_config
     from db.base import get_db_session
     from db.models.session import Session
@@ -155,8 +160,20 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
     user_message = next((message for message in history if message.id == message_id), None)
     if user_message is None:
         return None
+    model_id = PRODUCT_CHAT_MODEL
+    if await follows_partner_route(session):
+        parent_model, parent_variant = resolve_partner_turn(session.model, session.variant, config)
+        agent_name = resolve_agent_name(user_message, session, is_child=bool(session.parent_id))
+        agent = get_agent(await choose_agent(session, user_message.id) or agent_name)
+        model_id, _ = resolve_partner_turn(user_message.model or parent_model, user_message.variant or parent_variant,
+                                           config, agent_model=agent.model)
+        pending = _find_pending_compaction(history)
+        if pending and getattr(pending[0], "model", None):
+            message = pending[0]
+            model_id, _ = resolve_partner_turn(message.model, getattr(message, "variant", None), config,
+                                               stored_compaction=True)
     entry.inputs = recall_inputs(session, user_message, history, user_id=user_id,
-        assistant_scope=assistant_scope, run_id=lease.run_id, model_id=PRODUCT_CHAT_MODEL)
+        assistant_scope=assistant_scope, run_id=lease.run_id, model_id=model_id)
     if nothing_to_recall(entry.inputs.query, user_id, config.memory):
         return None
     return await recall(entry.inputs, session_id=lease.session_id, turn_id=message_id, config=config.memory)

@@ -325,6 +325,7 @@ async def test_a_voice_turns_own_model_never_becomes_the_conversation_default():
     """Measured on QA: voice turns on the faster model left typed turns on it too."""
     from tests.unit.test_assistant_foundation import accounts
     from assistant.service import ensure_main_session
+    from core.config import PRODUCT_CHAT_VARIANT
     from db.models.session import Session
     owner, _, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model")

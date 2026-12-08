@@ -61,6 +61,10 @@ class ToolResult(BaseModel):
     output: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @classmethod
+    def failure(cls, title: str, output: str, code: str, **metadata) -> ToolResult:
+        return cls(title=title, output=output, metadata={**metadata, "error": True, "failure_code": code})
+
 
 @dataclass
 class ToolContext:

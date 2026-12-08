@@ -213,9 +213,9 @@ async def test_over_200_turns_automatically_compacts_then_accepts_input_after_ma
         requests.append(kwargs)
         if len(requests) == 1:
             yield {"type": "tool_call", "tool": "read", "args": {}, "call_id": "read-before-compaction"}
-            # Exercise the real token threshold: the 128k context minus
-            # reserved output space, independent of the number of messages.
-            yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 127000, "output": 10}}
+            # Exercise the product route's 840k compaction threshold,
+            # independent of the number of persisted messages.
+            yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 841000, "output": 10}}
         else:
             yield {"type": "text_delta", "text": "Continued with the compressed context."}
             yield {"type": "finish", "reason": "stop", "usage": {"input": 3000, "output": 20}}

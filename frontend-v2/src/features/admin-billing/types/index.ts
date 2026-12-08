@@ -92,6 +92,7 @@ export interface LedgerEntry {
 }
 
 export interface UsageBucket {
+  meter: "video" | "gpt"
   status: string
   events: number
   total_tokens: number

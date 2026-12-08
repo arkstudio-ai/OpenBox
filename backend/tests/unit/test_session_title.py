@@ -1,4 +1,4 @@
-"""Titles use the chat selection and its provider, independent of helper models."""
+"""Titles use the fixed chat binding and finish independently of the reply."""
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -18,7 +18,7 @@ def completion(monkeypatch):
     config = OpenBoxConfig.model_validate({
         "model": "default/model",
         "mcp_filter_model": "helper/small",
-        "models": [{"id": name} for name in ("chat/selected", "chat/later", "default/model")],
+        "models": [{"id": name} for name in ("chat/selected", "chat/later", "default/model", PRODUCT_CHAT_MODEL)],
         "provider": {
             name: {"api_key": f"{name}-test-key", "base_url": f"https://{name}.invalid/v1"}
             for name in ("chat", "default", "helper", "openai")
@@ -34,14 +34,17 @@ def completion(monkeypatch):
 
 
 @pytest.mark.parametrize(("message_model", "session_model"), [
-    ("chat/selected", "chat/later"), (None, "chat/selected"), (None, None),
-    ("retired/model", "chat/selected"), (None, "retired/model"),
+    ("chat/selected", "chat/later"),
+    (None, "chat/selected"),
+    (None, None),
+    ("retired/model", "chat/selected"),
+    (None, "retired/model"),
 ])
-async def test_title_uses_the_product_route_for_all_historical_choices(
+async def test_title_uses_fixed_model_and_matching_provider(
     state, completion, message_model, session_model,
 ):
     message = await create_user_message("s1", "帮我规划新店活动", model=message_model, user_id="u1")
-    # Exercise old conversations containing either a turn choice or session default.
+    # Historical message and session choices both remain on the fixed route.
     await update_session("s1", user_id="u1", title="", model=session_model)
 
     await loop._ensure_title("s1", message, user_id="u1")

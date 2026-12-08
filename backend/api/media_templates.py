@@ -28,7 +28,7 @@ class Confirmation(BaseModel):
 
 class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    session_id: str = Field(min_length=1, max_length=64)
+    session_id: str | None = Field(default=None, min_length=1, max_length=64)
     scene: str = Field(min_length=1, max_length=32)
     share_finished_preview: Literal[True]
 
@@ -37,6 +37,7 @@ class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     decision: Literal["listed", "rejected", "withdrawn"]
     reason: str = Field(default="", max_length=2000)
+    admin_trial_session_id: str | None = Field(default=None, min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def require_reason(self):
@@ -110,13 +111,24 @@ async def queue(entry_id: EntryId | None = None, scene: str | None = Query(None,
     return await library.admin_list(entry_id, scene, status, q.strip(), limit, offset)
 
 
-@admin.get("/{edition_id}")
-async def detail(edition_id: str):
-    operation = library.legacy_detail if edition_id.startswith(library.video_templates.PREFIX) else library.review_detail
-    return await checked(operation(edition_id))
+@admin.get("/{edition_id}", dependencies=[Depends(get_workspace)])
+async def detail(edition_id: str, user=Depends(live_admin)):
+    if edition_id.startswith(library.video_templates.PREFIX):
+        return await checked(library.legacy_detail(edition_id))
+    return await checked(library.review_detail(edition_id, *_scope(user)))
 
 
-@admin.post("/{edition_id}/decision")
+@admin.post("/{edition_id}/trial", status_code=201, dependencies=[Depends(get_workspace)])
+async def start_admin_trial(edition_id: str, user=Depends(live_admin)):
+    return await checked(library.start_admin_trial(*_scope(user), edition_id, user.get("ui_language")))
+
+
+@admin.post("/{edition_id}/confirm", dependencies=[Depends(get_workspace)])
+async def confirm_admin_trial(edition_id: str, body: Confirmation, user=Depends(live_admin)):
+    return await checked(library.confirm_admin_trial(*_scope(user), edition_id, body.session_id, body.output_asset_id))
+
+
+@admin.post("/{edition_id}/decision", dependencies=[Depends(get_workspace)])
 async def decision(edition_id: str, body: Decision, request: Request, user=Depends(live_admin)):
     if edition_id.startswith(library.video_templates.PREFIX):
         from api.admin_skills import _settle
@@ -132,7 +144,8 @@ async def decision(edition_id: str, body: Decision, request: Request, user=Depen
                                                 actor_user_id=user["user_id"])
         return await _settle(result, action="admin.media_template.legacy_decision", admin=user,
                              request=request, detail={"note": body.reason})
-    return await checked(library.decide(edition_id, user["user_id"], body.decision, body.reason))
+    return await checked(library.decide(edition_id, *_scope(user), body.decision, body.reason,
+                                        body.admin_trial_session_id))
 
 
 router.include_router(author)

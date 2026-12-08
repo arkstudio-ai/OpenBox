@@ -82,6 +82,7 @@ class Session(BaseModel):
     slug: str = ""
     # Internal fields
     project_id: str = "default"
+    api_key_id: str | None = Field(default=None, exclude=True, repr=False)
     parent_id: str | None = None  # Links child (subtask) sessions to their parent
     kind: str = "normal"  # "normal" | "cron" (cron run transcript)
     light_entry: str | None = None  # Light home entry id for a guided topic chat
@@ -124,6 +125,7 @@ def _orm_to_session(row: SessionORM) -> Session:
         token_usage=_stored_token_usage(row.token_usage),
         slug=row.slug or "",
         project_id=row.project_id or "default",
+        api_key_id=getattr(row, "api_key_id", None),
         parent_id=row.parent_id,
         kind=getattr(row, "kind", None) or "normal",
         light_entry=getattr(row, "light_entry", None) or None,

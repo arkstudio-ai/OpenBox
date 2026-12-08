@@ -317,6 +317,7 @@ class BillingPlan {
     required this.creditPeriod,
     required this.recommended,
     this.signupGiftCredits,
+    this.completionVideoCredits,
   });
 
   factory BillingPlan.fromJson(Map<String, dynamic> json) {
@@ -329,6 +330,7 @@ class BillingPlan {
       creditPeriod: asString(json['credit_period']) ?? 'monthly',
       recommended: asBool(json['recommended']) ?? false,
       signupGiftCredits: asString(json['signup_gift_credits']),
+      completionVideoCredits: asString(json['completion_video_credits']),
     );
   }
 
@@ -339,6 +341,7 @@ class BillingPlan {
   final String creditPeriod;
   final bool recommended;
   final String? signupGiftCredits;
+  final String? completionVideoCredits;
 }
 
 class TopupRules {

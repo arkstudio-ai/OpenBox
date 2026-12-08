@@ -676,14 +676,42 @@ class VideoComposeConfig(BaseModel):
 
 ChatTier = Literal["high", "medium", "low", "standard", "creative", "deep", "fast"]
 
+DEFAULT_AGENT_MODEL = "anthropic/claude-sonnet-4-20250514"
 # These routes use the deployment's OpenAI-compatible gateway. Gemini's
 # effort-suffixed routes carry their thinking level in the model ID.
 PRODUCT_CHAT_MODEL = "openai/gpt-6.2-sol"
 PRODUCT_CHAT_VARIANT = "medium"
 PRODUCT_CHAT_TIER = "standard"
+PRODUCT_CHAT_CONTEXT_LIMIT = 1_050_000
+PRODUCT_CHAT_OUTPUT_LIMIT = 128_000
+#: (tier, model, variant, output tokens, context window): the product tiers declare
+#: their model's limits, which outrank the model layer's guesses from the id
+#: (``declared_model_limits``).
 PRODUCT_CHAT_TIERS = (
-    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, 128_000, 1_050_000),
+    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, PRODUCT_CHAT_OUTPUT_LIMIT, PRODUCT_CHAT_CONTEXT_LIMIT),
 )
+PARTNER_LEGACY_CHAT_MODELS = (
+    PRODUCT_CHAT_MODEL,
+    "openai/gemini-4-neon-xhigh",
+    "openai/gemini-4-carbon-high",
+    "openai/gemini-3.8-flash-tiered",
+)
+
+
+def declared_model_limits(model_id: str) -> tuple[int, int] | None:
+    """(output tokens, context window) a product tier declares for ``model_id``, else None."""
+    for _tier, model, _variant, output_limit, context_limit in PRODUCT_CHAT_TIERS:
+        if model == model_id:
+            return output_limit, context_limit
+    return None
+
+
+class PartnerChatConfig(BaseModel):
+    """Deployment chat settings before the product's fixed route is applied."""
+
+    model: str
+    models: list[ModelConfig]
+    product_chat: bool
 
 
 class ChatTierConfig(BaseModel):
@@ -1086,7 +1114,8 @@ class OpenBoxConfig(BaseModel):
     skill_store_review: bool = True
 
     # -- Agent --
-    model: str = "anthropic/claude-sonnet-4-20250514"
+    model: str = DEFAULT_AGENT_MODEL
+    partner_chat: PartnerChatConfig | None = Field(default=None, exclude=True)
     mcp_filter_model: str = ""
     # Next-step chips: empty inherits the model used by the current chat turn,
     # not the deployment default or the MCP filtering model.
@@ -1464,10 +1493,21 @@ def _apply_env_overrides(data: dict) -> dict:
             else:
                 data[field_name] = value
 
-    # Chat has one server-owned route. Retain the configured model catalogue
-    # for specialized callers and historic provider bindings.
-    data["model"] = PRODUCT_CHAT_MODEL
     tiers = data.setdefault("model_tiers", {})
+    partner_product_chat = os.environ.get("OPENBOX_PRODUCT_CHAT_TIERS")
+    partner_product_chat = (tiers.get("product_chat", False) if partner_product_chat is None
+                            else partner_product_chat.lower() == "true")
+    partner_model = os.environ.get("OPENBOX_MODEL") or data.get("model", DEFAULT_AGENT_MODEL)
+    partner_models = list(data.get("models") or [])
+    if partner_product_chat:
+        partner_model = PRODUCT_CHAT_MODEL
+        declared = {model.get("id") for model in partner_models}
+        partner_models.extend({"id": model} for model in PARTNER_LEGACY_CHAT_MODELS if model not in declared)
+    data["partner_chat"] = {"model": partner_model, "models": partner_models, "product_chat": partner_product_chat}
+
+    # Product chat has one server-owned route. The API-key contract resolves
+    # against the deployment settings captured above.
+    data["model"] = PRODUCT_CHAT_MODEL
     tiers["product_chat"] = True
     tiers.pop("chat", None)
 

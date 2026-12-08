@@ -11,7 +11,7 @@ def owned_ready_query(user_id, workspace_id=None):
         FileAsset.status == "ready", FileAsset.is_deleted.is_(False))
 
 
-def resource_query(user_id, workspace_id, *, owned_only=False):
+def resource_query(user_id, workspace_id, *, owned_only=False, include_recoverable=False):
     from db.models.session import Session
     from db.models.video_job import VideoJob
     from light.remake_case import job_versions
@@ -28,8 +28,12 @@ def resource_query(user_id, workspace_id, *, owned_only=False):
         FileAsset.name.regexp_match(r"^wan-story-[0-9a-f]{28}-commercial-"),
         select(Session.id).where(Session.id == FileAsset.session_id, Session.light_entry == "video").exists(),
     )
+    status = FileAsset.status == "ready"
+    if include_recoverable:
+        status = or_(status, and_(FileAsset.user_id == user_id, FileAsset.status == "failed",
+                                  FileAsset.watermark["delivery_failed"].as_boolean().is_(True)))
     query = select(FileAsset).where(FileAsset.workspace_id == workspace_id,
-        FileAsset.is_deleted.is_(False), FileAsset.status == "ready",
+        FileAsset.is_deleted.is_(False), status,
         FileAsset.transient.is_(False), asset_audience(user_id, FileAsset),
         or_(FileAsset.source != "agent", and_(~remake_take, ~remake_still)))
     return query.where(FileAsset.user_id == user_id) if owned_only else query

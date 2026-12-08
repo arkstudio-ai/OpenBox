@@ -18,7 +18,7 @@ import pytest
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 import main
-from core.config import OpenBoxConfig
+from core.config import PRODUCT_CHAT_MODEL, OpenBoxConfig
 from trajectory import spool
 from trajectory.emitter import get_emitter, reset_emitter_for_tests
 from trajectory.plugin import worker_mode
@@ -151,6 +151,50 @@ def events(monkeypatch) -> list[str]:
     module.start_meta_sync, module.stop_meta_sync = start_meta_sync, stop_meta_sync
     monkeypatch.setitem(sys.modules, "trajectory.meta_sync", module)
     return calls
+
+
+async def test_hosted_startup_explains_missing_fixed_chat_provider(monkeypatch):
+    config = OpenBoxConfig(jwt_secret="fixture", model_tiers={"product_chat": True})
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.delenv("OPENBOX_REQUIRE_PRODUCT_CHAT", raising=False)
+    with pytest.raises(RuntimeError, match=r"gpt-6\.2-sol.*provider_missing.*provider\.openai.*openbox\.json"):
+        async with main.lifespan(main.create_app()):
+            pytest.fail("A hosted app with an unusable fixed chat route started serving")
+
+
+@pytest.mark.parametrize(("provider", "reason"), [
+    ({"base_url": "https://chat.invalid/v1"}, "api_key_missing"),
+    ({"api_key": "fixture"}, "base_url_missing"),
+])
+async def test_hosted_startup_reports_the_declared_provider_slot(monkeypatch, provider, reason):
+    config = OpenBoxConfig(
+        jwt_secret="fixture", model_tiers={"product_chat": True},
+        models=[{"id": PRODUCT_CHAT_MODEL, "provider": "azure"}], provider={"azure": provider},
+    )
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.delenv("OPENBOX_REQUIRE_PRODUCT_CHAT", raising=False)
+    with pytest.raises(RuntimeError, match=rf"{reason}.*provider\.azure.*openbox\.json"):
+        async with main.lifespan(main.create_app()):
+            pytest.fail("Startup accepted a missing configured provider input")
+
+
+@pytest.mark.parametrize("partner_only", [True, False])
+async def test_hosted_startup_accepts_partner_only_or_configured_consumer(quiet_backend, monkeypatch, partner_only):
+    providers = {} if partner_only else {"openai": {"api_key": "fixture", "base_url": "https://chat.invalid/v1"}}
+    config = OpenBoxConfig(jwt_secret="fixture", model_tiers={"product_chat": True}, provider=providers)
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setenv("OPENBOX_REQUIRE_PRODUCT_CHAT", "0" if partner_only else "1")
+    monkeypatch.setenv("TRAJECTORY_WORKER_MODE", "off")
+    warning = MagicMock(wraps=main.log.warning)
+    monkeypatch.setattr(main.log, "warning", warning)
+    async with main.lifespan(main.create_app()):
+        pass
+    notices = [call.args[0] for call in warning.call_args_list if "OPENBOX_REQUIRE_PRODUCT_CHAT=0" in call.args[0]]
+    if partner_only:
+        notice, = notices
+        assert "Consumer chat availability" in notice
+    else:
+        assert notices == []
 
 
 def test_worker_mode_defaults_to_external_with_jwt_and_embedded_without(monkeypatch):
@@ -360,3 +404,12 @@ def test_fresh_business_app_loads_the_worker_only_in_embedded_mode(mode, tmp_pat
     else:
         assert {"trajectory.worker.routes", "trajectory.worker.ws", "trajectory.store.database"} <= set(body["modules"])
         assert len(body["routes"]) == ADMIN_ROUTE_COUNT
+
+
+async def test_hosted_startup_requires_the_delivery_watermark_font(monkeypatch, tmp_path):
+    config = OpenBoxConfig(jwt_secret="fixture")
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setattr("assets.watermark._WATERMARK_FONT", tmp_path / "absent.ttf")
+    with pytest.raises(RuntimeError, match=r"absent\.ttf.*backend/assets/fonts"):
+        async with main.lifespan(main.create_app()):
+            pytest.fail("A hosted app without the delivery watermark font started serving")

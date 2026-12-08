@@ -288,7 +288,7 @@ async def test_responses_payload_uses_stable_normalized_schemas(monkeypatch):
         llm, "_get_provider_kwargs",
         lambda _model: {"api_key": "test", "api_base": "https://example.test/v1"},
     )
-    monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
+    monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 1000)
 
     for _ in range(2):
@@ -340,7 +340,7 @@ async def test_litellm_payload_uses_stable_normalized_schemas(monkeypatch):
         monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
     monkeypatch.setattr(litellm, "acompletion", fake_completion)
     monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
-    monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
+    monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 1000)
     monkeypatch.setattr(llm, "_detect_provider", lambda _model: "anthropic")
 

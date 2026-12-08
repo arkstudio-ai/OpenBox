@@ -24,8 +24,14 @@ def job_lines(
 ) -> list[str]:
     """The job's receipt. ``credits`` is the charge as this session reads it (``tool_job_lines``)."""
     lines = [f"job_id={job.id}", f"status={job.status}", *reuse_origin_lines(job)]
+    roles = (getattr(job, "request_data", None) or {}).get("roles")
+    if getattr(job, "kind", None) == "segment" and isinstance(roles, list):
+        # The roles the provider received for the shot's references, so a
+        # review can tell which reference the clip was asked to follow.
+        roles = [role for role in roles if isinstance(role, str)]
+        lines.append(f"reference_roles={','.join(roles) if roles else 'none'}")
     if (getattr(job, "request_data", None) or {}).get("background_review"):
-        lines.append("background_review=true; use await_ready with all outstanding IDs for picture, speech and timings.")
+        lines.append("background_review=true; await_ready returns the picture, speech and timings.")
     production_id = getattr(job, "production_id", None)
     segment_id = getattr(job, "segment_id", None)
     if production_id:

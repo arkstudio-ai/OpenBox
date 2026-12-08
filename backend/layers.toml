@@ -119,6 +119,8 @@ catalogs = "products"
 # Writing to a session row from a product transaction: open the write, lock the row
 # and refuse a revoked run.
 "session.internal_parts" = ["begin_session_write", "lock_fenced"]
+# A change to a session's transcript that the log's invariants refuse (nothing is written).
+"session.transcript_writer" = ["TranscriptConflictError"]
 
 # Packages that are one product: imports between them are internal to it, not
 # a dependency between two products. Give each a reason, or pick a direction

@@ -14,7 +14,7 @@ from bus.events import SESSION_STATUS, SESSION_TITLE
 from db.base import get_db_session
 from db.models.session import Session as SessionORM
 from db.models.message import Message as MessageORM
-from db.models.part import Part as PartORM, PRIVATE_TOOL_PART_FIELDS, public_part_data
+from db.models.part import Part as PartORM, public_part_data
 from models.message import SessionStatus, TokenUsage, MessageWithParts, MessageInfo, MessagePart, StepStartPart
 from core.identifier import descending, ascending
 from core.log import create_logger
@@ -1098,12 +1098,8 @@ async def _insert_user_message_locked(
     origin_ref: dict | None = None,
 ) -> MessageWithParts:
     """Insert one canonical User Message into an existing transaction."""
-    from session.event_append import (
-        append_message_events_locked,
-        append_part_event_locked,
-        ensure_surface_seed_locked,
-        prepare_agent_event_write,
-    )
+    from session import transcript_writer
+    from session.event_append import prepare_agent_event_write
     from models.message import TextPart, id_to_iso
     from agent.input_origin import checked_origin, NON_HUMAN_ORIGINS
 
@@ -1147,7 +1143,8 @@ async def _insert_user_message_locked(
     bound = agent_session_kind(agent)
     if bound is not None and bound.kind != owner.kind:
         raise ValueError(bound.refusal("reserved"))
-    await ensure_surface_seed_locked(db, owner)
+    # Invalidating a pending question below may append to the log first.
+    await transcript_writer.prepare(db, owner)
     from question import runtime
     from agent.recording import mark_recording_in_tx, markers, saved_identity as identity
     execution = await runtime.execution_locked(db, session_id, user_id)
@@ -1167,10 +1164,10 @@ async def _insert_user_message_locked(
         runtime.after_commit(db, lambda: runtime.publish_invalidated(invalidated))
         from session.status import discard_pending_abort
         runtime.after_commit(db, lambda: discard_pending_abort(session_id))
-    msg_row = MessageORM(
+    # The input's own facts follow (turn.started, input.accepted, and the
+    # message and part commits under its turn's trace), so the change records none.
+    await transcript_writer.append(db, owner, transcript_writer.MessageCreated(
         id=msg_id,
-        session_id=session_id,
-        user_id=user_id,
         role="user",
         client_message_id=client_message_id,
         agent=agent,
@@ -1178,48 +1175,10 @@ async def _insert_user_message_locked(
         variant=variant,
         format=output_format,
         created_at=created_at,
-    )
-    db.add(msg_row)
-    part_row = PartORM(
-        id=text_part_id,
-        message_id=msg_id,
-        session_id=session_id,
-        user_id=user_id,
-        type="text",
-        data=text_part.model_dump(),
-        created_at=created_at,
-    )
-    db.add(part_row)
-    extra_rows: list[PartORM] = []
-    for extra in additional_parts:
-        extra_data = public_part_data(extra.model_dump())
-        extra_row = PartORM(
-            id=extra.id,
-            message_id=msg_id,
-            session_id=session_id,
-            user_id=user_id,
-            type=extra_data.get("type", "text"),
-            data=extra_data,
-            created_at=created_at,
-        )
-        db.add(extra_row)
-        extra_rows.append(extra_row)
-    await db.flush()
-    await append_message_events_locked(
-        db,
-        owner,
-        msg_row,
-        operation="created",
-        run_fence=run_fence,
-        logical_turn_id=logical_turn_id,
-    )
-    await append_part_event_locked(
-        db, owner, part_row, msg_row, operation="created", run_fence=run_fence,
-    )
-    for extra_row in extra_rows:
-        await append_part_event_locked(
-            db, owner, extra_row, msg_row, operation="created", run_fence=run_fence,
-        )
+        parts=tuple(transcript_writer.PartCreated(data=part.model_dump())
+                    for part in (text_part, *additional_parts)),
+        turn_id=logical_turn_id,
+    ), run_fence=run_fence)
     if trace is not None:
         from agent.recording import record
         trace = trace.derive(generation=execution.generation)
@@ -1305,12 +1264,7 @@ async def create_assistant_message(
 async def create_assistant_message_locked(db, session_row, parent_id, *, model_id=None, agent=None,
                                           run_fence=None, step_start=None, finish=None) -> MessageInfo:
     """Append under the owning Session lock and publish only after commit."""
-    from question.runtime import after_commit
-    from session.event_append import (
-        append_message_events_locked,
-        append_part_event_locked,
-        ensure_surface_seed_locked,
-    )
+    from session import transcript_writer
 
     session_id, user_id = session_row.id, session_row.user_id
     if step_start is not None and (
@@ -1331,50 +1285,10 @@ async def create_assistant_message_locked(db, session_row, parent_id, *, model_i
         agent=agent,
     )
 
-    await ensure_surface_seed_locked(db, session_row)
-    msg_row = MessageORM(
-        id=msg_id,
-        session_id=session_id,
-        user_id=user_id,
-        role="assistant",
-        summary=False,
-        parent_id=parent_id,
-        finish=finish,
-        model_id=model_id,
-        agent=agent,
-        created_at=now,
-    )
-    db.add(msg_row)
-    await record_projection_in_tx(db, session_id, user_id, "message.committed",
-        {"message": info.model_dump(mode="json"), "operation": "created"}, message_id=msg_id)
-    await db.flush()
-    await append_message_events_locked(
-        db,
-        session_row,
-        msg_row,
-        operation="created",
-        run_fence=run_fence,
-    )
-    if step_start is not None:
-        from session.event_append import sanitize_public_part_data
-        from session.event_fold import json_safe_copy
-        step_start.message_id = msg_id
-        part_dict = json_safe_copy(sanitize_public_part_data(public_part_data(step_start.model_dump())))
-        part_row = PartORM(id=step_start.id, message_id=msg_id, session_id=session_id,
-            user_id=user_id, type=step_start.type, data=part_dict, created_at=now)
-        db.add(part_row)
-        await db.flush()
-        await append_part_event_locked(db, session_row, part_row, msg_row,
-            operation="created", run_fence=run_fence)
-        await record_projection_in_tx(db, session_id, user_id, "part.committed",
-            {"part": part_dict, "operation": "created"}, message_role=msg_row.role,
-            message_id=msg_id, part_id=step_start.id)
-
-    # Publish MESSAGE_CREATED so frontend creates the message entry
-    # before subsequent part.created / text_delta events arrive
-    from bus.events import MESSAGE_CREATED
+    # MESSAGE_CREATED is announced before the step's part.created, so the
+    # frontend has the message entry before its parts and text deltas arrive.
     from models.message import id_to_iso
-    msg = MessageWithParts(
+    announced = MessageWithParts(
         id=msg_id,
         session_id=session_id,
         role="assistant",
@@ -1385,21 +1299,24 @@ async def create_assistant_message_locked(db, session_row, parent_id, *, model_i
         finish=finish,
         agent=agent,
     )
-    payload = {
-        "userId": user_id,
-        "sessionId": session_id,
-        "message": msg.model_dump(),
-    }
-    if run_fence is not None:
-        payload["generation"] = run_fence[2]
-
-    def publish():
-        bus.publish(MESSAGE_CREATED, payload)
-        if step_start is not None:
-            _publish_part(step_start, is_new=True, user_id=user_id, run_fence=run_fence)
-
-    after_commit(db, publish)
-
+    parts: tuple = ()
+    if step_start is not None:
+        step_start.message_id = msg_id
+        parts = (transcript_writer.PartCreated(data=step_start.model_dump(), record=True, announce=True),)
+    await transcript_writer.append(db, session_row, transcript_writer.MessageCreated(
+        id=msg_id,
+        role="assistant",
+        summary=False,
+        parent_id=parent_id,
+        finish=finish,
+        model_id=model_id,
+        agent=agent,
+        created_at=now,
+        parts=parts,
+        fact=transcript_writer.Fact("message.committed", {
+            "message": info.model_dump(mode="json"), "operation": "created"}),
+        announce=announced.model_dump(),
+    ), run_fence=run_fence)
     return info
 
 
@@ -1443,11 +1360,8 @@ async def update_message_info(
     session_usage: TokenUsage | None = None
     if values:
         async with get_db_session() as db:
-            from session.event_append import (
-                append_message_events_locked,
-                ensure_surface_seed_locked,
-                prepare_agent_event_write,
-            )
+            from session import transcript_writer
+            from session.event_append import prepare_agent_event_write
 
             session_row = await prepare_agent_event_write(
                 db,
@@ -1455,46 +1369,37 @@ async def update_message_info(
                 user_id=user_id,
                 run_fence=run_fence,
             )
-            await ensure_surface_seed_locked(db, session_row)
-            write = update(MessageORM).where(
+            row = (await db.execute(select(MessageORM).where(
                 MessageORM.id == info.id,
                 MessageORM.session_id == info.session_id,
                 MessageORM.user_id == user_id,
-            ).returning(MessageORM).execution_options(synchronize_session=False, populate_existing=True)
-            terminal_receipt = session_tokens is not None and info.finish is not None
-            first_write = write
-            if terminal_receipt:
-                # The open -> closed transition owns the receipt. A message
-                # closed without any counts can also accept its first late receipt.
-                from sqlalchemy import String, cast, func
-                empty_receipt = func.coalesce(cast(MessageORM.tokens, String), "null").in_(("null", "{}"))
-                first_write = write.where(or_(MessageORM.finish.is_(None), empty_receipt))
-                values.setdefault("tokens", session_tokens.model_dump())
-            row = (await db.execute(first_write.values(**values))).scalar_one_or_none()
-            if row is None and terminal_receipt:
-                # A delivered receipt can be retried after the commit acknowledgement
-                # is lost. Keep the recorded attempt and still apply metadata updates.
-                session_tokens = None
-                values.pop("tokens")
-                row = (await db.execute(write.values(**values))).scalar_one_or_none()
-                if row is not None:
-                    info.tokens = TokenUsage.model_validate(row.tokens)
+            ))).scalar_one_or_none()
             if row is None:
                 raise LookupError("message not found")
-            if run_fence is not None:
+            if session_tokens is not None and info.finish is not None:
+                # The open -> closed transition owns the receipt. A message
+                # closed without any counts can also accept its first late receipt.
+                values.setdefault("tokens", session_tokens.model_dump())
+                if row.finish is not None and row.tokens not in (None, {}):
+                    # A delivered receipt can be retried after the commit acknowledgement
+                    # is lost. Keep the recorded attempt and still apply metadata updates.
+                    session_tokens = None
+                    values.pop("tokens")
+                    info.tokens = TokenUsage.model_validate(row.tokens)
+
+            async def settle(message) -> None:
                 # The kind's own settlement of a finished message (the assistant's
                 # report, coordination and decisions), before its canonical event.
                 await session_kind(session_row).message_finished_locked(
-                    db, session_row, row, info, run_fence=run_fence, created_parts=report_parts)
-            await append_message_events_locked(
-                db,
-                session_row,
+                    db, session_row, message, info, run_fence=run_fence, created_parts=report_parts)
+
+            await transcript_writer.append(db, session_row, transcript_writer.MessageUpdated(
                 row,
-                operation="updated",
-                run_fence=run_fence,
-            )
-            await record_projection_in_tx(db, info.session_id, user_id, "message.committed",
-                {"message": info.model_dump(mode="json"), "operation": "updated"}, message_id=info.id)
+                values,
+                settle=settle if run_fence is not None else None,
+                fact=transcript_writer.Fact("message.committed", lambda: {
+                    "message": info.model_dump(mode="json"), "operation": "updated"}),
+            ), run_fence=run_fence)
             if info.summary and info.finish == "stop":
                 await record_projection_in_tx(db, info.session_id, user_id, "context.replaced",
                     {"reason": "compaction", "summary_message_id": info.id,
@@ -1577,27 +1482,14 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
                            run_fence: RunFence | None) -> None:
     """Persist under prepare_agent_event_write's owned fence and publish on commit."""
     from question.runtime import after_commit
-    from session.event_append import (
-        append_part_event_locked,
-        ensure_surface_seed_locked,
-        sanitize_public_part_data,
-    )
-    from session.event_fold import json_safe_copy
+    from session import transcript_writer
     from session.tool_part_identity import tool_part_identity_values
 
     if session_row.id != part.session_id or session_row.user_id != user_id:
         raise LookupError("part does not belong to the locked session")
     identity_values = tool_part_identity_values(part)
+    msg_id, session_id = part.message_id or "", part.session_id or ""
 
-    part_dict = sanitize_public_part_data(public_part_data(part.model_dump()))
-    msg_id = part_dict.get("message_id", "")
-    session_id = part_dict.get("session_id", "")
-
-    # PostgreSQL JSONB cannot store actual NUL bytes. Strip only those bytes;
-    # a literal ``\\u0000`` code sample is ordinary user content and survives.
-    part_dict = json_safe_copy(part_dict)
-
-    await ensure_surface_seed_locked(db, session_row)
     by_id = PartORM.id == part.id
     retry_create = is_new and part.type == "retry"
     part_match = by_id
@@ -1625,93 +1517,28 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
         raise LookupError("message not found")
     message_row, row = found
     if retry_create and row is not None and row.id != part.id:
-        part.id = part_dict["id"] = row.id
+        part.id = row.id
     if is_new:
-        created_now = False
-        if row is None:
-            row = PartORM(
-                id=part.id,
-                message_id=msg_id,
-                session_id=session_id,
-                user_id=user_id,
-                type=part_dict.get("type", "text"),
-                data=part_dict,
-                **identity_values,
-                created_at=datetime.now(timezone.utc),
-            )
-            db.add(row)
-            await db.flush()
-            created_now = True
-        else:
-            expected_identity = all(
-                getattr(row, key) == value
-                for key, value in identity_values.items()
-            )
-            if not (
-                row.message_id == msg_id
-                and row.session_id == session_id
-                and row.user_id == user_id
-                and row.type == part_dict.get("type", "text")
-                and row.data == part_dict
-                and expected_identity
-            ):
-                raise ValueError("Part create idempotency conflict")
+        if row is None and part.type == "retry" and part.usage is not None:
+            # This attempt and its receipt commit together, even if backoff is interrupted.
+            totals = await _add_step_tokens_locked(db, session_id, user_id, session_row.token_usage,
+                                                   session_row.model, part.usage, update_context=False)
+            after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
+        # A repeated create of the same stable Part is an idempotent retry,
+        # while a later update that returns A -> B -> A is three real events.
+        change = transcript_writer.PartCreated(part.model_dump(), message=message_row, identity=identity_values,
+                                               stored=row, record=True, announce=True)
     else:
         if row is None:
             raise LookupError("part not found")
-        row.data = part_dict
-        for key, value in identity_values.items():
-            setattr(row, key, value)
-        await db.flush()
-    if is_new and created_now and part.type == "retry" and part.usage is not None:
-        # This attempt and its receipt commit together, even if backoff is interrupted.
-        totals = await _add_step_tokens_locked(db, session_id, user_id, session_row.token_usage,
-                                               session_row.model, part.usage, update_context=False)
-        after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
-    # A repeated create of the same stable Part is an idempotent retry,
-    # while a later update that returns A -> B -> A is three real events.
-    if not is_new or created_now:
-        await append_part_event_locked(
-            db,
-            session_row,
-            row,
-            message_row,
-            operation="created" if is_new else "updated",
-            run_fence=run_fence,
-        )
+        change = transcript_writer.PartUpdated(row, part.model_dump(), message=message_row,
+                                               identity=identity_values, record=True, announce=True)
+    written = await transcript_writer.append(db, session_row, change, run_fence=run_fence)
     if part.type == "file" and message_row.role == "assistant":
         from agent.extensions import extensions
         delivery = extensions().file_delivery
         if delivery is not None:
-            await delivery.record_locked(db, session_row, part_dict)
-    await record_projection_in_tx(db, session_id, user_id, "part.committed",
-        {"part": part_dict, "operation": "created" if is_new else "updated"},
-        message_role=message_row.role, message_id=msg_id, part_id=part.id)
-
-    after_commit(db, lambda: _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence))
-
-
-def _publish_part(part: MessagePart, *, is_new: bool, user_id: str, run_fence: RunFence | None) -> None:
-    from session.event_append import sanitize_public_part_data
-    # Exclude internal fields from SSE event (frontend doesn't need them)
-    sse_dict = sanitize_public_part_data(public_part_data(part.model_dump(exclude={
-        "session_id",
-        "message_id",
-        "state",
-        *PRIVATE_TOOL_PART_FIELDS,
-    })))
-
-    from bus.events import PART_CREATED, PART_UPDATED
-    event_type = PART_CREATED if is_new else PART_UPDATED
-    payload = {
-        "userId": user_id,
-        "sessionId": part.session_id,
-        "messageId": part.message_id,
-        "part": sse_dict,
-    }
-    if run_fence is not None:
-        payload["generation"] = run_fence[2]
-    bus.publish(event_type, payload)
+            await delivery.record_locked(db, session_row, written.data)
 
 
 async def get_messages(
@@ -1916,36 +1743,6 @@ async def get_message_window(
     return MessageWindow(messages=_assemble(session_id, messages, parts), has_more=has_more)
 
 
-class RegenerateConflictError(ValueError):
-    """The cutoff would remove a committed compaction summary but keep its boundary."""
-
-
-async def _refuse_stranded_compaction_boundary(db, session_id: str, user_id: str, doomed: list[str]) -> None:
-    """Refuse a cutoff between a committed compaction boundary and its summary.
-
-    The summary is newer than its boundary, so only such a cutoff (in practice
-    the summary's own id) removes one without the other. A summary answers no
-    prompt: there is nothing to regenerate, and the boundary left behind used
-    to make every later projection fail.
-    """
-    from db.models.agent_event import AgentEvent
-
-    removed = set(doomed)
-    replacements = (await db.execute(
-        select(AgentEvent.payload).where(
-            AgentEvent.session_id == session_id,
-            AgentEvent.user_id == user_id,
-            AgentEvent.kind == "surface.replacement",
-            AgentEvent.message_id.in_(doomed),
-        )
-    )).scalars().all()
-    if any(str((payload or {}).get("boundary_user_message_id") or "") not in removed
-           for payload in replacements):
-        raise RegenerateConflictError(
-            "A compaction summary cannot be regenerated; regenerate a reply instead"
-        )
-
-
 async def delete_messages_from(
     session_id: str,
     message_id: str,
@@ -1967,15 +1764,12 @@ async def delete_messages_from(
     before it still hold the removed branch, so superseded messages stay
     auditable without leaking back into model context.
 
-    Raises ``RegenerateConflictError``, changing nothing, when the cutoff would
-    remove a committed compaction summary but keep its boundary.
+    Raises ``transcript_writer.TranscriptConflictError``, changing nothing,
+    when the cutoff would remove a committed compaction summary but keep its
+    boundary.
     """
-    from session.internal_parts import (
-        begin_session_write,
-        delete_internal_parts_for_messages_locked,
-        lock_owned_session,
-        session_exposure_lock,
-    )
+    from session import transcript_writer
+    from session.internal_parts import begin_session_write, lock_owned_session, session_exposure_lock
 
     doomed: list[str] = []
     invalidated_questions = []
@@ -2006,9 +1800,8 @@ async def delete_messages_from(
                     session_id=session_id,
                     user_id=user_id,
                 )
-            from session.event_append import ensure_surface_seed_locked
-
-            await ensure_surface_seed_locked(db, session_row)
+            # Invalidating the pending questions below may append to the log first.
+            await transcript_writer.prepare(db, session_row)
             target = await db.execute(
                 select(MessageORM.created_at).where(
                     MessageORM.id == message_id,
@@ -2034,26 +1827,14 @@ async def delete_messages_from(
                 ).order_by(MessageORM.created_at, MessageORM.id)
             )).scalars().all())
             if doomed:
-                await _refuse_stranded_compaction_boundary(db, session_id, user_id, doomed)
-
-            if doomed:
                 from question import runtime
                 execution = await runtime.execution_locked(db, session_id, user_id)
                 invalidated_questions = await runtime.invalidate_locked(db, execution)
-                from session.event_append import append_surface_remove_locked
-
-                await append_surface_remove_locked(
-                    db,
-                    session_row,
-                    message_ids=doomed,
-                    run_fence=run_fence,
-                )
-                # Lock order is session -> private event -> public part/message.
-                await delete_internal_parts_for_messages_locked(db, session_row, doomed)
-                await db.execute(PartORM.__table__.delete().where(PartORM.message_id.in_(doomed)))
-                await db.execute(MessageORM.__table__.delete().where(MessageORM.id.in_(doomed)))
-                await record_projection_in_tx(db, session_id, user_id, "history.regenerated",
-                    {"from_message_id": message_id, "removed_message_ids": doomed})
+                await transcript_writer.append(db, session_row, transcript_writer.MessagesRemoved(
+                    tuple(doomed),
+                    fact=transcript_writer.Fact("history.regenerated",
+                        {"from_message_id": message_id, "removed_message_ids": doomed}),
+                ), run_fence=run_fence)
 
             # A compaction boundary is control input, never the prompt a run
             # answers; the loop picks its own trigger the same way.
@@ -2106,12 +1887,8 @@ async def delete_failed_turn(
     is a ``surface.messages_removed`` event in the delete transaction.
     Returns the number of messages removed, 0 if the id does not qualify.
     """
-    from session.internal_parts import (
-        begin_session_write,
-        delete_internal_parts_for_messages_locked,
-        lock_owned_session,
-        session_exposure_lock,
-    )
+    from session import transcript_writer
+    from session.internal_parts import begin_session_write, lock_owned_session, session_exposure_lock
 
     doomed: list[str] = []
     async with session_exposure_lock(session_id):
@@ -2121,9 +1898,6 @@ async def delete_failed_turn(
                 session_row = await lock_owned_session(db, session_id, user_id)
             except LookupError:
                 return 0
-            from session.event_append import ensure_surface_seed_locked
-
-            await ensure_surface_seed_locked(db, session_row)
             row = (await db.execute(
                 select(MessageORM.id, MessageORM.parent_id, MessageORM.error, MessageORM.role).where(
                     MessageORM.id == message_id,
@@ -2148,18 +1922,11 @@ async def delete_failed_turn(
                 if not siblings:
                     doomed.append(row.parent_id)
 
-            from session.event_append import append_surface_remove_locked
-
-            await append_surface_remove_locked(
-                db,
-                session_row,
-                message_ids=doomed,
-            )
-            await delete_internal_parts_for_messages_locked(db, session_row, doomed)
-            await db.execute(PartORM.__table__.delete().where(PartORM.message_id.in_(doomed)))
-            await db.execute(MessageORM.__table__.delete().where(MessageORM.id.in_(doomed)))
-            await record_projection_in_tx(db, session_id, user_id, "history.reverted",
-                {"reason": "dismiss_failed_turn", "removed_message_ids": doomed})
+            await transcript_writer.append(db, session_row, transcript_writer.MessagesRemoved(
+                tuple(doomed),
+                fact=transcript_writer.Fact("history.reverted",
+                    {"reason": "dismiss_failed_turn", "removed_message_ids": doomed}),
+            ))
 
     log.info(f"Dismissed failed turn {message_id} in {session_id} ({len(doomed)} message(s))")
     return len(doomed)
@@ -2185,11 +1952,8 @@ async def set_message_reaction(
     if reason is not None and (reaction != "down" or reason not in reaction_reasons()):
         raise ValueError("invalid reaction reason")
     async with get_db_session() as db:
-        from session.event_append import (
-            append_message_events_locked,
-            ensure_surface_seed_locked,
-            prepare_agent_event_write,
-        )
+        from session import transcript_writer
+        from session.event_append import prepare_agent_event_write
 
         session_row = await prepare_agent_event_write(
             db,
@@ -2197,7 +1961,6 @@ async def set_message_reaction(
             user_id=user_id,
             run_fence=None,
         )
-        await ensure_surface_seed_locked(db, session_row)
         row = (await db.execute(
             select(MessageORM).where(
                 MessageORM.id == message_id,
@@ -2207,16 +1970,9 @@ async def set_message_reaction(
         )).scalar_one_or_none()
         if row is None:
             raise LookupError("message not found")
-        row.reaction = reaction
-        row.reaction_reason = reason
-        await db.flush()
-        await append_message_events_locked(
-            db,
-            session_row,
-            row,
-            operation="updated",
-            run_fence=None,
-        )
+        await transcript_writer.append(db, session_row, transcript_writer.MessageUpdated(
+            row, {"reaction": reaction, "reaction_reason": reason},
+        ))
 
 
 async def update_part_data_locked(
@@ -2227,6 +1983,8 @@ async def update_part_data_locked(
     *,
     user_id: str,
     run_fence: RunFence | None = None,
+    record: bool = False,
+    announce: bool = False,
 ) -> tuple[dict, str | None]:
     """Mutate one Part and append its AgentEvent in the caller's transaction.
 
@@ -2234,19 +1992,17 @@ async def update_part_data_locked(
     Session and, when present, exact Agent generation stay locked until the
     caller commits. This is the gateway for domain workflows that need their
     own SQL writes and a public Part mutation to succeed or roll back together.
+    ``record`` records the ``part.committed`` fact; ``announce`` publishes
+    ``part.updated`` once the caller commits. An unchanged merge does neither
+    and returns no Message id.
     """
-    from session.event_append import (
-        append_part_event_locked,
-        ensure_surface_seed_locked,
-    )
-
+    from session import transcript_writer
     from session.event_append import sanitize_public_part_data
 
     session_id = session_row.id
     if session_row.user_id != user_id:
         raise LookupError("session not found")
 
-    await ensure_surface_seed_locked(db, session_row)
     row = (await db.execute(
         select(PartORM).where(
             PartORM.id == part_id,
@@ -2273,17 +2029,10 @@ async def update_part_data_locked(
     )).scalar_one_or_none()
     if message_row is None:
         raise LookupError("message not found")
-    row.data = clean_data
-    await db.flush()
-    await append_part_event_locked(
-        db,
-        session_row,
-        row,
-        message_row,
-        operation="updated",
-        run_fence=run_fence,
-    )
-    return clean_data, row.message_id
+    written = await transcript_writer.append(db, session_row, transcript_writer.PartUpdated(
+        row, clean_data, message=message_row, record=record, announce=announce,
+    ), run_fence=run_fence)
+    return written.data, row.message_id
 
 
 async def update_part_data(
@@ -2321,29 +2070,14 @@ async def update_part_data(
             user_id=user_id,
             run_fence=run_fence,
         )
-        data, message_id = await update_part_data_locked(
+        data, _ = await update_part_data_locked(
             db,
             session_row,
             part_id,
             data,
             user_id=user_id,
             run_fence=run_fence,
+            record=True,
+            announce=publish,
         )
-        if message_id is None:
-            return data
-        await record_projection_in_tx(db, session_id, user_id, "part.committed",
-            {"part": data, "operation": "updated"}, message_id=message_id, part_id=part_id)
-    if not publish:
-        return data if merge else None
-    sse_dict = {k: v for k, v in data.items() if k not in ("session_id", "message_id", "state")}
-    from bus.events import PART_UPDATED
-    payload = {
-        "userId": user_id,
-        "sessionId": session_id,
-        "messageId": data.get("message_id", "") or message_id,
-        "part": sse_dict,
-    }
-    if run_fence is not None:
-        payload["generation"] = run_fence[2]
-    bus.publish(PART_UPDATED, payload)
     return data if merge else None

@@ -54,6 +54,7 @@
 | `agent.model.llm` | `provider_kwargs`、`complete`、`Completion`、`OutputLimitReached` |
 | `agent.model.profile` | `ModelProfile`、`model_profile`、`get_model_context_limit` |
 | `session.internal_parts` | `begin_session_write`、`lock_fenced` |
+| `session.transcript_writer` | `TranscriptConflictError` |
 
 ## 同属一个产品的包
 

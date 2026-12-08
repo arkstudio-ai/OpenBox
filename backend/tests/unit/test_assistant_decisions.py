@@ -207,7 +207,7 @@ async def test_failure_or_missing_evidence_never_commits_a_decision(monkeypatch,
                 source = await db.get(Part, args["source_refs"][0]["part_id"])
                 source.data = {**source.data, "text": "Replaced original"}
         if failure == "rollback":
-            import session.event_append as event_log
+            import session.transcript_writer as event_log
             original = event_log.append_message_events_locked
             async def fail(*args, **kwargs):
                 if args[2].finish == "stop":

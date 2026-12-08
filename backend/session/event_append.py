@@ -16,13 +16,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
 import re
 from typing import Any
 
-from sqlalchemy import JSON, func, select, type_coerce
+from sqlalchemy import JSON, event as sa_event, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.extensions import session_kind, transient_operation
@@ -332,6 +333,42 @@ async def prepare_agent_event_write(
     return await lock_fenced(db, session_id, user_id)
 
 
+# What this transaction has already read from the logs it holds locked, so a
+# transaction that appends several events reads each fact once:
+#
+# - ``logged``: Sessions whose log it has seen non-empty (seeded, or found with
+#   an event); ``ensure_surface_seed_locked`` has nothing more to do for them.
+# - ``run_turns``: the logical turn of a (Session, run, generation), from its
+#   first ``turn.started``. A later event cannot precede that one.
+#
+# Both are forgotten when the transaction (or a savepoint) ends. Forgetting is
+# always safe; it costs one more read.
+_LOG_MEMO = "agent_event_log_memo"
+
+
+@dataclass(slots=True)
+class _LogMemo:
+    logged: set[str] = field(default_factory=set)
+    run_turns: dict[tuple[str, str, int], str] = field(default_factory=dict)
+
+
+def _log_memo(db: AsyncSession) -> _LogMemo:
+    session = db.sync_session
+    memo = session.info.get(_LOG_MEMO)
+    if memo is None:
+        memo = session.info[_LOG_MEMO] = _LogMemo()
+        sa_event.listen(session, "after_commit", _forget_log_memo)
+        sa_event.listen(session, "after_soft_rollback", _forget_log_memo)
+    return memo
+
+
+def _forget_log_memo(session, *_args) -> None:
+    memo = session.info.get(_LOG_MEMO)
+    if memo is not None:
+        memo.logged.clear()
+        memo.run_turns.clear()
+
+
 def _event_key(
     *,
     kind: str,
@@ -463,6 +500,7 @@ async def append_agent_event_locked(
     )
     db.add(event)
     await db.flush()
+    _log_memo(db).logged.add(session_row.id)
     return event
 
 
@@ -562,10 +600,14 @@ async def ensure_surface_seed_locked(
     session_row: Session,
 ) -> AgentEvent | None:
     """Capture legacy relational rows once before the first canonical mutation."""
+    logged = _log_memo(db).logged
+    if session_row.id in logged:
+        return None
     existing = (await db.execute(
         select(AgentEvent.id).where(AgentEvent.session_id == session_row.id).limit(1)
     )).scalar_one_or_none()
     if existing is not None:
+        logged.add(session_row.id)
         return None
     await _sanitize_read_model_locked(db, session_row)
     snapshot = await _surface_snapshot_locked(db, session_row)
@@ -605,6 +647,8 @@ async def ensure_model_seed_locked(
 ) -> AgentEvent | None:
     """Ensure public and model initialization, returning any newly appended seed."""
     markers = await _model_seed_markers(db, session_row)
+    if markers:
+        _log_memo(db).logged.add(session_row.id)
     if _model_seeded(markers):
         return None
     if not markers:
@@ -726,6 +770,9 @@ async def _logical_turn_id_locked(
         return explicit_turn_id
     if run_fence is not None:
         _, run_id, generation = run_fence
+        run_turns = _log_memo(db).run_turns
+        if (session_row.id, run_id, generation) in run_turns:
+            return run_turns[session_row.id, run_id, generation]
         started = (await db.execute(select(AgentEvent.turn_id).where(
             AgentEvent.session_id == session_row.id,
             AgentEvent.run_id == run_id,
@@ -734,6 +781,7 @@ async def _logical_turn_id_locked(
             AgentEvent.turn_id.is_not(None),
         ).order_by(AgentEvent.sequence).limit(1))).scalar_one_or_none()
         if started:
+            run_turns[session_row.id, run_id, generation] = str(started)
             return str(started)
     # A question resume has a fresh run but still answers the same logical
     # turn. Its parent can be a later Inbox steer inside that turn, so the

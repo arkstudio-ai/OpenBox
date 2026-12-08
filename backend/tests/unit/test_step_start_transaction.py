@@ -30,7 +30,7 @@ async def test_failure_to_append_step_rolls_back_message_and_publishes_nothing(s
     count = len(state)
     async def fail(*args, **kwargs):
         raise RuntimeError("injected write failure")
-    monkeypatch.setattr("session.event_append.append_part_event_locked", fail)
+    monkeypatch.setattr("session.transcript_writer.append_part_event_locked", fail)
     start = StepStartPart(session_id="s1", message_id="", step=1)
     with pytest.raises(RuntimeError, match="injected"):
         await create_assistant_message("s1", user.id, user_id="u1", step_start=start)

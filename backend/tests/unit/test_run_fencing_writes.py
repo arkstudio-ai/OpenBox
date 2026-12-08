@@ -303,7 +303,10 @@ async def test_final_parts_roll_back_together_and_publish_only_after_commit(stat
         await save_parts((reasoning, text), user_id="u1", is_new=True)
         before = await _count(AgentEvent, AgentEvent.session_id == "s1")
         published = []
-        monkeypatch.setattr("session.session._publish_part", lambda part, **kwargs: published.append(part.id))
+        from bus import bus
+        from bus.events import PART_UPDATED
+        monkeypatch.setattr(bus, "publish", lambda topic, payload: published.append(payload["part"]["id"])
+                            if topic == PART_UPDATED else None)
         reasoning.text, text.text = "full reasoning", "final answer"
         with pytest.raises(LookupError, match="part not found"):
             await save_parts((reasoning, text.model_copy(update={"id": "missing"})), user_id="u1")

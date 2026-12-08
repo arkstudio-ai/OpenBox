@@ -13,6 +13,7 @@ from auth.workspace import get_workspace
 from auth.quota import check_session_quota, check_concurrent_agents
 from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
 from session import session as session_mod
+from session.transcript_writer import TranscriptConflictError
 from models.message import SelectedSkills, SessionStatus
 from assistant.steering import ExpectedRun
 from assistant.session_control import StopBody
@@ -929,7 +930,10 @@ async def dismiss_failed_turn(
     user_id = current_user["user_id"]
     session = await _require_session_owned(session_id, current_user)
     _preserve_assistant_evidence(session)
-    removed = await session_mod.delete_failed_turn(session_id, message_id, user_id=user_id)
+    try:
+        removed = await session_mod.delete_failed_turn(session_id, message_id, user_id=user_id)
+    except TranscriptConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if not removed:
         raise HTTPException(404, "No failed turn to dismiss at that message")
     return {"ok": True, "removed": removed}
@@ -999,7 +1003,7 @@ async def regenerate_message(
         await forget_turn_admission(session_id, user_id, last_user)
     except BaseException as exc:
         await lease.release(session_status="idle")
-        if isinstance(exc, session_mod.RegenerateConflictError):
+        if isinstance(exc, TranscriptConflictError):
             raise HTTPException(409, str(exc)) from exc
         raise
 

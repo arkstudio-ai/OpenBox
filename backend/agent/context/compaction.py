@@ -7,9 +7,9 @@ from bus.events import SESSION_COMPACTION_START, SESSION_COMPACTION_COMPLETE
 from models.message import TokenUsage
 from agent.model.capabilities import _heuristic_context_limit, get_model_context_limit
 from core.log import create_logger
-from core.token import token_estimate
 from agent.context.history import to_llm_messages
 from agent.model.stream import iter_until_abort
+from agent.model.tool_payload import proxy_token_count
 from agent.context.budget import RequestPrefix, count_payload, measure_request, summary_output_tokens
 from agent.turn_state import COMPACTION_RESUME_ORIGIN, STAGE_RESUME_ORIGIN
 
@@ -1188,7 +1188,7 @@ def _select_prunable_tool_outputs(
                 time_info = state.get("time", {})
                 if isinstance(time_info, dict) and time_info.get("compacted"):
                     break
-            estimate = token_estimate(value.get("output", "") or "")
+            estimate = proxy_token_count(value.get("output", "") or "")
             total += estimate
             protect_limit = 10_000 if aggressive else PRUNE_PROTECT
             if total > protect_limit:
@@ -1419,7 +1419,7 @@ def _select_with_tool_policies(
             if policies.copy_key(value) is not None:
                 if index in kept or _is_compacted(value):
                     continue
-                estimate = token_estimate(value.get("output", "") or "")
+                estimate = proxy_token_count(value.get("output", "") or "")
                 pruned += estimate
                 to_prune.append((value.get("message_id", "") or msg.id, value.get("id", ""), value))
                 continue
@@ -1430,7 +1430,7 @@ def _select_with_tool_policies(
                 continue
             if _is_compacted(value):
                 break
-            estimate = token_estimate(value.get("output", "") or "")
+            estimate = proxy_token_count(value.get("output", "") or "")
             total += estimate
             protect_limit = 10_000 if aggressive else PRUNE_PROTECT
             if total > protect_limit:

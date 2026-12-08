@@ -8,6 +8,10 @@ just read.
 import pytest
 
 import agent.compaction as compaction
+from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
+
+# Output is counted as the request counts it; " x" is one token in o200k.
+pytestmark = pytest.mark.usefixtures("production_tokenizer")
 
 
 class Msg:
@@ -29,7 +33,7 @@ def history(n_turns, output_tokens=20_000):
     for t in range(n_turns):
         msgs.append(Msg(f"u{t}", "user", [{"type": "text", "text": "go"}]))
         msgs.append(Msg(f"a{t}", "assistant",
-                        [tool_part(f"p{t}", f"a{t}", "x" * (output_tokens * 4))]))
+                        [tool_part(f"p{t}", f"a{t}", " x" * output_tokens)]))
     return msgs
 
 
@@ -67,6 +71,18 @@ async def test_an_unknown_tail_id_does_not_disable_pruning(monkeypatch):
     msgs = history(6)
     pruned = await _run(monkeypatch, msgs, aggressive=True, protect_from_id="long-gone")
     assert pruned, "a stale tail id must not turn prune into a no-op"
+
+
+@pytest.mark.asyncio
+async def test_protection_counts_tool_output_as_the_request_does(monkeypatch):
+    # 15,500 Chinese characters: 3,875 tokens at four characters a token, 12,500 in the request.
+    msgs = history(4)
+    for message in msgs:
+        for part in message.parts:
+            part["output"] = "检索结果：上海市今天多云转小雨，气温十二到十八度，东南风三级。" * 500
+    pruned = await _run(monkeypatch, msgs, aggressive=True)
+    # Behind the two newest turns, both outputs exceed the 10k tokens aggressive pruning protects.
+    assert set(pruned) == {"p0", "p1"}
 
 
 async def _run(monkeypatch, msgs, **kwargs):

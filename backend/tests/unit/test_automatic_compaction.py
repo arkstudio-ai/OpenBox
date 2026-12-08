@@ -399,6 +399,9 @@ async def test_abort_api_stops_compaction_and_next_input_can_run(state, long_cha
     cfg = get_config()
     cfg.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=30000)]
     cfg.compaction.max_tokens = 1024
+    # Stop during a summary is under test: pruning would first bring the
+    # request under the threshold and no summary would start.
+    cfg.compaction.prune = False
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 2048)
     # Real source size must still cross the threshold after the aborted
     # attempt, even though that attempt has no provider usage of its own.

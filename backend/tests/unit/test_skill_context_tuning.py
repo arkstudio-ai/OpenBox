@@ -19,6 +19,10 @@ from core.config import AgentTuningConfig, OpenBoxConfig
 from permission.permission import Rule
 from tool import skill_tool as st
 from tool.tool import ToolContext, ToolInfo
+from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
+
+# Pruning counts tool output as the request does; " x" is one token in o200k.
+pytestmark = pytest.mark.usefixtures("production_tokenizer")
 
 
 @pytest.fixture(autouse=True)
@@ -281,7 +285,7 @@ class Msg:
 
 def _tool(part_id, tool, output_tokens, **extra):
     part = {"type": "tool", "id": part_id, "message_id": f"m-{part_id}", "tool": tool,
-            "status": "completed", "output": "x" * (output_tokens * 4), "state": {"time": {}}}
+            "status": "completed", "output": " x" * output_tokens, "state": {"time": {}}}
     part.update(extra)
     return part
 

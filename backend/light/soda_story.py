@@ -123,16 +123,16 @@ async def _shooting_frames(ctx, prefix, plan, materials):
 
 
 def shot_request(prefix, index, shot, first, *, model=MODEL, resolution="768p", language=None):
-    from tool.video_jusuanhub import MODEL as JUSUANHUB_H3
+    from tool.video_jusuanhub import MODELS as CLOUD_H3
 
     speech = (
         f"只有{shot.speaker}开口，约0.3秒开讲，简短自然地讲完「{shot.line}」，全片只说这句。"
         if shot.line else "所有人保持闭口，不生成对白、哼唱或旁白。"
     )
-    native_ratio = "9:16" if model in {wan_story.MODEL, JUSUANHUB_H3} else "adaptive"
+    native_ratio = "9:16" if model == wan_story.MODEL or model in CLOUD_H3 else "adaptive"
     return vp.VideoGenerateArgs(
         action="submit", model=model, resolution=resolution, ratio=native_ratio,
-        duration=max(5, shot.seconds), generate_audio=model in {MODEL, JUSUANHUB_H3} or bool(shot.line), watermark=False,
+        duration=max(5, shot.seconds), generate_audio=model == MODEL or model in CLOUD_H3 or bool(shot.line), watermark=False,
         idempotency_key=f"{prefix}:shot{index}", shot=index,
         input_assets=[vp.VideoInputRef(asset_id=first, role="first_frame")],
         spoken_line=shot.line or None, no_speech=not shot.line,

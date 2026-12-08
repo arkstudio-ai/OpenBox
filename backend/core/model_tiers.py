@@ -4,9 +4,12 @@ import re
 VIDEO_LABELS = {"fast": "快速", "low": "低", "medium": "中", "high": "高", "ultra": "极致"}
 PRODUCT_DEFAULT_VIDEO_TIER = "fast"
 # The first usable pair in a tier is its default. A quality can use a
-# different provider from the other qualities in the same tier.
+# different provider from the other qualities in the same tier. A tier offers
+# one standard (below 1080p) quality: the first usable pair wins, so a
+# deployment without the preferred route keeps the next one.
 PRODUCT_VIDEO_PRESETS = (
-    ("low", "省钱档", (("720p", "ComfyUI-MiniMax-H3"), ("1080p", "JusuanHub-MiniMax-H3")), "720p"),
+    ("low", "省钱档", (("768p", "Metaso-MiniMax-H3"), ("720p", "ComfyUI-MiniMax-H3"),
+                    ("1080p", "JusuanHub-MiniMax-H3")), "768p"),
     ("fast", "快速档", (("768p", "JusuanHub-MiniMax-H3"),), "768p"),
     ("high", "质量档", (("720p", "wan3.0-video"), ("1080p", "wan3.0-video")), "1080p"),
 )

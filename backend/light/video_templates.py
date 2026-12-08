@@ -25,7 +25,6 @@ from db.models.video_template import VideoTemplateEdition as Edition
 from light import example_edit
 from light.mode import LightError
 from skill import user_library
-from skill.archive import validate_skill_zip
 
 PREFIX = "vt_"
 AUTHOR_SKILL = Path(__file__).resolve().parents[1] / ".openbox/skills/video-template-author/SKILL.md"
@@ -178,9 +177,8 @@ def package(name, manifest, images=None):
             info = zipfile.ZipInfo(path)
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, value.encode() if isinstance(value, str) else value)
-    raw = archive.getvalue()
-    validate_skill_zip(raw)
-    return raw
+    # user_library.upsert_personal_snapshot validates it under the shared archive policy.
+    return archive.getvalue()
 
 
 def ref(row):

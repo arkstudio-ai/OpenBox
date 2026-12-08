@@ -1437,22 +1437,40 @@ print(json.dumps(out))
             raise RuntimeError("WUYING skill export returned an invalid response") from exc
 
     async def download_skill_archive(self, name: str) -> bytes:
-        """Download a user skill as a ZIP archive."""
+        """Download a user skill as a ZIP archive, at most the stored-archive limit.
+
+        The desktop is user-controlled and every caller persists the bytes,
+        so reading stops as soon as they exceed what the archive policy
+        (skill/archive.py) would accept.
+        """
         encoded_name = quote(name, safe="")
         try:
-            async with self._client(timeout=60.0) as client:
-                resp = await client.get(f"/skills/{encoded_name}/archive")
-                resp.raise_for_status()
-                return resp.content
+            return await self._bounded_skill_archive(f"/skills/{encoded_name}/archive")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in {404, 405}:
                 raise
 
         exported = await self._legacy_export_skill_archive(name)
+        return await self._bounded_skill_archive("/download", params={"path": exported["path"]})
+
+    async def _bounded_skill_archive(self, path: str, *, params: dict | None = None) -> bytes:
+        from skill import archive as skill_archive
+
+        limit = skill_archive.SKILL_ARCHIVE_MAX_COMPRESSED_BYTES
+        too_large = skill_archive.SkillArchiveValidationError(
+            "compressed_too_large", "Skill ZIP exceeds the compressed size limit")
         async with self._client(timeout=60.0) as client:
-            resp = await client.get("/download", params={"path": exported["path"]})
-            resp.raise_for_status()
-            return resp.content
+            async with client.stream("GET", path, params=params) as resp:
+                resp.raise_for_status()
+                declared = resp.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > limit:
+                    raise too_large
+                body = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > limit:
+                        raise too_large
+                return bytes(body)
 
     async def export_skill_archive(self, name: str) -> dict:
         """Export a user skill ZIP into the sandbox workspace."""

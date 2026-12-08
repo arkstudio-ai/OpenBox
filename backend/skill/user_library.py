@@ -12,6 +12,7 @@ excluded unless a trusted download/install path explicitly asks for them.
 
 from __future__ import annotations
 
+import asyncio
 import zipfile
 import zlib
 from collections import OrderedDict
@@ -28,6 +29,8 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.sql import Subquery
 
 from core.identifier import ascending
+from core.markdown import valid_skill_name
+from skill.archive import personal_skill_manifest, validate_skill_zip
 from skill.invocation import catalogue_policy
 from db.base import get_db_session
 from db.models.catalog_override import CatalogOverride
@@ -80,7 +83,9 @@ def _required_text(value: object, field: str, *, limit: int = 64) -> str:
     result = value.strip()
     if len(result) > limit:
         raise ValueError(f"{field} must be at most {limit} characters")
-    if "/" in result or "\\" in result or result in {".", ".."}:
+    # Checked before stripping: a YAML block scalar name ends in a newline on
+    # the desktop, so a stripped copy would own a row no desktop name matches.
+    if not valid_skill_name(result) or any(ord(character) < 32 or ord(character) == 127 for character in value):
         raise ValueError(f"{field} must be a single directory-safe name")
     return result
 
@@ -263,7 +268,6 @@ def _stored_policy(metadata, archive, digest, install_dir):
     policy = _known_policy(metadata, digest, install_dir)
     if policy is not None:
         return policy
-    from skill.archive import personal_skill_manifest
     try:
         policy = catalogue_policy({"content": personal_skill_manifest(archive, install_dir)})
     except (ValueError, OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
@@ -488,6 +492,9 @@ async def upsert_personal_snapshot(
 
     name = _required_text(skill_info.get("name"), "name")
     install_dir = _required_text(skill_info.get("install_dir") or name, "install_dir")
+    # Every stored draft is later restored to desktops and copied into the
+    # store on publish; nothing reaches this column unvalidated.
+    await asyncio.to_thread(validate_skill_zip, archive)
     description = _optional_text(skill_info.get("description"))
     icon = _optional_text(skill_info.get("icon"), limit=16)
     digest = sha256(archive).hexdigest()

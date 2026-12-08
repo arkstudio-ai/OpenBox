@@ -61,6 +61,83 @@ async def test_candidate_validation_enable_edit_and_retire_are_versioned(monkeyp
     assert await get_owned_skill(args["user_id"], enabled2["skill_id"], workspace_id=args["workspace_id"]) is None
 
 
+class _Desktop:
+    def __init__(self, rows):
+        self.rows = rows
+        self.removed = []
+
+    async def list_skills(self):
+        return list(self.rows)
+
+    async def uninstall_skill(self, name):
+        self.removed.append(name)
+        self.rows = [row for row in self.rows if row["install_dir"] != name]
+        return {"ok": True}
+
+
+async def _enabled_experience(monkeypatch):
+    args, _, source_id = await seed(monkeypatch)
+    passed = await experiences.review(**args, expected_revision=1, passed=True,
+        notes="用测试视频核对字幕、地址和音画同步，结果符合预期")
+    enabled = await experiences.enable(**args, expected_revision=passed["revision"])
+    skill = await get_owned_skill(args["user_id"], enabled["skill_id"], workspace_id=args["workspace_id"])
+    return args, enabled, skill["install_dir"], source_id
+
+
+async def test_retiring_an_experience_uninstalls_its_desktop_copy_after_responding(monkeypatch):
+    from fastapi import BackgroundTasks
+    from memory import experience_api
+
+    args, enabled, install_dir, _ = await _enabled_experience(monkeypatch)
+    desktop = _Desktop([{"name": install_dir, "install_dir": install_dir, "source": "container"},
+                        {"name": "mine", "install_dir": "mine", "source": "container"}])
+    requested = []
+
+    async def get_client_any(*, user_id, workspace_id=None):
+        requested.append((user_id, workspace_id))
+        return desktop
+
+    monkeypatch.setattr("sandbox.manager.sandbox_manager.get_client_any", get_client_any)
+    user = {"user_id": args["user_id"], "workspace_id": args["workspace_id"]}
+    background = BackgroundTasks()
+    retired = await experience_api.retire(args["identity"], experience_api.Version(
+        expected_revision=enabled["revision"]), background, user)
+    assert retired["state"] == "retired" and desktop.removed == []
+    await background()
+    assert desktop.removed == [install_dir] and requested == [(args["user_id"], args["workspace_id"])]
+
+
+async def test_retire_does_not_wait_for_an_unavailable_desktop(monkeypatch):
+    from fastapi import BackgroundTasks
+    from memory import experience_api
+
+    args, enabled, _, _ = await _enabled_experience(monkeypatch)
+
+    async def unavailable(**_kwargs):
+        raise RuntimeError("desktop is stopped")
+
+    monkeypatch.setattr("sandbox.manager.sandbox_manager.get_client_any", unavailable)
+    background = BackgroundTasks()
+    retired = await experience_api.retire(args["identity"], experience_api.Version(
+        expected_revision=enabled["revision"]), background,
+        {"user_id": args["user_id"], "workspace_id": args["workspace_id"]})
+    assert retired["state"] == "retired"
+    await background()
+
+
+async def test_desktop_sync_removes_a_copy_whose_evidence_was_revoked(monkeypatch):
+    from memory.experiences import remove_revoked_copies
+
+    args, _, install_dir, source_id = await _enabled_experience(monkeypatch)
+    desktop = _Desktop([{"name": install_dir, "install_dir": install_dir, "source": "container"},
+                        {"name": "mine", "install_dir": "mine", "source": "container"}])
+    assert await remove_revoked_copies(desktop, args["user_id"], args["workspace_id"], desktop.rows) == []
+    async with get_db_session() as db:
+        (await db.get(MemorySource, source_id)).status = "REVOKED"
+    assert await remove_revoked_copies(desktop, args["user_id"], args["workspace_id"], desktop.rows) == [install_dir]
+    assert desktop.removed == [install_dir]
+
+
 async def test_revoke_original_evidence_hides_enabled_content_and_private_skill(monkeypatch):
     args, other, source_id = await seed(monkeypatch)
     with pytest.raises(MemoryAccessDenied):

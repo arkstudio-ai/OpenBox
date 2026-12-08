@@ -13,7 +13,6 @@ from tool.skill_tool import (
     MAX_DESCRIPTION_CHARS,
     _clip,
     _permitted,
-    build_skill_tool_with_listing,
     render_listing,
 )
 
@@ -145,47 +144,29 @@ def test_a_malformed_rule_cannot_disclose_unverified_skill_names():
 # ── the listing must reach the model ──
 
 @pytest.mark.asyncio
-async def test_host_skills_are_listed_without_consulting_a_sandbox(monkeypatch):
-    # Skills on the backend host must reach the listing on their own. Note that
-    # run_loop always has a sandbox, so this is about where the two sources are
-    # merged, not about a no-sandbox run — that state does not occur.
-    import skill.skill as sk
-    from skill.skill import SkillInfo
+async def test_a_denied_skill_never_reaches_the_description():
     from agent.tool_resolution import attach_skill_listing
+    from skill.provider import ScopeKey
+    from skill.registry import SkillRegistry
+    from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
     from tool.skill_tool import skill_tool
 
-    import time as _time
-    monkeypatch.setattr(sk, "_skills",
-                        {"dev-browser": SkillInfo("dev-browser", "drive a browser", "project", "b")})
-    monkeypatch.setattr(sk, "_loaded", True)
-    monkeypatch.setattr(sk, "_last_check", _time.monotonic())
-    monkeypatch.setattr(sk, "_fingerprint", sk._current_fingerprint())
-
-    tools = await attach_skill_listing({"skill": skill_tool}, sandbox=None)
-    assert "<available_skills>" in tools["skill"].description
-    assert "drive a browser" in tools["skill"].description
+    scope = ScopeKey(user_id="u")
+    registry = SkillRegistry()
+    registry.register(MemoryProvider("memory", 10, [candidate("ok", scope), candidate("secret-ops", scope)]))
+    rules = [Rule(permission="skill", pattern="secret-*", action="deny")]
+    tools = await attach_skill_listing({"skill": skill_tool}, sandbox=None, ruleset=rules,
+                                       scope_key=scope, skill_registry=registry)
+    assert "description:ok" in tools["skill"].description
+    assert "secret-ops" not in tools["skill"].description
 
 
 @pytest.mark.asyncio
-async def test_a_denied_skill_never_reaches_the_description(monkeypatch):
-    import skill.skill as sk
-    from skill.skill import SkillInfo
+async def test_an_unscoped_listing_offers_no_skill_loader():
     from agent.tool_resolution import attach_skill_listing
     from tool.skill_tool import skill_tool
 
-    import time as _time
-    monkeypatch.setattr(sk, "_last_check", _time.monotonic())
-    monkeypatch.setattr(sk, "_fingerprint", sk._current_fingerprint())
-    monkeypatch.setattr(sk, "_skills", {
-        "ok": SkillInfo("ok", "fine", "project", "b"),
-        "secret-ops": SkillInfo("secret-ops", "classified", "project", "b"),
-    })
-    monkeypatch.setattr(sk, "_loaded", True)
-
-    rules = [Rule(permission="skill", pattern="secret-*", action="deny")]
-    tools = await attach_skill_listing({"skill": skill_tool}, sandbox=None, ruleset=rules)
-    assert "classified" not in tools["skill"].description
-    assert "secret-ops" not in tools["skill"].description
+    assert await attach_skill_listing({"skill": skill_tool}, sandbox=None) == {}
 
 
 @pytest.mark.asyncio
@@ -193,27 +174,3 @@ async def test_no_skill_tool_means_nothing_to_do(monkeypatch):
     from agent.tool_resolution import attach_skill_listing
     tools = await attach_skill_listing({"bash": object()}, sandbox=None)
     assert list(tools) == ["bash"]
-
-
-@pytest.mark.asyncio
-async def test_project_skill_listing_overrides_stale_sandbox_description(monkeypatch):
-    import skill.skill as sk
-    from skill.skill import SkillInfo
-
-    class Sandbox:
-        async def list_skills(self):
-            return [{"name": "video-production", "description": "stale sandbox copy"}]
-
-    import time as _time
-    monkeypatch.setattr(sk, "_skills", {
-        "video-production": SkillInfo(
-            "video-production", "current project workflow", "project", "body"
-        )
-    })
-    monkeypatch.setattr(sk, "_loaded", True)
-    monkeypatch.setattr(sk, "_last_check", _time.monotonic())
-    monkeypatch.setattr(sk, "_fingerprint", sk._current_fingerprint())
-
-    tool = await build_skill_tool_with_listing(Sandbox())
-    assert "current project workflow" in tool.description
-    assert "stale sandbox copy" not in tool.description

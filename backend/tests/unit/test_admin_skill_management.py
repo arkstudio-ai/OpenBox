@@ -263,13 +263,27 @@ def test_hostile_zip_refused(members):
         validate_zip(archive(members))
 
 
+@pytest.mark.parametrize(
+    "members",
+    [
+        [("SKILL.md", manifest("safe"))] + [(f"f{i}.txt", "x") for i in range(1000)],
+        [("SKILL.md", manifest("safe")), ("refs/notes:stream.md", "alternate data stream")],
+    ],
+    ids=["entry-limit", "colon"],
+)
+def test_operator_upload_meets_the_personal_archive_policy(members):
+    """The store replays operator packages onto desktops just like personal ones."""
+    with pytest.raises(ValueError):
+        validate_zip(archive(members))
+
+
 def test_symlinks_and_expansion_limits(monkeypatch):
     link = zipfile.ZipInfo("evil")
     link.external_attr = (stat.S_IFLNK | 0o777) << 16
     with pytest.raises(ValueError):
         validate_zip(archive([("SKILL.md", manifest("safe")), (link, "/etc/passwd")]))
-    monkeypatch.setattr("skill.package_validation.MAX_EXPANDED_BYTES", 10)
-    with pytest.raises(ValueError, match="Expanded"):
+    monkeypatch.setattr("skill.archive.SKILL_ARCHIVE_MAX_TOTAL_BYTES", 10)
+    with pytest.raises(ValueError, match="total safety limit"):
         validate_zip(zip_manifest("safe", manifest("safe")))
 
 

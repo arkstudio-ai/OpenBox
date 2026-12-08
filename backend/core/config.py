@@ -286,7 +286,6 @@ class ToolExposureConfig(BaseModel):
     single_tool_hard_chars: int = Field(default=5_000, ge=100, le=128_000)
     intent_pack_soft_chars: int = Field(default=10_000, ge=500, le=128_000)
     intent_pack_hard_chars: int = Field(default=12_000, ge=500, le=128_000)
-    skill_listing_soft_chars: int = Field(default=6_000, ge=500, le=128_000)
     skill_listing_hard_chars: int = Field(default=8_000, ge=500, le=128_000)
     reveal_ttl_seconds: int = Field(default=1_800, ge=60, le=86_400)
     max_persisted_reveals: int = Field(default=8, ge=1, le=64)
@@ -305,7 +304,6 @@ class ToolExposureConfig(BaseModel):
             "native_wire",
             "single_tool",
             "intent_pack",
-            "skill_listing",
         ):
             if getattr(self, f"{prefix}_soft_chars") > getattr(self, f"{prefix}_hard_chars"):
                 raise ValueError(f"{prefix}_soft_chars must not exceed {prefix}_hard_chars")

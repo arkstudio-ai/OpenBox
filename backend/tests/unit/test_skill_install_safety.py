@@ -198,6 +198,32 @@ async def test_admin_package_roundtrip_through_real_action_server(server):
     assert not (server["_test_skills_dir"] / "admin-regression").exists()
 
 
+def _zip(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for path, content in files.items():
+            archive.writestr(path, content)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("frontmatter_name", ["tools/helper", "'a\\b'", "|\n  block-scalar"])
+@pytest.mark.asyncio
+async def test_install_refuses_a_name_the_backend_catalogue_cannot_list(server, frontmatter_name):
+    """Such a package used to install and then vanish from the agent's directory."""
+    from fastapi import UploadFile
+
+    bad = f"---\nname: {frontmatter_name}\ndescription: d\n---\nbody\n"
+    blob = _zip({"pack/SKILL.md": "---\nname: pack\ndescription: d\n---\nx\n",
+                 "pack/skills/helper/SKILL.md": bad})
+    with pytest.raises(HTTPException) as uploaded:
+        await server["upload_skill_archive"](file=UploadFile(io.BytesIO(blob), filename="pack.zip"), name="pack")
+    assert uploaded.value.status_code == 400 and "skills/helper/SKILL.md" in uploaded.value.detail
+    with pytest.raises(HTTPException) as pasted:
+        await server["install_skill"](server["InstallSkillRequest"](content=bad, name="pasted"))
+    assert pasted.value.status_code == 400
+    assert not list(server["_test_skills_dir"].iterdir())
+
+
 @pytest.mark.asyncio
 async def test_create_skill_publishes_a_complete_package_atomically(server):
     request = server["CreateSkillRequest"](

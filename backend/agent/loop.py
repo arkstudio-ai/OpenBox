@@ -1233,8 +1233,7 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         memory_packet=any(c.carries_settings() for c in request_material.contributions),
         device_locale=r.device_locale,
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
-        model_invocable_skills=(catalogue.runtime.execution_lookup["skill"].model_invocable_names
-                                if {"skill", "bash"} <= catalogue.runtime.step_executable_ids else frozenset()),
+        model_invocable_skills=r.turn_tools.skills_for_prompt(catalogue.runtime),
     )
     from agent.prompts.layout import step_system
     workflow_fragment, workflow_data = await catalogue.scope.workflow.prompt(

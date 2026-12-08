@@ -92,7 +92,6 @@ def quiet_backend(monkeypatch, tmp_path):
     monkeypatch.setattr("cron.internal_tasks.register_builtin_tasks", lambda: None)
     monkeypatch.setattr(desktop_activation_service, "start", lambda: None)
     monkeypatch.setattr(desktop_activation_service, "stop", AsyncMock())
-    monkeypatch.setattr("question.legacy.reconcile_legacy_questions", AsyncMock(return_value=0))
     monkeypatch.setattr(question_worker, "start", lambda: None)
     monkeypatch.setattr(question_worker, "stop", AsyncMock())
     monkeypatch.setattr(providers.PushProviders, "from_env", classmethod(lambda cls: MagicMock()))

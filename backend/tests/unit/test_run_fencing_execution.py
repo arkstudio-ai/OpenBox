@@ -107,15 +107,22 @@ async def sweep(times: int = 1) -> None:
 
 async def test_stop_then_lease_expiry_keeps_the_session_usable_and_every_sweep_running(
         state, recording, monkeypatch):
+    from agent.driver import reserve_run
     from session.abort import abort_session_turn
-    monkeypatch.setattr("session.abort._ABORT_SETTLE_SECONDS", 0)
     monkeypatch.setattr("sandbox.sandbox_manager.release", AsyncMock())
     started = resumed_runs(monkeypatch)
     prompt = await create_user_message("s1", "A long task", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
+    lease = await reserve_run("s1", "u1")
+    ticket = await runtime.start_run("s1", "u1", driver_lease=lease)
     with acting_as(ticket):
         await create_assistant_message("s1", prompt.id, user_id="u1")
+
+    async def driver_notices_the_stop():
+        await lease.abort.wait()
+        await lease.release(session_status="idle")
+    unwinding = asyncio.create_task(driver_notices_the_stop())
     assert await abort_session_turn("s1", "u1", reason="user_stop")
+    await unwinding
     # The stopped run unwinds late; its finish no longer owns the session.
     await runtime.finish_run(ticket, completed=True)
     expiring = await ask_in("s3", expires_at=runtime.now() - PAST)
@@ -147,7 +154,6 @@ async def test_stop_then_immediate_send_runs_the_new_turn_untouched_by_the_stopp
         state, recording, loop_harness, monkeypatch):
     from session import status as run_status
     from session.abort import abort_session_turn
-    monkeypatch.setattr("session.abort._ABORT_SETTLE_SECONDS", 0)
     tickets = []
     real_start = runtime.start_run
 

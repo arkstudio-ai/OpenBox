@@ -1,8 +1,9 @@
 """The sandbox's kernel registrations (docs/kernel-refactor/tool-pipeline.md).
 
-This round: the tool wrapper that fences every sandbox request a tool body
-makes (``sandbox.resource_operation.run_tool_resource_scope``), the outermost
-wrapper around the body, as ``define_tool`` called it before.
+The tool wrapper that fences every sandbox request a tool body makes
+(``sandbox.resource_operation.run_tool_resource_scope``), the outermost
+wrapper around the body, as ``define_tool`` called it before; and the system
+prompt's sections about the workspace (sandbox/prompt.py).
 
 The method resolves the sandbox function when it is called, so the same
 function runs with the same arguments and a test that patches it still
@@ -51,5 +52,8 @@ class SandboxPlugin:
     name = "sandbox"
 
     def register(self, registry) -> None:
+        from sandbox.prompt import SECTIONS
         registry.set_execution_space(SandboxExecutionSpace())
         registry.add_tool_wrapper(ToolResourceScope())
+        for section in SECTIONS:
+            registry.add_prompt_section(section)

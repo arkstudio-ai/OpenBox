@@ -337,6 +337,22 @@ module backup workflow. `--force-media-bundle` is not a supported option in the
 current script. For the latency/video preparation release, use the bounded
 procedure below instead of re-running bootstrap or the default deploy mode.
 
+### Action Server 2026.12.08-exact-read-cancel-kill（v2 审查修复）
+
+`/alive` 返回的 `version` 从 `2026.10.29-managed-cache-v1` 升到
+`2026.12.08-exact-read-cancel-kill`。这个版本包含 v2 审查修复中的三项容器改动
+（[修复计划](plans/v2-review-fixes.md)），只在 v2 上合入，**尚未发布到任何桌面**。
+
+| 改动 | 来源 | 旧桌面上的后端行为 |
+|---|---|---|
+| 新增 `/read_text`，返回文件原文，供编辑工具写回 | #315 | 旧服务返回 404/405 时，后端改用展示读取，凡是不能确定为原文的内容一律拒绝写回 |
+| `/execute` 的请求被取消或连接断开时，终止对应命令的进程组 | #317 | 旧服务上命令继续运行到结束 |
+| 安装 Skill 包时，目录名或任一 `SKILL.md` 的名称不符合目录规则就拒绝安装，并返回出错的文件 | #318 | 旧服务照常安装这样的包；后端读取目录时只丢弃不合法的那一行，其余 Skill 不受影响 |
+
+后端对旧服务向下兼容，所以桌面和后端可以分开发布。更新单台桌面用上文的
+`--action-server-only` 流程，更新后用 `/alive` 确认 `version`。预热池和新建桌面
+要同步更新镜像。
+
 <a id="wuying-latency-rollout"></a>
 
 ### 现有无影云组件更新：视频准备与交互延迟修复（2026-10-28）

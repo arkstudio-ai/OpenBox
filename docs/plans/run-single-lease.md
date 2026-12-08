@@ -1,6 +1,6 @@
 # 一个运行只有一个租约
 
-- 状态：已采纳
+- 状态：实施中（步骤 1 已实现，见[交付](#交付与文档去向)）
 - 负责模块：Agent Driver（`backend/agent/driver.py`）、提问运行时（`backend/question/runtime.py`）、主循环（`backend/agent/loop.py`）、恢复（`backend/agent/recovery.py`、`backend/question/continuation.py`）
 - 基于：`v2@67c07576` · 关联：[v2 审查修复](v2-review-fixes.md#二回合编排与停止)的重构 1 第二步，[实施顺序](v2-review-fixes.md#实施顺序)第 6 批。第一步（缺陷 1，`settle_stopped_generation`）已经由 PR #316 合入。PR #320 把 `_close_run` 拆成 `_close_run_ticket` 和 `_close_run_lease`。[持久审批](durable-approvals.md)跨重启等待时依赖本稿的单一租约。
 
@@ -266,6 +266,11 @@ gw2 现在是单实例停机切换，切换前要求活跃执行租约为 0（[�
 - 交付时更新[内核架构](../architecture.md#事务与恢复)「事务与恢复」一节：运行只有 Driver 租约，执行行只记回合。更新[插件契约](../kernel-refactor/plugin-interfaces.md)里提到票据和租约的段落。
 - `backend/layers.toml` 的内核公开名单里 `question.runtime` 仍导出 `RunRevoked`、`assert_current`、`after_commit`；`assert_current` 的实现改为委托 Driver。反向导入基线里 `question.runtime` 的 20 处随实现迁移重算。
 - 实际提交、验证环境和结果在实施时填入本节。
+- 步骤 1（迁移 A 与双写），基于 `v2@b6857e5f`，未发布：
+  - 迁移 `rl7c4e1a9d35` 加三列和索引 `ix_session_executions_resume_due`，回填只取 `phase <> 'idle'` 且 `run_id`、`user_id` 都与执行行相同的行；降级删列删索引，执行行仍有全部值。桌面版在 `db/base.py` 的增列表加列，加列时做同样的回填；就绪表要求三列。
+  - `start_run` 在准入事务里调用 `RunLease.bind_turn_locked`，按精确租约条件写 `turn_epoch`、`run_origin` 并清 `run_progress`，匹配 0 行抛 `LeaseLostError`，整个准入回滚。准入前原有的 `driver_lease.assert_current()` 保留，所以每回合多 1 条语句：SQL 预算从 189/298/228/338 调到 190/299/229/339，提交数不变。
+  - 两个进展边界把紧挨着的那次 Driver 检查改成同条件的 `UPDATE ... SET run_progress = true`，语句数不变：模型请求是 `RunLease.assert_current(progress=True)`，工具派发是 `ToolContext.assert_run_current(progress=True)` 走的联合语句。联合语句把执行行的启动规则从外连接改成 `EXISTS`（`question.runtime.start_fence`），读和写用同一组条件；不匹配时照旧用 `runtime.assert_current("tool")` 区分撤销原因。监视协程不在时，续期顺带标记。三种预约和 `release` 把三列清空；`preserve_for_recovery` 与过期回收保留它们。
+  - 验证：`tests/unit/test_run_lease_facts.py`（迁移往返与回填、就绪表、桌面加列、开始、两个边界经真实 `run_loop`、单语句、维护预约、释放）和验收一节列出的围栏测试，SQLite 与 PostgreSQL 16（`OBX_QUESTION_TEST_DATABASE_URL`）各跑一遍；PostgreSQL 16 上 `alembic upgrade heads`、降到 `mr6d2b9e4a17`、带一条活运行和一条维护代际再升级，回填只命中活运行。「带待答提问的运行崩溃后」的用例记录了现状：先跑 Driver 恢复停在 `waiting_input`，先跑提问恢复停在 `error`；步骤 4 之后两种顺序都应是 `waiting_input`，届时改这个用例的期望。
 
 已定（2026-12-08，按「自主决定」的授权）：
 

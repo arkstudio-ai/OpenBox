@@ -34,7 +34,7 @@ from db.models.message import Message as MessageRow
 from db.models.part import Part as PartRow
 from db.models.session import Session as SessionRow
 # The recovery codes live with the one tail-repair primitive.
-from session.agent_event_log import TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN
+from session.tail_repair import TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN
 
 log = create_logger("agent.recovery")
 
@@ -589,7 +589,7 @@ async def repair_interrupted_session(
             # every transcript repair and canonical shadow event. A takeover
             # cannot interleave between the read-model write and its append.
             from agent.driver import assert_run_fence_locked
-            from session.agent_event_log import ensure_surface_seed_locked
+            from session.event_append import ensure_surface_seed_locked
 
             await assert_run_fence_locked(
                 db,
@@ -648,7 +648,7 @@ async def repair_interrupted_session(
                 # repair primitive. The current maintenance fence authorizes
                 # the transaction; the helper preserves the interrupted run's
                 # logical identity on turn/tool/step closure events.
-                from session.agent_event_log import repair_canonical_tail_locked
+                from session.tail_repair import repair_canonical_tail_locked
 
                 repaired = await repair_canonical_tail_locked(
                     db,
@@ -724,7 +724,8 @@ async def repair_interrupted_session(
             for part in parts:
                 by_message.setdefault(part.message_id, []).append(part)
 
-            from session.agent_event_log import append_message_events_locked, close_open_parts_locked
+            from session.event_append import append_message_events_locked
+            from session.tail_repair import close_open_parts_locked
 
             transcript_mutated = bool(applied_subagents.updates)
             for message in messages:
@@ -857,11 +858,11 @@ async def settle_stopped_generation(stopped, lease) -> tuple[str, ...]:
     input it claimed settles ``aborted`` with that reply. A generation that
     closed itself leaves nothing to do. Returns the settled Inbox ids.
     """
-    from session.agent_event_log import (
+    from session.event_append import (
         ensure_surface_seed_locked,
         prepare_agent_event_write,
-        repair_canonical_tail_locked,
     )
+    from session.tail_repair import repair_canonical_tail_locked
     from db.models.agent_event import AgentEvent
 
     maintenance_fence = (lease.session_id, lease.run_id, lease.generation)

@@ -22,7 +22,7 @@ from db.models.agent_driver import AgentDriverState
 from db.models.agent_inbox import AgentInboxItem
 from db.models.message import Message
 from db.models.part import Part
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 from tool.tool import ToolResult, define_tool

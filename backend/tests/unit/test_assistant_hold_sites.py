@@ -236,7 +236,7 @@ async def test_taking_over_an_expired_run_checks_the_hold_in_its_transaction(pha
 
 
 async def test_a_model_request_checkpoint_checks_the_hold_in_its_own_write(holds, trace, monkeypatch):
-    from session import agent_event_log
+    from session import event_append, request_checkpoint
     user_id, (session_id,) = await _sessions()
     lease = await driver.reserve_run(session_id, user_id)
     holds.clear()
@@ -249,10 +249,10 @@ async def test_a_model_request_checkpoint_checks_the_hold_in_its_own_write(holds
         seeded.append(db)
         raise Stop
 
-    monkeypatch.setattr(agent_event_log, "ensure_surface_seed_locked", seed)
+    monkeypatch.setattr(event_append, "ensure_surface_seed_locked", seed)
     try:
         with pytest.raises(Stop):
-            await agent_event_log.checkpoint_model_request(
+            await request_checkpoint.checkpoint_model_request(
                 session_id, user_id=user_id, run_fence=(session_id, lease.run_id, lease.generation),
                 request_id="request-1", model_id="test/model", provider_binding_digest="0" * 64,
                 tool_schema_digest="0" * 64, prompt_shape_digest="0" * 64, expected_event_sequence=1,

@@ -17,7 +17,7 @@ from memory.read_contract import (
     check_asset_read, current_input_assets, memory_turn, permits, set_memory_read_budget, set_memory_turn,
 )
 from models.message import FilePart
-from session.agent_event_log import append_surface_remove_locked, prepare_agent_event_write
+from session.event_append import append_surface_remove_locked, prepare_agent_event_write
 from session.session import create_assistant_message, create_session, save_part
 from tests.unit.assistant_helpers import finish, projected_request
 from tests.unit.test_assistant_assets import asset_for

@@ -16,7 +16,8 @@ from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.message import Message
 from db.models.part import Part
-from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.assistant_source_fixtures import consume_context
 from tests.unit.assistant_helpers import finish, next_turn

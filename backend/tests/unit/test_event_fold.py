@@ -13,10 +13,11 @@ from sqlalchemy import delete, event, select
 import db.base as database
 from db.models.agent_event import AgentEvent
 from models.message import TextPart
-from session import agent_event_log as log
-from session.agent_event_log import AgentEventProjectionError, EventFold, load_canonical_model_surface
+from session import event_append, event_fold, fold_cache
+from session.event_fold import AgentEventProjectionError, EventFold
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message, create_user_message, save_part, update_message_info
-from tests.unit.event_fold_oracle import oracle_model, oracle_public, oracle_turn_maps
+from tests.unit.event_fold_oracle import oracle_model, oracle_private_state, oracle_public, oracle_turn_maps
 from tests.unit.test_durable_questions import state  # noqa: F401
 
 FIELDS = ("id", "session_id", "sequence", "event_key", "kind", "run_id", "generation", "turn_id", "step_id",
@@ -79,7 +80,8 @@ async def test_every_prefix_and_every_resume_point_equals_a_full_replay(state):
         assert fold.public_surface() == oracle_public(prefix)
         assert outcome(fold.model_surface) == outcome(lambda: oracle_model(prefix))
         assert outcome(fold.turn_index) == outcome(lambda: oracle_turn_maps(prefix))
-        assert fold.digest == log.event_prefix_digest(prefix)
+        assert outcome(fold.private_state) == outcome(lambda: oracle_private_state(prefix))
+        assert fold.digest == event_fold.event_prefix_digest(prefix)
         assert fold.digest_at(end) == fold.digest
     full = EventFold.replay(events)
     for start in range(1, len(events)):
@@ -111,12 +113,12 @@ async def test_a_published_fold_cannot_change_and_its_copy_does_not_leak(state):
 
 
 async def test_a_long_session_reads_only_new_events_and_rejects_a_changed_prefix(state, monkeypatch):
-    monkeypatch.setattr(log, "FOLD_CACHE_MIN_EVENTS", 1)
+    monkeypatch.setattr(fold_cache, "FOLD_CACHE_MIN_EVENTS", 1)
     for index in range(3):
         await turn(f"turn {index}")
     first = await load_canonical_model_surface("s1", user_id="u1")
-    assert ("s1", "u1") in log._FOLD_CACHE
-    cached = log._FOLD_CACHE[("s1", "u1")]
+    assert ("s1", "u1") in fold_cache._FOLD_CACHE
+    cached = fold_cache._FOLD_CACHE[("s1", "u1")]
     assert cached.shared and cached.sequence == first.event_sequence
     await turn("later")
     with history_reads() as reads:
@@ -126,7 +128,7 @@ async def test_a_long_session_reads_only_new_events_and_rejects_a_changed_prefix
     assert later.event_sequence > first.event_sequence
     assert later == (await load_canonical_model_surface("s1", user_id="u1"))
     events = await stored_events()
-    assert later.event_digest == log.event_prefix_digest(events)
+    assert later.event_digest == event_fold.event_prefix_digest(events)
     assert later.messages == oracle_model(events).messages
 
     # A different history under the same ids (a replaced database, a restore)
@@ -139,19 +141,19 @@ async def test_a_long_session_reads_only_new_events_and_rejects_a_changed_prefix
                                  id=last.id + "x", created_at=last.created_at, user_id=last.user_id)
         db.add(replacement)
     with history_reads() as reads:
-        again = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+        again = await load_canonical_model_surface("s1", user_id="u1")
     assert len(reads) == 2  # the stale check, then the full replay
     assert again.event_digest == later.event_digest
 
 
 async def test_a_fold_read_in_a_rolled_back_transaction_is_not_published(state, monkeypatch):
-    monkeypatch.setattr(log, "FOLD_CACHE_MIN_EVENTS", 1)
+    monkeypatch.setattr(fold_cache, "FOLD_CACHE_MIN_EVENTS", 1)
     await turn("only")
     with pytest.raises(RuntimeError, match="abandon"):
         async with database.get_db_session() as db:
-            row = await log.prepare_agent_event_write(db, session_id="s1", user_id="u1", run_fence=None)
-            await log.load_event_fold_locked(db, row)
+            row = await event_append.prepare_agent_event_write(db, session_id="s1", user_id="u1", run_fence=None)
+            await fold_cache.load_event_fold_locked(db, row)
             raise RuntimeError("abandon")
-    assert ("s1", "u1") not in log._FOLD_CACHE
-    await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
-    assert ("s1", "u1") in log._FOLD_CACHE
+    assert ("s1", "u1") not in fold_cache._FOLD_CACHE
+    await load_canonical_model_surface("s1", user_id="u1")
+    assert ("s1", "u1") in fold_cache._FOLD_CACHE

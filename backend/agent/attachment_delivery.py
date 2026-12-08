@@ -14,7 +14,7 @@ from db.base import get_db_session
 from db.models.agent_driver import AgentDriverState
 from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
-from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+from session.event_append import append_agent_event_locked, prepare_agent_event_write
 
 
 async def _context_locked(db, lease):

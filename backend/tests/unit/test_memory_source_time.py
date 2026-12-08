@@ -20,7 +20,7 @@ from memory.source_time import canonical_user_occurrence, source_occurred_at
 from memory.time_context import resolve_query_time
 from models.message import TextPart
 from session import session as session_module
-from session.agent_event_log import append_surface_remove_locked, prepare_agent_event_write
+from session.event_append import append_surface_remove_locked, prepare_agent_event_write
 from tests.unit.test_memory_pipeline import _finish_turn, _job, _proposal, _seed, pipeline_database  # noqa: F401
 
 OCCURRED = datetime(2026, 10, 1, 16, 37, 12, 345678, tzinfo=timezone.utc)

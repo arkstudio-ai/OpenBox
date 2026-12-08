@@ -153,7 +153,7 @@ class NestedToolRuntime:
             raise EffectConflictError("Nested call conflicts with its original slot")
         # Only recovery writes this marker after proving the body never started.
         # Tool-supplied failure codes and historical unknown outcomes cannot reopen a slot.
-        from session.agent_event_log import TOOL_NOT_STARTED
+        from session.tail_repair import TOOL_NOT_STARTED
         if (previous.data.get("status") == ToolStatus.ERROR
                 and (previous.data.get("metadata") or {}).get("recovery_code") == TOOL_NOT_STARTED):
             return
@@ -224,7 +224,7 @@ class NestedToolRuntime:
     async def _timed_out(self, call, timeout):
         call.hook_outcome = await self.hooks.timeout_execute(call.hook_prepared, timeout)
         if call.part.status == ToolStatus.PENDING:
-            from session.agent_event_log import TOOL_NOT_STARTED
+            from session.tail_repair import TOOL_NOT_STARTED
             call.recovery_code = TOOL_NOT_STARTED
             call.hook_outcome.result.metadata.update(outcome_unknown=False, do_not_retry=False)
         return call
@@ -311,7 +311,7 @@ class NestedToolRuntime:
             return None
 
     async def _close_interrupted(self, calls: Sequence[_NestedCall], *, batch: bool = False) -> None:
-        from session.agent_event_log import RECOVERY_ERRORS, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN
+        from session.tail_repair import RECOVERY_ERRORS, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN
 
         for call in calls:
             if call.hook_prepared is not None:

@@ -116,7 +116,7 @@ def _calibrated_input(estimated: int, estimator: str, model_id: str, messages: l
             or not prefix.binding_digest or prefix.native_plan is not None or len(messages) < anchor.message_count):
         return estimated
 
-    from session.agent_event_log import model_prompt_shape_digest, model_tool_definition_digest
+    from session.request_checkpoint import model_prompt_shape_digest, model_tool_definition_digest
 
     digest = model_prompt_shape_digest(
         system=prefix.system, messages=messages[:anchor.message_count], model_id=model_id,

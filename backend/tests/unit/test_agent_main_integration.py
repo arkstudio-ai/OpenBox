@@ -56,7 +56,7 @@ async def test_current_main_turn_runs_through_the_durable_kernel(state, loop_har
 async def test_question_answer_updates_canonical_history_with_driver_generation(state):
     from question import question
     from question.continuation import apply_answers
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     from tests.unit.test_durable_questions import checkpoint
 
     lease = await driver.reserve_run("s1", "u1")
@@ -74,7 +74,7 @@ async def test_question_answer_updates_canonical_history_with_driver_generation(
         assert statuses[-1]["status"] == "queued"
         assert statuses[-1]["generation"] == lease.generation
         await apply_answers("s1", "u1")
-        surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+        surface = await load_canonical_model_surface("s1", user_id="u1")
         part = next(part for message in surface.messages for part in message.parts
                     if part.id == "p-generation")
         assert part.status == "completed"

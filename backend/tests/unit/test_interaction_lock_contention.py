@@ -106,8 +106,11 @@ async def question_commands(request_id):
 async def plain_question():
     """A pending question in an ordinary conversation (no Task): the kernel's own reply path."""
     from session import session as sessions
-    from session.agent_event_log import (append_message_events_locked, append_part_event_locked,
-                                         ensure_surface_seed_locked)
+    from session.event_append import (
+        append_message_events_locked,
+        append_part_event_locked,
+        ensure_surface_seed_locked,
+    )
     from db.models.session import Session
     owner, _, workspace = await accounts()
     created = await sessions.create_session(user_id=owner, workspace_id=workspace, title="Plain")

@@ -278,7 +278,7 @@ async def test_snapshot_and_high_water_share_one_postgres_snapshot(monkeypatch):
     task = await accept_task_command(user_id=owner, workspace_id=workspace, main_id=main.id,
         idempotency_key="create", prompt="Report", project_id=main.project_id, title="Before snapshot")
     from assistant import snapshot as snapshots
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     from session.internal_parts import lock_fenced, begin_session_write
     real = snapshots.list_tasks
 

@@ -25,7 +25,7 @@ from question.runtime import now
 from sandbox.assets import AssetDeliveryError, deliver_asset_ids
 from sandbox.manager import SandboxManager
 from sandbox.runtime_operation import RuntimePreparationUncertain, run_runtime_operation
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_resource_control import resource, close, drain, ordinary_running  # noqa: F401
 from tests.unit.test_assistant_resource_gateway import gateway  # noqa: F401

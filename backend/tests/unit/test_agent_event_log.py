@@ -26,10 +26,12 @@ from models.message import (
     ToolPartData,
     ToolStatus,
 )
-from session.agent_event_log import (
+from session.event_fold import (
     AgentEventProjectionError,
-    bootstrap_agent_event_log,
     project_agent_events,
+)
+from tests.unit.event_log_parity import (
+    bootstrap_agent_event_log,
     verify_agent_event_parity,
 )
 from session.session import (
@@ -289,7 +291,7 @@ async def test_event_append_and_part_insert_roll_back_together(monkeypatch):
         raise RuntimeError("event append failed")
 
     monkeypatch.setattr(
-        "session.agent_event_log.append_part_event_locked",
+        "session.event_append.append_part_event_locked",
         fail_append,
     )
     part = TextPart(

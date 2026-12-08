@@ -18,7 +18,7 @@ from memory import service
 from memory.read_contract import set_memory_read_budget, set_memory_turn
 from memory.tool_projection import revalidate_memory_tool_messages
 from models.message import TextPart, ToolPartData, ToolStateCompleted
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message, get_messages, save_part, update_message_info
 from tests.unit.test_batch_parallel_safety import _install_batch_dispatcher
 from tests.unit.test_memory_pipeline import _finish_turn, pipeline_database  # noqa: F401
@@ -290,7 +290,7 @@ def test_ephemeral_projection_approval_is_never_persisted():
 
 
 def test_historical_forget_card_metadata_is_filtered_without_losing_the_decision():
-    from session.agent_event_log import sanitize_public_part_data
+    from session.event_append import sanitize_public_part_data
     original = {"type": "tool", "tool": "memory_forget", "output": "Forgotten.",
         "metadata": {"questions": [BODY], "question_id": "private-card", "decision": "forgotten"},
         "state": {"metadata": {"questions": [BODY]}}}

@@ -67,11 +67,11 @@ async def test_normal_build_projects_once_per_step_and_resolves_fresh_tools(
 
 
 async def test_normal_candidate_reprojects_after_event_prefix_changes(state, long_chat, monkeypatch):
-    from session import agent_event_log
+    from session import request_checkpoint
     from session.session import create_user_message
 
     images = AsyncMock(wraps=long_chat.loop.resolve_images)
-    checkpoint = agent_event_log.checkpoint_model_request
+    checkpoint = request_checkpoint.checkpoint_model_request
     attempts = []
     requests = []
 
@@ -87,7 +87,7 @@ async def test_normal_candidate_reprojects_after_event_prefix_changes(state, lon
         yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 10}}
 
     monkeypatch.setattr(long_chat.loop, "resolve_images", images)
-    monkeypatch.setattr(agent_event_log, "checkpoint_model_request", drift_once)
+    monkeypatch.setattr(request_checkpoint, "checkpoint_model_request", drift_once)
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
     await _send(long_chat, "Respond once with the current constraints.")
 

@@ -14,7 +14,7 @@ from db.models.file_asset import FileAsset
 from db.models.part import Part
 from db.models.project import Project
 from models.message import FilePart, FileRelation, TextPart
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_assistant_message, save_part, update_message_info
 from tests.unit.test_assistant_commands import setup_task
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401

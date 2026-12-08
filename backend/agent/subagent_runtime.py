@@ -553,7 +553,7 @@ async def accept_spawn(
         part_data["metadata"] = metadata
         part.data = public_part_data(part_data)
         published_part = dict(part.data)
-        from session.agent_event_log import append_part_event_locked, ensure_surface_seed_locked
+        from session.event_append import append_part_event_locked, ensure_surface_seed_locked
 
         await ensure_surface_seed_locked(db, parent)
         await append_part_event_locked(
@@ -859,7 +859,7 @@ async def accept_follow_up(
         part_data["metadata"] = metadata
         part.data = public_part_data(part_data)
         published_part = dict(part.data)
-        from session.agent_event_log import append_part_event_locked, ensure_surface_seed_locked
+        from session.event_append import append_part_event_locked, ensure_surface_seed_locked
 
         await ensure_surface_seed_locked(db, parent)
         await append_part_event_locked(
@@ -2494,7 +2494,7 @@ async def apply_ready_subagent_outboxes_locked(
             ).scalar_one_or_none()
             if message is None:
                 raise SubagentFenceError("parent Message disappeared during delivery")
-            from session.agent_event_log import append_part_event_locked
+            from session.event_append import append_part_event_locked
 
             await append_part_event_locked(
                 db,

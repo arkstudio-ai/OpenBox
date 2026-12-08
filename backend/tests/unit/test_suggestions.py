@@ -20,7 +20,7 @@ from db.models.user import User
 from db.models.workspace import Workspace
 from models.message import MessageWithParts, SuggestionsPart, TextPart
 from question import runtime
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 
 PAYLOAD = {"items": [
     {"label": "精简开头", "prompt": "请保留原来的语气，把刚才的开头精简到三句话。", "mode": "send"},

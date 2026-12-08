@@ -1174,7 +1174,7 @@ async def reserve_recovered_run(
         await db.flush()
 
         if initial_phase == "reserved":
-            from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+            from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
             await ensure_surface_seed_locked(db, session)
             await append_agent_event_locked(db, session, kind="turn.recovered",
                 payload={"trigger_message_id": record.trigger_message_id,

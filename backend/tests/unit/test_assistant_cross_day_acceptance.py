@@ -22,7 +22,7 @@ from db.base import close_engine, get_db_session, init_engine
 from db.models.assistant import TaskResult, TaskSubmission
 from db.models.message import Message
 from db.models.project import Project
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_assistant_api import client_for, signing_key  # noqa: F401
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_report_binding_acceptance import (

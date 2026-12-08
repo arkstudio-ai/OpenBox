@@ -53,11 +53,14 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # statement and one commit 2026-12-08: the run-end notice reads its session in
 # a transaction of its own after the run's end committed, so a failing notice
 # no longer fails a finished turn (docs/plans/v2-review-fixes.md, 缺陷 18).
+# Lowered 2026-12-08: model-context reads take no write lock and commit
+# nothing; only the step start repairs the tail, in its own transaction
+# (重构 23).
 BUDGET = {
-    ("baseline", "text"): (199, 55),
-    ("baseline", "tool"): (310, 93),
-    ("production", "text"): (238, 63),
-    ("production", "tool"): (350, 102),
+    ("baseline", "text"): (188, 51),
+    ("baseline", "tool"): (296, 88),
+    ("production", "text"): (227, 59),
+    ("production", "tool"): (336, 97),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

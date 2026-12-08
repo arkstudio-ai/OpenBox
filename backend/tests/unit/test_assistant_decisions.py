@@ -22,7 +22,8 @@ from db.models.agent_event import AgentEvent
 from db.models.message import Message
 from db.models.part import Part
 from models.message import TextPart, ToolPartData, ToolStatus
-from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import save_part, update_message_info
 from tests.unit.assistant_source_fixtures import consume_context
 from tests.unit.assistant_helpers import finish, next_turn
@@ -206,7 +207,7 @@ async def test_failure_or_missing_evidence_never_commits_a_decision(monkeypatch,
                 source = await db.get(Part, args["source_refs"][0]["part_id"])
                 source.data = {**source.data, "text": "Replaced original"}
         if failure == "rollback":
-            import session.agent_event_log as event_log
+            import session.event_append as event_log
             original = event_log.append_message_events_locked
             async def fail(*args, **kwargs):
                 if args[2].finish == "stop":

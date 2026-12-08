@@ -17,8 +17,8 @@ from agent.loop import (
 from agent.model.retry import RetryPolicy
 from agent.processor import StepOutcome, StepResult
 from models.message import StepFinishPart
-from session.agent_event_log import (
-    AgentEventPrefixDriftError,
+from session.event_fold import AgentEventPrefixDriftError
+from session.request_checkpoint import (
     model_prompt_shape_digest,
     model_tool_definition_digest,
 )
@@ -445,7 +445,7 @@ async def test_dispatch_matches_its_durable_checkpoint_after_prefix_drift_and_tr
     from db.base import get_db_session
     from db.models.agent_event import AgentEvent
     from models.message import TextPart
-    from session import agent_event_log as events
+    from session import request_checkpoint as events
     from session.session import save_part
     from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime, _seed_session
     from tool.read import read_tool

@@ -60,7 +60,6 @@ BUILD_RESIDENT_IDS = MEMORY_READ_IDS | {
 _TURN_RESEARCH_TOOLS = frozenset({
     "web_search", "web_fetch", "view_image", "browser_action", "todo_write", "todo_read", "share_file",
 })
-BROWSER_ACTION_CHILD_IDS = frozenset({"bash", "view_image"})
 
 
 class RevealBudgetExceeded(ValueError):
@@ -131,6 +130,10 @@ class EligibleCatalog:
             raise ValueError("eligible tools and catalogue entries must have identical stable ids")
         object.__setattr__(self, "tools", _frozen_mapping(self.tools))
         object.__setattr__(self, "entries", _frozen_mapping(self.entries))
+
+    def companions(self, tool_id: str) -> frozenset[str]:
+        """The tools a call of ``tool_id`` needs in the same request (``ToolInfo.companions``)."""
+        return frozenset(getattr(self.tools.get(tool_id), "companions", None) or ())
 
 
 @dataclass(frozen=True)
@@ -503,10 +506,13 @@ def portable_plan(
     # fill the soft target, so keeping that reason trimmed the very tool the
     # model had just been told it could load.
     requested = tuple(requested_ids)
-    if "browser_action" in requested and BROWSER_ACTION_CHILD_IDS <= eligible:
-        # browser_action refuses every call unless its children are in the same
-        # request, so asking for it asks for them (as turn reuse does below).
-        requested += tuple(sorted(BROWSER_ACTION_CHILD_IDS - set(requested)))
+    for tool_id in tuple(requested):
+        # A tool with companions (browser_action) refuses every call unless they
+        # are in the same request, so asking for it asks for them (as turn
+        # reuse does below).
+        needed = catalog.companions(tool_id)
+        if needed and needed <= eligible:
+            requested += tuple(sorted(needed - set(requested)))
     for tool_id in requested:
         if tool_id in eligible:
             direct.add(tool_id)
@@ -518,8 +524,9 @@ def portable_plan(
     # steps does not keep rewriting the provider's cache prefix. Current
     # permission, product state, intent and discovery take precedence.
     reusable_ids = _TURN_RESEARCH_TOOLS.intersection(used_tool_ids)
-    if "browser_action" in reusable_ids and BROWSER_ACTION_CHILD_IDS <= eligible:
-        reusable_ids |= BROWSER_ACTION_CHILD_IDS
+    for tool_id in tuple(reusable_ids):
+        if (needed := catalog.companions(tool_id)) <= eligible:
+            reusable_ids |= needed
     for tool_id in reusable_ids:
         entry = catalog.entries.get(tool_id)
         if entry and entry.source == "builtin" and entry.plane == "platform" and tool_id not in direct:

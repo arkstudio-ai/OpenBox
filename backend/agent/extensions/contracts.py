@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import (
     Any, AsyncIterator, Awaitable, Callable, ContextManager, Mapping, Protocol, Sequence,
@@ -183,7 +183,7 @@ class Meter(Protocol):
 
 
 class ModelMeter(Protocol):
-    """Admits and meters every model call (``agent.model.llm.stream_llm``, ``metered_completion``).
+    """Admits and meters every metered model call (``agent.model.llm.stream_llm`` and ``complete``, which reads it).
 
     ``start`` runs after the run checks (current run, Task hold) and before the
     request is built: it refuses the call by raising (nothing is sent), returns
@@ -886,7 +886,7 @@ class HoldPoint(StrEnum):
     RUN_START = "run_start"
     #: ``loop._claim_step_inputs``: own transaction, before each step claims input.
     STEP = "step"
-    #: ``llm.stream_llm`` / ``metered_completion``: own transaction, before the
+    #: ``llm.stream_llm`` (and ``complete``): own transaction, before the
     #: meter opens and again just before dispatch (``ChannelDeps.dispatch_allowed``).
     MODEL_REQUEST = "model_request"
     #: Delivering a claimed input's attachments (``agent.inbox``): own transaction.
@@ -1031,17 +1031,32 @@ class AgentChoice(Protocol):
 
 @dataclass(frozen=True)
 class ReasoningProfile:
-    """Selectable effort ids for one exact model route (``agent.model.capabilities.reasoning_profile``).
+    """Selectable effort ids for one exact model route, and what each sends.
 
+    A model's own controls are ``agent.model.profile.ModelProfile.reasoning``.
     Values are model-owned rather than one global enum: DeepSeek's strongest
     tier is ``max``, while recent GPT-5 models call the equivalent tier
     ``xhigh``.  Keeping that distinction lets the API advertise only values
-    the selected model can actually honor. A chat route may offer its own
-    (``ChatStep.reasoning``).
+    the selected model can actually honor. A chat route may offer other
+    controls on a model (``ChatStep.reasoning``), derived from the model's own
+    with ``unpinned``.
     """
 
     variants: tuple[str, ...] = ()
     default_variant: str | None = None
+    #: Every effort the model honours (``variants`` and ``vision_variant``
+    #: among them), lowered to provider parameters.
+    wire: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: The effort the server picks for direct visual inspection.
+    vision_variant: str | None = None
+    #: A product tier fixes the effort: any requested variant is the default.
+    pinned: bool = False
+
+    def unpinned(self, default: str) -> "ReasoningProfile":
+        """These controls with every effort the model honours selectable, ``default`` unless named."""
+        variants = tuple(self.wire)
+        return replace(self, variants=variants, pinned=False,
+                       default_variant=default if default in variants else self.default_variant)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1078,7 +1093,7 @@ class ChatRouter(Protocol):
     ``route`` is asked once per run and returns None for a conversation on the
     product route. A routed run resolves each step's model through its route,
     starts its context prefetch once that model is known, and generates its
-    title on the route's model without the product reasoning setting.
+    title on the route's model at that model's own reasoning default.
     """
 
     name: str

@@ -40,7 +40,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 
 | 模块 | `propagate` | `open` | `closed` | `declared` |
 |---|---|---|---|---|
-| [`context`](../../backend/agent/extensions/context.py) | `open_context_runs`、`context_read_scope`、`context_isolated`、`withheld_tools`、`guard_transient_part`、`project_history`、`history_needs_refresh`、`settle_participants_locked`、`start_model_meter`、`long_context_cutoff` | `claim_context`、`close_context_runs` | `transient_operation` | `render_prompt_sections`、`prefetch_context`、`gather_context` |
+| [`context`](../../backend/agent/extensions/context.py) | `open_context_runs`、`context_read_scope`、`context_isolated`、`withheld_tools`、`guard_transient_part`、`project_history`、`history_needs_refresh`、`settle_participants_locked`、`start_model_meter`、`model_adapter`、`long_context_cutoff` | `claim_context`、`close_context_runs` | `transient_operation` | `render_prompt_sections`、`prefetch_context`、`gather_context` |
 | [`inbox`](../../backend/agent/extensions/inbox.py) | `apply_inbox_locked`、`bind_voice_locked` |  |  |  |
 | [`interactions`](../../backend/agent/extensions/interactions.py) | `question_continuation`、`continuation_asked_from`、`answer_interpreters`、`card_kinds`、`check_answer_gates`、`accept_answer_locked`、`bind_question_locked`、`question_waiting_locked`、`question_deadline_changed`、`question_changed_locked`、`check_question_read`、`question_visible`、`take_question_reply`、`question_reply_owned_locked`、`question_resolved_locked`、`detached_keeper`、`question_superseded_locked`、`question_invalidated_locked`、`verify_decisions_locked`、`decision_failed_locked`、`decisions_applied_locked`、`inbox_resumer`、`answer_extras`、`read_run_continuation`、`run_reserved_locked`、`run_recovered_locked`、`run_released_locked`、`run_cancel_requested_locked`、`register_approval`、`approval_waiting`、`approval_resolved`、`take_approval_reply`、`refuse_approval_reply`、`consume_approval`、`approval_application_failed`、`close_approval` | `run_finished` |  |  |
 | [`registry`](../../backend/agent/extensions/registry.py) | `KernelExtensions.mount` | `KernelExtensions.start_background`、`KernelExtensions.stop_background`、`KernelExtensions.shutdown` |  | `KernelExtensions.startup` |
@@ -301,8 +301,8 @@ class AnswerGate(Protocol):            # 用户对持久化提问的答复；按
 
 | 接口 | 何时调用 | 失败策略 | 顺序 |
 |---|---|---|---|
-| 模型计量 `start` | `stream_llm`、`metered_completion` 里运行检查（当前运行、Task 挂起）之后、构造请求之前；随后内核调 `bind_model_billing` | 抛出即拒绝，什么都不发；返回 None 表示这次不计量 | 只有一个 |
-| 模型计量 `Meter.finish` | 流的 finish/error 事件交付前一次；消费者提前关流时在 `finally` 里用已观察到的用量结算，受 `asyncio.shield` 保护；`metered_completion` 的 `finally` 一次 | 异常原样抛给调用方 | 每次调用恰好一次 |
+| 模型计量 `start` | `stream_llm`（`complete` 经它调用）里运行检查（当前运行、Task 挂起）之后、构造请求之前；随后内核调 `bind_model_billing` | 抛出即拒绝，什么都不发；返回 None 表示这次不计量 | 只有一个 |
+| 模型计量 `Meter.finish` | 流的 finish/error 事件交付前一次；消费者提前关流时在 `finally` 里用已观察到的用量结算，受 `asyncio.shield` 保护；`complete` 的每次尝试各结算一次 | 异常原样抛给调用方 | 每次调用恰好一次 |
 | 模型计量 `long_context_cutoff` | `context_budget.stage_summary_threshold` | 异常原样抛出；没注册时是 None | — |
 | 答复闸门 `check` | `question._resolve` 收到答案（不含拒绝）时、交给助理接管和应用之前；不在事务里 | 抛出即拒绝这次答复，异常到调用方 | 注册顺序，第一个拒绝生效 |
 | 答复闸门 `accepted_locked` | `resolve_locked` 接受答案时，在锁住会话的那个事务里 | 只许改传进来的会话行，不做 I/O；异常原样抛出 | 注册顺序 |
@@ -371,7 +371,7 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 
 ## 对话路由（2026-12-08）
 
-产品聊天固定走 `PRODUCT_CHAT_MODEL / PRODUCT_CHAT_VARIANT`。插件可以让某些对话改走自己的路由，注册表里最多一个。唯一的使用者是 `billing/plugin.py` 的 `PartnerChatRouter`：`/v1` 会话以及它派生的 Task 和定时会话按部署的合作方聊天配置解析模型（`billing.partner.PartnerRoute`）；在产品模型上可选 `low` 到 `xhigh`，默认 `xhigh`。
+产品聊天固定走 `PRODUCT_CHAT_MODEL / PRODUCT_CHAT_VARIANT`。插件可以让某些对话改走自己的路由，注册表里最多一个。唯一的使用者是 `billing/plugin.py` 的 `PartnerChatRouter`：`/v1` 会话以及它派生的 Task 和定时会话按部署的合作方聊天配置解析模型（`billing.partner.PartnerRoute`）；在产品模型上解除档案的固定档位（`ReasoningProfile.unpinned`），可选档案列出的 `low` 到 `xhigh`，默认 `xhigh`。路由的推理档只作用于本步模型的请求，工具改调别的模型时用那个模型自己的档。
 
 ```python
 @dataclass(frozen=True)
@@ -392,7 +392,7 @@ class ChatRouter(Protocol):
 | `_start_run` | 每次运行问一次 `chat_route(session)`，结果存在 `_Run.chat_route` |
 | `_claim_step_inputs` | 产品路由在这里开始上下文预取；有路由的对话推迟到本步模型解析之后，召回问题里的模型才与运行内一致 |
 | `_resolve_step_agent` | 解析出 agent 后调用 `step(last_user, agent_model=agent.model, compaction=待续压缩的消息)`，结果绑定到 `ToolContext.chat_step`；模型请求从这里读取 `reasoning` |
-| 标题 | `step(user_message)` 的模型，不带产品推理档 |
+| 标题 | `complete()` 调 `step(user_message)` 的模型，用该模型档案的默认推理档 |
 | 提前召回 | `memory/recall_ahead.py` 经 `agent.loop.routed_step` 按运行的方式（本轮 agent 的模型、待续压缩的消息）问同一条路由，提前召回才会被运行采纳 |
 
 `route` 和 `step` 的异常到运行。不注册路由时所有对话都走产品路由。

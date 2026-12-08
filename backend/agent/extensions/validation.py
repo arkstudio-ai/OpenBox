@@ -146,6 +146,7 @@ _INTERFACES: dict[str, _Interface] = {
     "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
     "effect adapter": _Interface("EffectAdapter", ("name", "owner_acknowledgeable", "can_reconcile_without_handle"),
                                  optional=("reconcile", "validate_locked")),
+    "model adapter": _Interface("agent.model.adapter.ModelAdapter", ("channel",), ("stream",)),
     "file delivery": _Interface("FileDelivery", methods=("record_locked",)),
     "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
 }

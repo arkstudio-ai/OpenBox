@@ -1,24 +1,25 @@
 """Model calls: the facade over the model adapters.
 
-``stream_llm`` and ``metered_completion`` are the entry points. They hold
-what is not a provider's business: the run checks before a request, metering
-(the registered model meter, ``agent.extensions.ModelMeter``, admits the call
-and the facade settles it exactly once) and its capture. ``_stream_litellm_direct`` and
-``_stream_responses_api`` resolve one request (credentials, the capability
-row, reasoning parameters, the output allowance) into a ``ModelRequest`` and
-hand it to its adapter: ``agent.model.chat`` (Chat Completions via LiteLLM)
-or ``agent.model.responses`` (the OpenAI Responses API). The interface and the
-logic both adapters share are in ``agent.model.adapter``; what a model can do
-is ``agent.model.capabilities``.
+``stream_llm`` is the entry point, and ``complete`` reads one reply of it
+whole. It holds what is not a provider's business: the run checks before a
+request, metering (the registered model meter, ``agent.extensions.ModelMeter``,
+admits the call and the facade settles it exactly once) and its capture.
+``_stream_litellm_direct`` and ``_stream_responses_api`` resolve one request
+(credentials, the model's profile, reasoning parameters, the output
+allowance) into a ``ModelRequest`` and hand it to the adapter of the profile's
+``channel``: one registered with ``KernelExtensions.add_model_adapter``, else
+the built-in ``agent.model.chat`` (``litellm``: Chat Completions via LiteLLM)
+or ``agent.model.responses`` (``responses``: the OpenAI Responses API). The
+interface and the logic both adapters share are in ``agent.model.adapter``;
+what a model can do is its profile (``agent.model.profile``).
 
 Also here: provider configuration (credentials, readiness, the tool-binding
 identity) and the tool-schema normalisation both dialects send.
 
-The capability and channel names below stay importable from here, and the
+The profile and reasoning names below stay importable from here, and the
 facade resolves a request through this module's names, so a caller or test
-that replaces ``agent.model.llm.provider_kwargs`` (or ``_get_variant_kwargs``,
-``_get_max_output_tokens``, ``request_timeout``, ``_needs_responses_api``)
-still changes what is sent.
+that replaces ``agent.model.llm.provider_kwargs`` (or ``model_profile``,
+``_get_variant_kwargs``, ``request_timeout``) still changes what is sent.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ import hmac as _hmac
 import json as _json
 from collections.abc import Callable, Mapping
 from contextlib import aclosing
+from dataclasses import dataclass
 from typing import Any, AsyncIterator
 from urllib.parse import parse_qs as _parse_qs, urlsplit as _urlsplit
 
@@ -41,17 +43,17 @@ from agent.model.adapter import (
     NativeToolSearch,
     OutputLimitReached,  # noqa: F401 - re-exported
 )
-from agent.model.capabilities import (  # noqa: F401 - the table's names stay importable here
+from agent.model.capabilities import (  # noqa: F401 - the seed's names stay importable here
     OUTPUT_TOKEN_MAX,
     THINKING_OUTPUT_RESERVE,
-    ReasoningProfile,
-    _configured_max_tokens,
     _detect_provider,
-    _get_max_output_tokens,
-    _get_variant_kwargs,
     _model_family,
-    _needs_responses_api,
-    model_capabilities,
+)
+from agent.model.profile import (  # noqa: F401 - the profile's names stay importable here
+    ModelProfile,
+    ReasoningProfile,
+    _get_variant_kwargs,
+    model_profile,
     reasoning_profile,
     vision_reasoning_variant,
     validate_reasoning_variant,
@@ -68,10 +70,9 @@ from agent.model.responses import (  # noqa: F401 - re-exported
     responses_event_error,
     unified_channel_rules_for,
 )
-from agent.extensions import start_model_meter
-from agent.timing import provider_wait
+from agent.extensions import model_adapter, start_model_meter
 from agent.model.usage import normalize_usage
-from agent.recording import active_request, begin_model_call, bind_model_billing, capture_billing, chunk_blocks
+from agent.recording import active_request, bind_model_billing, capture_billing
 from tool.framework.tool import ToolContext, ToolInfo
 from core.log import create_logger
 
@@ -94,15 +95,17 @@ def request_output_tokens(model_id: str, variant: str | None = None,
                           max_output_tokens: int | None = None) -> int:
     """One output allowance shared by request sizing and both adapters.
 
-    A caller's own allowance (compaction's summary size, the example cards'
-    12,000) is capped by the catalogue's ``models[].max_tokens`` as the
-    built-in allowance is. The thinking-budget rule below still wins.
+    The profile's ``max_output`` is the model's allowance. A caller's own
+    allowance (compaction's summary size, the example cards' 12,000) is capped
+    by it when configuration declares it. The thinking-budget rule below still
+    wins.
     """
+    profile = model_profile(model_id)
     if max_output_tokens:
-        cap = _configured_max_tokens(model_id)
+        cap = profile.max_output if "max_output" in profile.declared else None
         limit = min(max_output_tokens, cap) if cap else max_output_tokens
     else:
-        limit = _get_max_output_tokens(model_id)
+        limit = profile.max_output
     params = _get_variant_kwargs(model_id, variant)
     budget = (params.get("thinking") or {}).get("budget_tokens", 0)
     return max(limit, budget + THINKING_OUTPUT_RESERVE) if budget else limit
@@ -558,12 +561,6 @@ def _simplify_schema(schema: dict) -> dict:
     return result
 
 
-def tool_dialect_for_model(model_id: str) -> str:
-    """Return the definition wrapper used by the actual provider path."""
-
-    return "responses" if _needs_responses_api(model_id) else "litellm"
-
-
 def _binding_endpoint(raw: str, provider_name: str) -> str:
     """Return a route identity without retaining URL credentials or queries."""
 
@@ -612,6 +609,7 @@ def provider_tool_binding(
 
     from session.internal_parts import ProviderCapabilityBinding
 
+    dialect = dialect or model_profile(model_id).tool_dialect
     if config is None:
         try:
             from core.config import get_config
@@ -639,7 +637,7 @@ def provider_tool_binding(
     endpoint_raw = provider_api_base(model_id, config=config)
     endpoint = _binding_endpoint(endpoint_raw, provider_slot or provider_name)
 
-    if (dialect or tool_dialect_for_model(model_id)) == "responses":
+    if dialect == "responses":
         api_version = RESPONSES_API_VERSION
     else:
         api_version = str(
@@ -664,7 +662,7 @@ def provider_tool_binding(
         # input to HMAC and is never returned, logged or persisted.
         "provider_config": cfg_payload,
         "wire_projection": exact_projection,
-        "dialect": dialect or tool_dialect_for_model(model_id),
+        "dialect": dialect,
     }
     encoded = _json.dumps(
         private_account_payload,
@@ -691,7 +689,7 @@ def provider_tool_binding(
         account_id=f"account-config:{account_config_id}",
         api_version=api_version[:128] or "default",
         model=safe_model,
-        dialect=dialect or tool_dialect_for_model(model_id),
+        dialect=dialect,
         beta_headers=_binding_beta_headers(options),
     )
 
@@ -708,6 +706,16 @@ def _channel_deps() -> ChannelDeps:
         dispatch_allowed=_assert_dispatch_allowed,
         request_timeout=request_timeout,
     )
+
+
+def _step_reasoning(ctx: ToolContext | None, model_id: str):
+    """The reasoning controls the step's chat route offers on ``model_id``; None keeps the model's own.
+
+    Only a call to the step's own model reads them: a tool's call to another
+    model (a vision reading, a judge) keeps that model's controls.
+    """
+    step = getattr(ctx, "chat_step", None)
+    return step.reasoning if step is not None and step.model_id == model_id else None
 
 
 def _model_request(
@@ -733,11 +741,10 @@ def _model_request(
         system=system,
         messages=messages,
         tools=tools,
-        capabilities=model_capabilities(model_id),
+        profile=model_profile(model_id),
         provider_kwargs=provider_kwargs(model_id),
         variant=variant,
-        variant_kwargs=_get_variant_kwargs(model_id, variant, visual_inspection,
-                                           getattr(getattr(trace_ctx, "chat_step", None), "reasoning", None)),
+        variant_kwargs=_get_variant_kwargs(model_id, variant, visual_inspection, _step_reasoning(trace_ctx, model_id)),
         output_tokens=request_output_tokens(model_id, variant, max_output_tokens),
         tool_choice=tool_choice,
         purpose=purpose,
@@ -745,6 +752,18 @@ def _model_request(
         trace_ctx=trace_ctx,
         native=native, portable_fallback=portable_fallback, limits=limits,
     )
+
+
+#: The adapters of the two built-in channels.
+_BUILTIN_ADAPTERS = {CHAT_COMPLETIONS.channel: CHAT_COMPLETIONS, RESPONSES.channel: RESPONSES}
+
+
+def _adapter_for(channel: str):
+    """The adapter that sends a request on ``channel``: the registered one, else the built-in one."""
+    adapter = model_adapter(channel) or _BUILTIN_ADAPTERS.get(channel)
+    if adapter is None:
+        raise ValueError(f"no model adapter serves channel {channel!r} (KernelExtensions.add_model_adapter)")
+    return adapter
 
 
 def _adapter_stream(adapter, request: ModelRequest) -> AsyncIterator[dict]:
@@ -773,8 +792,9 @@ async def _stream_responses_api(
     portable_fallback: bool = False,
     limits: StreamLimits | None = None,
     visual_inspection: bool = False,
+    adapter: Any = None,
 ) -> AsyncIterator[dict]:
-    """Stream one request through the OpenAI Responses API (GPT-5.x reasoning)."""
+    """Stream one request in the Responses dialect (native tool search included) through ``adapter``."""
     native = None
     if native_plan is not None:
         def portable() -> AsyncIterator[dict]:
@@ -791,6 +811,7 @@ async def _stream_responses_api(
                 purpose=purpose,
                 cache_key=cache_key,
                 max_output_tokens=max_output_tokens, portable_fallback=True, limits=limits, visual_inspection=visual_inspection,
+                adapter=adapter,
             )
 
         native = NativeToolSearch(
@@ -815,7 +836,7 @@ async def _stream_responses_api(
         log.error(f"Responses API error: {e}")
         yield {"type": "error", "error": e}
         return
-    async with aclosing(_adapter_stream(RESPONSES, request)) as events:
+    async with aclosing(_adapter_stream(adapter or RESPONSES, request)) as events:
         async for event in events:
             yield event
 
@@ -833,8 +854,9 @@ async def _stream_litellm_direct(
     max_output_tokens: int | None = None,
     limits: StreamLimits | None = None,
     visual_inspection: bool = False,
+    adapter: Any = None,
 ) -> AsyncIterator[dict]:
-    """Stream one Chat Completions request through LiteLLM. Only yields stream events — no tool execution.
+    """Stream one Chat Completions request through ``adapter`` (LiteLLM's). Only yields stream events — no tool execution.
 
     Tool execution is the caller's responsibility (loop.py handles it with
     the correct part_id for SSE events).
@@ -850,7 +872,7 @@ async def _stream_litellm_direct(
         log.error(f"LiteLLM error: {e}")
         yield {"type": "error", "error": e}
         return
-    async with aclosing(_adapter_stream(CHAT_COMPLETIONS, request)) as events:
+    async with aclosing(_adapter_stream(adapter or CHAT_COMPLETIONS, request)) as events:
         async for event in events:
             yield event
 
@@ -926,8 +948,13 @@ async def stream_llm(
     on_usage_settled: Callable[[dict], None] | None = None,
     *,
     visual_inspection: bool = False,
+    metered: bool = True,
 ) -> AsyncIterator[dict]:
     """Stream one model response, metered and bounded by the response deadlines.
+
+    ``metered=False``: a call whose price is part of another charge (a
+    footage minute, a Light production) opens no meter; ``billing_kind`` still
+    names its purpose.
 
     Yields events:
     - {"type": "text_delta", "text": "..."}
@@ -944,10 +971,12 @@ async def stream_llm(
     await _admit(ctx)
     from agent.model.stream_deadline import bounded_stream, limits_for
     limits = limits_for(model_id, variant, billing_kind, prompt_tokens)
-    meter = await _start_meter(model_id, ctx, billing_kind)
+    # The profile's channel picks the adapter; the model id never does.
+    profile = model_profile(model_id)
+    adapter = _adapter_for(profile.channel)
+    meter = await _start_meter(model_id, ctx, billing_kind) if metered else None
     usage = None
-    # GPT-5.x models: use Responses API for reasoning content
-    if _needs_responses_api(model_id):
+    if profile.tool_dialect == "responses":
         stream = _stream_responses_api(
             model_id,
             system,
@@ -964,12 +993,14 @@ async def stream_llm(
             purpose=billing_kind,
             cache_key=cache_key,
             max_output_tokens=max_output_tokens, limits=limits, visual_inspection=visual_inspection,
+            adapter=adapter,
         )
     else:
         stream = _stream_litellm_direct(
             model_id, system, messages, tools, variant=variant, tool_choice=tool_choice,
             trace_ctx=ctx, purpose=billing_kind, cache_key=cache_key,
             max_output_tokens=max_output_tokens, limits=limits, visual_inspection=visual_inspection,
+            adapter=adapter,
         )
     stream = bounded_stream(stream, limits)
     deadline = None
@@ -1009,32 +1040,67 @@ async def stream_llm(
                 deadline.usage = receipt
 
 
-async def metered_completion(*, ctx: ToolContext, billing_kind: str, **kwargs):
-    """The same accounting boundary for title generation and tool-side LLM calls."""
-    import litellm
-    await _admit(ctx)
-    kwargs.setdefault("timeout", request_timeout())
-    kwargs.setdefault("num_retries", 0)
-    meter = await _start_meter(kwargs["model"], ctx, billing_kind)
-    usage = None
-    capture = None
-    try:
-        capture = await begin_model_call(ctx, purpose=billing_kind, model_id=kwargs["model"],
-                                             payload=kwargs, capture_level="adapter_input")
-        await _assert_dispatch_allowed(ctx)
-        with provider_wait():
-            response = await litellm.acompletion(**kwargs)
-        await capture.chunk(response, blocks=chunk_blocks("litellm")(response))
-        if getattr(response, "usage", None):
-            usage = _normalize_usage(response.usage)
-            await capture.capture_usage(usage)
-        await capture.finish("completed", reason="stop")
-        return response
-    except BaseException as exc:
-        if capture is not None:
-            await capture.finish("cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", error=exc)
-        raise
-    finally:
-        if meter:
-            await _settle(meter, usage, lambda: capture.context if capture is not None else None,
-                          billing_kind)
+@dataclass(frozen=True)
+class Completion:
+    """One model reply read whole (``complete``)."""
+
+    text: str
+    #: The reply's ``tool_call`` events: ``{"tool", "args", "call_id"}``.
+    tool_calls: tuple[dict, ...]
+    finish_reason: str | None
+    #: The settled usage receipt (``credits`` and ``cost`` when metered).
+    usage: dict
+
+    def arguments(self, tool: str) -> dict | None:
+        """The arguments of the reply's first call of ``tool``; None when it made none."""
+        return next((call.get("args") for call in self.tool_calls if call.get("tool") == tool), None)
+
+
+async def complete(
+    model_id: str,
+    ctx: ToolContext,
+    messages: list[dict],
+    *,
+    billing_kind: str,
+    system: list[str] | None = None,
+    tools: Mapping[str, ToolInfo] | None = None,
+    tool_choice: str | None = None,
+    variant: str | None = None,
+    max_output_tokens: int | None = None,
+    visual_inspection: bool = False,
+    metered: bool = True,
+) -> Completion:
+    """One model reply, read whole, for a caller that acts only on the finished answer.
+
+    ``stream_llm`` under the retry policy (``stream_with_policy``): the
+    profile's request parameters, the response deadlines, the run checks,
+    metering of each attempt (``metered=False`` for a call priced elsewhere)
+    and retries of transient failures. ``visual_inspection`` selects the
+    profile's visual-inspection effort unless ``variant`` names one. Raises the
+    error the call ended with: ``OutputLimitReached`` when the reply reached
+    its output allowance.
+    """
+    from agent.model.provider_retry import stream_with_policy
+
+    if visual_inspection and variant is None:
+        variant = vision_reasoning_variant(model_id)
+    text: list[str] = []
+    calls: list[dict] = []
+    finish: str | None = None
+    usage: dict = {}
+    async with aclosing(stream_with_policy(lambda: stream_llm(
+            None, list(system or ()), messages, tools or {}, model_id, ctx, variant=variant,
+            tool_choice=tool_choice, billing_kind=billing_kind, max_output_tokens=max_output_tokens,
+            visual_inspection=visual_inspection, metered=metered))) as events:
+        async for event in events:
+            kind = event["type"]
+            if kind == "text_delta":
+                text.append(event["text"])
+            elif kind == "tool_call":
+                calls.append(event)
+            elif kind == "finish":
+                finish, usage = event.get("reason"), dict(event.get("usage") or {})
+            elif kind == "error":
+                error = event.get("error")
+                raise error if isinstance(error, BaseException) else RuntimeError(str(error))
+    return Completion("".join(text), tuple(calls), finish, usage)

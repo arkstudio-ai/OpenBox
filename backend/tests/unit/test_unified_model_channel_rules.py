@@ -244,6 +244,8 @@ async def test_facade_request_resolution_error(unified, monkeypatch, on):
 async def test_stream_llm_settles_an_unresolvable_responses_request(unified, monkeypatch, on):
     """Through ``stream_llm``: on, the error event settles the meter and reaches the caller; off, it raises."""
     unified(on)
+    from tests.support.model_routes import route_to_responses
+    route_to_responses(monkeypatch)
     monkeypatch.setattr(llm, "provider_kwargs", _unresolvable)
     metered: list = []
 

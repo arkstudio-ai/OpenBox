@@ -301,7 +301,7 @@ async def _check_body_budget(ctx, bodies):
     """An over-budget selection will be injected again after every history summary."""
     if not ctx.model_id:
         return
-    from agent.model.capabilities import get_model_context_limit
+    from agent.model.profile import get_model_context_limit
     from agent.model.llm import request_output_tokens
     from agent.model.tool_payload import proxy_token_count
     from core.config import get_config

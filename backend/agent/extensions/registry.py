@@ -194,6 +194,17 @@ class KernelExtensions:
 
     #: ``EffectAdapter`` by the ``adapter`` name its effects are prepared with.
     effect_adapters: Mapping[str, EffectAdapter[Any, Any]] = field(default_factory=dict)
+    #: ``agent.model.adapter.ModelAdapter`` by ``ModelProfile.channel``; a channel
+    #: registered here replaces the built-in adapter of that name.
+    model_adapters: Mapping[str, Any] = field(default_factory=dict)
+
+    def add_model_adapter(self, channel: str, adapter: Any) -> None:
+        """Send the requests of every model whose profile names ``channel`` through ``adapter``."""
+        self._open()
+        if channel in self.model_adapters:
+            raise ValueError(f"model adapter already registered: {channel}")
+        _checked(adapter, "model adapter")
+        self.model_adapters = {**self.model_adapters, channel: adapter}
 
     def add_effect_adapter(self, adapter: EffectAdapter[Any, Any]) -> None:
         """Bind an adapter before a worker can prepare, dispatch or reconcile its effects."""

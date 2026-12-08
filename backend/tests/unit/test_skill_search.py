@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from pydantic import BaseModel
 
-import skill.skill as skill_directory
 from agent.agent import AgentDef
 from agent.tools.exposure import (
     build_eligible_catalog,
@@ -85,14 +84,7 @@ def stable_hard_cap(monkeypatch):
 
 @pytest.fixture
 def no_host_skills(monkeypatch):
-    async def empty():
-        return []
-
-    async def missing(_name: str):
-        return None
-
-    monkeypatch.setattr(skill_directory, "list_skills", empty)
-    monkeypatch.setattr(skill_directory, "get_skill", missing)
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), ()))
 
 
 def _base_tools() -> dict:

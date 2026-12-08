@@ -17,12 +17,21 @@ function useUserId(): string {
   return useAuthStore((s) => s.user?.id ?? "anon")
 }
 
-/** Everything installed and everything on offer, fetched together. */
+/** Everything installed and everything on offer, fetched together.
+ *
+ *  Each listing first asks the backend to sync the desktop with the library:
+ *  it restores personal packages a replaced desktop lost and removes revoked
+ *  experience copies. The GET only reads. A sync that fails (no desktop yet,
+ *  for one) still leaves the listing, where a lost package shows as a
+ *  library-only row. */
 export function useInstalledSkills() {
   const userId = useUserId()
   return useQuery({
     queryKey: skillCenterKeys.skills(userId),
-    queryFn: () => http.get<InstalledSkill[]>("/api/agent/skill"),
+    queryFn: async () => {
+      await http.post("/api/agent/skill/sync", undefined).catch(() => undefined)
+      return http.get<InstalledSkill[]>("/api/agent/skill")
+    },
     // A skill can be created by an agent while this route is unmounted.
     refetchOnMount: "always",
   })

@@ -494,14 +494,26 @@ async def test_image_timeout_is_reported_as_read_failure_without_partial_descrip
     assert error.value.code == "ASSISTANT_VISION_TIMEOUT" and closed == [True]
 
 
-async def test_builtin_skill_exposes_runtime_paths_without_claiming_other_host_files_are_readable():
-    from pathlib import Path
+async def test_builtin_skill_exposes_runtime_paths_without_claiming_other_host_files_are_readable(tmp_path):
+    from dataclasses import replace
+    from skill.providers.host import HostFilesystemSkillProvider
     from tool import skill_tool
-    root = Path(skill_tool.__file__).resolve().parents[1] / ".openbox" / "skills"
-    builtin = "\n".join(skill_tool._host_bundle_note("video-production", str(root / "video-production")))
+    from skill.provider import ScopeKey, skill_registry_for
+    registry = skill_registry_for(None)
+    snapshot = await registry.snapshot(ScopeKey())
+    skill = await registry.load(snapshot, "video-production", scope=ScopeKey())
+    builtin = "\n".join(skill_tool._host_bundle_note("video-production", skill))
     assert "/opt/openbox/skills/video-production/" in builtin and "NOT readable" not in builtin
-    other = "\n".join(skill_tool._host_bundle_note("video-production", "/tmp/user/video-production"))
+    # The same package in an operator directory has no sandbox copy.
+    copy = tmp_path / "video-production"
+    copy.mkdir()
+    (copy / "SKILL.md").write_text("---\nname: video-production\ndescription: d\n---\nbody")
+    provider = HostFilesystemSkillProvider("operator", 1, roots=[tmp_path])
+    [candidate] = await provider.list(ScopeKey())
+    other_skill = await provider.load(ScopeKey(), candidate, revision=await provider.revision(ScopeKey()))
+    other = "\n".join(skill_tool._host_bundle_note("video-production", other_skill))
     assert "NOT readable" in other and "/opt/openbox/skills" not in other
+    assert other_skill.resource_base == "" and replace(other_skill, resource_base="x").trust == "host"
 
 
 @pytest.mark.parametrize('legacy', [False, True])

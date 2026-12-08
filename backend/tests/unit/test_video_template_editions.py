@@ -127,11 +127,13 @@ async def test_author_review_pin_and_cross_workspace_use(monkeypatch):
     assert "template_ref" not in reset
 
 
-def test_h3_runtime_reference_is_available_on_existing_desktops():
-    from pathlib import Path
+async def test_h3_runtime_reference_is_available_on_existing_desktops():
     from tool.skill_tool import _host_bundle_note
-    directory = Path(studio.__file__).resolve().parents[1] / ".openbox" / "skills" / "minimax-h3"
-    note = "\n".join(_host_bundle_note("minimax-h3", str(directory)))
+    from skill.provider import ScopeKey, skill_registry_for
+    registry = skill_registry_for(None)
+    snapshot = await registry.snapshot(ScopeKey())
+    skill = await registry.load(snapshot, "minimax-h3", scope=ScopeKey())
+    note = "\n".join(_host_bundle_note("minimax-h3", skill))
     assert "input_assets" in note and "reference_video" in note
     for content in ("<scenetrans>", "partially_copy", "overall_soundscape:", "[reference generation + audio reference]"):
         assert content in note

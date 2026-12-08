@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 from skill.invocation import catalogue_policy
+from skill.ownership import PackageOwners
 from skill.providers.sandbox import SandboxCatalogueSkillProvider
 from skill.registry import (
     ScopeKey, SkillCandidate, SkillDefinition, SkillProviderSnapshot, SkillScopeMismatch,
@@ -18,6 +19,7 @@ class PersonalLibrarySkillProvider:
 
     #: The user's own library (skill/precedence.py).
     layer = "user"
+    owner = "personal"
     max_scope_specificity = 1  # All candidates use scope.user_scope().
 
     def __init__(
@@ -56,6 +58,7 @@ class PersonalLibrarySkillProvider:
                 "lifecycle_generation": row.get("lifecycle_generation"),
                 **catalogue_policy(row),
                 "updated_at": str(row.get("updated_at") or "")[:128],
+                "store_claimed": row.get("store_claimed") is True,
             }
             for row in rows[:_MAX_PROVIDER_CANDIDATES + 1]
             if isinstance(row, Mapping)
@@ -70,6 +73,7 @@ class PersonalLibrarySkillProvider:
                     row.get("lifecycle_generation"),
                     row.get("updated_at"),
                     row["model_invocable"], row["user_invocable"],
+                    row["store_claimed"],
                 )
                 for row in detached
             ]
@@ -91,18 +95,15 @@ class PersonalLibrarySkillProvider:
         owned_revision, owned = await self._owned(scope)
         remote = await self._sandbox_provider.observe_all(scope)
         revision = f"{owned_revision}|{remote.revision}"
-        by_name = {str(row.get("name") or ""): row for row in owned if row.get("name")}
-        by_dir = {
-            str(row.get("install_dir") or ""): row
-            for row in owned
-            if row.get("install_dir")
-        }
+        # A library row whose directory a store install also records stands
+        # for that store install (skill/ownership.py).
+        owners = PackageOwners(personal=[row for row in owned if not row["store_claimed"]],
+                               store=[row for row in owned if row["store_claimed"]])
         candidates: list[SkillCandidate] = []
         for candidate in remote.candidates:
             locator = candidate.locator if isinstance(candidate.locator, Mapping) else {}
-            owned_row = by_name.get(candidate.name) or by_dir.get(
-                str(locator.get("install_dir") or "")
-            )
+            owned_row = owners.personal(name=candidate.name, install_dir=str(locator.get("install_dir") or ""),
+                                        source=candidate.source)
             if owned_row is None:
                 continue
             candidates.append(

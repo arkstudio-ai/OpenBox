@@ -7,7 +7,8 @@ from db.repository.user_repo import PgUserRepo
 from tool.skill_manage import SkillManageArgs, SkillResource, _validation_error
 from tool.skill_manage import execute
 from tool.tool import ToolContext
-from skill.skill import _scan_directory
+from skill.provider import ScopeKey
+from skill.providers.host import HostFilesystemSkillProvider
 from tests.unit.test_user_skill_library import snapshot_zip
 
 
@@ -40,9 +41,11 @@ def test_creator_rejects_an_unsafe_or_mismatched_name():
     assert "exactly match" in (_validation_error(mismatch) or "")
 
 
-def test_creator_skill_documents_the_management_tool():
+@pytest.mark.asyncio
+async def test_creator_skill_documents_the_management_tool():
     root = Path(__file__).parents[2] / ".openbox" / "skills"
-    skills = {item.name: item for item in _scan_directory(root, "project")}
+    provider = HostFilesystemSkillProvider("checkout", 1, roots=[root])
+    skills = {item.name: item for item in await provider.list(ScopeKey())}
     creator = skills["skill-creator"]
     assert creator.allowed_tools == ("skill_manage",)
     assert "natural conversation" in creator.description

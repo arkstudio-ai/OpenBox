@@ -84,9 +84,9 @@ from agent.tools.resolution import resolve_step_tools
 from project.workspace import workdir_for_session
 from agent.model.llm import (
     ensure_fc_id,  # noqa: F401 - re-exported
+    model_profile,
     provider_tool_binding,
     stream_llm,
-    tool_dialect_for_model,
 )
 from agent.tools.payload_report import log_step_tool_payload, measure_step_tool_payload
 from agent.tools.runtime import (
@@ -1286,7 +1286,7 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
     # on later turns where it is not an active tool definition.
     provider_step = r.provider_step
     runtime = provider_step.catalogue.runtime
-    dialect = tool_dialect_for_model(r.model_id)
+    dialect = model_profile(r.model_id).tool_dialect
     provider_step.replay_provider_to_canonical = dict(runtime.provider_to_canonical)
     provider_step.replay_provider_to_canonical.setdefault(
         STRUCTURED_OUTPUT_TOOL,

@@ -1,166 +1,86 @@
-"""What a configured model can do: the model capability table.
+"""What a model id says about its route when configuration is silent: ``seed_profile``.
 
-Every name-based decision the model layer makes about a model id lives here,
-once: the transport family, the model family, which adapter sends the request,
-the output allowance, the reasoning controls and how they reach the wire, and
-how prompt caching is expressed. ``model_capabilities`` resolves them into one
-``ModelCapabilities`` record that the facade (``agent.model.llm``) attaches to each
-request, so an adapter reads a field instead of matching the model name again.
+``agent.model.profile`` builds each model's profile from what configuration
+declares; ``seed_profile`` fills every field it does not declare from rules
+keyed on the model id, and logs once per model which fields it filled. Every
+name-based rule of the model layer lives here: the transport and model
+family, the context window, the output allowance, the reasoning tiers and how
+each reaches the wire, image input, prompt caching, the preferred editor and
+the image token rule. The channel is the exception: no
+rule reads it from the id, a route that declares none uses Chat Completions.
 
-Declarations win over the built-in rules: ``models[].context_limit`` sets the
-context window and ``models[].vision`` the image input, and the limits a
-product tier declares (``core.config.declared_model_limits``) replace the
-guess from the id. ``models[].max_tokens`` only lowers the output allowance,
-and one response never takes more than half the window. Everything else is the
-built-in rule.
-
-Pure: no I/O beyond reading the loaded configuration, no provider calls.
+Pure: no I/O, no configuration, no provider calls.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import Literal
+from collections.abc import Mapping
+from functools import lru_cache
+from typing import Any
 
-from agent.extensions.contracts import ReasoningProfile
-from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, declared_model_limits
+from agent.model.image_tokens import TileProfile
+from agent.model.profile import FAST_TIERS, ModelProfile, ReasoningProfile, within_window
+from core.config import PRODUCT_CHAT_EFFORTS, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from core.log import create_logger
 
 log = create_logger("agent.llm")
-
-Channel = Literal["responses", "litellm"]
 
 OUTPUT_TOKEN_MAX = 32000  # Fallback for unknown models
 #: Room left for the visible answer once a thinking budget is reserved out of
 #: the same allowance. Anthropic requires max_tokens > thinking.budget_tokens.
 THINKING_OUTPUT_RESERVE = 8000
+#: The adapter of a route that declares none: Chat Completions through LiteLLM.
+DEFAULT_CHANNEL = "litellm"
+#: Models already told which fields were seeded.
+_SEEDED: set[str] = set()
 
 
-# -- The record ----------------------------------------------------------------
-
-@dataclass(frozen=True)
-class ModelCapabilities:
-    """One model route's capabilities, resolved once per request."""
-
-    model_id: str
-    #: Transport family from the id's prefix (``openai`` also covers Azure and
-    #: OpenAI-compatible gateways): openai | anthropic | gemini | deepseek | unknown.
-    provider: str
-    #: Model family after the transport prefix: deepseek | claude | gemini |
-    #: qwen | gpt5 | openai-reasoning, or "" when none matches.
-    family: str
-    #: The adapter that sends the request, which is also its tool dialect.
-    channel: Channel
-    #: Context window in tokens (``models[].context_limit``, else the family rule).
-    context_window: int
-    #: Output allowance of one response (built-in, lowered by ``models[].max_tokens``).
-    max_output_tokens: int
-    #: Function tools and ``tool_choice``. Every route the adapters reach takes them.
-    tool_calling: bool
-    reasoning: ReasoningProfile
-    #: Chat Completions: reasoning parameters go through ``extra_body`` verbatim
-    #: instead of LiteLLM's per-provider translation.
-    reasoning_in_extra_body: bool
-    #: Image input (``models[].vision``, else the family rule).
-    image_input: bool
-    #: The adapter can carry OpenAI's native Tool Search. Whether a request uses
-    #: it is still the configured gate in ``agent.model.native_tool_search``.
-    native_tool_search: bool
-    #: OpenAI-compatible wire: pooled SDK client, upstream finish evidence.
-    openai_compatible: bool
-    #: Prompt caching by ``cache_control`` markers on messages (Anthropic, Bedrock).
-    cache_markers: bool
-    #: Prompt caching by the request-level ``prompt_cache_key`` parameter.
-    cache_key_param: bool
+def seed_profile(model_id: str, declared: Mapping[str, Any] | None = None) -> ModelProfile:
+    """``model_id``'s profile: the ``declared`` fields as given, every other one from the id."""
+    fields = dict(declared or {})
+    channel = fields.setdefault("channel", DEFAULT_CHANNEL)
+    rules = _rules(model_id)
+    reasoning = fields.setdefault("reasoning", rules["reasoning"])
+    derived = {
+        "cache_mode": "markers" if rules["cache_markers"] else (
+            "key" if channel == "responses" or rules["openai_compatible"] else "none"),
+        "tool_dialect": "responses" if channel == "responses" else "litellm",
+        "slow": reasoning.default_variant not in FAST_TIERS,
+    }
+    seeded = [name for name in (*_FROM_ID, *derived) if name not in fields]
+    for name in seeded:
+        fields[name] = derived[name] if name in derived else rules[name]
+    if "max_output" in seeded:
+        fields["max_output"] = within_window(fields["max_output"], fields["context_limit"])
+    seeded.extend(name for name in ("channel", "reasoning") if name not in (declared or {}))
+    if seeded and model_id and model_id not in _SEEDED:
+        _SEEDED.add(model_id)
+        log.info("model %s: %s seeded from the model id; declare them in models[] to fix them",
+                 model_id, ", ".join(sorted(seeded)))
+    return ModelProfile(model_id=model_id, declared=frozenset(declared or ()), **fields)
 
 
-def get_model_context_limit(model_id: str) -> int:
-    """Get the context window limit for a model.
-
-    Priority:
-    1. Config models[].context_limit (user override in openbox.json)
-    2. The window a product tier declares for the model
-    3. Model-family heuristic (built-in defaults)
-    """
-    # 1. Check config for per-model override
-    try:
-        from core.config import get_config
-        config = get_config()
-        for m in config.models:
-            if m.id == model_id and m.context_limit:
-                return m.context_limit
-    except Exception:
-        pass
-
-    declared = declared_model_limits(model_id)
-    if declared is not None:
-        return declared[1]
-    # 3. Model-family heuristic
-    return _heuristic_context_limit(model_id)
+#: Profile fields read from the id alone (besides ``reasoning``).
+_FROM_ID = ("context_limit", "max_output", "vision", "prefers_patch", "image_token_rule",
+            "openai_compatible", "reasoning_in_extra_body")
 
 
-#: Ordered (substrings, limit) rules — first match wins, so the narrower id
-#: must come first: "gpt-5.4-mini" also contains "gpt-5.4", and matching the
-#: wrong one would hand a 400k model a 1M budget and overflow every long run.
-_CONTEXT_RULES: tuple[tuple[tuple[str, ...], int], ...] = (
-    # GPT-5 is quoted with a much larger window direct from OpenAI, but the
-    # gateways people actually route through — Codex-backed ones in
-    # particular — cap it at 256k, and a deployment here was measured at
-    # exactly that. Guessing high is the failure that hurts, so the default
-    # matches the smaller real-world number and config raises it.
-    (("gpt-5",), 256_000),
-    (("gpt-4o", "o1", "o3"), 128_000),
-    # Claude: the 4.5-era Haiku is the one that stayed at 200k.
-    (("haiku-4-5", "haiku-4.5", "haiku-3", "claude-3"), 200_000),
-    (("opus-5", "sonnet-5", "fable-5", "opus-4-8", "opus-4.8", "opus-4-7", "opus-4.7",
-      "opus-4-6", "opus-4.6", "sonnet-4-6", "sonnet-4.6"), 1_000_000),
-    (("claude",), 200_000),
-    # DeepSeek V4 raised the whole line to 1M; the retiring legacy ids did not.
-    (("deepseek-v4", "deepseek-v5"), 1_000_000),
-    (("deepseek",), 128_000),
-    (("gemini",), 1_000_000),
-)
-
-
-def _heuristic_context_limit(model_id: str) -> int:
-    """Best guess at a context window from the model id alone.
-
-    Only reached for models the config does not describe — a subagent override,
-    or a fresh install running off the example config. Guessing too high is the
-    dangerous direction: compaction never fires and the provider rejects the
-    request outright, so unknown models get the conservative 200k.
-    """
-    lowered = model_id.lower()
-    for names, limit in _CONTEXT_RULES:
-        if any(name in lowered for name in names):
-            return limit
-    return 200_000
-
-
-def model_capabilities(model_id: str) -> ModelCapabilities:
-    """Resolve ``model_id``'s row of the capability table."""
-    from agent.vision import supports_vision
-
+@lru_cache(maxsize=512)
+def _rules(model_id: str) -> dict[str, Any]:
     provider = _detect_provider(model_id)
-    channel = model_channel(model_id)
-    openai_compatible = provider == "openai"
     family = _model_family(model_id)
-    return ModelCapabilities(
-        model_id=model_id,
-        provider=provider,
-        family=family,
-        channel=channel,
-        context_window=get_model_context_limit(model_id),
-        max_output_tokens=_get_max_output_tokens(model_id),
-        tool_calling=True,
-        reasoning=reasoning_profile(model_id),
-        reasoning_in_extra_body=openai_compatible or family == "deepseek",
-        image_input=supports_vision(model_id),
-        native_tool_search=channel == "responses",
-        openai_compatible=openai_compatible,
-        cache_markers=prompt_cache_markers(model_id),
-        cache_key_param=channel == "responses" or openai_compatible,
-    )
+    lowered = model_id.lower()
+    return {
+        "context_limit": _heuristic_context_limit(model_id),
+        "max_output": _builtin_max_output_tokens(model_id),
+        "reasoning": _seed_reasoning(model_id, provider, family),
+        "vision": _seed_vision(lowered),
+        "prefers_patch": any(name in lowered for name in ("codex", "gpt-5", "trinity")),
+        "image_token_rule": _OPENAI_TILES.get(model_id),
+        "openai_compatible": provider == "openai",
+        "reasoning_in_extra_body": provider == "openai" or family == "deepseek",
+        "cache_markers": prompt_cache_markers(model_id),
+    }
 
 
 # -- Families --------------------------------------------------------------------
@@ -219,25 +139,6 @@ def _model_family(model_id: str) -> str:
     return ""
 
 
-# -- Channel and prompt caching ----------------------------------------------------
-
-def model_channel(model_id: str) -> Channel:
-    """The adapter for ``model_id``.
-
-    GPT-5.x models only expose reasoning summaries through the Responses API,
-    NOT through Chat Completions. Claude models return reasoning_content via
-    Chat Completions, so they don't need this path.
-    """
-    if _detect_provider(model_id) == "openai" and "gpt-5" in model_id.lower():
-        return "responses"
-    return "litellm"
-
-
-def _needs_responses_api(model_id: str) -> bool:
-    """Check if a model needs the OpenAI Responses API for reasoning content."""
-    return model_channel(model_id) == "responses"
-
-
 def prompt_cache_markers(model_id: str) -> bool:
     """Whether the route takes ``cache_control`` markers on messages.
 
@@ -252,7 +153,45 @@ def prompt_cache_markers(model_id: str) -> bool:
     return "claude" in lowered
 
 
-# -- Output allowance ---------------------------------------------------------------
+# -- Context window and output allowance --------------------------------------------
+
+#: Ordered (substrings, limit) rules — first match wins, so the narrower id
+#: must come first: "gpt-5.4-mini" also contains "gpt-5.4", and matching the
+#: wrong one would hand a 400k model a 1M budget and overflow every long run.
+_CONTEXT_RULES: tuple[tuple[tuple[str, ...], int], ...] = (
+    # GPT-5 is quoted with a much larger window direct from OpenAI, but the
+    # gateways people actually route through — Codex-backed ones in
+    # particular — cap it at 256k, and a deployment here was measured at
+    # exactly that. Guessing high is the failure that hurts, so the default
+    # matches the smaller real-world number and config raises it.
+    (("gpt-5",), 256_000),
+    (("gpt-4o", "o1", "o3"), 128_000),
+    # Claude: the 4.5-era Haiku is the one that stayed at 200k.
+    (("haiku-4-5", "haiku-4.5", "haiku-3", "claude-3"), 200_000),
+    (("opus-5", "sonnet-5", "fable-5", "opus-4-8", "opus-4.8", "opus-4-7", "opus-4.7",
+      "opus-4-6", "opus-4.6", "sonnet-4-6", "sonnet-4.6"), 1_000_000),
+    (("claude",), 200_000),
+    # DeepSeek V4 raised the whole line to 1M; the retiring legacy ids did not.
+    (("deepseek-v4", "deepseek-v5"), 1_000_000),
+    (("deepseek",), 128_000),
+    (("gemini",), 1_000_000),
+)
+
+
+def _heuristic_context_limit(model_id: str) -> int:
+    """Best guess at a context window from the model id alone.
+
+    Only reached for models the config does not describe — a subagent override,
+    or a fresh install running off the example config. Guessing too high is the
+    dangerous direction: compaction never fires and the provider rejects the
+    request outright, so unknown models get the conservative 200k.
+    """
+    lowered = model_id.lower()
+    for names, limit in _CONTEXT_RULES:
+        if any(name in lowered for name in names):
+            return limit
+    return 200_000
+
 
 #: Built-in output allowance by id substring, first match wins.
 #: GPT-5.4 / GPT-5.2 / GPT-5 Pro: 128K output tokens. GPT-5 family: 64K.
@@ -263,10 +202,7 @@ _OUTPUT_RULES: tuple[tuple[tuple[str, ...], int], ...] = (
 
 
 def _builtin_max_output_tokens(model_id: str) -> int:
-    """The declared output allowance, else the per-family one; other models get 32K."""
-    declared = declared_model_limits(model_id)
-    if declared is not None:
-        return declared[0]
+    """Built-in per-family output allowance; other models get 32K."""
     model_lower = model_id.lower()
     for names, limit in _OUTPUT_RULES:
         if any(name in model_lower for name in names):
@@ -274,34 +210,31 @@ def _builtin_max_output_tokens(model_id: str) -> int:
     return OUTPUT_TOKEN_MAX
 
 
-def _configured_max_tokens(model_id: str) -> int | None:
-    try:
-        from core.config import get_config
-        models = get_config().models or []
-    except Exception:
-        return None
-    for item in models:
-        if str(getattr(item, "id", "") or "") == model_id:
-            value = getattr(item, "max_tokens", None)
-            return value if isinstance(value, int) and value > 0 else None
-    return None
+# -- Image input -----------------------------------------------------------------
+
+#: Families that are text-only regardless of how modern they are. DeepSeek
+#: ships vision as separate `-vision-*` models rather than as a capability of
+#: the base one, so the base ids must be excluded by name.
+_TEXT_ONLY_FAMILIES = ("deepseek", "qwq", "o1-mini")
+#: Substrings that re-enable vision inside an otherwise text-only family.
+_VISION_MARKERS = ("vision", "-vl", "multimodal")
 
 
-def _get_max_output_tokens(model_id: str) -> int:
-    """Return the max_output_tokens for a model.
+def _seed_vision(lowered: str) -> bool:
+    """Unknown models are assumed to be multimodal (``agent.vision`` says why)."""
+    if any(marker in lowered for marker in _VISION_MARKERS):
+        return True
+    return not any(family in lowered for family in _TEXT_ONLY_FAMILIES)
 
-    The catalogue's ``models[].max_tokens`` caps one response: it can lower
-    the built-in allowance but never raise it. Provider maximums above the
-    built-in values are not verified (a value over the provider's limit is a
-    400 on every request), and an entry that omits the field carries
-    ``ModelConfig``'s 200,000 default, which must not become a request value.
-    One response never takes more than half the context window, so a small
-    configured window keeps room for the input.
-    """
-    builtin = _builtin_max_output_tokens(model_id)
-    configured = _configured_max_tokens(model_id)
-    allowance = min(builtin, configured) if configured else builtin
-    return min(allowance, max(256, get_model_context_limit(model_id) // 2))
+
+# OpenAI Images and vision, "Tile-based image tokenization"
+# https://developers.openai.com/api/docs/guides/images-vision#tile-based-image-tokenization
+_OPENAI_TILES = {
+    "openai/gpt-4o": TileProfile(85, 170),
+    "openai/gpt-4.1": TileProfile(85, 170),
+    "openai/gpt-4o-mini": TileProfile(2833, 5667),
+    "openai/gpt-5.1": TileProfile(70, 140),
+}
 
 
 # -- Reasoning ---------------------------------------------------------------------
@@ -322,8 +255,27 @@ def _adaptive_claude(model: str) -> bool:
     return any(name in model for name in _ADAPTIVE_CLAUDE)
 
 
-def reasoning_profile(model_id: str) -> ReasoningProfile:
-    """Return the ordered, selectable reasoning controls for ``model_id``.
+def pinned_reasoning(variant: str) -> ReasoningProfile:
+    """A product tier's reasoning: the one ``variant``, and ``low`` to inspect a picture.
+
+    The wire lists every effort the product chat model honours, so a chat
+    route can lift the pin (``ReasoningProfile.unpinned``).
+    """
+    return ReasoningProfile((variant,), variant, {value: {"reasoning_effort": value} for value in PRODUCT_CHAT_EFFORTS},
+                            vision_variant="low", pinned=True)
+
+
+def _seed_reasoning(model_id: str, provider: str, family: str) -> ReasoningProfile:
+    tiers = _reasoning_tiers(model_id, provider, family)
+    if tiers.pinned or not tiers.variants:
+        return tiers
+    vision = next((value for value in ("none", "off", "low") if value in tiers.variants), None)
+    wire = {variant: _reasoning_kwargs(model_id, provider, family, variant) for variant in tiers.variants}
+    return ReasoningProfile(tiers.variants, tiers.default_variant, wire, vision_variant=vision)
+
+
+def _reasoning_tiers(model_id: str, provider: str, family: str) -> ReasoningProfile:
+    """The ordered, selectable reasoning controls the id implies.
 
     The family is derived after removing a transport prefix.  Deployments use
     ids such as ``openai/deepseek-v4-flash`` and
@@ -332,11 +284,9 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     """
 
     model = _bare_model_id(model_id)
-    family = _model_family(model_id)
-    provider = _detect_provider(model_id)
 
     if model == _PRODUCT_CHAT_NAME:
-        return ReasoningProfile((PRODUCT_CHAT_VARIANT,), PRODUCT_CHAT_VARIANT)
+        return pinned_reasoning(PRODUCT_CHAT_VARIANT)
 
     if provider == "openai":
         if model == "gemini-4-neon-xhigh":
@@ -407,38 +357,10 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     return ReasoningProfile(("minimal", "low", "medium", "high"), "medium")
 
 
-def validate_reasoning_variant(model_id: str, variant: str | None,
-                               reasoning: ReasoningProfile | None = None) -> str | None:
-    """Validate one explicit model-owned variant before provider I/O.
+def _reasoning_kwargs(model_id: str, provider: str, family: str, variant: str) -> dict:
+    """Lower one of the id's reasoning tiers to provider request parameters."""
 
-    ``reasoning`` replaces the model's own controls: a conversation's chat
-    route may offer its own (``agent.extensions.ChatStep``).
-    """
-
-    if variant is None:
-        return None
-    if reasoning is None and _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
-        return PRODUCT_CHAT_VARIANT
-    value = variant.strip()
-    profile = reasoning or reasoning_profile(model_id)
-    if not value or value not in profile.variants:
-        supported = ", ".join(profile.variants) if profile.variants else "none"
-        raise ValueError(
-            f"model {model_id!r} does not support reasoning variant {variant!r}; "
-            f"supported variants: {supported}"
-        )
-    return value
-
-
-def _reasoning_kwargs(model_id: str, variant: str) -> dict:
-    """Lower a validated model-owned variant to provider request parameters."""
-
-    provider = _detect_provider(model_id)
-    family = _model_family(model_id)
     model = _bare_model_id(model_id)
-
-    if model == _PRODUCT_CHAT_NAME:
-        return {"reasoning_effort": variant}
 
     if provider == "openai" and model in {"gemini-4-neon-xhigh", "gemini-4-carbon-high"}:
         return {}
@@ -472,46 +394,6 @@ def _reasoning_kwargs(model_id: str, variant: str) -> dict:
         return {"thinking": {"type": "enabled", "budget_tokens": budget}}
 
     if family in ("gpt5", "openai-reasoning"):
-        profile = reasoning_profile(model_id)
-        effort = "xhigh" if variant == "max" and "xhigh" in profile.variants else variant
-        return {"reasoning_effort": effort}
+        return {"reasoning_effort": variant}
 
     return {}
-
-
-def vision_reasoning_variant(model_id: str) -> str | None:
-    """Effort for direct visual inspection, selected by the server."""
-    if _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
-        return "low"
-    variants = reasoning_profile(model_id).variants
-    return next((value for value in ("none", "off", "low") if value in variants), None)
-
-
-def _get_variant_kwargs(model_id: str, variant: str | None, visual_inspection: bool = False,
-                        reasoning: ReasoningProfile | None = None) -> dict:
-    """Map a selected model-owned variant to provider-specific parameters.
-
-    Invalid historical values are dropped here as a final replay safeguard.
-    New API input is rejected earlier by :func:`validate_reasoning_variant`.
-    """
-
-    if visual_inspection and _bare_model_id(model_id) == _PRODUCT_CHAT_NAME:
-        return _reasoning_kwargs(model_id, "low")
-    profile = reasoning or reasoning_profile(model_id)
-    selected = variant or profile.default_variant
-    if not selected:
-        return {}
-    try:
-        selected = validate_reasoning_variant(model_id, selected, reasoning)
-    except ValueError:
-        # Old messages may carry the former cross-model `max`/`xhigh` aliases.
-        # Preserve replay without advertising or accepting those aliases on a
-        # new request for a model that calls its strongest tier differently.
-        variants = profile.variants
-        if selected in ("max", "xhigh") and "high" in variants:
-            selected = "xhigh" if "xhigh" in variants else "high"
-        else:
-            log.debug(f"dropping unusable reasoning effort {variant!r} for {model_id}")
-            return {}
-    assert selected is not None
-    return _reasoning_kwargs(model_id, selected)

@@ -37,7 +37,7 @@ from .tools import (
 )
 from .context import (
     claim_context, close_context_runs, context_isolated, context_read_scope, gather_context,
-    guard_transient_part, history_needs_refresh, long_context_cutoff, open_context_runs,
+    guard_transient_part, history_needs_refresh, long_context_cutoff, model_adapter, open_context_runs,
     prefetch_context, project_history, render_prompt_sections, settle_participants_locked,
     start_model_meter, transient_operation, withheld_tools,
 )

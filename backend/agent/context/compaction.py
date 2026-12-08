@@ -5,7 +5,7 @@ from decimal import Decimal
 from bus import bus
 from bus.events import SESSION_COMPACTION_START, SESSION_COMPACTION_COMPLETE
 from models.message import TokenUsage
-from agent.model.capabilities import _heuristic_context_limit, get_model_context_limit
+from agent.model.profile import get_model_context_limit
 from core.log import create_logger
 from agent.context.history import to_llm_messages
 from agent.model.stream import iter_until_abort

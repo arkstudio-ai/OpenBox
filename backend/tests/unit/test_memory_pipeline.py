@@ -574,7 +574,9 @@ async def test_extraction_requires_provider_completion_and_missing_usage_stays_u
     await _finish_turn(seed)
     lease = await jobs.claim_job("provider-completion", allowed_user_ids=[seed[0]])
     frozen = await jobs.read_extraction_input(lease)
-    monkeypatch.setattr("agent.model.llm._needs_responses_api", lambda _model: responses)
+    from tests.support.model_routes import route_to_responses
+    if responses:
+        route_to_responses(monkeypatch)
     def handler(request):
         assert request.extensions["timeout"]["read"] == 75
         proposal = __import__("json").dumps(_proposal(frozen))

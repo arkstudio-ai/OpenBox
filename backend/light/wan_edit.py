@@ -285,6 +285,7 @@ async def decide(ctx, evidence, url, asset_id, starts, ends, *, references=None)
                         "extra_body": options.get("extra_body"),
                     },
                 ) as trace:
+                    # TODO(refactor 19): needs per-call visual effort on the pinned profile before moving to complete().
                     answer = await asyncio.wait_for(litellm.acompletion(**options), 80)
                     content = vision_contract.output(answer, "choose_cut")
                     await trace.chunk(vision_contract.response_evidence(answer, content))

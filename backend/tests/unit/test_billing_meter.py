@@ -37,7 +37,7 @@ def test_production_charge_kinds_have_a_meter():
                 name = ast.unparse(value)
                 if (file.relative_to(backend).as_posix(), name) in {
                     ("agent/model/llm.py", "billing_kind"), ("billing/media.py", "kind"),
-                    ("billing/plugin.py", "kind"),
+                    ("billing/plugin.py", "kind"), ("video/vision_contract.py", "billing_kind"),
                 }:
                     continue  # Forwarded at a shared boundary, classified by its caller.
                 kind = value.value if isinstance(value, ast.Constant) else {**injected_names, **constants}.get(name)

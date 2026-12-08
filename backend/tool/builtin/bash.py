@@ -208,23 +208,16 @@ async def _judge_idle_command(
     empty or unreadable reply, or a failed call, keeps waiting, and
     ``MAX_IDLE_JUDGES`` bounds how long that can go on.
     """
-    from agent.model.llm import (
-        provider_kwargs, _get_variant_kwargs, metered_completion, model_capabilities, reasoning_profile,
-        request_output_tokens,
-    )
+    from agent.model.llm import complete
+    from agent.model.profile import model_profile
     from core.config import get_config
 
-    config = get_config()
-    model_id = config.model
-    provider = provider_kwargs(model_id)
+    model_id = get_config().model
     # The configured model is usually a reasoning model. Its reasoning tokens
     # count against max_tokens, so a budget of a few tokens left no visible
     # answer at all. Ask for its lightest effort and leave room to think.
-    variants = reasoning_profile(model_id).variants
+    variants = model_profile(model_id).reasoning.variants
     variant = next((name for name in ("none", "off", "minimal", "low") if name in variants), None)
-    reasoning = _get_variant_kwargs(model_id, variant)
-    if reasoning and model_capabilities(model_id).reasoning_in_extra_body:
-        reasoning = {"extra_body": reasoning}
 
     prompt = f"""A shell command has been running with no output for {idle_seconds} seconds (total runtime: {total_seconds}s).
 
@@ -243,15 +236,9 @@ Reply with one word only: wait, kill, or success"""
     log.info(f"[LLM Judge] Calling model={model_id} for command='{command[:60]}' idle={idle_seconds}s total={total_seconds}s")
 
     try:
-        response = await metered_completion(
-            ctx=ctx or ToolContext(), billing_kind="bash_judge",
-            model=model_id,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=request_output_tokens(model_id, variant, JUDGE_OUTPUT_TOKENS),
-            **reasoning,
-            **provider,
-        )
-        raw_answer = (response.choices[0].message.content or "").strip()
+        reply = await complete(model_id, ctx or ToolContext(), [{"role": "user", "content": prompt}],
+                               billing_kind="bash_judge", variant=variant, max_output_tokens=JUDGE_OUTPUT_TOKENS)
+        raw_answer = reply.text.strip()
         # A reasoning block cut off by the token limit has no closing tag.
         answer = re.sub(r"<think>[\s\S]*?(?:</think>|$)\s*", "", raw_answer).strip().lower()
         named = set(re.findall(r"\b(wait|kill|success)\b", answer))

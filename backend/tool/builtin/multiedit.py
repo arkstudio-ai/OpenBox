@@ -127,7 +127,7 @@ Parameters:
 - edits: Array of {old_string, new_string} objects. Each edit replaces one occurrence.
 
 Rules:
-- You must Read the file before using this tool.
+- Read the file before using this tool. If it changed since your last read, the edits are still applied and the result warns you.
 - Each old_string must be unique in the file at the time it is applied.
 - Edits are applied in order — later edits see the result of earlier ones.
 - If any edit fails, the operation stops and no partial result is written.

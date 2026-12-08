@@ -55,12 +55,16 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # no longer fails a finished turn (docs/plans/v2-review-fixes.md, 缺陷 18).
 # Lowered 2026-12-08: model-context reads take no write lock and commit
 # nothing; only the step start repairs the tail, in its own transaction
-# (重构 23).
+# (重构 23). Raised 2026-12-08 by one statement per model request, no commit:
+# each request checkpoint reads which of the bodies it cites (system, tool set,
+# additions) its owner has already stored, inside the checkpoint's transaction,
+# and inserts only new ones; in the measured turn every body is already stored
+# (重构 6).
 BUDGET = {
-    ("baseline", "text"): (188, 51),
-    ("baseline", "tool"): (296, 88),
-    ("production", "text"): (227, 59),
-    ("production", "tool"): (336, 97),
+    ("baseline", "text"): (189, 51),
+    ("baseline", "tool"): (298, 88),
+    ("production", "text"): (228, 59),
+    ("production", "tool"): (338, 97),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

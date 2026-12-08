@@ -37,7 +37,14 @@
 
 ### 本轮读取范围
 
-原来是 `loop.py` 里按 `memory_bundle["route"]["read_policy"]` 判断四个值。现在内核问每个贡献的 `read_scope()`，取最窄的，由内核截历史，并在每一步第一次判断、以后变化时写一行日志：截断时 `INFO Read scope session=… turn=… step=… history=current_turn reason=read_policy:no_history`，不截时是 DEBUG。只记进程日志，没有写进 `agent_events` 或轨迹：那样会改变回放录制和 SQL 条数，也要轨迹先定事件类型。
+原来是 `loop.py` 里按 `memory_bundle["route"]["read_policy"]` 判断四个值。现在内核问每个贡献的 `read_scope()`，取最窄的，由内核截历史，并在每一步第一次判断、以后变化时写一行日志：截断时 `INFO Read scope session=… turn=… step=… history=current_turn reason=read_policy:no_history`，不截时是 DEBUG。
+
+2026-12-08 起读取范围也写进事件日志（重构 6）：每个请求的 `model.requested` 带 `read_range`，`from` 是请求里第一条消息的 id，`history` 是 `full` 或 `current_turn`，`reason` 是截断的原因，例如 `read_policy:no_history`。压缩请求不带。同一个事件按顺序列出请求时才加的内容（`additions`），每项有名称、位置（`at`）、锚定的消息 id 和摘要。上下文来源的两类内容按来源的 `name` 记：
+
+- 贡献的 `fragment`（`at` 为 `prepend`，记忆是 `memory.recall`）一律不入库，只记摘要；记忆用 `agent.extensions.TransientText` 给出正文和来源（`memory:<id>@<revision>`），系统提示里的 `<user_memory>`（旧路径）也是它，所以同样只记摘要和来源。
+- 历史投影改过的消息（`at` 为 `project`，例如 `skill.selected` 附上的所选 Skill 正文、`memory.tool_projection` 重读的记忆工具结果）记下这条消息投影后的各个片段：原有的片段只记 id，新加的片段去掉生成的 id，所以同一回合各步只存一份。改过的片段里有临时读取（`transient_operation`，即记忆工具的结果）时整项只记摘要和被替换片段的 id（`part:<id>`），正文不入库。
+
+`agent.context.request_messages.reconstruct_model_request` 用事件日志和 `model_request_contents` 表把请求逐字节重建出来，不入库的正文要由调用方提供，缺的摘要列在 `missing` 里。会话类型自己的历史视图（助理）不重放。轨迹还没有读这些字段。
 
 范围在用到的时候按记忆当前的包算，`refresh` 之后也是。
 
@@ -85,7 +92,7 @@
 | `_insert_reminders` 里用 `memory_policy != "assistant_isolated"` 判断助理委派会话 | 要一个独立的会话类型字段（改表、回填），归助理 |
 | `PromptRequest.memory_isolated`、`include_user_memory`，`_build_system_prompt(memory_packet=)`，`strip_memory_text`、`memory_projection_verified` 这些名字 | 语义没变，值改由接口给出；改名要动的调用方和测试很多，不在这一波 |
 | 记忆包对内核私有函数和内核表的直接访问 | 只改了 `recall_ahead` 这一处。记忆还读 `Session`、`AgentDriverState` 等内核表，还用 `agent.request_messages` 的两个私有函数 |
-| 本轮读取范围写进事件日志 | 见上，会改变回放和 SQL，要先和轨迹定事件类型 |
+| 本轮读取范围写进事件日志 | 当时会改变回放和 SQL，要先和轨迹定事件类型（2026-12-08 已做：写在 `model.requested` 的 `read_range`，见[本轮读取范围](#本轮读取范围)） |
 | 记忆对助理的 import 多了一处（`voice_read_floor`） | 它本来就是记忆读取契约的一部分（用的是 `memory.read_contract.narrowest`），放在记忆里比放在内核里对；方向上 9.1 建议以后反过来，由助理调记忆 |
 | 失败策略"关闭这一步" | 没有使用者 |
 

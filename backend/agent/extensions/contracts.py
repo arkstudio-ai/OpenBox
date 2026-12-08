@@ -645,6 +645,24 @@ class ReadScope:
 FULL_HISTORY = ReadScope()
 
 
+class TransientText(str):
+    """Request-only text that must not be stored: what was recalled from the person's memory.
+
+    A prompt section may render it, and a contribution's ``fragment`` always
+    counts as it. A request checkpoint records its digest and ``sources``
+    (the ids of what it was read from), never the text
+    (``session.request_checkpoint``). It is an ordinary ``str`` otherwise; a
+    copy keeps the mark, text built from it does not.
+    """
+
+    sources: tuple[str, ...]
+
+    def __new__(cls, text: str, sources: Sequence[str] = ()) -> "TransientText":
+        value = super().__new__(cls, text)
+        value.sources = tuple(str(source) for source in sources)
+        return value
+
+
 @dataclass(frozen=True, slots=True)
 class ContextTurn:
     """A turn as a context provider sees it once its newest user message is known."""
@@ -672,7 +690,13 @@ class ContextStep:
 
 
 class Contribution(Protocol):
-    """One provider's input to a step's requests. Ephemeral: never persisted as history."""
+    """One provider's input to a step's requests. Ephemeral: never persisted as history.
+
+    Optional ``source``: the name of the context source that gave it, which
+    a request checkpoint lists ``fragment`` under (default ``context``). The
+    fragment is recorded as ``TransientText``: its digest, and its
+    ``sources`` when it is one.
+    """
 
     #: Prepended to the newest user message of each request the step sends; never to compaction's.
     fragment: str

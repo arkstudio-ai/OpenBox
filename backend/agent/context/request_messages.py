@@ -5,16 +5,23 @@ every request; these helpers produce the rest: each user request's accepted
 local time, the wire names of historical tool calls under the current
 binding, the Todo notices and pacing reminders, per-turn reference text put
 ahead of the newest user message, the step's platform instructions and the
-step-limit prompt. None of it is
-persisted. Moved out of ``agent/loop.py`` unchanged; the loop re-exports
+step-limit prompt. None of it is persisted as history. The loop applies the
+request-only additions through ``RequestAdditions``, which records each one
+(name, placement, anchor, text) for the request checkpoint, together with
+what each context source's history projection changed, and
+``reconstruct_model_request`` rebuilds a checkpointed request from storage
+with the same functions. Moved out of ``agent/loop.py``; the loop re-exports
 these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
+import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from agent.timing import measured_span as latency_measured_span
 from core.device_locale import DeviceLocale
 from models.message import MessageWithParts
+from session.request_checkpoint import RequestAddition, RequestMessages
 
 
 MAX_STEPS_PROMPT = """\
@@ -327,3 +334,245 @@ async def _insert_todo_pacing(messages: list[dict], session_id: str) -> list[dic
         "that task, then mark it completed before starting the next one.\n"
         "</system-reminder>",
     )
+
+
+_MARKERS = ("_synthetic", "_ignored")
+
+
+def _part_value(part) -> dict:
+    """A history part as a projection hands it on: a dict, with the fields API dumps leave out.
+
+    A projection may turn stored parts into dicts of this form (the memory
+    projection does); an unchanged part compares equal either way.
+    """
+    if isinstance(part, Mapping):
+        return dict(part)
+    return {**part.model_dump(), **{field: getattr(part, field) for field, info in type(part).model_fields.items()
+                                    if info.exclude and getattr(part, field) is not None}}
+
+
+def _apply_prefix(prefixes: dict[str, str], text: str, anchor: str) -> None:
+    """Put ``text`` ahead of the anchor's accepted-time prefix (``RequestAddition`` ``prefix``)."""
+    prefixes[anchor] = "\n\n".join(filter(None, (text, prefixes.get(anchor))))
+
+
+def apply_request_addition(messages: list[dict], at: str, text: str, anchor: str | None,
+                           positions: Mapping[str, int]) -> list[dict]:
+    """One ``prepend``, ``replace`` or ``append`` addition on provider messages, as the loop applies it."""
+    if at == "prepend":
+        return _prepend_to_user(messages, positions[anchor], text)
+    if at == "replace":
+        result = list(messages)
+        result[positions[anchor]] = {**result[positions[anchor]], "content": text}
+        return result
+    if at == "append":
+        return [*messages, {"role": "user", "content": text}]
+    raise ValueError(f"request addition placement {at!r} is not applied to provider messages")
+
+
+class RequestAdditions:
+    """The request-only additions of one request, applied in order and recorded (``RequestMessages``).
+
+    ``positions`` maps each projected user message to its index; additions
+    keep earlier indexes. Text that rewrites a message already carrying
+    transient text is transient too. ``last_id``, the last history message,
+    anchors what is appended.
+    """
+
+    def __init__(self, last_id: str | None = None) -> None:
+        self.last_id = last_id
+        self.messages: list[dict] = []
+        self.positions: dict[str, int] = {}
+        self.entries: list[RequestAddition] = []
+        self.reminders = False
+        self._transient: dict[str, tuple[str, ...]] = {}
+        self._added_parts: set[str] = set()
+
+    def history(self, name: str, prior: MessageWithParts | None, message: MessageWithParts) -> None:
+        """A history projection changed ``message`` (``project_history``): record its parts.
+
+        A part the stored message already had is cited by id. A part the
+        projection added is kept without its generated id, so the same
+        projection on every step stores one body. A changed tool part that is
+        a transient read (``transient_operation``) makes the entry transient,
+        sourced by the parts it replaced.
+        """
+        from pydantic_core import to_jsonable_python
+
+        from agent.extensions import transient_operation
+
+        earlier = [(part, _part_value(part)) for part in (prior.parts if prior is not None else ())]
+        stored = {value.get("id"): (part, value) for part, value in earlier}
+        parts, sources, unchanged, transient = [], [], [], message.id in self._transient
+        for part in message.parts or ():
+            value = _part_value(part)
+            part_id = value.get("id")
+            before = stored.get(part_id)
+            if before is not None and (before[0] is part or before[1] == value):
+                unchanged.append(part_id)
+                if part_id not in self._added_parts:
+                    parts.append({"kept": part_id})
+                    continue
+            else:
+                transient = transient or (value.get("type") == "tool"
+                                          and bool(transient_operation(value.get("tool"), value)))
+            value = to_jsonable_python(value)
+            if before is not None and part_id not in self._added_parts:
+                sources.append(f"part:{part_id}")
+            else:
+                # An added part's generated id is not stored anywhere to cite.
+                self._added_parts.add(value.pop("id", None))
+            parts.append(value)
+        if unchanged == [value.get("id") for _part, value in earlier] and len(unchanged) == len(parts):
+            return  # the same parts, only in another form
+        if transient:
+            sources = [*self._transient.get(message.id, ()), *sources]
+            self._transient[message.id] = tuple(sources)
+        self.entries.append(RequestAddition(
+            name, "project", json.dumps({"parts": parts}, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            message.id, transient, tuple(sources) if transient else ()))
+
+    def prefix(self, prefixes: dict[str, str], name: str, text: str, anchor: str) -> None:
+        """Before projection: ``text`` goes ahead of the anchor's text, with its accepted time."""
+        _apply_prefix(prefixes, text, anchor)
+        self.entries.append(RequestAddition(name, "prefix", text, anchor))
+
+    def projected(self, messages: list[dict], positions: dict[str, int]) -> None:
+        self.messages, self.positions = messages, positions
+
+    def prepend(self, name: str, text: str, anchor: str, *, transient: bool = False,
+                sources: Sequence[str] = ()) -> None:
+        addition = RequestAddition(name, "prepend", text, anchor, transient, tuple(sources))
+        self.messages = apply_request_addition(self.messages, addition.at, text, anchor, self.positions)
+        if transient:
+            self._transient[anchor] = (*self._transient.get(anchor, ()), *addition.sources)
+        self.entries.append(addition)
+
+    def rewritten(self, name: str, messages: list[dict]) -> None:
+        """Take the queued-input pass's result, recording each user message it rewrote."""
+        anchors = {index: message_id for message_id, index in self.positions.items()}
+        for index, (before, after) in enumerate(zip(self.messages, messages)):
+            if after.get("content") != before.get("content"):
+                anchor = anchors[index]
+                self.entries.append(RequestAddition(
+                    name, "replace", after["content"], anchor, anchor in self._transient,
+                    self._transient.get(anchor, ())))
+        self.messages, self.reminders = messages, True
+
+    def appended(self, name: str, messages: list[dict]) -> None:
+        """Take a helper's result that appended user messages, recording each of them."""
+        if len(messages) < len(self.messages) or any(
+                after is not before for before, after in zip(self.messages, messages)):
+            raise ValueError(f"{name} changed the messages before the ones it appended")
+        for message in messages[len(self.messages):]:
+            if (set(message) != {"role", "content"} or message["role"] != "user"
+                    or not isinstance(message["content"], str)):
+                raise ValueError(f"{name} appended a message a request record cannot replay")
+            self.entries.append(RequestAddition(name, "append", message["content"], self.last_id))
+        self.messages = messages
+
+    def record(self, *, first_message_id: str | None, scope, time_zone: str | None) -> RequestMessages:
+        return RequestMessages(first_message_id=first_message_id, history=scope.history, reason=scope.reason or None,
+                               time_zone=time_zone, reminders=self.reminders, additions=tuple(self.entries))
+
+
+@dataclass(frozen=True, slots=True)
+class ReconstructedRequest:
+    """A checkpointed request rebuilt from storage; ``exact`` when it hashes to the recorded digest."""
+
+    system: list[str]
+    messages: list[dict]
+    tool_definitions: dict
+    prompt_shape_digest: str
+    recorded_digest: str
+    #: Digests no body was found for: transient text the caller did not supply.
+    missing: tuple[str, ...]
+
+    @property
+    def exact(self) -> bool:
+        return self.prompt_shape_digest == self.recorded_digest
+
+
+async def reconstruct_model_request(session_id: str, request_id: str, *, user_id: str,
+                                    transient: Sequence[str] = ()) -> ReconstructedRequest:
+    """Rebuild a checkpointed request from the Event log and the stored bodies.
+
+    The cited prefix is projected again over the recorded read range, with
+    the stored wire names and accepted times; the system, the tool set and the
+    additions come from ``model_request_contents``. ``transient`` supplies
+    text that was never stored (recalled memory), matched by digest; without
+    it that text is a placeholder and the result is not ``exact``. Context
+    sources' history projections are replayed from their recorded parts; a
+    transient one (re-read memory) only with its body supplied the same way.
+    Not replayed: a session kind's own view of history (the assistant's),
+    native Tool Search replay items, and wire names remapped by a change of
+    tool dialect.
+    """
+    from pydantic import TypeAdapter
+
+    from agent.context.history import to_llm_messages
+    from agent.context.image_window import resolve_images
+    from models.message import MessagePart
+    from session.request_checkpoint import content_digest, load_model_request, model_prompt_shape_digest
+
+    stored = await load_model_request(session_id, request_id, user_id=user_id)
+    payload = stored.payload
+    bodies = {**stored.bodies, **{content_digest(str(text)): str(text) for text in transient}}
+    missing: list[str] = []
+
+    def body(entry) -> str:
+        if entry["digest"] in bodies:
+            return bodies[entry["digest"]]
+        missing.append(entry["digest"])
+        return f"[not stored: {entry['digest']}]"
+
+    history = [message for message in stored.surface.messages if message.id != stored.message_id]
+    start = next((index for index, message in enumerate(history) if message.id == payload["read_range"]["from"]), None)
+    history = history[start:] if start is not None else []
+    part_of = TypeAdapter(MessagePart).validate_python
+    for entry in payload["additions"]:
+        index = next((i for i, message in enumerate(history) if message.id == entry["anchor"]), None)
+        if entry["at"] != "project" or index is None:
+            continue
+        text = body(entry)
+        if entry["digest"] in missing:
+            continue
+        stored_parts = {part.id: part for part in history[index].parts}
+        history[index] = history[index].model_copy(update={"parts": [
+            stored_parts[item["kept"]] if "kept" in item else part_of(item) for item in json.loads(text)["parts"]]})
+    wire_names = {part.id: part.wire_tool_name for message in history
+                  if getattr(message.role, "value", message.role) == "assistant" and getattr(message, "error", None) is None
+                  for part in message.parts or () if getattr(part, "wire_tool_name", None)}
+    prefixes = await _accepted_time_prefixes(history, user_id=user_id,
+                                             timezone_name=payload["rendering"]["time_zone"], accepted_at={})
+    for entry in payload["additions"]:
+        if entry["at"] == "prefix":
+            _apply_prefix(prefixes, body(entry), entry["anchor"])
+    positions: dict[str, int] = {}
+    messages = to_llm_messages(history, user_id=user_id, tool_replay_names=wire_names, provider_replay_by_message={},
+                               memory_projection_verified=True, user_prefixes=prefixes, user_positions=positions)
+    for entry in payload["additions"]:
+        if entry["at"] not in ("prefix", "project"):
+            messages = apply_request_addition(messages, entry["at"], body(entry), entry["anchor"], positions)
+    if payload["rendering"]["reminders"]:
+        for message in messages:
+            for marker in _MARKERS:
+                message.pop(marker, None)
+    messages = await resolve_images(messages, payload["model_id"])
+    system = [body(entry) for entry in payload["system"]]
+    tools = bodies[payload["tool_schema_digest"]]
+    parameters = payload["parameters"]
+    shape = dict(model_id=payload["model_id"], provider_binding_digest=payload["provider_binding_digest"],
+                 tool_choice=parameters["tool_choice"], variant=parameters["variant"],
+                 prompt_cache_key=parameters["prompt_cache_key"])
+    alternates = []
+    if "portable_system" in payload:
+        alternates.append(model_prompt_shape_digest(
+            system=[body(entry) for entry in payload["portable_system"]],
+            messages=[message for message in messages if "_responses_input_items" not in message],
+            tool_schema_digest=content_digest({"version": 1, "primary": tools["alternates"][0], "alternates": []}),
+            **shape))
+    digest = model_prompt_shape_digest(system=system, messages=messages, tool_schema_digest=payload["tool_schema_digest"],
+                                       alternate_prompt_shape_digests=alternates, **shape)
+    return ReconstructedRequest(system=system, messages=messages, tool_definitions=tools, prompt_shape_digest=digest,
+                                recorded_digest=payload["prompt_shape_digest"], missing=tuple(dict.fromkeys(missing)))

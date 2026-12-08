@@ -15,7 +15,7 @@
 - 300 秒没有回复，抛 `PermissionUnavailableError`，工具结果是「Permission unavailable」，元数据 `permission_expired`（[permission.py:254-257](../../backend/agent/tools/permission.py#L254-L257)）。
 - 「始终允许」写 `permission_rules`。PR #320 之后按会话的项目保存（[permission.py:267-283](../../backend/permission/permission.py#L267-L283)），进程内缓存分账户级 `_approved` 和项目级 `_project_approved`（[permission.py:64-65](../../backend/permission/permission.py#L64-L65)），跨进程靠总线事件 `_sync_grants_from_bus` 同步（[permission.py:817-827](../../backend/permission/permission.py#L817-L827)）。只记什么由 `_always_patterns` 决定：敏感路径记具体路径，其余记整个工具 `*`（[permission.py:310-323](../../backend/agent/tools/permission.py#L310-L323)）。
 
-进程重启时，`_pending` 随进程消失。等待中的运行死亡，Driver 恢复把还在 `pending`/`running` 的工具片段改成 `TOOL_NOT_STARTED` 或 `TOOL_OUTCOME_UNKNOWN`（[agent_event_log.py:2461-2475](../../backend/session/agent_event_log.py#L2461-L2475)）。卡片从列表里消失（`list_pending` 只读进程内字典）；还开着的旧卡片再点，Redis 键过期后得到 404，键还在时回复会被接受（「始终允许」甚至会写规则，[permission.py:687-730](../../backend/permission/permission.py#L687-L730)），但已经没有等待者，工具不会执行。
+进程重启时，`_pending` 随进程消失。等待中的运行死亡，Driver 恢复把还在 `pending`/`running` 的工具片段改成 `TOOL_NOT_STARTED` 或 `TOOL_OUTCOME_UNKNOWN`（[tail_repair.py:128-143](../../backend/session/tail_repair.py#L128-L143)）。卡片从列表里消失（`list_pending` 只读进程内字典）；还开着的旧卡片再点，Redis 键过期后得到 404，键还在时回复会被接受（「始终允许」甚至会写规则，[permission.py:687-730](../../backend/permission/permission.py#L687-L730)），但已经没有等待者，工具不会执行。
 
 提问则是持久的：`QuestionCheckpoint` 挂在回合上，运行以 `waiting_input` 结束，回答后由续跑 worker 应用并开新运行（[continuation.py:177-282](../../backend/question/continuation.py#L177-L282)）。同一次「需要用户拍板」，两种机制，重启后表现不同。
 
@@ -98,7 +98,7 @@
 
 ### 运行死了：卡片等着，答案经续跑应用
 
-进程死亡后，Driver 行过期，[单一租约](run-single-lease.md#谁判定运行死亡)里唯一的恢复路径修尾部。待答的审批卡片和提问一样：片段保持 `waiting_input`（尾部修复只在 `close_questions` 时关闭等待中的片段，[agent_event_log.py:2463](../../backend/session/agent_event_log.py#L2463)），会话状态由 `waiting_status` 算成 `waiting_input`。通知用提问的守卫（`guard.kind = "question"`），运行死了也不会被撤回。
+进程死亡后，Driver 行过期，[单一租约](run-single-lease.md#谁判定运行死亡)里唯一的恢复路径修尾部。待答的审批卡片和提问一样：片段保持 `waiting_input`（尾部修复只在 `close_questions` 时关闭等待中的片段，[tail_repair.py:130](../../backend/session/tail_repair.py#L130)），会话状态由 `waiting_status` 算成 `waiting_input`。通知用提问的守卫（`guard.kind = "question"`），运行死了也不会被撤回。
 
 回答后，`resolve_locked` 置 `resume_pending`，worker 调 `apply_answers`，`_apply` 对 `approval` 类给出工具结果：
 

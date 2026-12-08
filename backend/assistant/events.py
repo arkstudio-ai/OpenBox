@@ -264,7 +264,8 @@ async def close_legacy_permission_requests() -> int:
 
     Approvals are question cards now (docs/plans/durable-approvals.md, 发布与迁移),
     and the runs those requests waited in died with that release. Each request
-    still open gets ``assistant.permission.closed`` with reason ``gone``, and a
+    that never got a decision and is still open gets ``assistant.permission.closed``
+    with reason ``gone``; a request someone decided keeps its events, and a
     decision not yet applied fails ``PERMISSION_GONE``. Removed in D2.
     """
     global _legacy_permissions_closed
@@ -276,13 +277,17 @@ async def close_legacy_permission_requests() -> int:
     from db.models.assistant import AssistantCommand
     closing = aliased(AgentEvent)
     async with get_db_session() as db:
-        # Only requests still open, so a later process start reads nothing.
+        # Only requests still open and never decided (the old pending list), so a
+        # later process start reads nothing and a decided request is not locked for.
         asked = (await db.execute(select(AgentEvent.id, AgentEvent.session_id, AgentEvent.user_id,
                                          AgentEvent.payload).where(
             AgentEvent.kind == "assistant.permission.asked",
             ~exists().where(closing.session_id == AgentEvent.session_id,
                             closing.kind == "assistant.permission.closed",
                             json_text(db, closing.payload, "request_id") == AgentEvent.id),
+            ~exists().where(AssistantCommand.target_type == "permission",
+                            AssistantCommand.action == "request_reply",
+                            AssistantCommand.target_id == AgentEvent.id),
         ).order_by(AgentEvent.id))).all()
     count = 0
     for request_id, session_id, user_id, payload in asked:

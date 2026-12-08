@@ -122,23 +122,43 @@ async def test_permission_requests_of_the_previous_release_are_closed_once(call,
     from assistant import events
     from session.agent_event_log import append_agent_event_locked
     monkeypatch.setattr(events, "_legacy_permissions_closed", False)
+    asked = {}
     async with runtime.transaction(call.lease.session_id, call.lease.user_id, fence=False) as (db, session, _):
-        await append_agent_event_locked(db, session, kind="assistant.permission.asked",
-            payload={"binding": {"task_id": call.task.id}, "request": {"tool": "read"}},
-            idempotency_key="old-permission-asked")
-        asked = await db.scalar(select(AgentEvent.id).where(AgentEvent.kind == "assistant.permission.asked"))
-        db.add(AssistantCommand(id="old-decision", actor_user_id=call.lease.user_id,
-            workspace_id=call.scope["workspace_id"], assistant_session_id=call.scope["main_id"],
-            idempotency_key="old-reply", action="request_reply", target_type="permission", target_id=asked,
-            payload_digest="0" * 64, source_ref={"kind": "card"}, state="accepted",
-            receipt={"state": "accepted"}, created_at=runtime.now(), updated_at=runtime.now()))
+        for name in ("open", "accepted", "applied"):
+            event = await append_agent_event_locked(db, session, kind="assistant.permission.asked",
+                payload={"binding": {"task_id": call.task.id}, "request": {"tool": "read"}},
+                idempotency_key=f"old-permission-asked:{name}")
+            asked[name] = event.id
+        # One decision the old release had not applied yet, one it applied ("拒绝").
+        for name, state in (("accepted", "accepted"), ("applied", "applied")):
+            db.add(AssistantCommand(id=f"old-decision-{name}", actor_user_id=call.lease.user_id,
+                workspace_id=call.scope["workspace_id"], assistant_session_id=call.scope["main_id"],
+                idempotency_key=f"old-reply-{name}", action="request_reply", target_type="permission",
+                target_id=asked[name], payload_digest="0" * 64, source_ref={"kind": "card"}, state=state,
+                receipt={"state": state}, created_at=runtime.now(), updated_at=runtime.now()))
+    locked = []
+    lock_fenced = events.lock_fenced
+
+    async def counted(db, session_id, user_id):
+        locked.append(session_id)
+        return await lock_fenced(db, session_id, user_id)
+
+    monkeypatch.setattr(events, "lock_fenced", counted)
+    # The undecided request closes; the decision not yet applied fails; the decided requests keep their events.
     assert await events.close_legacy_permission_requests() == 2
+    assert len(locked) == 1
     assert await events.close_legacy_permission_requests() == 0
     monkeypatch.setattr(events, "_legacy_permissions_closed", False)  # the next process start
     assert await events.close_legacy_permission_requests() == 0
+    assert len(locked) == 1
     async with get_db_session() as db:
         closed = (await db.scalars(select(AgentEvent).where(AgentEvent.kind == "assistant.permission.closed"))).all()
-        command = await db.get(AssistantCommand, "old-decision")
-    assert [(event.payload["request_id"], event.payload["reason"]) for event in closed] == [(asked, "gone")]
-    assert (command.state, command.receipt["error_code"], command.receipt["retryable"]) == (
+        changed = (await db.scalars(select(AgentEvent).where(AgentEvent.kind == "assistant.request.changed"))).all()
+        accepted = await db.get(AssistantCommand, "old-decision-accepted")
+        applied = await db.get(AssistantCommand, "old-decision-applied")
+    assert [(event.payload["request_id"], event.payload["reason"]) for event in closed] == [(asked["open"], "gone")]
+    assert [event.payload["request_id"] for event in changed
+            if event.payload.get("request_kind") == "permission"] == [asked["open"]]
+    assert (accepted.state, accepted.receipt["error_code"], accepted.receipt["retryable"]) == (
         "failed", "PERMISSION_GONE", False)
+    assert (applied.state, applied.receipt) == ("applied", {"state": "applied"})

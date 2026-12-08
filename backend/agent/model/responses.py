@@ -3,7 +3,7 @@
 The Chat Completions API does NOT return reasoning content for GPT-5.x. This
 adapter calls the Responses API endpoint directly, parsing the SSE event
 stream into the kernel's standard events. It is also the only adapter that can
-carry OpenAI's native Tool Search (``agent.native_tool_search``).
+carry OpenAI's native Tool Search (``agent.model.native_tool_search``).
 """
 from __future__ import annotations
 
@@ -294,7 +294,7 @@ def unified_channel_rules_for(trace_ctx: Any) -> bool:
 
 #: SSE deltas that carry model output: text, refusal, reasoning text and
 #: function-call arguments, the content, reasoning and tool-call deltas the
-#: Chat Completions rule counts (agent.gateway._chat_progress).
+#: Chat Completions rule counts (agent.model.gateway._chat_progress).
 _PROGRESS_DELTAS = frozenset({
     "response.output_text.delta",
     "response.refusal.delta",
@@ -737,7 +737,7 @@ class ResponsesAdapter:
                 observation = Observation(model_id, request.purpose,
                     first_seconds=limits.first_progress if limits else None,
                     idle_seconds=limits.idle if limits else None)
-            # One pooled client per event loop (agent.gateway); the response, not
+            # One pooled client per event loop (agent.model.gateway); the response, not
             # the client, is closed when this request ends or is cancelled.
             from contextlib import nullcontext
             from agent.model.gateway import responses_client

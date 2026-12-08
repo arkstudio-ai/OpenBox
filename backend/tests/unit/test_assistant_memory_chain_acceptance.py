@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from agent import inbox, loop, processor
 from agent.driver import reserve_run
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from assistant.evidence import projection_digest
 from assistant.service import ensure_main_session
 from core.config import PRODUCT_CHAT_MODEL

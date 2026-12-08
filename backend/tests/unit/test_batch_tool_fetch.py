@@ -8,7 +8,11 @@ import pytest
 from pydantic import BaseModel
 
 import core.config as config_mod
-from agent.tool_exposure import SAME_RESPONSE_SAFE_TOOL_IDS_V1, RevealBudgetExceeded, build_eligible_catalog
+from agent.tools.exposure import (
+    SAME_RESPONSE_SAFE_TOOL_IDS_V1,
+    RevealBudgetExceeded,
+    build_eligible_catalog,
+)
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tool.capability_search import (
     BATCH_FETCH_DESCRIPTION,
@@ -165,7 +169,7 @@ async def test_the_workspace_list_scopes_the_switch(tuning):
 
 async def test_resolution_swaps_only_the_description_while_on(tuning):
     from agent.agent import AGENTS
-    from agent.tool_resolution import resolve_step_tools
+    from agent.tools.resolution import resolve_step_tools
     from tool import registry
 
     registry.register_builtin_tools(load_custom=False)

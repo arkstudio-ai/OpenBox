@@ -98,7 +98,7 @@ async def test_failed_provider_retries_are_bounded_and_upload_stays_ready(monkey
 
 
 async def test_gateway_first_response_timeout_retries_soon_and_keeps_two_attempt_limit(monkeypatch):
-    from agent.gateway import GatewayTimeout
+    from agent.model.gateway import GatewayTimeout
     row = await queued()
     async def failed(_):
         raise GatewayTimeout("first_progress")
@@ -132,7 +132,7 @@ async def test_caption_reads_actual_bytes_and_never_saves_partial_stream(monkeyp
         yield {"type": "text_delta", "text": "红色圆形"}
         if finish:
             yield {"type": "finish", "reason": finish}
-    monkeypatch.setattr("agent.llm.stream_llm", stream)
+    monkeypatch.setattr("agent.model.llm.stream_llm", stream)
     if finish == "stop":
         assert await work.caption(row) == "红色圆形"
     else:

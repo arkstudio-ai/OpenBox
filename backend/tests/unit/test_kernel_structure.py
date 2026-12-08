@@ -1,6 +1,8 @@
 """Ratchets for the registered plugin surface, phase state, and agent import direction."""
 import ast
 
+import pytest
+
 from tests.unit.test_kernel_import_direction import BACKEND, _Visitor, canonical_module
 
 
@@ -113,18 +115,13 @@ def _agent_module(name):
     return ".".join(parts[1:3])
 
 
-def test_old_agent_paths_share_module_identity(monkeypatch):
+@pytest.mark.parametrize("former", ["agent.llm", "agent.tool_resolution", "session.image_pref"])
+def test_the_former_flat_agent_and_session_paths_are_gone(former):
+    """Only the tool package keeps former module names, for platform plugins (ADR-0002)."""
     from importlib import import_module
-    from agent import LEGACY_MODULES
 
-    for old, canonical in LEGACY_MODULES.items():
-        current = import_module(canonical)
-        assert import_module("agent." + old) is current
-    from agent import llm
-    from agent.model import llm as model
-    marker = object()
-    monkeypatch.setattr(llm, "stream_llm", marker)
-    assert model.stream_llm is marker
+    with pytest.raises(ModuleNotFoundError):
+        import_module(former)
 
 
 def reverse_imports():

@@ -670,7 +670,7 @@ async def test_modified_memory_proposal_requires_fresh_approval(state):
 async def test_complete_loop_releases_wait_and_new_worker_continues_with_answer(state, monkeypatch):
     from agent import loop, processor
     from agent.agent import AgentDef
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from core.config import get_config
     from session.session import create_user_message, get_messages
     from tool.question_tool import question_tool

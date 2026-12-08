@@ -273,7 +273,7 @@ def test_duplicate_and_malformed_packs_are_rejected():
 
 
 async def test_collected_signals_carry_the_workspace_for_resident_promotion(monkeypatch):
-    from agent import exposure_signals
+    from agent.tools import exposure_signals
 
     async def false(*args):
         return False

@@ -8,13 +8,13 @@ import pytest
 import core.config as config_mod
 from agent import extensions as ext
 from agent.agent import AGENTS, AgentDef, get_agent
-from agent.llm import build_litellm_messages
-from agent.prompt_visibility import build_tool_visibility_fragment
+from agent.model.llm import build_litellm_messages
+from agent.tools.prompt_visibility import build_tool_visibility_fragment
 from agent.prompts import base as B
 from agent.prompts import layout as L
 from agent.prompts import sections as SEC
 from agent.prompts import system as S
-from agent.tool_resolution import strip_denied
+from agent.tools.resolution import strip_denied
 from core.config import AgentTuningConfig, OpenBoxConfig
 from light import persona
 from light.plugin import LightPromptPlugin

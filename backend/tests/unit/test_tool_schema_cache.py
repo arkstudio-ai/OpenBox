@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from agent.llm import _parameter_schemas, _tool_parameters_schema
+from agent.model.llm import _parameter_schemas, _tool_parameters_schema
 from tool.tool import ToolInfo
 
 

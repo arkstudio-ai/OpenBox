@@ -77,7 +77,7 @@ backend/
 
 落地后，`timing`、`recording` 和 `step_result` 是共享底层模块，`gateway` 与供应商请求序列化归模型层。三条保留的逆向导入分别用于压缩识别 Driver 租约丢失、模型能力读取上下文上限，以及供应商原生工具搜索读取暴露计划。新增逆向模块对会触发检查。[方向基线](../../backend/tests/unit/kernel_agent_directions.txt) · [结构检查](../../backend/tests/unit/test_kernel_structure.py)
 
-**旧路径。** 新旧名称懒加载至同一模块对象。生产调用方使用规范路径，插件和测试仍可通过旧路径替换模块属性。[ADR-0002](../decisions/0002-kernel-module-compatibility.md)
+**旧路径。** `tool/` 的旧名懒加载至同一模块对象，平台插件仍可经旧路径导入和替换模块属性。`agent/` 与 `session/` 的旧路径已删除，测试和生产代码都使用规范路径。[ADR-0002](../decisions/0002-kernel-module-compatibility.md)
 
 ### 实施批次
 

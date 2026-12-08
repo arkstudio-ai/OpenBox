@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 
-from agent.tool_exposure import build_eligible_catalog
+from agent.tools.exposure import build_eligible_catalog
 from tool.capability_search import (
     CapabilitySearchArgs,
     MAX_REVEALS_PER_STEP,

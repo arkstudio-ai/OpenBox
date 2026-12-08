@@ -6,7 +6,7 @@ respects the budget, and it never swallows the whole history.
 """
 import pytest
 
-from agent.compaction_select import (
+from agent.context.compaction_select import (
     MAX_PRESERVE_RECENT_TOKENS,
     MIN_PRESERVE_RECENT_TOKENS,
     estimate,

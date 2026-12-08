@@ -9,8 +9,8 @@ from decimal import Decimal
 
 import pytest
 
-from agent import compaction
-from agent.llm import OutputLimitReached
+from agent.context import compaction
+from agent.model.llm import OutputLimitReached
 from session.session import get_messages, get_session
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed
@@ -35,7 +35,7 @@ def _meter(prices: list[str], charged: list):
 
 async def test_the_cut_attempt_and_the_retry_are_both_recorded(state, monkeypatch):
     """Through the real stream_llm: the cut arrives as an error event after its usage."""
-    from agent import llm
+    from agent.model import llm
     from cron.executor import _collect_token_usage
 
     await _seed("s1", "u1", turns=5)
@@ -74,7 +74,7 @@ async def test_the_cut_attempt_and_the_retry_are_both_recorded(state, monkeypatc
 
 
 async def test_an_error_event_carries_the_usage_it_was_charged_for(monkeypatch):
-    from agent import llm
+    from agent.model import llm
     from tool.tool import ToolContext
 
     async def admitted(ctx):
@@ -120,7 +120,7 @@ async def test_a_cut_chunk_and_its_retry_are_both_reported(monkeypatch, kind):
             yield {"type": "text_delta", "text": "A brief chunk summary."}
             yield {"type": "finish", "reason": "stop", "usage": RETRY}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda _model: 1_000_000)
     spent = []
     summaries = await compaction._chunked_summarize(
@@ -155,7 +155,7 @@ async def test_a_chunked_summary_records_every_chunk_call(state, monkeypatch, bu
         yield {"type": "finish", "reason": "stop",
                "usage": {"input": 500, "output": 10, "total": 510, "cost": 0.5, "credits": "0.50"}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     token = current_turn_budget.set(SummaryBudget())
     try:
         await compaction.process_compaction(
@@ -188,7 +188,7 @@ def test_usage_of_several_calls_adds_counts_cost_and_exact_credits():
 @pytest.mark.parametrize("end", ["deadline", "stop", "lease-lost", "deadline-receipt"])
 async def test_interrupted_summary_records_one_receipt_while_owned(state, monkeypatch, end):
     import asyncio
-    from agent import llm
+    from agent.model import llm
     from agent.driver import LeaseLostError
     from agent.model.stream_deadline import ModelResponseDeadline
 

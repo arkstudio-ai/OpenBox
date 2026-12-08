@@ -42,7 +42,6 @@ LEGACY_MODULES = {
     "question_tool": "tool.builtin.question_tool",
     "read": "tool.builtin.read",
     "registry": "tool.framework.registry",
-    "sensitive_paths": "tool.framework.sensitive_paths",
     "share_file": "tool.builtin.share_file",
     "skill_manage": "skill.skill_manage",
     "skill_tool": "skill.skill_tool",

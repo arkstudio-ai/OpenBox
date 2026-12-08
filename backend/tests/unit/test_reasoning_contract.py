@@ -220,7 +220,7 @@ async def test_regeneration_ignores_legacy_model(client, wire):
 
 
 async def test_pending_compaction_ignores_its_stored_model(client, wire, loop_harness):
-    from agent.compaction import create_compaction
+    from agent.context.compaction import create_compaction
 
     reply = await client.post("/session/s1/message", json={"text": "Summarize this conversation later."})
     assert reply.status_code == 200, reply.text

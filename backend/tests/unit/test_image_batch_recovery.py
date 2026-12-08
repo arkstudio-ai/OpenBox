@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select, update
 
 from agent.hooks import ToolHooks
-from agent.nested_tool_runtime import NestedToolRuntime
+from agent.tools.nested_runtime import NestedToolRuntime
 from db.base import get_db_session
 from db.models.external_effect import ExternalEffect
 from db.models.file_asset import FileAsset

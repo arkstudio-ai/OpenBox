@@ -6,7 +6,7 @@ import pytest
 from fastapi import BackgroundTasks
 from sqlalchemy import select, update
 
-from agent import compaction
+from agent.context import compaction
 from core.config import ModelConfig, PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.message import Message
@@ -64,7 +64,7 @@ async def test_compaction_and_continuation_use_the_fixed_model(
         yield {"type": "finish", "reason": "stop", "usage": {"input": 500, "output": 10}}
 
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     if trigger == "manual":
         tasks = BackgroundTasks()
         await api.summarize_session("s1", tasks, current_user=USER)
@@ -108,7 +108,7 @@ async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_s
             yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 20}}
 
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     await _send(long_chat, "Continue with the current request")
     # Legacy rows carry no request anchor. Only the new tool step's measured
     # usage can trigger a summary before the next model call.
@@ -120,7 +120,7 @@ async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_s
 
 @pytest.mark.parametrize("raised", [False, True], ids=["error-event", "exception"])
 async def test_provider_overflow_compacts_and_resumes(state, long_chat, monkeypatch, raised):
-    from agent.retry import ContextOverflowError
+    from agent.model.retry import ContextOverflowError
 
     await _seed("s1", "u1", turns=5)
     calls = []
@@ -141,7 +141,7 @@ async def test_provider_overflow_compacts_and_resumes(state, long_chat, monkeypa
         yield {"type": "finish", "reason": "stop", "usage": {"input": 500, "output": 10}}
 
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     await _send(long_chat, "Continue the task")
     assert calls == ["model", "summary", "model"]
 
@@ -181,7 +181,7 @@ async def test_failed_pressure_compaction_continues_while_the_request_fits(
             yield {"type": "finish", "reason": "stop", "usage": {"input": measured + 1000, "output": 20}}
 
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.llm.stream_llm", lambda **kwargs: _failing_summary(calls))
+    monkeypatch.setattr("agent.model.llm.stream_llm", lambda **kwargs: _failing_summary(calls))
     await _send(long_chat, "Continue with the current request")
     surface = (await load_canonical_model_surface("s1", user_id="u1")).messages
     if not answered:
@@ -205,7 +205,7 @@ async def test_failed_compaction_after_a_provider_overflow_ends_the_turn(state, 
         yield {"type": "error", "error": "maximum context length exceeded"}
 
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.llm.stream_llm", lambda **kwargs: _failing_summary(calls))
+    monkeypatch.setattr("agent.model.llm.stream_llm", lambda **kwargs: _failing_summary(calls))
     await _send(long_chat, "Continue the task")
     assert calls == ["model", "summary"]
 
@@ -243,7 +243,7 @@ async def test_chunks_use_the_conversation_model_and_its_budget(monkeypatch):
         yield {"type": "text_delta", "text": "A brief chunk summary."}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     messages = [{"role": "user", "content": f"Message {n}: " + "x" * 12000} for n in range(10)]
     await compaction._chunked_summarize(messages, "test/large-main", 25700, "s", "u")
     assert len(requests) > 1
@@ -288,7 +288,7 @@ async def test_all_chunks_and_final_summary_use_the_same_model(state, monkeypatc
         yield {"type": "text_delta", "text": "Earlier work used the <platform_context> marker."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 500, "output": 10}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1", prefix=prefix,
     )
@@ -325,7 +325,7 @@ async def test_failed_chunk_never_replaces_original_history(state, monkeypatch, 
             yield {"type": "text_delta", "text": "A plausible but incomplete final summary."}
             yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     assert await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
     ) == "stop"
@@ -346,7 +346,7 @@ async def test_incomplete_final_summary_keeps_the_original_context(state, monkey
         if failure != "no-finish":
             yield {"type": "finish", "reason": "length" if failure == "length" else "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     assert await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o", auto=False, user_id="u1",
     ) == "stop"
@@ -375,7 +375,7 @@ async def test_stop_interrupts_a_silent_summary_and_preserves_history(state, mon
         finally:
             closed.set()
 
-    monkeypatch.setattr("agent.llm.stream_llm", silent_provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", silent_provider)
     task = asyncio.create_task(compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o",
         user_id="u1", abort=abort,
@@ -397,7 +397,7 @@ async def test_stop_interrupts_a_silent_summary_and_preserves_history(state, mon
 
 
 async def test_abort_api_stops_compaction_and_next_input_can_run(state, long_chat, monkeypatch):
-    from agent import llm
+    from agent.model import llm
     from api import sessions as api
     from core.config import get_config
     from tests.unit.test_long_history_context import USER, _drain_tasks
@@ -431,7 +431,7 @@ async def test_abort_api_stops_compaction_and_next_input_can_run(state, long_cha
         yield {"type": "text_delta", "text": "Task resumed after the stop."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 500, "output": 20}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
     await api.send_message_async("s1", api.PromptBody(text="First task"), current_user=USER)
     await asyncio.wait_for(started.wait(), timeout=5)
@@ -455,7 +455,7 @@ async def test_cancelling_the_summary_consumer_closes_the_provider(monkeypatch):
         finally:
             closed.set()
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
 
     async def consume():
         async for _event in compaction._summary_stream(abort=asyncio.Event()):
@@ -542,7 +542,7 @@ async def test_summary_reduces_adjacent_parts_until_the_final_request_fits(state
         yield {"type": "text_delta", "text": reply}
         yield {"type": "finish", "reason": "stop", "usage": usage}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     await asyncio.wait_for(compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
         prefix=prefix, build_messages=build_messages, abort=abort), timeout=20)
@@ -592,7 +592,7 @@ async def test_summary_fetches_images_only_for_a_direct_visual_request(state, mo
         yield {"type": "text_delta", "text": "A concise summary."}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     await compaction.process_compaction("s1", await get_messages("s1", user_id="u1"), "test/main",
                                         auto=False, user_id="u1", build_messages=build_messages)
     assert requests

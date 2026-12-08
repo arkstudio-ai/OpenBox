@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent.tool_payload import build_tool_definitions
+from agent.model.tool_payload import build_tool_definitions
 from tool.bash import bash_tool
 from tool.batch import batch_tool
 from tool.computer import computer_tool

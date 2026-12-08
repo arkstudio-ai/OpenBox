@@ -14,7 +14,7 @@ async def test_config_advertises_context_and_reasoning_output_ceiling(monkeypatc
     ])
     cfg.compaction.reserved = reserved
     monkeypatch.setattr("core.config.get_config", lambda: cfg)
-    monkeypatch.setattr("agent.llm.request_output_tokens",
+    monkeypatch.setattr("agent.model.llm.request_output_tokens",
                         lambda model, variant=None: 64000 if variant == PRODUCT_CHAT_VARIANT else 8192)
     result = await get_config()
     model = result["models"][0]

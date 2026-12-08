@@ -11,10 +11,10 @@ import pytest
 
 import core.config as config_mod
 import skill.skill as sk
-from agent import compaction
+from agent.context import compaction
 from agent.agent import AgentDef
 from agent.processor import persisted_tool_metadata
-from agent.tool_resolution import resolve_step_tools
+from agent.tools.resolution import resolve_step_tools
 from core.config import AgentTuningConfig, OpenBoxConfig
 from permission.permission import Rule
 from skill.provider import ScopeKey
@@ -77,7 +77,7 @@ AGENT = AgentDef(name="build", description="test",
 
 async def _deferred(rules=(), workspace_id=None, monkeypatch=None):
     if monkeypatch is not None:
-        from agent import tool_resolution as mod
+        from agent.tools import resolution as mod
 
         async def forbidden(*args, **kwargs):
             raise AssertionError("an ordinary step must not read the sandbox directory")

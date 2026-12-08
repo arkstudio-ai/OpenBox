@@ -319,7 +319,7 @@ async def test_a_refused_request_build_closes_a_single_candidate_step(kind, sing
 
 
 async def test_a_request_still_too_large_after_compaction_closes_the_step(monkeypatch):
-    from agent.context_pressure import CANDIDATE_EXHAUSTED
+    from agent.context.pressure import CANDIDATE_EXHAUSTED
 
     async def checkpointed(*, build_messages, **_kwargs):
         await build_messages(SimpleNamespace(messages=[]))
@@ -370,7 +370,7 @@ async def test_a_refused_report_binding_reuses_no_request_bytes(kind, monkeypatc
 
 @pytest.mark.parametrize("kind", KINDS)
 async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, monkeypatch):
-    from agent.context_stall import ContextStallDetector
+    from agent.context.stall import ContextStallDetector
     error = raised(kind)
     saved = []
 
@@ -407,13 +407,13 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
 
 
 # ---------------------------------------------------------------------------
-# 7. A summary request charged to the turn budget (agent.compaction)
+# 7. A summary request charged to the turn budget (agent.context.compaction)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("kind", KINDS)
 async def test_a_spent_budget_interrupts_a_summary_request(kind, monkeypatch):
-    from agent.compaction import CompactionInterrupted, _summary_stream
+    from agent.context.compaction import CompactionInterrupted, _summary_stream
     from agent.extensions import current_turn_budget
     error = raised(kind)
 
@@ -427,7 +427,7 @@ async def test_a_spent_budget_interrupts_a_summary_request(kind, monkeypatch):
         pytest.fail("a refused summary sends nothing")
         yield  # pragma: no cover
 
-    monkeypatch.setattr("agent.llm.stream_llm", stream)
+    monkeypatch.setattr("agent.model.llm.stream_llm", stream)
     token = current_turn_budget.set(_Budget())
     try:
         events = _summary_stream(ctx=SimpleNamespace(session_id="session"), messages=[], model_id="test/model",

@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from agent import inbox, loop, processor
 from agent.agent import AgentDef
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from agent.driver import reserve_run
 from assistant.reporting import ASSISTANT_TOOLS, REPORT_TOOLS
 from assistant.service import ensure_main_session
@@ -616,7 +616,7 @@ async def assistant_turn_with_memory(monkeypatch, prompt, *, semantic_recall=Non
     _patch_real_loop_runtime(monkeypatch, config=config, process_step=processor.process_step)
 
     async def tools(*_args, **_kwargs):
-        from agent.tool_resolution import ResolvedStepTools
+        from agent.tools.resolution import ResolvedStepTools
         return ResolvedStepTools(tools={tool.id: tool for tool in assistant_tools}, catalogue_availability="available")
 
     monkeypatch.setattr(loop, "resolve_step_tools", tools)

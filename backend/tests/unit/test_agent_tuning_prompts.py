@@ -12,7 +12,7 @@ import pytest
 import core.config as config_mod
 from agent.agent import AGENTS, AgentDef
 from agent.prompts import system as S
-from agent.tool_resolution import strip_denied
+from agent.tools.resolution import strip_denied
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tool import registry
 

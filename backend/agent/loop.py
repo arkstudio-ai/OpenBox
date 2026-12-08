@@ -187,7 +187,7 @@ async def _run_provider_attempts(
     and publish the retry status before sleeping.  The final failed attempt is
     returned to the caller so it can close the one Assistant Message honestly.
 
-    The loop itself is ``agent.provider_retry.run_provider_attempts``. A
+    The loop itself is ``agent.model.provider_retry.run_provider_attempts``. A
     held Task (``Outcome.ABORT``) ends the attempts as aborted (and sets
     ``abort``); a spent turn budget (``Outcome.END_TURN``) ends them as an
     error. Every other exception propagates.
@@ -310,7 +310,7 @@ class _Run:
         "doom_loop_history", "fresh_reveals", "continued_tools", "turn_tools",
         "turn_input",  # the input the turn answers (agent.turn_state.turn_input); kept across compactions
         "context_stall", "run_id",
-        "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
+        "pressure",  # agent.context.pressure.ContextPressure: compaction counters and band
         "last_step_info", "inbox_turn_boundary_closed", "undelivered_inputs", "continuation",
         # set by _run_steps for each step
         "step_reads",
@@ -687,7 +687,7 @@ async def _roll_assistant_history(r: _Run) -> None:
     any failure in it never changes that outcome. The summary has its
     own deadline; the user's Stop ends it early. Only a lost lease,
     revocation or cancellation propagates. The summary itself is
-    ``agent.context_pressure.roll_assistant_history``.
+    ``agent.context.pressure.roll_assistant_history``.
     """
     from agent.driver import LeaseLostError
     from agent.extensions import current_turn_budget
@@ -1465,7 +1465,7 @@ async def _persist_plan_transition(r: _Run, message: MessageWithParts) -> TextPa
 async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
     """Project the history when it is sized up front, and enforce and log the tool payload budget.
 
-    Measuring and logging the payload is agent.tool_payload_report; the
+    Measuring and logging the payload is agent.tools.payload_report; the
     hard limits are enforced here, before any provider request.
     """
     request_material = r.step_request
@@ -1524,7 +1524,7 @@ async def _measure_tool_payload(r: _Run) -> "_StepFlow | None":
 
 
 async def _size_step_request(r: _Run) -> "_StepFlow | None":
-    """Price the request, prune or compact under context pressure (agent.context_pressure)."""
+    """Price the request, prune or compact under context pressure (agent.context.pressure)."""
     request_material = r.step_request
     # Final provider adapters own cache serialization because the wire
     # shape differs between Responses, OpenAI Chat, Anthropic and

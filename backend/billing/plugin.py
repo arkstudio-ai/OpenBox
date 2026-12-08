@@ -4,7 +4,7 @@ The kernel no longer imports this package. What it called directly is
 registered here and reached through ``agent.extensions``:
 
 - ``CreditMeter`` (the model meter): ``UsageMeter.start`` admits and opens the
-  meter of every model call, at the place ``agent.llm`` used to call it; the
+  meter of every model call, at the place ``agent.model.llm`` used to call it; the
   kernel settles it with ``UsageMeter.finish``. The price step for compaction
   is ``billing.pricing.long_context_cutoff``.
 - ``PlanConfirmationGate`` (an answer gate): the confirming answer of a priced

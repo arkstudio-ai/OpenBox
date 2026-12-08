@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.prompt_visibility import (
+from agent.tools.prompt_visibility import (
     STEP_NO_FETCH,
     STEP_NO_TOOLS,
     STEP_ONLY_TOOLS,
@@ -93,7 +93,7 @@ async def test_a_repair_step_never_points_at_capability_search(state, monkeypatc
     """Repair "correct" offers only question: the listing's fetch sentence would send the model to a tool
     it cannot call. Without a stable prefix the step lists nothing; with one the system prompt keeps the
     static listing and a system instruction says nothing can be fetched."""
-    from agent.prompt_visibility import _LISTING_HEADER
+    from agent.tools.prompt_visibility import _LISTING_HEADER
 
     monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "correct" if parts else None)
     case = _case("读一下 notes.md。", "notes")

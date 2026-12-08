@@ -171,7 +171,7 @@ async def test_loop_persists_terminal_reason_and_continues_while_progressing(mon
     from sqlalchemy import text
 
     from agent import loop, processor
-    from agent.context_stall import STALL_STEPS
+    from agent.context.stall import STALL_STEPS
     from core.config import get_config
     from bus.events import SESSION_ERROR
     from db.base import get_db_session

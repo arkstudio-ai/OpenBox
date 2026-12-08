@@ -22,4 +22,8 @@
 
 ## 后果与验证
 
-经旧路径修改属性会作用于真实调用点。依赖扫描器按新路径判层，旧名引用也必须纳入统计。工具的对外 ID、供应商名称、会话事件及在途工具版本各有独立的兼容契约。后续清理别名前应确认插件调用方已经迁移。[Agent 兼容测试](../../backend/tests/unit/test_kernel_structure.py) · [工具分层检查](../../backend/tests/unit/test_kernel_import_direction.py) · [平台换代测试](../../backend/tests/unit/test_platform_plugin_lifecycle.py)
+经旧路径修改属性会作用于真实调用点。依赖扫描器按新路径判层，旧名引用也必须纳入统计。工具的对外 ID、供应商名称、会话事件及在途工具版本各有独立的兼容契约。后续清理别名前应确认插件调用方已经迁移。[旧路径移除检查](../../backend/tests/unit/test_kernel_structure.py) · [工具分层检查](../../backend/tests/unit/test_kernel_import_direction.py) · [平台换代测试](../../backend/tests/unit/test_platform_plugin_lifecycle.py)
+
+## 后续
+
+2026-12-08 删除了 `agent.*` 与 `session.*` 的旧路径。仓库内导入和打桩已改用规范路径，平台插件不经这两组旧名导入。`tool.*` 的旧名清单保留，平台插件仍按它导入工具模块；清理它的前提仍是插件调用方已经迁移。[工具旧名清单](../../backend/tool/legacy_modules.py)

@@ -153,7 +153,7 @@ async def test_new_observations_follow_parent_controls_and_missing_lineage(state
 async def test_inflight_observation_does_not_block_renewal_or_authorize_later_dispatch(monkeypatch):
     if get_engine().dialect.name != "postgresql":
         pytest.skip("Independent monitor/writer snapshots require PostgreSQL")
-    from agent.llm import stream_llm
+    from agent.model.llm import stream_llm
     from session.agent_event_log import checkpoint_model_request
     from tool.tool import ToolContext
 

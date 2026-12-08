@@ -7,8 +7,8 @@ arrives as a provider 400 that names neither the variant nor the switch.
 """
 import pytest
 
-import agent.llm as llm
-from agent.llm import (
+import agent.model.llm as llm
+from agent.model.llm import (
     THINKING_OUTPUT_RESERVE,
     _get_max_output_tokens,
     _get_variant_kwargs,

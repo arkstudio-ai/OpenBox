@@ -175,7 +175,7 @@ async def test_assistant_preparation_keeps_mode_authority_and_original_turn(monk
 @pytest.mark.parametrize("native", [True, False])
 async def test_preparation_tools_require_explicit_rollout(monkeypatch, enabled, native):
     from agent.agent import AgentDef
-    from agent.tool_resolution import resolve_step_tools
+    from agent.tools.resolution import resolve_step_tools
     from memory.session_policy import MEMORY_CAPABILITIES
     from tool import registry
     from memory.tools import memory_prepare_tool

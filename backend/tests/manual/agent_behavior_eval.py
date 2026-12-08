@@ -1056,7 +1056,7 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
                                                          if isinstance(value, str)}}
                 upstream_stream = FakeModel(task.fake_script, variables, env)
             else:
-                from agent.llm import stream_llm as upstream_stream
+                from agent.model.llm import stream_llm as upstream_stream
         else:
             upstream_stream = upstream
         observed = ObservedProvider(main_session_id=env.session_id, upstream=upstream_stream,

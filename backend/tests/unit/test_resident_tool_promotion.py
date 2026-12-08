@@ -10,9 +10,9 @@ from pydantic import BaseModel, Field
 
 import core.config as config_mod
 from agent.extensions import KernelExtensions, use
-from agent.intent_packs import IntentToolPack, ResidentCandidate, registered_resident_candidates
-from agent.tool_exposure import ExposureSignals, build_eligible_catalog, portable_plan
-from agent.tool_exposure_budget import ExposureBudgets, apply_exposure_budget
+from agent.tools.intent_packs import IntentToolPack, ResidentCandidate, registered_resident_candidates
+from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
+from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tool.tool import ToolInfo, ToolResult
 

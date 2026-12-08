@@ -16,7 +16,7 @@ from tool.tool import ToolContext
                                     "openai/gemini-4-carbon-high", "openai/gemini-3.8-flash-tiered"])
 async def test_visual_schema_retry_uses_the_selected_model_and_keeps_the_original_request(monkeypatch, chosen):
     import litellm
-    from agent import llm
+    from agent.model import llm
     from trajectory import capture as trajectory
     from core import config
 

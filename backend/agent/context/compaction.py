@@ -289,7 +289,7 @@ def _reached_output_limit(event: dict) -> bool:
     return event["type"] == "error" and isinstance(event.get("error"), OutputLimitReached)
 
 
-#: The counts and price in a model call's usage (``agent.usage.normalize_usage``
+#: The counts and price in a model call's usage (``agent.model.usage.normalize_usage``
 #: and the cost ``stream_llm`` adds); credits are added as exact decimals.
 _USAGE_COUNTS = ("input", "output", "total", "cache", "cache_read", "cache_write",
                  "cache_write_1h", "cache_read_explicit", "cost")

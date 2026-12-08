@@ -836,7 +836,7 @@ async def test_large_skill_directory_search_load_read_and_negative_control():
 
 async def test_fake_model_drives_the_real_loop_end_to_end(tmp_path, monkeypatch):
     import core.config
-    from agent import llm
+    from agent.model import llm
 
     async def no_provider(*_args, **_kwargs):
         raise AssertionError("the evaluation must not call a provider in --fake-model mode")
@@ -903,7 +903,7 @@ SCRIPTED_RUNS = [
 
 async def test_scripted_runs_through_the_real_tools_are_judged(monkeypatch):
     """The fixed tasks pass their own script and reject wrong placement, a wrong day or a missing data source."""
-    from agent import llm
+    from agent.model import llm
 
     async def no_provider(*_args, **_kwargs):
         raise AssertionError("the evaluation must not call a provider in --fake-model mode")

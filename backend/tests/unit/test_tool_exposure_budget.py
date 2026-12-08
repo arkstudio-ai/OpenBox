@@ -6,11 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.tool_exposure import CatalogEntry, EligibleCatalog, ExposurePlan
-from agent.tool_exposure_budget import (
-    ExposureBudgets,
-    apply_exposure_budget,
-)
+from agent.tools.exposure import CatalogEntry, EligibleCatalog, ExposurePlan
+from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
 from core.config import ToolExposureConfig
 
 
@@ -114,7 +111,7 @@ def test_requested_capability_cannot_bypass_single_or_total_hard_limits():
 @pytest.mark.parametrize("revealed", [(), ("video_generate", "video_compose")])
 def test_video_primary_tool_survives_real_catalogue_budget_after_discovery(monkeypatch, revealed):
     from agent.agent import AGENTS
-    from agent.tool_exposure import ExposureSignals, build_eligible_catalog, portable_plan
+    from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
     from tool import registry
 
     monkeypatch.setattr(registry, "_tools", {})
@@ -147,7 +144,7 @@ def test_ranked_video_tool_still_cannot_cross_hard_budget():
 
 
 def test_steered_retake_can_load_promised_video_tool_after_other_work():
-    from agent.tool_exposure import portable_plan, step_requested_ids
+    from agent.tools.exposure import portable_plan, step_requested_ids
 
     catalog = _catalog({"capability_search": 12, "desktop_publish": 14, "video_analyze": 16, "video_generate": 19})
     historical = frozenset({"desktop_publish", "video_generate"})
@@ -164,7 +161,12 @@ def test_steered_retake_can_load_promised_video_tool_after_other_work():
 
 def test_storyboard_image_tool_survives_use_and_todo_bookkeeping(monkeypatch):
     from agent.agent import AGENTS
-    from agent.tool_exposure import ExposureSignals, build_eligible_catalog, continuation_ids, portable_plan
+    from agent.tools.exposure import (
+        ExposureSignals,
+        build_eligible_catalog,
+        continuation_ids,
+        portable_plan,
+    )
     from tool import registry
 
     monkeypatch.setattr(registry, "_tools", {})
@@ -190,8 +192,8 @@ def test_storyboard_image_tool_survives_use_and_todo_bookkeeping(monkeypatch):
 
 
 def test_used_research_definition_stays_visible_until_other_tools_need_the_budget():
-    from agent.prompt_visibility import build_tool_visibility_fragment
-    from agent.tool_exposure import ExposureSignals, portable_plan
+    from agent.tools.prompt_visibility import build_tool_visibility_fragment
+    from agent.tools.exposure import ExposureSignals, portable_plan
 
     sizes = {"read": 7, "capability_search": 4, "web_search": 12, "web_fetch": 6, "share_file": 8}
     catalog = _catalog(sizes)
@@ -222,7 +224,7 @@ def test_used_research_definition_stays_visible_until_other_tools_need_the_budge
 
 
 def test_browser_reuse_requires_its_children_in_the_final_payload():
-    from agent.tool_exposure import portable_plan
+    from agent.tools.exposure import portable_plan
 
     sizes = {"bash": 7, "read": 3, "browser_action": 11, "view_image": 6, "capability_search": 4}
     catalog = _catalog(sizes)
@@ -532,7 +534,7 @@ def test_budgeter_rejects_a_plan_that_silently_omits_catalogue_entries():
 
 def _video_workflow_budget(sizes, requested=()):
     """The real planner and budgeter for an active video job, default 28K/32K budgets."""
-    from agent.tool_exposure import ExposureSignals, portable_plan
+    from agent.tools.exposure import ExposureSignals, portable_plan
     catalog = _catalog(sizes)
     plan = portable_plan(catalog, agent_name="build", signals=ExposureSignals(has_active_video_job=True),
                          requested_ids=requested)
@@ -601,7 +603,7 @@ def test_a_browser_action_whose_children_cannot_fit_is_not_offered():
 
 
 def test_requesting_browser_action_requests_its_children():
-    from agent.tool_exposure import portable_plan
+    from agent.tools.exposure import portable_plan
 
     sizes = {"bash": 7, "read": 3, "browser_action": 11, "view_image": 6, "capability_search": 4}
     catalog = _catalog(sizes)
@@ -645,16 +647,16 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     import core.config as config_mod
     import skill.skill as sk
     from agent.agent import AGENTS
-    from agent.prompt_visibility import (
+    from agent.tools.prompt_visibility import (
         build_tool_visibility_fragment,
         rendered_listing_chars,
         rendered_prompt_chars,
         resident_prompt_texts,
         tool_name_listing,
     )
-    from agent.tool_exposure import ExposureSignals, preferred_editor_id
-    from agent.tool_resolution import resolve_step_tools
-    from agent.tool_runtime import assemble_tool_runtime
+    from agent.tools.exposure import ExposureSignals, preferred_editor_id
+    from agent.tools.resolution import resolve_step_tools
+    from agent.tools.runtime import assemble_tool_runtime
     from core.config import AgentTuningConfig, MemoryConfig, OpenBoxConfig
     from light.production_form import restrict_guided_tools
     from tool import registry

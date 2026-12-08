@@ -392,7 +392,7 @@ def test_responses_final_only_output_is_a_replace_checkpoint():
 @pytest.mark.asyncio
 async def test_closing_consumer_closes_provider_reader_and_records_cancel(monkeypatch, recorded):
     import litellm
-    from agent import llm
+    from agent.model import llm
     closed = asyncio.Event()
 
     async def provider():

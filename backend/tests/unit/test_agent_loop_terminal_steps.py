@@ -9,13 +9,14 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from agent import context_pressure, loop
+from agent import loop
+from agent.context import pressure as context_pressure
 from agent.driver import reserve_run
 from agent.inbox import accept_inbox_item
 from agent.model.retry import RetryPolicy
 from agent.processor import StepOutcome, StepResult
 from agent.structured_output import TOOL_NAME as STRUCTURED_OUTPUT_TOOL
-from agent.tool_exposure import ExposureSignals
+from agent.tools.exposure import ExposureSignals
 from core.config import ProviderConfig, get_config
 from db.base import get_db_session
 from db.models.message import Message
@@ -148,7 +149,7 @@ def _patch_real_loop_runtime(monkeypatch, *, config, process_step) -> None:
         return "/workspace/terminal-project"
 
     async def _tools(*_args, **_kwargs):
-        from agent.tool_resolution import ResolvedStepTools
+        from agent.tools.resolution import ResolvedStepTools
         return ResolvedStepTools({}, "available")
 
     async def _signals(*_args, **_kwargs):
@@ -441,7 +442,7 @@ async def test_a_reply_cut_at_the_output_limit_is_not_a_completed_turn(ensure_te
     from unittest.mock import AsyncMock
 
     import agent.inbox as inbox
-    from agent.model_adapter import TRUNCATED_REPLY_NOTE
+    from agent.model.adapter import TRUNCATED_REPLY_NOTE
     from models.message import TextPart
 
     config = _loop_config()
@@ -532,7 +533,7 @@ async def test_guided_action_settles_once_and_keeps_the_persisted_reason(
     from unittest.mock import AsyncMock
     from pydantic import BaseModel
 
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from light.production_form import initial_form
     from models.message import TextPart, ToolPartData
     from tool.tool import ToolInfo, ToolResult

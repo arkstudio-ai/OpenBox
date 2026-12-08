@@ -15,9 +15,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 import core.config as config_mod
-from agent import prompt_visibility as V
+from agent.tools import prompt_visibility as V
 from agent.agent import AGENTS, AgentDef
-from agent.prompt_visibility import (
+from agent.tools.prompt_visibility import (
     UNMATERIALIZED_TOOL_HINT,
     build_tool_visibility_fragment,
     deferred_builtin_listing,
@@ -27,9 +27,9 @@ from agent.prompt_visibility import (
     resident_definition_chars,
     tool_name_listing,
 )
-from agent.tool_exposure import build_eligible_catalog, portable_plan
-from agent.tool_exposure_budget import apply_exposure_budget
-from agent.tool_resolution import strip_denied
+from agent.tools.exposure import build_eligible_catalog, portable_plan
+from agent.tools.exposure_budget import apply_exposure_budget
+from agent.tools.resolution import strip_denied
 from core.config import AgentTuningConfig, OpenBoxConfig, ToolExposureConfig
 from light.production_form import restrict_guided_tools
 from permission.permission import Rule
@@ -98,8 +98,8 @@ def test_switch_off_keeps_the_visibility_fragment_byte_identical(tuning, build_t
 def test_switches_do_not_change_tool_definitions(tuning, build_tools):
     import json
 
-    from agent.tool_payload import build_tool_definitions
-    from agent.tool_runtime import assemble_tool_runtime
+    from agent.model.tool_payload import build_tool_definitions
+    from agent.tools.runtime import assemble_tool_runtime
 
     def wire():
         runtime = assemble_tool_runtime(build_tools(), mode="portable", agent_name="build", editor_id="edit")
@@ -408,7 +408,7 @@ async def _call_unmaterialized(monkeypatch, tool_name, *, visible=("read", "capa
     for name, value in (("save_part", capture), ("update_message_info", anoop), ("update_session", anoop),
                         ("_history_for_compaction", anoop), ("stream_llm", stream)):
         monkeypatch.setattr(P, name, value)
-    from agent import context_pressure
+    from agent.context import pressure as context_pressure
     monkeypatch.setattr(context_pressure, "create_compaction", anoop)
     monkeypatch.setattr(P.bus, "publish", lambda *a, **k: None)
     # image_gen is eligible but hidden; denied_tool and not_a_tool are outside the catalogue.
@@ -456,7 +456,7 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     import assistant.review_repair as repair
     from agent import loop
     from agent.processor import StepOutcome, StepResult
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime, _seed_session
 
     config = _loop_config()
@@ -582,7 +582,7 @@ def test_step_listing_keeps_what_the_step_can_fetch_or_call():
 
 def _guided_menu_render(static):
     """A guided menu render step: capability_search and image_gen only (light/production_form.py)."""
-    from agent.tool_runtime import assemble_tool_runtime
+    from agent.tools.runtime import assemble_tool_runtime
     from light import production_form as forms
 
     session = SimpleNamespace(light_production=forms.initial_form("menu", "Bếp Nhà", ""), light_entry="menu",

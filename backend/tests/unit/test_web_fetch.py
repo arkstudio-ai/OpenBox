@@ -158,7 +158,7 @@ async def test_empty_body_offers_only_the_current_steps_browser_routes(monkeypat
 @pytest.mark.parametrize("already_visible", [frozenset(), frozenset({"bash", "view_image"})])
 async def test_empty_page_discovery_reveals_the_complete_browser_operation(monkeypatch, already_visible):
     import json
-    from agent.tool_exposure import build_eligible_catalog
+    from agent.tools.exposure import build_eligible_catalog
     from tool.builtin.bash import bash_tool
     from tool.builtin.browser_action import browser_action_tool
     from tool.builtin.view_image import view_image_tool

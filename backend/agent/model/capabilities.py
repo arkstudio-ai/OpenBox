@@ -4,7 +4,7 @@ Every name-based decision the model layer makes about a model id lives here,
 once: the transport family, the model family, which adapter sends the request,
 the output allowance, the reasoning controls and how they reach the wire, and
 how prompt caching is expressed. ``model_capabilities`` resolves them into one
-``ModelCapabilities`` record that the facade (``agent.llm``) attaches to each
+``ModelCapabilities`` record that the facade (``agent.model.llm``) attaches to each
 request, so an adapter reads a field instead of matching the model name again.
 
 Configuration wins where it exists today: ``models[].max_tokens`` lowers the
@@ -74,7 +74,7 @@ class ModelCapabilities:
     #: Image input (``models[].vision``, else the family rule).
     image_input: bool
     #: The adapter can carry OpenAI's native Tool Search. Whether a request uses
-    #: it is still the configured gate in ``agent.native_tool_search``.
+    #: it is still the configured gate in ``agent.model.native_tool_search``.
     native_tool_search: bool
     #: OpenAI-compatible wire: pooled SDK client, upstream finish evidence.
     openai_compatible: bool

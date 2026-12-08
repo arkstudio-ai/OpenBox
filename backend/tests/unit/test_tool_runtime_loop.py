@@ -17,16 +17,16 @@ from sqlalchemy import func, select
 
 from agent import processor as processor_mod
 from agent.agent import AgentDef
-from agent.exposure_signals import collect_exposure_signals
+from agent.tools.exposure_signals import collect_exposure_signals
 from agent.hooks import ToolHooks
 from agent.processor import StepOutcome, process_step
 from agent.structured_output import (
     TOOL_NAME as STRUCTURED_OUTPUT_TOOL,
     create_structured_output_tool,
 )
-from agent.tool_exposure import ExposureSignals
-from agent.tool_payload import build_tool_definitions, measure_tool_definitions
-from agent.tool_runtime import ToolRuntime, assemble_tool_runtime
+from agent.tools.exposure import ExposureSignals
+from agent.model.tool_payload import build_tool_definitions, measure_tool_definitions
+from agent.tools.runtime import ToolRuntime, assemble_tool_runtime
 from db.base import get_db_session
 from db.models.internal_part import InternalPart
 from db.models.message import Message
@@ -614,7 +614,7 @@ async def test_structured_synthetic_is_direct_for_one_request_but_never_persiste
 async def test_resolver_keeps_discovery_off_legacy_wire_and_on_portable_wire(
     monkeypatch,
 ):
-    from agent import tool_resolution as resolution
+    from agent.tools import resolution
 
     registered = {
         "capability_search": capability_search_tool,

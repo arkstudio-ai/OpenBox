@@ -829,7 +829,7 @@ async def test_answer_cut_at_the_output_limit_is_partial_not_success():
     gets an error and no partial text, as when a ``length`` finish failed the
     child's turn.
     """
-    from agent.model_adapter import TRUNCATED_REPLY_NOTE
+    from agent.model.adapter import TRUNCATED_REPLY_NOTE
 
     parent = await _parent_tool(user_prefix="cut-answer")
     try:

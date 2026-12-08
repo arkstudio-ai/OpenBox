@@ -918,7 +918,7 @@ async def test_another_session_kind_runs_its_turns_with_its_own_budget(state, lo
     from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
     from sqlalchemy import update
     import db.base as database
-    from agent import llm
+    from agent.model import llm
     from db.models.session import Session
     from session.session import create_user_message, get_messages
 

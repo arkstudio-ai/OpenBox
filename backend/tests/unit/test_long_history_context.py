@@ -226,7 +226,7 @@ async def test_over_200_turns_automatically_compacts_then_accepts_input_after_ma
         yield {"type": "finish", "reason": "stop", "usage": {"input": 10000, "output": 100}}
 
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.llm.stream_llm", summarize)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summarize)
     await _send(long_chat, "Keep this current request and the latest tool result")
     assert len(summaries) == 1
     assert "问题 0" in _content(summaries[0])

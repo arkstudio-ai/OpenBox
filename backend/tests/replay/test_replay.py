@@ -183,7 +183,7 @@ async def test_the_loop_scopes_resident_tool_promotion_to_the_sessions_workspace
     if harness.UPDATE or harness.TUNING_FROM_ENV:
         pytest.skip("not a recording")
     from agent import loop
-    from agent.tool_exposure import _promotion_enabled
+    from agent.tools.exposure import _promotion_enabled
     from core.config import get_config
     seen = []
     collect = loop.collect_exposure_signals

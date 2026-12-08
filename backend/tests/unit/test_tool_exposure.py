@@ -3,7 +3,7 @@ from types import MappingProxyType
 import pytest
 from pydantic import BaseModel, Field
 
-from agent.tool_exposure import (
+from agent.tools.exposure import (
     CatalogEntry,
     EligibleCatalog,
     ExposureSignals,
@@ -17,7 +17,7 @@ from agent.tool_exposure import (
     route_product_state_packs,
     step_executable_ids,
 )
-from agent.tool_exposure_budget import ExposureBudgets, apply_exposure_budget
+from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
 from tool.tool import ToolInfo, ToolResult
 
 

@@ -168,7 +168,7 @@ class ExposureSignals:
 
 
 def _normalized_schema(tool: ToolInfo) -> dict:
-    # Local import avoids an import cycle while agent.llm constructs adapters.
+    # Local import avoids an import cycle while agent.model.llm constructs adapters.
     from agent.model.llm import _tool_parameters_schema
 
     return _tool_parameters_schema(tool)

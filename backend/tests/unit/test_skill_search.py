@@ -13,7 +13,8 @@ from agent.tools.exposure import (
     provider_tools_for_plan,
     step_executable_ids,
 )
-from agent.tools.resolution import attach_skill_listing, strip_denied
+from agent.tools.resolution import strip_denied
+from skill.tool_catalog import attach_skill_listing
 from permission.permission import Rule
 from skill.provider import ScopeKey, SkillDefinition
 from skill.registry import SkillCandidate, SkillRegistry

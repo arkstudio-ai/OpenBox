@@ -79,15 +79,16 @@ _INTERFACES: dict[str, _Interface] = {
     "timing port": _Interface("TimingPort", methods=("start_run", "finish_run", "start_dependency")),
     "recovery hook": _Interface("RecoveryHook", ("name",), ("recover",)),
     "prompt section": _Interface("PromptSection", ("name", "order"), ("render",), optional=("required",)),
-    # A catalog's optional members are looked up on the catalog that has them: the
-    # position before another catalog's tool (agent.extensions.catalog_tools), the
-    # turn's workflow and title (agent/tools/catalogue_sources.py), and the members
-    # the kernel reads from the catalog registered under a known name ("skill",
-    # "mcp", "video": agent/hooks.py, agent/tools/).
+    # A catalog's optional members are looked up on the catalogs that have them,
+    # never by name: the position before another catalog's tool
+    # (agent.extensions.catalog_tools), the turn's workflow and title
+    # (agent/tools/catalogue_sources.py), a scoped catalog's step binding
+    # (agent/tools/resolution.py) and the rest (agent/tools/, agent/hooks.py).
     "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",), optional=(
         "check_batch", "batch_guidance", "insert_before", "turn_workflow", "fallback_workflow", "session_title",
-        "use_asset_references", "scope", "listing", "from_snapshot", "deferred_description",
-        "discover", "resource_tool", "activity_reader")),
+        "use_asset_references", "tool_ids", "scope", "bind", "deferred_description", "resource_tool",
+        "activity_reader"), pairs=(
+        ("bind", ("tool_ids", "scope"), "the kernel binds the tools it names in the scope it returns"),)),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
                             optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
     "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),

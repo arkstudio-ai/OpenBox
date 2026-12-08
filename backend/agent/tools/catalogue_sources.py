@@ -1,9 +1,10 @@
-"""Find a named catalogue installed by the application's plugin assembly."""
+"""Find the installed catalogues by what they implement, never by name."""
 from agent.extensions import extensions
 
 
-def tool_catalog(name):
-    return next((item for item in extensions().tool_catalogs if item.name == name), None)
+def catalogues_with(member: str) -> list:
+    """The installed catalogues that implement ``member``, in registration order."""
+    return [item for item in extensions().tool_catalogs if getattr(item, member, None) is not None]
 
 
 class StepWorkflow:

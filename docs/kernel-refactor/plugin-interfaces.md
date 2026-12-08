@@ -24,7 +24,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 
 权限审批仍在进程内等待，经 Redis 转发答复，300 秒过期；提问却是持久的，助理为此用 `ApprovalInteraction` 搭了自己的持久审批。把审批改成意图为 `approval` 的持久提问卡片、重启后和提问一样续上，推迟到重新设计运行归属的那一批，与重构 1 的第二步一起设计（[修复计划](../plans/v2-review-fixes.md#八会话恢复与子-agent)重构 25，设计稿见[持久审批](../plans/durable-approvals.md)）。[权限请求](../../backend/permission/permission.py) · [助理的持久审批](../../backend/assistant/permission_requests.py)
 
-内核按名字或 `getattr` 读取的可选成员也登记在[注册校验](../../backend/agent/extensions/validation.py)的接口表里，接口数和成员数的上限在[结构检查](../../backend/tests/unit/test_kernel_structure.py)里，只减不增。
+内核用 `getattr` 读取的可选成员也登记在[注册校验](../../backend/agent/extensions/validation.py)的接口表里，接口数和成员数的上限在[结构检查](../../backend/tests/unit/test_kernel_structure.py)里，只减不增。
 
 ## 分发点的失败策略
 
@@ -56,7 +56,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 <!-- generated:required-registrations 由 backend/scripts/kernel_docs.py 生成，不要手改 -->
 | 插件 | 登记（槽位：名字及实现的可选方法） |
 |---|---|
-| `tool.builtin` | `tool_catalogs`：`builtin`、`skill`（`scope` `listing` `from_snapshot` `deferred_description`）、`mcp`（`discover` `resource_tool`）<br>`question_continuations`：`cron_create`<br>`history_projections`：`skill.selected`（`request_needs_refresh`） |
+| `tool.builtin` | `tool_catalogs`：`builtin`、`mcp`（`scope` `bind` `resource_tool`）、`skill`（`scope` `bind` `deferred_description`）<br>`question_continuations`：`cron_create`<br>`history_projections`：`skill.selected`（`request_needs_refresh`） |
 | `trajectory` | `recorder`：`TrajectoryRecorder`<br>`call_wrapper`：`TrajectoryCalls`<br>`timing`：`TrajectoryTiming` |
 | `memory.cleanup` | `question_continuations`：`memory_forget`（`asked`）<br>`context_isolations`：`memory.isolation`<br>`transient_outputs`：`memory.transient_reads`<br>`settlement_participants`：`memory.extraction_receipt` |
 | `sandbox` | `prompt_sections`：`sandbox.environment`、`sandbox.local_files`、`sandbox.workspace`<br>`tool_wrappers`：`sandbox.resource_scope`<br>`execution_space`：`sandbox`（`kind`）<br>`evidence_kinds`：`resource.runtime_requested`<br>`effect_adapters`：`sandbox_tool`（`validate_locked`）、`sandbox_preparation`（`validate_locked`）、`sandbox_runtime`（`validate_locked`）、`computer`（`validate_locked`） |

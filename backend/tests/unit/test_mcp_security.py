@@ -11,7 +11,8 @@ import pytest
 
 from agent.hooks import ToolHooks
 from agent.tools.runtime import assemble_tool_runtime
-from agent.tools.resolution import _CatalogueSnapshotSandbox, merge_sandbox_tools, resolve_step_tools
+from agent.tools.resolution import _CatalogueSnapshotSandbox, resolve_step_tools
+from mcp.tool_catalog import merge_sandbox_tools
 from permission.permission import Rule
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_processor_tool_concurrency import processor_spy  # noqa: F401

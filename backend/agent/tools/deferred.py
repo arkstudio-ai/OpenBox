@@ -42,12 +42,14 @@ def deferred_tools(tools, load):
             return await selected.execute(args, ctx)
 
         description = info.description
-        if tool_id in {"skill", "skill_search"}:
-            from agent.tools.catalogue_sources import tool_catalog
-            catalog = tool_catalog("skill")
-            if catalog is not None:
+        from agent.tools.catalogue_sources import catalogues_with
+        # The catalogue that binds this tool describes it before its directory is read.
+        for catalog in catalogues_with("deferred_description"):
+            if tool_id in getattr(catalog, "tool_ids", ()):
                 description = catalog.deferred_description(tool_id)
+                break
         return replace(info, execute=execute, description=description)
 
-    return {name: wrap(name, info) if name in {"capability_search", "skill_search", "skill"}
+    # The tools that read the step's directory (ToolInfo.exposure) wait for it.
+    return {name: wrap(name, info) if getattr(info, "exposure", "default") in {"discovery", "loader"}
             else info for name, info in tools.items()}

@@ -25,7 +25,7 @@ async def test_plain_resolution_does_not_read_remote_or_skill_directory(monkeypa
     async def forbidden(*args, **kwargs):
         raise AssertionError("Ordinary conversation must not fetch a directory")
     monkeypatch.setattr(mod, "_catalogue_view", forbidden)
-    monkeypatch.setattr(mod, "attach_skill_listing", forbidden)
+    monkeypatch.setattr("skill.tool_catalog.attach_skill_listing", forbidden)
     agent = AgentDef(name="build", description="test", tools=["capability_search", "skill", "skill_search", "bash"])
     result = await resolve_step_tools(agent, object(), [], user_id="owner", project_id="project",
         workdir="/workspace/project", defer_remote=True, return_catalogue_state=True)

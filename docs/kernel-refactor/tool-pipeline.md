@@ -4,7 +4,7 @@
 
 [工具选择](../../backend/agent/tools/resolution.py)合并代理声明的目录、已安装的 Skill 和当前快照中的 MCP 工具，再应用权限与产品范围。[ToolRuntime](../../backend/agent/tools/runtime.py) 导出本次请求的 `StepToolBinding`，含可执行 ID、执行查找表、provider 名称映射、绑定摘要与方言。直接调用和 [batch](../../backend/tool/framework/batch.py) 中的子调用使用相同范围，解析别名后再做权限检查。便携模式下一步开始时才接纳本步搜索发现的工具，回放按持久化的规范 ID 和 provider 身份重建。[真实回合回归](../../backend/tests/unit/test_tool_runtime_loop.py)
 
-Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性以及具体资源的权限对象。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
+Skill 和 MCP 的目录带作用域：`tool_ids` 列出它替换的已声明工具，`scope()` 在读目录前核对调用方的作用域，`bind()` 把本步的工具绑定到这一步读到的目录。内核按能力找这类目录（实现了 `bind` 的目录），不按名字，按注册顺序绑定（MCP 在 Skill 之前），每次绑定前后都去掉被整工具拒绝的工具。Skill 生成会话权限过滤后的说明和索引，MCP 加入当前快照中的工具。延迟加载的步里，读目录的工具（`exposure` 为 `discovery` 或 `loader`）被调用时才读目录，描述取自在 `tool_ids` 里列出它的目录。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
 
 批量调用按本步绑定解析模型传来的子调用。付费计数、运行环境准备和超时计算采用同一套参数解析规则。每个子调用先校验本地参数模型再授权，整批通过后才派发。如果授权期间工具改为独占，调度器先等待在途工具提交结果，再使用已取得的授权执行该工具。控制异常会停止派发并取消在途任务，已取得回执、未开始和结果未知分别落库；媒体工具按当前输入和持久化业务记录确认已提交的作业，接管运行可以继续核对作业。批次分别报告已返回的调用、已完成、失败、等待供应商完成和结果未知的数量。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
 

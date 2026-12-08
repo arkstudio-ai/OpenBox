@@ -77,7 +77,7 @@ async def _deferred(rules=(), monkeypatch=None):
             raise AssertionError("an ordinary step must not read the sandbox directory")
 
         monkeypatch.setattr(mod, "_catalogue_view", forbidden)
-        monkeypatch.setattr(mod, "attach_skill_listing", forbidden)
+        monkeypatch.setattr("skill.tool_catalog.attach_skill_listing", forbidden)
     # object() has no sandbox methods: any tunnel read would raise.
     return await resolve_step_tools(
         AGENT, object(), list(rules), user_id="owner", project_id="project",

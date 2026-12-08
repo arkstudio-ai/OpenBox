@@ -111,7 +111,7 @@ def _rendered_without(monkeypatch, dropped):
     ("memory.cleanup", "`transient_outputs`：`memory.transient_reads`"),
     ("sandbox", "`tool_wrappers`：`sandbox.resource_scope`"),
     ("trajectory", "`recorder`：`TrajectoryRecorder`"),
-    ("tool.builtin", "`mcp`（`discover` `resource_tool`）"),
+    ("tool.builtin", "`mcp`（`scope` `bind` `resource_tool`）"),
     ("notifications", "`notifications.questions`"),
     ("tool.products", "`desktop_takeover`"),
     ("light.prompt", "`light.persona`"),
@@ -226,8 +226,8 @@ def test_settlement_participants_have_one_registration_entry():
 
 
 @pytest.mark.parametrize("name,method", [
-    ("skill", "scope"), ("skill", "listing"), ("skill", "from_snapshot"), ("skill", "deferred_description"),
-    ("mcp", "discover"), ("mcp", "resource_tool"),
+    ("skill", "scope"), ("skill", "bind"), ("skill", "deferred_description"),
+    ("mcp", "scope"), ("mcp", "bind"), ("mcp", "resource_tool"),
     ("light", "turn_workflow"), ("light", "fallback_workflow"), ("light", "session_title"),
     ("light", "use_asset_references"), ("video", "activity_reader"),
     ("image", "check_batch"), ("image", "batch_guidance"),
@@ -259,6 +259,69 @@ def test_third_party_catalogues_only_providing_tools_still_start():
     registry = kernel_plugins.production_extensions()
     registry.add_tool_catalog(ThirdParty())
     assert kernel_plugins.verify(registry) is registry
+
+
+def test_a_scoped_catalogue_names_the_tools_it_binds_and_checks_its_scope():
+    from agent.extensions import IncompleteRegistration
+
+    class Unscoped:
+        name = "unscoped"
+
+        def tools(self):
+            return []
+
+        async def bind(self, tools, step):
+            return tools
+
+    with pytest.raises(IncompleteRegistration, match="defines bind without tool_ids, scope"):
+        KernelExtensions().add_tool_catalog(Unscoped())
+
+
+async def test_the_kernel_binds_any_scoped_catalogue_and_strips_what_it_adds(monkeypatch):
+    """The kernel finds a scoped catalogue by its bind, not its name: a third party's binds like Skill's and MCP's."""
+    from pydantic import BaseModel
+
+    from agent.agent import AgentDef
+    from agent.extensions import use
+    from agent.tools.resolution import resolve_step_tools
+    from permission.permission import Rule
+    from tool.framework import registry as tools
+    from tool.framework.tool import ToolInfo, ToolResult
+
+    class Params(BaseModel):
+        pass
+
+    async def execute(args, ctx):
+        return ToolResult(title="ok")
+
+    seen = {}
+
+    class Directory:
+        name = "third_party"
+        tool_ids = frozenset()
+
+        def tools(self):
+            return []
+
+        def scope(self, scope_key, user_id, project_id, workdir):
+            return "scope of " + user_id
+
+        async def bind(self, step_tools, step):
+            seen.update(scope=step.scope, before=list(step_tools))
+            return {**step_tools, **{name: ToolInfo(id=name, parameters=Params, description=name, execute=execute)
+                                     for name in ("lookup", "erase")}}
+
+    registry = kernel_plugins.production_extensions()
+    registry.add_tool_catalog(Directory())
+    rules = [Rule(permission=name, pattern="*", action="deny") for name in ("read", "erase")]
+    with use(registry):
+        monkeypatch.setattr(tools, "_tools", {})
+        tools.register_builtin_tools(load_custom=False)
+        step = await resolve_step_tools(AgentDef(name="build", description="test", tools=["bash", "read"]),
+                                        None, rules, user_id="owner")
+    # It binds the permitted tools, and the rules strip what it added.
+    assert seen == {"scope": "scope of owner", "before": ["bash"]}
+    assert list(step) == ["bash", "lookup"]
 
 
 def test_production_requires_the_task_participant_to_read_its_continuations(monkeypatch):

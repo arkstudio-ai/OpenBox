@@ -59,6 +59,8 @@ class BuiltinToolsPlugin:
 
         registry.add_question_continuation(ScheduleCreation())
         registry.add_tool_catalog(BuiltinTools())
+        # Scoped catalogues bind a step's tools in registration order: the
+        # sandbox's MCP tools come before the Skill search companion.
+        registry.add_tool_catalog(MCPToolCatalog())
         registry.add_tool_catalog(SkillToolCatalog())
         registry.add_history_projection(SelectedSkillProjection())
-        registry.add_tool_catalog(MCPToolCatalog())

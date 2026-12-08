@@ -12,6 +12,7 @@ from sqlalchemy import select
 from agent import context_pressure, loop
 from agent.driver import reserve_run
 from agent.inbox import accept_inbox_item
+from agent.model.retry import RetryPolicy
 from agent.processor import StepOutcome, StepResult
 from agent.structured_output import TOOL_NAME as STRUCTURED_OUTPUT_TOOL
 from agent.tool_exposure import ExposureSignals
@@ -66,7 +67,7 @@ async def test_runtime_and_snapshots_are_lazy_and_step_start_is_durable(
     _patch_real_loop_runtime(monkeypatch, config=config, process_step=reply)
     prepare = AsyncMock()
     track = AsyncMock(return_value="snapshot-terminal")
-    monkeypatch.setattr("sandbox.sandbox_manager._ensure_session_dir", prepare)
+    monkeypatch.setattr("sandbox.sandbox_manager.ensure_session_dir", prepare)
     monkeypatch.setattr(loop.snapshot, "track", track)
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
     result = await loop.run_loop(session_id, user_id=user_id, lease=lease)
@@ -494,7 +495,7 @@ async def _empty_then(answer_after, monkeypatch):
     from unittest.mock import AsyncMock
     _patch_real_loop_runtime(monkeypatch, config=config, process_step=step)
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())  # no background work left behind
-    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "delay_for", lambda *_args: 0)
+    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "policy", RetryPolicy(initial_delay=0))
     result = await loop.run_loop(session_id, user_id=user_id, lease=lease)
     return result, calls, await _assert_balanced_steps(session_id, user_id, 1)
 
@@ -614,7 +615,7 @@ async def test_retry_and_terminal_receipts_match_run_outcome(ensure_test_db, mon
     terminal = AsyncMock(wraps=runtime._record_run_terminal)
     monkeypatch.setattr(runtime, "_record_run_terminal", terminal)
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
-    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "delay_for", lambda *_: 0)
+    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "policy", RetryPolicy(initial_delay=0))
     await loop.run_loop(sid, user_id=uid, lease=lease)
 
     [message] = await _assert_balanced_steps(sid, uid, 1)

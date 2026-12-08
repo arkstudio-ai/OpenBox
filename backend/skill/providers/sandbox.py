@@ -1,6 +1,7 @@
 """Skill catalogues reported by a scoped sandbox client."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -10,7 +11,29 @@ from skill.invocation import catalogue_policy
 from skill.registry import (
     ScopeKey, SkillCandidate, SkillDefinition, SkillDiagnostic, SkillProviderSnapshot,
     SkillScopeMismatch, SkillSnapshotStale, _catalogue_observation, _digest, _MAX_PROVIDER_CANDIDATES,
+    _validate_candidate,
 )
+
+#: Rows reported individually when a desktop carries malformed packages; the
+#: registry bounds each provider's diagnostics.
+_MAX_REJECTED_ROW_DIAGNOSTICS = 32
+_EXPERIENCE_PACKAGE = re.compile(r"experience-[0-9a-z]{20}")
+
+
+def experience_skill_name(experience_id: str) -> str:
+    """The personal Skill name an enabled experience is published under."""
+    return "experience-" + experience_id[-20:].lower()
+
+
+def is_experience_package(row: Mapping[str, Any]) -> bool:
+    """Whether a desktop row is an experience copy (see experience_skill_name).
+
+    Only the personal library can prove that the experience is still enabled
+    and its evidence current, so the plain desktop provider never lists these
+    rows. A copy left behind by a retired or forgotten experience therefore
+    cannot come back as an ordinary user Skill.
+    """
+    return any(_EXPERIENCE_PACKAGE.fullmatch(str(row.get(key) or "")) for key in ("install_dir", "name"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,21 +62,53 @@ def _remote_candidate_metadata(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _remote_catalogue_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    """Detach only bounded, body-free fields into the provider's LKG."""
+    """Detach only bounded, body-free fields into the provider's LKG.
+
+    Identity fields are cut one character past their valid length, so an
+    oversized name is rejected by validation instead of renamed by truncation.
+    """
     requires_mcp = row.get("requires_mcp")
     if not isinstance(requires_mcp, list):
         requires_mcp = []
     return {
         **catalogue_policy(row),
-        "name": str(row.get("name") or "")[:129],
+        "name": str(row.get("name") or "")[:501],
         "description": clip_description(row.get("description", "")),
         "source": str(row.get("source") or "container")[:129],
-        "install_dir": str(row.get("install_dir") or "")[:129],
+        # A directory name is at most 255 bytes, so this never renames one.
+        "install_dir": str(row.get("install_dir") or "")[:256],
         "package_digest": str(row.get("package_digest") or "")[:129],
         "icon": str(row.get("icon") or "")[:16],
         "homepage": str(row.get("homepage") or "")[:2_048],
         "requires_mcp": [str(item)[:128] for item in requires_mcp[:32]],
     }
+
+
+def _candidate(row: Mapping[str, Any], scope: ScopeKey) -> SkillCandidate:
+    name = str(row.get("name") or "")
+    install_dir = str(row.get("install_dir") or "")
+    package_digest = str(row.get("package_digest") or "")
+    return SkillCandidate(
+        name=name,
+        description=clip_description(row.get("description", "")),
+        source=str(row.get("source") or "container"),
+        scope=scope.user_scope(),
+        locator={"name": name, "install_dir": install_dir, "package_digest": package_digest},
+        stable_id="|".join((name, install_dir, package_digest)),
+        metadata=_remote_candidate_metadata(row),
+        model_invocable=row["model_invocable"],
+        user_invocable=row["user_invocable"],
+    )
+
+
+def _rejected_row(provider_id: str, row: Mapping[str, Any], error: Exception) -> SkillDiagnostic:
+    package = str(row.get("install_dir") or row.get("name") or "")
+    return SkillDiagnostic(
+        code="sandbox_skill_rejected",
+        provider_id=provider_id,
+        skill=package[:128] if package.isprintable() else "",
+        message=f"Skipped desktop Skill package {package[:128]!r}: {error}"[:1_000],
+    )
 
 
 class SandboxCatalogueSkillProvider:
@@ -194,38 +249,48 @@ class SandboxCatalogueSkillProvider:
         return revision
 
     async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
+        return await self._observe(scope, library=False)
+
+    async def observe_all(self, scope: ScopeKey) -> SkillProviderSnapshot:
+        """Every well-formed desktop row, for the personal library to narrow by ownership.
+
+        Experience copies are included: that ownership join is the only way
+        they reach the agent. Malformed rows are reported once, by this
+        provider's own observation.
+        """
+        return await self._observe(scope, library=True)
+
+    async def _observe(self, scope: ScopeKey, *, library: bool) -> SkillProviderSnapshot:
         state = await self._read(scope)
-        candidates = tuple(
-            SkillCandidate(
-                name=str(row.get("name") or ""),
-                description=clip_description(row.get("description", "")),
-                source=str(row.get("source") or "container"),
-                scope=scope.user_scope(),
-                locator={
-                    "name": str(row.get("name") or ""),
-                    "install_dir": str(row.get("install_dir") or ""),
-                    "package_digest": str(row.get("package_digest") or ""),
-                },
-                stable_id="|".join(
-                    (
-                        str(row.get("name") or ""),
-                        str(row.get("install_dir") or ""),
-                        str(row.get("package_digest") or ""),
-                    )
-                ),
-                path=str(row.get("base_dir") or ""),
-                metadata=_remote_candidate_metadata(row),
-                model_invocable=row["model_invocable"],
-                user_invocable=row["user_invocable"],
-            )
-            for row in state.skills
-            if row.get("name")
-        )
+        candidates: list[SkillCandidate] = []
+        rejected: list[SkillDiagnostic] = []
+        for row in state.skills:
+            if not library and is_experience_package(row):
+                continue
+            candidate = _candidate(row, scope)
+            try:
+                # The registry rejects a whole snapshot that breaks the
+                # provider contract. One user's malformed SKILL.md must cost
+                # only its own row, so the same check runs here per row.
+                _validate_candidate(candidate, self.id)
+            except (TypeError, ValueError) as exc:
+                rejected.append(_rejected_row(self.id, row, exc))
+                continue
+            candidates.append(candidate)
+        diagnostics = [state.diagnostic] if state.diagnostic else []
+        if not library:
+            diagnostics.extend(rejected[:_MAX_REJECTED_ROW_DIAGNOSTICS])
+            if len(rejected) > _MAX_REJECTED_ROW_DIAGNOSTICS:
+                diagnostics.append(SkillDiagnostic(
+                    code="sandbox_skill_rejected",
+                    provider_id=self.id,
+                    message=f"Skipped {len(rejected) - _MAX_REJECTED_ROW_DIAGNOSTICS} more malformed desktop Skill packages",
+                ))
         return SkillProviderSnapshot(
-            candidates=candidates,
+            candidates=tuple(candidates),
             complete=state.complete,
             revision=state.revision,
-            diagnostics=(state.diagnostic,) if state.diagnostic else (),
+            diagnostics=tuple(diagnostics),
             available=state.available,
         )
 

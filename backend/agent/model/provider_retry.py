@@ -1,4 +1,9 @@
-"""Attempt and time budgets for all transport retries of one persisted step."""
+"""The retry policy (``agent.model.retry.RetryPolicy``) applied to model calls.
+
+``run_provider_attempts`` retries one persisted step; ``stream_with_policy``
+retries a call whose caller reads the reply whole. Both are the only places a
+model request is sent again: the adapters and the transport never retry.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -7,17 +12,13 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import replace
 
-from agent.model.retry import is_context_overflow, is_retryable, retry_delay
+from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy, is_context_overflow, is_retryable
 from agent.step_result import StepOutcome, StepResult
 from agent.timing import span as latency_span
+from core.log import create_logger
 
-# A provider can accept a request, stream part of the answer and then fail
-# with a transient error (measured 2026-11-17 on MiniMax via Bailian: HTTP 200,
-# 2-4k output tokens, then "Internal server error. Please retry your request.").
-# Tools only run after the stream has finished, so such a response has caused
-# no side effects yet: the step withdraws its partial output and asks again,
-# at most this many times, before the failure is allowed to end the run.
-MAX_STREAM_REPLAYS = 2
+log = create_logger("agent.retry")
+
 #: Provider events that persist provider-side state the moment they arrive.
 #: A response that carried one is never replayed.
 _REPLAY_UNSAFE_EVENTS = frozenset({
@@ -29,12 +30,10 @@ async def run_provider_attempts(
     attempt,
     on_retry,
     *,
-    max_retries: int,
+    policy: RetryPolicy = PROVIDER_RETRY_POLICY,
     sleep=asyncio.sleep,
-    delay_for=retry_delay,
     abort: asyncio.Event | None = None,
     before_attempt=None,
-    retry_window_seconds: float = 180.0,
     stop_for: Callable[[Exception], StepResult | None] | None = None,
 ):
     """Retry one *persisted* Assistant step without creating retry ghosts.
@@ -64,22 +63,21 @@ async def run_provider_attempts(
             if stopped is None:
                 raise
             return stopped, retries
-        if result.interrupted and interrupted_retries >= MAX_STREAM_REPLAYS:
+        if result.interrupted and interrupted_retries >= policy.stream_replays:
             return replace(result, outcome=StepOutcome.ERROR), retries
-        if result.outcome is not StepOutcome.RETRY or retries >= max_retries:
+        if result.outcome is not StepOutcome.RETRY or retries >= policy.attempts:
             return result, retries
         if result.interrupted:
             # A productive stream is eligible for bounded replay even when it ran longer than the outage budget.
             started += time.monotonic() - attempt_started
-        delay = delay_for(retries + 1, getattr(result, "retry_error", None))
-        # An unreachable gateway must not keep a step retrying for many
-        # minutes. Preserve its failure and completed tools for a later retry.
-        if time.monotonic() - started + delay >= retry_window_seconds:
+        delay = policy.delay(retries + 1, getattr(result, "retry_error", None))
+        # Preserve the failure and completed tools for a later retry.
+        if time.monotonic() - started + delay >= policy.window_seconds:
             return result, retries
         retries += 1
         if result.interrupted:
             interrupted_retries += 1
-        await on_retry(retries, max_retries, delay, result)
+        await on_retry(retries, policy.attempts, delay, result)
         # Backoff is application-controlled waiting, not model/network IO.
         # Keep it in internal_ms, but expose it separately from active work.
         with latency_span("provider.retry_backoff"):
@@ -147,3 +145,52 @@ async def provider_events(stream: AsyncIterator[dict]) -> AsyncIterator[dict]:
                 if kind in _REPLAY_UNSAFE_EVENTS:
                     safe = False
             yield event
+
+
+async def stream_with_policy(open_stream: Callable[[], AsyncIterator[dict]], *,
+                             policy: RetryPolicy = PROVIDER_RETRY_POLICY,
+                             sleep=asyncio.sleep) -> AsyncIterator[dict]:
+    """The events of one model call, with its transient failures retried.
+
+    For a caller outside a persisted step that reads the whole reply before
+    acting on it (suggestions, a scheduled summary, reading a picture).
+    ``open_stream`` opens one attempt (``stream_llm``, which meters each
+    attempt on its own). Its events are held until it ends, so a replay never
+    hands the caller the withdrawn part of an interrupted reply. The last
+    failure, or one the policy does not retry, reaches the caller exactly as
+    the attempt delivered it: its events, then the error event or exception.
+    """
+    retries = replays = 0
+    started = time.monotonic()
+    while True:
+        attempt_started = time.monotonic()
+        events: list[dict] = []
+        try:
+            async with aclosing(open_stream()) as stream:
+                async for event in stream:
+                    events.append(event)
+        except Exception:
+            for event in events:
+                yield event
+            raise
+        last = events[-1] if events else None
+        error = last["error"] if last is not None and last["type"] == "error" else None
+        progressed = any(event["type"] != "error" for event in events)
+        if (error is None or not isinstance(error, Exception) or not is_retryable(error)
+                or any(event["type"] in _REPLAY_UNSAFE_EVENTS for event in events)
+                or retries >= policy.attempts or (progressed and replays >= policy.stream_replays)):
+            for event in events:
+                yield event
+            return
+        if progressed:
+            started += time.monotonic() - attempt_started
+        delay = policy.delay(retries + 1, error)
+        if time.monotonic() - started + delay >= policy.window_seconds:
+            for event in events:
+                yield event
+            return
+        retries += 1
+        replays += progressed
+        log.warning("Retrying model call after %s (attempt %s/%s) in %.1fs",
+                    is_retryable(error), retries, policy.attempts, delay)
+        await sleep(delay)

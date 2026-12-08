@@ -34,6 +34,18 @@ from skill.user_library import (
 )
 
 
+def snapshot_zip(label: str) -> bytes:
+    """A small, policy-valid personal snapshot whose bytes differ per label."""
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(zipfile.ZipInfo("snapshot/SKILL.md", date_time=(1980, 1, 1, 0, 0, 0)),
+                         f"---\nname: snapshot\ndescription: {label}\n---\n{label}\n")
+    return buffer.getvalue()
+
+
 @pytest.fixture
 async def library_users():
     suffix = uuid.uuid4().hex[:10]
@@ -80,7 +92,7 @@ async def _create_published(users: dict, label: str = "shared", **publish) -> tu
     created = await upsert_personal_snapshot(
         users["alice_id"],
         _skill_info(slug),
-        b"PK\x03\x04first-snapshot",
+        snapshot_zip("first-snapshot"),
     )
     published = await publish_personal_skill(users["alice_id"], slug, **publish)
     return slug, published
@@ -125,7 +137,7 @@ async def clean_overrides():
 async def test_personal_snapshots_are_private_and_resolve_all_owned_identifiers(library_users):
     users = library_users
     slug = f"private-{users['suffix']}"
-    archive = b"PK\x03\x04private-snapshot"
+    archive = snapshot_zip("private-snapshot")
     created = await upsert_personal_snapshot(users["alice_id"], _skill_info(slug), archive)
 
     assert created["publication_status"] == "unpublished"
@@ -138,7 +150,7 @@ async def test_personal_snapshots_are_private_and_resolve_all_owned_identifiers(
     bob_created = await upsert_personal_snapshot(
         users["bob_id"],
         _skill_info(slug, description="Bob's unrelated private workflow"),
-        b"PK\x03\x04bob-private-snapshot",
+        snapshot_zip("bob-private-snapshot"),
     )
     assert bob_created["id"] != created["id"]
 
@@ -183,6 +195,36 @@ async def test_personal_snapshots_are_private_and_resolve_all_owned_identifiers(
     assert all(item["id"] != bob_created["id"] for item in owned)
 
 
+@pytest.mark.parametrize("name", ["tab\tname", "block-scalar\n", "line\nbreak", "bell\x07"])
+async def test_snapshot_names_with_control_characters_are_refused(library_users, name):
+    """Such a name can never match a desktop row, so it must not own one."""
+    with pytest.raises(ValueError, match="directory-safe"):
+        await upsert_personal_snapshot(
+            library_users["alice_id"], {**_skill_info("unused"), "name": name, "install_dir": "safe"},
+            snapshot_zip("control-name"))
+    with pytest.raises(ValueError, match="directory-safe"):
+        await get_owned_skill(library_users["alice_id"], name)
+
+
+def _unsafe_zip() -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("../escape/SKILL.md", "---\nname: escape\n---\n")
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("archive", [b"PK\x03\x04never a zip", _unsafe_zip()], ids=["junk", "traversal"])
+async def test_snapshots_must_pass_the_shared_archive_policy(library_users, archive):
+    """Every stored package is later replayed onto desktops, so none is stored unchecked."""
+    name = f"unsafe-{library_users['suffix']}"
+    with pytest.raises(ValueError):
+        await upsert_personal_snapshot(library_users["alice_id"], _skill_info(name), archive)
+    assert all(row["name"] != name for row in await list_owned_skills(library_users["alice_id"]))
+
+
 async def test_published_catalog_is_safe_public_json_and_publish_is_owner_only(library_users):
     users = library_users
     slug, published = await _create_published(users)
@@ -207,14 +249,14 @@ async def test_published_catalog_is_safe_public_json_and_publish_is_owner_only(l
     assert "archive_data" not in public
     installer_copy = await get_published_skill(catalog_id, include_archive=True)
     assert installer_copy is not None
-    assert installer_copy["archive_data"] == b"PK\x03\x04first-snapshot"
+    assert installer_copy["archive_data"] == snapshot_zip("first-snapshot")
 
     # Merely re-snapshotting identical bytes is idempotent and must not revoke
     # an explicitly published snapshot.
     unchanged = await upsert_personal_snapshot(
         users["alice_id"],
         _skill_info(slug),
-        b"PK\x03\x04first-snapshot",
+        snapshot_zip("first-snapshot"),
     )
     assert unchanged["publication_status"] == "published"
     assert unchanged["version"] == published["version"]
@@ -270,12 +312,12 @@ async def test_store_install_provenance_wins_over_a_stale_owned_slug(library_use
     await upsert_personal_snapshot(
         users["alice_id"],
         _skill_info(slug, description="Alice's uninstalled durable snapshot"),
-        b"PK\x03\x04alice-old-copy",
+        snapshot_zip("alice-old-copy"),
     )
     bob_created = await upsert_personal_snapshot(
         users["bob_id"],
         _skill_info(slug, description="Bob's public package"),
-        b"PK\x03\x04bob-public-copy",
+        snapshot_zip("bob-public-copy"),
     )
     bob_published = await publish_personal_skill(users["bob_id"], bob_created["id"])
     await record_store_installation(
@@ -308,7 +350,7 @@ async def test_draft_refresh_preserves_public_release_until_explicit_publish(lib
     revised = await upsert_personal_snapshot(
         users["alice_id"],
         _skill_info(slug, description="A materially revised workflow"),
-        b"PK\x03\x04second-snapshot",
+        snapshot_zip("second-snapshot"),
     )
     assert revised["id"] == published["id"]
     assert revised["version"] == published["version"] + 1
@@ -324,10 +366,10 @@ async def test_draft_refresh_preserves_public_release_until_explicit_publish(lib
         users["alice_id"], slug, include_archive=True
     )
     assert owner_draft is not None
-    assert owner_draft["archive_data"] == b"PK\x03\x04second-snapshot"
+    assert owner_draft["archive_data"] == snapshot_zip("second-snapshot")
     old_public = await get_published_skill(catalog_id, include_archive=True)
     assert old_public is not None
-    assert old_public["archive_data"] == b"PK\x03\x04first-snapshot"
+    assert old_public["archive_data"] == snapshot_zip("first-snapshot")
     assert old_public["description"] == "A private writing workflow"
     entry = next(
         item
@@ -360,7 +402,7 @@ async def test_draft_refresh_preserves_public_release_until_explicit_publish(lib
 
     new_public = await get_published_skill(catalog_id, include_archive=True)
     assert new_public is not None
-    assert new_public["archive_data"] == b"PK\x03\x04second-snapshot"
+    assert new_public["archive_data"] == snapshot_zip("second-snapshot")
     assert new_public["description"] == "A materially revised workflow"
     assert new_public["version"] == updated_release["published_version"]
 
@@ -444,7 +486,7 @@ async def test_review_queues_a_submission_until_an_operator_lists_it(library_use
         catalog_id, include_archive=True, require_listed=False
     )
     assert under_review is not None
-    assert under_review["archive_data"] == b"PK\x03\x04first-snapshot"
+    assert under_review["archive_data"] == snapshot_zip("first-snapshot")
     assert under_review["listing"] == "pending"
 
     rejected = await set_listing(
@@ -510,7 +552,7 @@ async def test_a_new_version_cannot_lift_an_operators_delisting(library_users):
     # appeal, so the package stays off the shelf and keeps its reason.
     await upsert_personal_snapshot(
         users["alice_id"], _skill_info(slug, description="Now with a fix"),
-        b"PK\x03\x04second-snapshot",
+        snapshot_zip("second-snapshot"),
     )
     republished = await publish_personal_skill(
         users["alice_id"], slug, review_required=False
@@ -568,7 +610,7 @@ async def test_withdrawal_hides_a_release_without_destroying_it(library_users):
     ] == "withdrawn"
     await upsert_personal_snapshot(
         users["alice_id"], _skill_info(slug, description="Edited while withdrawn"),
-        b"PK\x03\x04edited-while-withdrawn",
+        snapshot_zip("edited-while-withdrawn"),
     )
     assert (await get_owned_skill(users["alice_id"], slug))[
         "publication_status"
@@ -603,7 +645,7 @@ async def test_withdraw_is_owner_scoped_and_needs_something_to_withdraw(library_
 
     draft_slug = f"never-published-{users['suffix']}"
     await upsert_personal_snapshot(
-        users["alice_id"], _skill_info(draft_slug), b"PK\x03\x04draft-only"
+        users["alice_id"], _skill_info(draft_slug), snapshot_zip("draft-only")
     )
     with pytest.raises(ValueError):
         await withdraw_personal_skill(users["alice_id"], draft_slug)
@@ -908,7 +950,7 @@ async def test_the_operator_list_shows_every_state_without_loading_archives(
     }
     assert entry["workspace_id"] == listed_workspace
     assert entry["installs_count"] == 1
-    assert entry["size"] == len(b"PK\x03\x04first-snapshot")
+    assert entry["size"] == len(snapshot_zip("first-snapshot"))
     assert len(entry["sha256"]) == 64
     assert entry["requires_mcp"] == ["memory"]
     json.dumps(page)
@@ -936,7 +978,7 @@ async def test_the_operator_list_shows_every_state_without_loading_archives(
     # A draft nobody ever submitted is not a store entry.
     draft_slug = f"unsubmitted-{users['suffix']}"
     await upsert_personal_snapshot(
-        users["alice_id"], _skill_info(draft_slug), b"PK\x03\x04never-sent"
+        users["alice_id"], _skill_info(draft_slug), snapshot_zip("never-sent")
     )
     assert (await list_all_store_entries(query=draft_slug))["total"] == 0
 
@@ -951,7 +993,7 @@ async def test_the_operator_list_pages_and_orders_deterministically(library_user
     for index in range(3):
         slug = f"{label}-{index}"
         await upsert_personal_snapshot(
-            users["alice_id"], _skill_info(slug), f"PK\x03\x04page-{index}".encode()
+            users["alice_id"], _skill_info(slug), snapshot_zip(f"page-{index}")
         )
         await publish_personal_skill(users["alice_id"], slug, review_required=False)
 
@@ -971,7 +1013,7 @@ async def test_durable_personal_policy_survives_a_legacy_body_only_snapshot(libr
     users = library_users
     name = f"manual-{users['suffix']}"
     info = {**_skill_info(name), "content": "---\ndisable-model-invocation: true\nuser-invocable: false\n---\nPRIVATE"}
-    created = await upsert_personal_snapshot(users["alice_id"], info, b"owner package")
+    created = await upsert_personal_snapshot(users["alice_id"], info, snapshot_zip("owner package"))
     owned = next(row for row in await list_owned_skills(users["alice_id"]) if row["id"] == created["id"])
     annotated, = await annotate_installed_skills(users["alice_id"], [{**_skill_info(name), "content": "legacy body"}])
     for row in (created, owned, annotated):

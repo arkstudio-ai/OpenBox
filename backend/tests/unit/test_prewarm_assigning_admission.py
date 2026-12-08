@@ -1,8 +1,7 @@
 """Pooled desktops still finishing their claim: no patrol probe, no tool admission."""
 import pytest
 
-from assistant import resource_control as controls
-from sandbox.wuying_desktop_service import patrol_may_probe
+from sandbox.wuying_desktop_service import patrol_may_probe, unsettled_pool_state
 
 
 @pytest.mark.parametrize("record,expected", [
@@ -32,8 +31,8 @@ async def test_unsettled_pool_state_reports_only_blocking_states(monkeypatch, re
         return record
 
     monkeypatch.setattr(module.cloud_desktop_repo, "get_by_desktop_id", get_by_desktop_id)
-    assert await controls.unsettled_pool_state("ecd-test") == expected
+    assert await unsettled_pool_state("ecd-test") == expected
 
 
 async def test_unsettled_pool_state_ignores_desktops_without_identity():
-    assert await controls.unsettled_pool_state("") is None
+    assert await unsettled_pool_state("") is None

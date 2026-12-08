@@ -29,11 +29,15 @@ Adapters import nothing above the kernel; what they need from outside
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+import httpx
+
 from agent.model.capabilities import Channel, ModelCapabilities
+from agent.model.retry import ContextOverflowError, RetryableError, is_context_overflow
 from agent.model.stream_deadline import StreamLimits
 from agent.recording import begin_model_call, chunk_blocks
 from core.log import create_logger
@@ -45,6 +49,8 @@ log = create_logger("agent.llm")
 TRUNCATED_REPLY_NOTE = "\n\n[回复达到输出长度上限，在此处被截断。]"
 #: The stream ended without the provider's terminal marker.
 TRANSPORT_INTERRUPTED = "模型回复传输中断，未收到完整结束标记。请重试；已收到的片段不作为最终答复。"
+#: Prefix of the error for a finish reason that is not usable (``incomplete_reply``).
+_INCOMPLETE_REPLY = "模型回复未完整结束"
 #: Purposes whose output is parsed whole, so a cut response is never usable.
 COMPACTION_PURPOSES = frozenset({"compaction", "compaction_chunk"})
 
@@ -330,7 +336,7 @@ def incomplete_reply(finish_reason: str | None) -> RuntimeError:
     """The one error for a stream that ended without a usable terminal state."""
     if not finish_reason:
         return RuntimeError(TRANSPORT_INTERRUPTED)
-    return RuntimeError(f"模型回复未完整结束（{finish_reason}）。请重试；已收到的片段不作为最终答复。")
+    return RuntimeError(f"{_INCOMPLETE_REPLY}（{finish_reason}）。请重试；已收到的片段不作为最终答复。")
 
 
 #: Finish reasons of a response that ended as the model intended.
@@ -361,7 +367,6 @@ def settle_finish(purpose: str, finish_reason: str | None, *, received_text: boo
 
 def provider_http_error(status_code: int, message: str, headers: Mapping[str, str]) -> Exception:
     """An HTTP failure before streaming: retryable for 408, 429 and 5xx."""
-    from agent.model.retry import RetryableError
     if status_code == 408 or status_code == 429 or status_code >= 500:
         return RetryableError(message, status_code=status_code, headers=dict(headers))
     return Exception(message)
@@ -369,17 +374,50 @@ def provider_http_error(status_code: int, message: str, headers: Mapping[str, st
 
 # -- Error classification ----------------------------------------------------------
 
-_RETRY_LABEL_CODES = {"Rate limited": "rate_limit", "Network error": "network", "Timeout": "timeout"}
+#: Statuses of a provider that is overloaded or failing, not of a bad request.
+_UNAVAILABLE_STATUSES = frozenset({500, 502, 503, 504, 524, 529})
+#: Transient failures named only in the message text. Ported from opencode's
+#: RETRYABLE_MESSAGE_PATTERNS: OpenAI-compatible gateways wrap the real cause in
+#: their own prose rather than surfacing it as a status code.
+_TRANSIENT_MESSAGES: tuple[tuple[str, re.Pattern], ...] = (
+    ("rate_limit", re.compile(
+        r"\b429\b|rate[ _-]?limit|rate increased too quickly|too many requests", re.I)),
+    ("unavailable", re.compile(
+        r"\b(500|502|503|504|524)\b|overloaded|service[ _-]?unavailable"
+        r"|internal (server )?error|server[ _-]?error|bad[ _-]?gateway"
+        r"|provider[ _-]?returned[ _-]?error", re.I)),
+    ("network", re.compile(
+        r"terminated|fetch failed|failed to fetch|network error|upstream connect"
+        r"|connection (error|refused|reset|lost|aborted)|socket hang up"
+        r"|reset before headers|getaddrinfo|remote (end )?closed"
+        r"|enotfound|eai_again|econnrefused|econnreset|etimedout", re.I)),
+    ("timeout", re.compile(
+        r"^timeout$|\b(request|response|connection|network|stream|read)[ _-]?"
+        r"(timeout|timed out|time out)\b|read timeout", re.I)),
+    ("unavailable", re.compile(
+        r"try your request again|retry your request|resource[ _-]?exhausted", re.I)),
+)
+
+
+def _status_code(error: BaseException) -> int | None:
+    """Best-effort HTTP status extraction across SDK exception shapes."""
+    value = getattr(error, "status_code", None)
+    if value is None:
+        value = getattr(getattr(error, "response", None), "status_code", None)
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def classify_model_error(error: BaseException) -> str:
     """A stable code for a model-call failure.
 
-    Built on the retry classification (``agent.retry``), so a code that names
-    a transient failure (rate_limit, unavailable, network, timeout) is exactly
-    one the retry policy would retry before any output arrived.
+    The retry policy decides from it (``agent.model.retry.RETRY_LABELS``):
+    rate_limit, unavailable, network, timeout and interrupted are transient;
+    output_limit, deadline, context_overflow, incomplete, auth,
+    invalid_request and provider_error are not.
     """
-    from agent.model.retry import ContextOverflowError, _error_status_code, is_context_overflow, is_retryable
     from agent.model.stream_deadline import ModelResponseDeadline
 
     if isinstance(error, OutputLimitReached):
@@ -389,13 +427,25 @@ def classify_model_error(error: BaseException) -> str:
     message = str(error)
     if isinstance(error, ContextOverflowError) or is_context_overflow(message):
         return "context_overflow"
-    if isinstance(error, Exception):
-        label = is_retryable(error)
-        if label:
-            return _RETRY_LABEL_CODES.get(label, "unavailable")
-    if message == TRANSPORT_INTERRUPTED or message.startswith("模型回复未完整结束"):
+    if message == TRANSPORT_INTERRUPTED:
         return "interrupted"
-    status = _error_status_code(error) if isinstance(error, Exception) else None
+    if message.startswith(_INCOMPLETE_REPLY):
+        # A finish reason the caller cannot use (length, content_filter):
+        # asking again would end the same way.
+        return "incomplete"
+    # httpx commonly raises these with an empty message.
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    if isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError)):
+        return "network"
+    status = _status_code(error)
+    if status == 429:
+        return "rate_limit"
+    if status in _UNAVAILABLE_STATUSES or isinstance(error, RetryableError):
+        return "unavailable"
+    for code, pattern in _TRANSIENT_MESSAGES:
+        if pattern.search(message):
+            return code
     if status in (401, 403):
         return "auth"
     if status is not None and 400 <= status < 500:

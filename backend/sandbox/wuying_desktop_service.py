@@ -67,6 +67,24 @@ def patrol_may_probe(record: dict) -> bool:
             and record.get("tunnel_state") not in ("revoked", "pending"))
 
 
+async def unsettled_pool_state(desktop_id: str) -> str | None:
+    """The pool state that still keeps a live desktop out of tool admission.
+
+    Resource admission (``assistant.resource_control.validate_locked``)
+    admits only ``assigned`` rows. A pooled desktop whose claim has not
+    finished (``assigning``) may already answer on its channel, so the runtime
+    hands sessions a client for it; model requests would then fail closed at
+    ``enroll_desktop_locked``. Callers use this to degrade to plain
+    conversation instead. ``None`` means no pool state blocks admission.
+    """
+    if not desktop_id:
+        return None
+    record = await cloud_desktop_repo.get_by_desktop_id(desktop_id)
+    if record is None or record.get("pool_state") in (None, "assigned"):
+        return None
+    return record.get("pool_state")
+
+
 class WuyingDesktopService:
     def __init__(self) -> None:
         self._inflight: dict[str, asyncio.Task] = {}

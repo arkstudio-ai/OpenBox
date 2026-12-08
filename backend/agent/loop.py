@@ -100,7 +100,7 @@ from agent.tools.exposure import continuation_ids, preferred_editor_id
 from agent.tools.step_catalogue import StepCatalogue, StepToolScope, TurnToolState
 from agent.tools.prompt_visibility import StepToolPrompt
 from agent.tools.provider_binding import bind_native_tool_search
-from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy
 from agent.context.history import to_llm_messages as _to_llm_messages
 from agent.plan_part import _upsert_plan_part
 from agent.model.request import (  # noqa: F401 - re-exported for callers and tests
@@ -162,10 +162,6 @@ from core.log import create_logger
 
 log = create_logger("agent.loop")
 
-# Transport retries of one provider step before it is closed as failed.
-MAX_LLM_RETRIES = 5
-
-
 class _CandidateCompaction(Exception):
     """Sizing queued compaction before admitting an ordinary model request."""
 
@@ -174,12 +170,10 @@ async def _run_provider_attempts(
     attempt,
     on_retry,
     *,
-    max_retries: int,
+    policy: RetryPolicy = PROVIDER_RETRY_POLICY,
     sleep=asyncio.sleep,
-    delay_for=retry_delay,
     abort: asyncio.Event | None = None,
     before_attempt=None,
-    retry_window_seconds: float = 180.0,
 ):
     """Retry one *persisted* Assistant step without creating retry ghosts.
 
@@ -212,12 +206,10 @@ async def _run_provider_attempts(
     return await run_provider_attempts(
         attempt,
         on_retry,
-        max_retries=max_retries,
+        policy=policy,
         sleep=sleep,
-        delay_for=delay_for,
         abort=abort,
         before_attempt=before_attempt,
-        retry_window_seconds=retry_window_seconds,
         stop_for=stop_for,
     )
 
@@ -319,7 +311,7 @@ class _Run:
         "turn_input",  # the input the turn answers (agent.turn_state.turn_input); kept across compactions
         "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
-        "last_step_info", "inbox_turn_boundary_closed", "continuation",
+        "last_step_info", "inbox_turn_boundary_closed", "undelivered_inputs", "continuation",
         # set by _run_steps for each step
         "step_reads",
         # first set in _claim_step_inputs: the newest user message, for termination and parent links
@@ -333,8 +325,6 @@ class _Run:
         "request_prefix",
         # first set in _open_assistant_step
         "step_start", "assistant_info", "runtime_prepared",
-        # first set in _finalize_run
-        "inbox_outcome",
         # first set in _on_run_error
         "preserved",
     )
@@ -596,7 +586,7 @@ async def _start_run(r: _Run) -> bool:
     from sandbox.entitlement import (
         SandboxSubscriptionRequired, require_sandbox_subscription, subscription_sandbox_enabled,
     )
-    from sandbox.wuying_desktop_service import DesktopNotReady
+    from sandbox.wuying_desktop_service import DesktopNotReady, unsettled_pool_state
     from sandbox.privacy import PrivateRuntimeUnavailable
     from agent.effect_ledger import EffectLedgerError
     if await hold_of(r.session_id, r.user_id, HoldPoint.RUN_START) is not None:
@@ -612,7 +602,6 @@ async def _start_run(r: _Run) -> bool:
             if r.sandbox is not None and getattr(r.sandbox, "desktop_id", ""):
                 # A pooled desktop still finishing its claim answers on
                 # its channel but admits no tools yet; talk without it.
-                from assistant.resource_control import unsettled_pool_state
                 unsettled = await unsettled_pool_state(r.sandbox.desktop_id)
                 if unsettled is not None:
                     r.sandbox = None
@@ -680,6 +669,7 @@ async def _start_run(r: _Run) -> bool:
         # own their turn and therefore must not absorb a queued followup.
         r.inbox_turn_boundary_closed = await run_has_claimed_turn(r.lease, db=db)
         r.continuation = await read_run_continuation(db, r.session_id, r.lease.run_id, r.lease.generation)
+    r.undelivered_inputs = ()
     return True
 
 
@@ -776,29 +766,16 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
     # FileParts, lifecycle evidence and Driver trigger all commit under
     # this exact fence before context is read or another model/tool is
     # dispatched. Only the first boundary may consume one next-turn;
-    # every boundary drains bounded next-step input first.
-    from agent.inbox import (
-        InboxAttachmentError,
-        cancel_inbox_items,
-        claim_inbox_boundary,
-    )
+    # every boundary drains bounded next-step input first. A later
+    # boundary's file that cannot be delivered yet stays claimed and is
+    # retried at the next one (agent.inbox.deliver_step_inputs).
+    from agent.inbox import claim_inbox_boundary, deliver_step_inputs
 
-    try:
-        await claim_inbox_boundary(
-            r.lease,
-            step=max(r.step + 1, 1),
-            include_next_turn=not r.inbox_turn_boundary_closed,
-            deliver_attachments=True,
-        )
-    except InboxAttachmentError as exc:
-        await cancel_inbox_items(
-            session_id=r.session_id,
-            user_id=r.user_id,
-            item_ids=exc.item_ids,
-            reason=str(exc),
-        )
-        return _StepFlow.CONTINUE
+    opens_turn = not r.inbox_turn_boundary_closed
+    batch = await claim_inbox_boundary(r.lease, step=max(r.step + 1, 1), include_next_turn=opens_turn)
     r.inbox_turn_boundary_closed = True
+    r.undelivered_inputs = await deliver_step_inputs(
+        r.lease, batch, opens_turn=opens_turn, retry=r.undelivered_inputs)
 
     # Agent context is built only from one canonical Event prefix.
     # This load also seeds legacy Sessions and conservatively repairs
@@ -1691,7 +1668,7 @@ async def _prepare_step_runtime(r: _Run):
     # Directory initialization retains its lease/resource checks;
     # a revoked route cannot be replaced under an existing step.
     if not r.sandbox_directory_prepared:
-        await r.sandbox_manager._ensure_session_dir(r.sandbox, r.session_id)
+        await r.sandbox_manager.ensure_session_dir(r.sandbox, r.session_id)
         r.sandbox_directory_prepared = True
     r.step_start.snapshot = await snapshot.track(r.session_id, r.sandbox)
     await save_part(r.step_start, user_id=r.user_id, run_fence=r.run_fence)
@@ -1732,7 +1709,6 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
         provider_step.result, provider_step.retries = await _run_provider_attempts(
             functools.partial(_attempt_provider_step, r, prepare, attempt_parts),
             functools.partial(_checkpoint_provider_retry, r),
-            max_retries=MAX_LLM_RETRIES,
             abort=r.abort,
             before_attempt=functools.partial(
                 _before_provider_attempt, provider_step, prepare=prepare,
@@ -2336,9 +2312,7 @@ async def _next_step(r: _Run) -> "_StepFlow | None":
 
 
 async def _close_turn_budget(r: _Run):
-    """Close the assistant budget and give an expired deadline its own terminal step."""
-        # "tool_calls" -> loop continues.
-
+    """Close the turn budget and give an expired deadline its own terminal step."""
     if r.main_budget is not None:
         await r.main_budget.close()
         if r.main_budget.error:
@@ -2350,7 +2324,7 @@ async def _close_turn_budget(r: _Run):
             if getattr(r.last_step_info, "error", None) != r.main_budget.error:
                 r.step += 1
                 r.last_step_info = await create_assistant_message(r.session_id, r.main_budget.turn_id,
-                    agent="assistant", model_id=r.model_id, user_id=r.user_id, run_fence=r.run_fence)
+                    agent=r.session.agent, model_id=r.model_id, user_id=r.user_id, run_fence=r.run_fence)
                 r.run_message_ids.add(r.last_step_info.id)
                 await save_part(StepStartPart(id=ascending("part"), step=r.step,
                     session_id=r.session_id, message_id=r.last_step_info.id),
@@ -2406,13 +2380,13 @@ async def _finalize_run(r: _Run):
     inbox_error = getattr(r.last_step_info, "error", None) if r.last_step_info else None
     last_finish = getattr(r.last_step_info, "finish", None) if r.last_step_info else None
     if r.main_budget is not None and r.main_budget.error:
-        r.inbox_outcome = "error"
+        outcome = "error"
     elif r.abort.is_set() or last_finish == "aborted":
-        r.inbox_outcome = "aborted"
+        outcome = "aborted"
     elif inbox_error is not None or last_finish == "error":
-        r.inbox_outcome = "error"
+        outcome = "error"
     else:
-        r.inbox_outcome = "succeeded"
+        outcome = "succeeded"
     inbox_result_id = (
         getattr(r.last_assistant_msg, "id", None)
         or getattr(r.last_step_info, "id", None)
@@ -2420,18 +2394,18 @@ async def _finalize_run(r: _Run):
     await settle_claimed_inbox_items(
         r.lease,
         result_message_id=inbox_result_id,
-        outcome=r.inbox_outcome,
+        outcome=outcome,
         error=inbox_error if isinstance(inbox_error, dict) else None,
         # Waiting for input, an interrupted tool, and intermediate stops
         # are not completed logical turns. The transaction also validates
         # the canonical terminal and exact frozen user-source boundary.
         turn_completed=(
-            r.inbox_outcome == "succeeded" and not r.failed and not r.abort.is_set()
+            outcome == "succeeded" and not r.failed and not r.abort.is_set()
             and last_finish == "stop" and inbox_result_id is not None and not r.last_reply_truncated
         ),
     )
     run_aborted = r.abort.is_set() and not (r.main_budget is not None and r.main_budget.error)
-    if r.inbox_outcome == "succeeded" and not r.failed and not run_aborted and last_finish == "stop":
+    if outcome == "succeeded" and not r.failed and not run_aborted and last_finish == "stop":
         try:
             from sandbox.managed_cache import release_completed
             await release_completed(r.sandbox)
@@ -2439,7 +2413,7 @@ async def _finalize_run(r: _Run):
             # Retain pins on uncertainty; recovery may prove completion
             # later. Never turn a failed cleanup into data loss.
             log.warning("Task cache retained after finalization: %s", type(cache_error).__name__)
-    if (r.inbox_outcome == "succeeded" and not r.failed and last_finish == "stop"
+    if (outcome == "succeeded" and not r.failed and last_finish == "stop"
             and r.kind_policy.rolling_summary and r.main_budget is not None
             and r.main_budget.mode == "ordinary" and r.config.compaction.auto):
         await _roll_assistant_history(r)

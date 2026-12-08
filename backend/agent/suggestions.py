@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from agent.agent import AgentDef
 from agent.model.llm import reasoning_profile, stream_llm
+from agent.model.provider_retry import stream_with_policy
 from agent.structured_output import TOOL_NAME, create_structured_output_tool
 from agent.suggestion_context import load_context
 from bus import bus
@@ -172,14 +173,14 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
             from agent.extensions import suggestion_context
             system.extend(await suggestion_context(ticket.user_id))
         result = None
-        stream = stream_llm(
+        stream = stream_with_policy(lambda: stream_llm(
             agent_def=AgentDef(name="suggestions", description="Next-step suggestions"),
             system=system, messages=[{"role": "user", "content": context}],
             tools={TOOL_NAME: tool}, model_id=model,
             ctx=ToolContext(session_id=ticket.session_id, user_id=ticket.user_id, workspace_id=workspace_id,
                             message_id=message_id),
             variant=variant, tool_choice="required", billing_kind="suggestions",
-        )
+        ))
         async with asyncio.timeout(TIMEOUT_SECONDS), aclosing(stream):
             async for event in stream:
                 if event["type"] == "error":

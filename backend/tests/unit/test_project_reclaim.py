@@ -213,7 +213,7 @@ async def test_connected_workspace_clients_reject_mismatched_routes():
     manager = SandboxManager()
     clients = {key: SimpleNamespace(workspace_id=owner)
                for key, owner in {"a": "a", "b": None, "bad": "elsewhere", "missing": "missing"}.items()}
-    manager._clients.update(clients)
+    manager._clients.update({key: {"u-member": client} for key, client in clients.items()})
     manager._project_map.update({key: SimpleNamespace(user_id=key) for key in ["a", "b", "bad"]})
 
     assert await manager.get_workspace_clients() == [("a", clients["a"]), ("b", clients["b"])]

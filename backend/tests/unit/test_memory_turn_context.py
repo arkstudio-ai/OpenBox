@@ -324,3 +324,33 @@ async def test_without_the_feature_plugin_the_loop_recalls_nothing(semantic_loop
     with ext.use(without_memory_feature()):
         bare = await semantic_loop("CANARY_FOUR 没有记忆插件", "allowed")
     assert "<memory_context>" not in _text(bare)
+
+
+def test_a_failing_prefetch_follows_the_providers_failure_policy():
+    """A prefetch only starts work early: ``skip`` and ``status`` leave it to ``contribute``, ``raise`` ends the turn."""
+    class Prefetching(Run):
+        def prefetch(self, turn):
+            self.errors.append("prefetch")
+            raise RuntimeError("prefetch down")
+
+    providers = [Provider("skip", failure=ext.CONTEXT_FAILURE_SKIP, contribute=_returns(None)),
+                 Provider("status", failure=ext.CONTEXT_FAILURE_STATUS, contribute=_returns(None))]
+    for provider in providers:
+        provider.run = Prefetching(provider, provider.run._contribute)
+    with ext.use(ext.KernelExtensions().add(Plugin(*providers))):
+        ext.prefetch_context(ext.open_context_runs("s1"), None)
+    assert [provider.run.errors for provider in providers] == [["prefetch"], ["prefetch"]]
+    raising = Provider("raise", failure=ext.CONTEXT_FAILURE_RAISE, contribute=_returns(None))
+    raising.run = Prefetching(raising, raising.run._contribute)
+    with ext.use(ext.KernelExtensions().add(Plugin(raising))):
+        with pytest.raises(RuntimeError, match="prefetch down"):
+            ext.prefetch_context(ext.open_context_runs("s1"), None)
+
+
+async def test_a_turn_whose_recall_cannot_start_early_still_answers(semantic_loop, monkeypatch):
+    """Memory's prefetch fails under its ``status`` policy: the reply discloses it instead of failing the turn."""
+    def broken(*args, **kwargs):
+        raise RuntimeError("recall inputs unavailable")
+    monkeypatch.setattr("memory.recall_ahead.recall_inputs", broken)
+    failed = await semantic_loop("再看看", "allowed")
+    assert "The memory lookup was unavailable for this reply" in _last_user(failed)

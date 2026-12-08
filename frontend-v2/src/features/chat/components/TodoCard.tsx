@@ -5,30 +5,16 @@
 // shows what happened; the card shows what it was *for* — which is the whole
 // point of the list existing. Calls that fell outside any task still render
 // as a chain, above and below the card.
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, ChevronDown, Plus, X } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
 import type { TodoItem } from "@/shared/types/api"
 import { useAddTodoItem, useRemoveTodoItem } from "../api/todo"
 import { progressPercent, taskProgress } from "../lib/todo-progress"
+import { useNow } from "../hooks/useNow"
 import { todoDisposition, type TodoTask, type TodoView } from "../lib/turn-view"
 import { ToolRows } from "./ToolRows"
-
-/** How often the running task's bar is recomputed. The value itself is a
- *  pure function of `started_at`, so this only decides how smooth it looks —
- *  a reload recomputes it from scratch and lands in the same place. */
-const TICK_MS = 1000
-
-function useNow(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!active) return
-    const id = window.setInterval(() => setNow(Date.now()), TICK_MS)
-    return () => window.clearInterval(id)
-  }, [active])
-  return now
-}
 
 function StatusMark({ item, live }: { item: TodoItem; live: boolean }) {
   const done = item.status === "completed"

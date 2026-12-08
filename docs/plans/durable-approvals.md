@@ -222,6 +222,7 @@ Task 会话里的审批卡片经 `bind_question_locked` 绑定到 Task，回复�
 - 交付时更新[内核架构](../architecture.md#事务与恢复)：审批是持久卡片，与提问同一条恢复路径。更新[插件契约](../kernel-refactor/plugin-interfaces.md)，删去 `ApprovalInteraction`。在[修复计划](v2-review-fixes.md)的重构 25 下记录落地提交。
 - 实际提交、验证环境和结果在实施时填入本节。
 - D1 的前置改动「未知续跑类型稍后重试」已在代码里落地（2026-12-09，未发布）：`_apply` 对没有处理器的种类抛 `UnknownContinuation`（[continuation.py](../../backend/question/continuation.py)），续跑 worker 记一行带种类名的警告，保留答案与 `resume_pending`，10 秒后重试。验证：本地 SQLite 上的 `test_durable_question_failures.py::test_unknown_continuation_kind_waits_for_a_process_that_knows_it`（改动前会话变成 `error`），`make check-kernel` 通过。
+- 新 Web 的显示部分已先行加入（2026-12-09，未发布，增量）：`QuestionDock` 对 `detail.kind == "approval"` 显示 [ApprovalDetail](../../frontend-v2/src/features/chat/components/ApprovalDetail.tsx)（工具、参数、目标、「始终允许」的范围，`live_deadline` 非空时倒计时），沿用 `permission.*` 文案，新增 `permission.countdown`；回答仍是选项文字经 `POST /api/agent/question/{id}`。`PermissionCard.tsx`、`api/permission.ts` 和 `permission.*` 订阅留到后端切换时删除。验证：`QuestionDock.approval.test.tsx`。
 
 已定（2026-12-08，按「自主决定」的授权）：
 

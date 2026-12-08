@@ -499,12 +499,11 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
         assert "\n- cron\n" in first["visibility"] and "- cron: " not in first["visibility"]
     # The narrowed step can fetch image_gen only (deferred in it); cron is outside its frontier.
     # (web_search, a B4 promotion, is not one of the tools it permits.)
-    assert narrowed["system"] == first["system"]
+    assert narrowed["visibility"] == first["visibility"]
     narrowing = V.STEP_LISTED_FETCHABLE + "image_gen."
-    # The narrowing rides after the history; the system prompt and the input stay as they were.
-    assert narrowed["messages"][-1]["role"] == "user" and narrowing in narrowed["messages"][-1]["content"]
-    assert narrowing not in str(first["messages"])
-    assert narrowed["messages"][-2]["content"] == first["messages"][-1]["content"]
+    assert narrowing in "\n".join(narrowed["system"])
+    assert narrowing not in "\n".join(first["system"])
+    assert narrowed["messages"][-1]["content"] == first["messages"][-1]["content"]
     # The listing is measured with the resident definitions, at the same size in every step.
     block = first["visibility"].split(V._LISTING_HEADER, 1)[1].removesuffix("\n</tool_visibility>")
     listing_chars = len(V._LISTING_HEADER + block) + 1

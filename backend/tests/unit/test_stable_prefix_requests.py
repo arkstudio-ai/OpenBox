@@ -70,13 +70,11 @@ async def test_the_loop_keeps_one_system_message_through_a_repair_step(mode, sta
     requests = [request["body"]["messages"] for request in observed["requests"]]
     assert len(requests) == 2
     before, after = requests
-    assert before[0]["role"] == "system" and after[0] == before[0]
+    assert before[0]["role"] == after[0]["role"] == "system"
     note = STEP_NO_FETCH if mode == "correct" else STEP_NO_TOOLS
-    # The step's narrowing follows the history; the step before it had none.
-    assert after[-1]["role"] == "user" and note in after[-1]["content"]
-    assert note not in str(before)
+    assert note in after[0]["content"] and note not in before[0]["content"]
     assert after[1:len(before)] == before[1:]
-    assert after[-2]["role"] == "tool"
+    assert after[-1]["role"] == "tool"
 
 
 async def test_request_preserves_literal_text_in_its_original_role(state, monkeypatch, tmp_path):
@@ -93,8 +91,8 @@ async def test_request_preserves_literal_text_in_its_original_role(state, monkey
 
 async def test_a_repair_step_never_points_at_capability_search(state, monkeypatch, tmp_path):
     """Repair "correct" offers only question: the listing's fetch sentence would send the model to a tool
-    it cannot call. The system prompt keeps the static listing and the step's instructions after the
-    history say nothing can be fetched."""
+    it cannot call. Without a stable prefix the step lists nothing; with one the system prompt keeps the
+    static listing and a system instruction says nothing can be fetched."""
     from agent.tools.prompt_visibility import _LISTING_HEADER
 
     monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "correct" if parts else None)
@@ -103,9 +101,8 @@ async def test_a_repair_step_never_points_at_capability_search(state, monkeypatc
     first, second = [request["body"]["messages"] for request in observed["requests"]]
     assert _LISTING_HEADER in first[0]["content"]
     assert [tool["function"]["name"] for tool in observed["requests"][1]["body"]["tools"]] == ["question"]
-    assert second[0] == first[0]
-    assert STEP_NO_FETCH in second[-1]["content"]
-    assert STEP_NO_FETCH not in str(first)
+    assert STEP_NO_FETCH in second[0]["content"]
+    assert STEP_NO_FETCH not in first[0]["content"]
 
 
 async def test_native_auto_with_an_unavailable_route_sends_the_filtered_portable_directory(state, monkeypatch, tmp_path):

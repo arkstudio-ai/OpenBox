@@ -157,24 +157,22 @@ async def test_each_step_builds_its_bound_tool_schemas_once(state, monkeypatch, 
 REPAIR_TEXT = "Replay test: the review repair mode is active from the second step on."
 
 
-async def test_review_policy_follows_the_history(state, monkeypatch, tmp_path):
-    """Repair instructions start at step two: they follow the history, the system message stays the same."""
+async def test_review_policy_stays_in_the_system_role(state, monkeypatch, tmp_path):
+    """Repair instructions change at step two while the history remains a stable prefix."""
     monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "replay" if parts else None)
     monkeypatch.setattr("assistant.review_repair.permits_tool", lambda mode, tool_id: True)
     monkeypatch.setattr("assistant.review_repair.instruction", lambda mode: REPAIR_TEXT)
     case = harness.load_case("multi_step_tools")
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
-    _assert_stable_system_message(observed["requests"])
     requests = [request["body"]["messages"] for request in observed["requests"]]
     assert len(requests) == 4
-    assert REPAIR_TEXT not in str(requests[0])
+    systems = [messages[0] for messages in requests]
+    assert all(system["role"] == "system" for system in systems)
+    assert REPAIR_TEXT not in systems[0]["content"]
+    assert all(REPAIR_TEXT in system["content"] for system in systems[1:])
     for before, after in zip(requests, requests[1:]):
-        # The previous step's instructions were for that request only; the history before them is kept.
-        history = before[:-1] if REPAIR_TEXT in str(before[-1]) else before
-        assert after[:len(history)] == history
-        assert after[-1]["role"] == "user" and after[-1]["content"].startswith("<system-reminder>")
-        assert REPAIR_TEXT in after[-1]["content"]
-        assert all(REPAIR_TEXT not in str(message.get("content")) for message in after[:-1])
+        assert after[1:len(before)] == before[1:]
+        assert all(REPAIR_TEXT not in str(message.get("content")) for message in after[1:])
 
 
 

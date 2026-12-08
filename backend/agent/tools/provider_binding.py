@@ -108,8 +108,8 @@ async def bind_native_tool_search(provider_step, system, ctx, *, mode, model_id,
         _record_native_capability, session_id=session_id, user_id=user_id,
         key=provider_step.capability_key, ttl_seconds=exposure.reveal_ttl_seconds,
     )
-    # The tool visibility fragment is the system prompt's last part (agent/loop.py _build_step_system).
-    system[-1] = build_tool_visibility_fragment(
+    visibility_index = -2 if provider_step.structured is not None else -1
+    system[visibility_index] = build_tool_visibility_fragment(
         strategy="native_openai", resident_prompts=provider_step.catalogue.prompt.resident,
     )
 

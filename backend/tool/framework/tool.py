@@ -213,6 +213,7 @@ BatchCheck = Callable[[tuple[tuple[str, Any], ...]], ToolResult | None]
 BATCH_CHECK_METADATA = frozenset({"max_batch_calls", "requested_calls"})
 Interaction = Literal["none", "question", "approval"]
 Exposure = Literal["default", "resident", "discovery", "loader"]
+InputCalls = Callable[[Any, "ToolContext"], Awaitable[list[tuple[dict, "ToolResult"]]]]
 
 
 def needs_sandbox(requirement: SandboxRequirement, arguments) -> bool:
@@ -329,6 +330,14 @@ class ToolInfo:
     # and these workflows stay out of subagents. A config ``tools`` list may
     # still name it.
     build_only: bool = False
+    # The calls a person's input makes to this tool (a /name Skill selection):
+    # ``(input_part, ctx)`` -> ``[(arguments, result), ...]``, [] when the part
+    # makes none. The step that first sees the input records each result as a
+    # completed call of this tool before the model's request, whether or not
+    # the step offers the tool (agent/processor.py ``record_input_calls``).
+    # Asked on every step for each of the turn's parts without a recorded
+    # call, so [] must be cheap.
+    input_calls: InputCalls | None = None
 
     def __post_init__(self) -> None:
         require_declared(self.id, self.parameters, self.permission_subjects)
@@ -420,6 +429,7 @@ def define_tool(
     companions: frozenset[str] = frozenset(),
     agents: Collection[str] = frozenset(),
     build_only: bool = False,
+    input_calls: InputCalls | None = None,
 ) -> ToolInfo:
     """A tool whose body receives its validated arguments.
 
@@ -518,6 +528,7 @@ def define_tool(
         companions=frozenset(companions),
         agents=frozenset(agents),
         build_only=build_only,
+        input_calls=input_calls,
     )
 
 

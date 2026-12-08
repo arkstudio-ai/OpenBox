@@ -71,7 +71,7 @@
 <!-- generated:required-registrations 由 backend/scripts/kernel_docs.py 生成，不要手改 -->
 | 插件 | 登记（槽位：名字及实现的可选方法） |
 |---|---|
-| `tool.builtin` | `tool_catalogs`：`builtin`、`mcp`（`scope` `bind` `resource_tool`）、`skill`（`scope` `bind` `deferred_description`）<br>`context_sources`：`skill.selected`（`project` `needs_refresh`） |
+| `tool.builtin` | `tool_catalogs`：`builtin`、`mcp`（`scope` `bind` `resource_tool`）、`skill`（`scope` `bind` `deferred_description`） |
 | `plan_mode` | `context_sources`：`plan_mode`（`open_run`） |
 | `trajectory` | `recorder`：`TrajectoryRecorder`<br>`call_wrapper`：`TrajectoryCalls`<br>`timing`：`TrajectoryTiming`<br>生命周期：`mount` `startup` `shutdown` |
 | `memory.cleanup` | `question_continuations`：`memory_forget`（`asked`）<br>`context_sources`：`memory.isolation`（`isolated`）、`memory.transient_reads`（`operation` `guard`）<br>`settlement_participants`：`memory.extraction_receipt`<br>生命周期：`start_background` `stop_background` `shutdown`（后台服务 `documents` `memory_index`） |

@@ -386,16 +386,14 @@ class RequestAdditions:
         self.entries: list[RequestAddition] = []
         self.reminders = False
         self._transient: dict[str, tuple[str, ...]] = {}
-        self._added_parts: set[str] = set()
 
     def history(self, name: str, prior: MessageWithParts | None, message: MessageWithParts) -> None:
         """A history projection changed ``message`` (``project_history``): record its parts.
 
-        A part the stored message already had is cited by id. A part the
-        projection added is kept without its generated id, so the same
-        projection on every step stores one body. A changed tool part that is
-        a transient read (``transient_operation``) makes the entry transient,
-        sourced by the parts it replaced.
+        A part the message already had is cited by id; a changed or added
+        part is recorded whole. A changed tool part that is a transient read
+        (``transient_operation``) makes the entry transient, sourced by the
+        parts it replaced.
         """
         from pydantic_core import to_jsonable_python
 
@@ -410,19 +408,13 @@ class RequestAdditions:
             before = stored.get(part_id)
             if before is not None and (before[0] is part or before[1] == value):
                 unchanged.append(part_id)
-                if part_id not in self._added_parts:
-                    parts.append({"kept": part_id})
-                    continue
-            else:
-                transient = transient or (value.get("type") == "tool"
-                                          and bool(transient_operation(value.get("tool"), value)))
-            value = to_jsonable_python(value)
-            if before is not None and part_id not in self._added_parts:
+                parts.append({"kept": part_id})
+                continue
+            transient = transient or (value.get("type") == "tool"
+                                      and bool(transient_operation(value.get("tool"), value)))
+            if before is not None:
                 sources.append(f"part:{part_id}")
-            else:
-                # An added part's generated id is not stored anywhere to cite.
-                self._added_parts.add(value.pop("id", None))
-            parts.append(value)
+            parts.append(to_jsonable_python(value))
         if unchanged == [value.get("id") for _part, value in earlier] and len(unchanged) == len(parts):
             return  # the same parts, only in another form
         if transient:

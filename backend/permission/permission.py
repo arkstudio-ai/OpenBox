@@ -48,8 +48,12 @@ _loaded_users: set[str] = set()
 
 
 def _trace_permission(request: PermissionRequest, event_type: str, data: dict | None = None,
-                      *, saved: dict | None = None) -> dict | None:
-    """Enqueue a permission fact under the call that asked; no transaction, never raises."""
+                      *, saved: dict | None = None, key: str | None = None) -> dict | None:
+    """Enqueue a permission fact under the call that asked; no transaction, never raises.
+
+    The fact's id is its type and request; ``key`` tells apart a fact the
+    request may get again later (an approval card's wait ended, its card did not).
+    """
     from agent.recording import current, emit, enabled, parse_identity, saved_identity as identity
     if not enabled(request.user_id):
         return None
@@ -63,7 +67,7 @@ def _trace_permission(request: PermissionRequest, event_type: str, data: dict | 
         "requested_arguments": request.input, "patterns": request.patterns,
         "requested_at": request.created_at, "timing_source": "session_timestamps",
         **(data or {}),
-    }, context=context, event_id=f"{event_type}:{request.id}")
+    }, context=context, event_id=f"{event_type}:{request.id}" + (f":{key}" if key else ""))
     return context.to_dict()
 
 

@@ -107,6 +107,11 @@ class QuestionConflict(Exception):
     pass
 
 
+class QuestionNotFoldable(QuestionConflict):
+    """A card the clients show without 「稍后」 cannot be folded (``fold``)."""
+    code = "QUESTION_NOT_FOLDABLE"
+
+
 def _question_digest(questions: list[dict]) -> str:
     return hashlib.sha256(json.dumps(questions, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -383,11 +388,17 @@ def _set_deadline(row: QuestionCheckpoint, deadline: datetime) -> None:
 
 async def fold(request_id: str, user_id: str = "default") -> QuestionRequest:
     """Put a pending card away without answering it: nothing is decided, and it expires in ``FOLDED_MINUTES``
-    (sooner if the user's call ends, see ``expire_folded``). An expired card approves nothing."""
+    (sooner if the user's call ends, see ``expire_folded``). An expired card approves nothing.
+
+    An approval card is not put away (``QuestionNotFoldable``): its call waits
+    on it, and the clients show it without 「稍后」."""
+    from question.approvals import is_approval
     owned = await _owned_request(request_id, user_id)
     async with runtime.transaction(owned.session_id, user_id, fence=False) as (db, session, execution):
         row = await db.get(QuestionCheckpoint, request_id)
         _check_pending(row, execution)
+        if is_approval(row):
+            raise QuestionNotFoldable("This card cannot be put away; answer it")
         if not (row.continuation or {}).get("folded_at"):
             row.continuation = {**(row.continuation or {}), "folded_at": runtime.now().isoformat()}
             _set_deadline(row, runtime.now() + timedelta(minutes=FOLDED_MINUTES))

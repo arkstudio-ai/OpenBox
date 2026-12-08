@@ -822,7 +822,11 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
     execution.resume_error = None
     execution.next_attempt_at = None
     execution.updated_at = now()
-    return [row for row in rows if row.status == status]
+    ended = [row for row in rows if row.status == status]
+    # An approval card that ends here undecided expires in the trajectory, as its wait would have.
+    from question.approvals import trace_ended_after_commit
+    trace_ended_after_commit(db, ended, status)
+    return ended
 
 
 def publish_invalidated(rows: list) -> None:

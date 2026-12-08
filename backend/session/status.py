@@ -108,11 +108,22 @@ def clear_abort(session_id: str, signal: asyncio.Event | None = None) -> None:
     current.clear()
 
 
+#: Set by ``abort_all``: the process is shutting down, so a run's abort is not the user's stop.
+_shutting_down = False
+
+
+def shutting_down() -> bool:
+    """Whether this process is shutting down (``abort_all`` ran); a waiting card then outlives its run."""
+    return _shutting_down
+
+
 def abort_all() -> int:
-    """Set abort signals for all tracked sessions.
+    """Set abort signals for all tracked sessions; the process is shutting down.
 
     Returns the number of sessions signalled.
     """
+    global _shutting_down
+    _shutting_down = True
     count = 0
     for session_id, signal in _abort_signals.items():
         if not signal.is_set():

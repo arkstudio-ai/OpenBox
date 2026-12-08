@@ -191,6 +191,68 @@ async def test_an_answer_saved_by_another_worker_is_applied_by_the_waiter_only(s
     assert (await read(Part, "c1")).data["status"] == "running"
 
 
+async def test_an_approval_card_cannot_be_folded(state):
+    from fastapi import HTTPException
+
+    from api.questions import _question_action
+    await started()
+    await call("c1")
+    waiting = authorize("c1")
+    row = await card(waiting)
+    with pytest.raises(HTTPException) as refused:
+        await _question_action(q.fold(row.id, "u1"))
+    assert (refused.value.status_code, refused.value.detail["code"]) == (409, "QUESTION_NOT_FOLDABLE")
+    row = await read(QuestionCheckpoint, row.id)
+    assert (row.status, row.expires_at) == ("pending", None) and "folded_at" not in row.continuation
+    await answer(row, approvals.ONCE)
+    assert await waiting is None
+
+
+async def test_a_shutdown_leaves_the_card_waiting_for_the_restarted_process(state, monkeypatch):
+    from session import status
+    ticket = await started()
+    await call("c1")
+    ctx = context("c1")
+    waiting = asyncio.create_task(hooks().authorize_tool("bash", ARGS, ctx=ctx))
+    row = await card(waiting)
+    monkeypatch.setattr(status, "_shutting_down", True)
+    ctx.abort.set()  # session.status.abort_all
+    with pytest.raises(q.QuestionSuspended) as suspended:
+        await waiting
+    assert suspended.value.request_id == row.id
+    row = await read(QuestionCheckpoint, row.id)
+    assert (row.status, row.applied, row.continuation["live_deadline"]) == ("pending", False, None)
+    assert row.questions[0]["detail"]["live_deadline"] is None
+    part = (await read(Part, "c1")).data
+    assert part["status"] == "waiting_input" and part["metadata"]["question_id"] == row.id
+    # The loop ends the interrupted run; its turn waits on the card.
+    runtime.current_run.set(None)
+    assert await runs.finish_run(ticket, interrupted=True)
+    assert (await read(Session, "s1")).status == "waiting_input"
+    assert (await read(Part, "c1")).data["status"] == "waiting_input"
+    await answer(row, approvals.ONCE)
+    generation = await apply_answers("s1", "u1")
+    assert generation is not None
+    assert (await read(Part, "c1")).data["output"] == approvals.ALLOWED_OUTPUT
+    assert (await read(QuestionCheckpoint, row.id)).continuation["grant"]["consumed_by"] is None
+
+
+@pytest.mark.parametrize("case", ["stop", "nested"])
+async def test_an_abort_while_shutting_down_still_ends_a_stopped_or_live_only_card(state, monkeypatch, case):
+    from session import status
+    ticket = await started()
+    await call("c1")
+    ctx = context("c1")
+    waiting = asyncio.create_task(hooks().authorize_tool("bash", ARGS, ctx=ctx, nested=case == "nested"))
+    row = await card(waiting)
+    monkeypatch.setattr(status, "_shutting_down", True)
+    if case == "stop":
+        await runtime.cancel_session("s1", "u1", expected_run_id=ticket.run_id)
+    ctx.abort.set()
+    assert (await waiting).title == "Permission unavailable"
+    assert (await read(QuestionCheckpoint, row.id)).status == "cancelled"
+
+
 async def test_stop_cancels_the_card_without_a_grant(state):
     ticket = await started()
     await call("c1")
@@ -231,8 +293,18 @@ async def test_a_dead_runs_card_waits_and_its_answer_resumes_the_turn(state, act
         return
     assert part["output"] == (approvals.ALWAYS_OUTPUT if action == approvals.ALWAYS else approvals.ALLOWED_OUTPUT)
     assert await rules_saved() == ([("p1", "none", "bash", "*")] if action == approvals.ALWAYS else [])
-    # The resumed turn calls again: the grant answers it without a card, once.
     await started(expected_generation=generation)
+    if action == approvals.ONCE:
+        # "Allow once" answered that call: other arguments ask again and leave the grant.
+        await call("c-other")
+        other = asyncio.create_task(hooks().authorize_tool("bash", {"command": "echo other"},
+                                                           ctx=context("c-other")))
+        asked = await card(other)
+        assert asked.part_id == "c-other"
+        await answer(asked, approvals.REJECT)
+        assert (await other).title == "Permission rejected"
+        assert (await read(QuestionCheckpoint, row.id)).continuation["grant"]["consumed_by"] is None
+    # The resumed turn calls again: the grant answers it without a card, once.
     await call("c2")
     assert await authorize("c2") is None
     # A saved "always" rule answers before the grant is looked at.
@@ -247,6 +319,33 @@ async def test_a_dead_runs_card_waits_and_its_answer_resumes_the_turn(state, act
         # The waiter must not outlive this test's database.
         third.cancel()
         await asyncio.gather(third, return_exceptions=True)
+
+
+async def test_a_grant_for_a_tool_without_subjects_answers_only_the_same_arguments(state):
+    # A tool that declares no subjects asks as a whole: every call has the same checks.
+    asks = [Rule(permission="lookup", pattern="*", action="ask")]
+
+    def lookup(part_id, query):
+        return asyncio.create_task(ToolHooks(session_id="s1", user_id="u1", config_rules=asks).authorize_tool(
+            "lookup", {"query": query}, ctx=context(part_id)))
+
+    await started()
+    await call("c1")
+    waiting = lookup("c1", "first")
+    row = await card(waiting)
+    assert [check["patterns"] for check in row.continuation["checks"]] == [["*"]]
+    await die(waiting)
+    await answer(row, approvals.ONCE)
+    await started(expected_generation=await apply_answers("s1", "u1"))
+    await call("c2")
+    other = lookup("c2", "second")
+    asked = await card(other)
+    assert asked.part_id == "c2" and asked.continuation["checks"] == row.continuation["checks"]
+    await answer(asked, approvals.REJECT)
+    assert (await other).title == "Permission rejected"
+    await call("c3")
+    assert await lookup("c3", "first") is None
+    assert (await read(QuestionCheckpoint, row.id)).continuation["grant"]["consumed_by"] == "c3"
 
 
 async def test_an_answer_the_waiter_could_not_apply_before_losing_its_lease_is_applied_once(state, monkeypatch):
@@ -318,6 +417,52 @@ async def test_a_sub_agent_card_ends_with_its_run_as_permission_unavailable(stat
     part = (await read(Part, "c1")).data
     assert (part["status"], part["title"]) == ("error", approvals.UNAVAILABLE_TITLE)
     assert not (await read(SessionExecution, "s3")).resume_pending
+
+
+async def _sub_agent(session_id="s3", **fields):
+    async with database.get_db_session() as db:
+        db.add(Session(id=session_id, user_id="u1", workspace_id="w1", project_id="p1",
+                       title="Sub-agent", agent="build", status="idle",
+                       created_at=runtime.now(), updated_at=runtime.now(), **fields))
+
+
+async def test_a_live_only_card_answered_before_its_dead_run_is_recovered_does_not_resume_the_turn(state):
+    await _sub_agent(parent_id="s1")
+    await started("s3")
+    await call("c1", "s3")
+    waiting = authorize("c1", "s3")
+    row = await card(waiting)
+    assert row.continuation["live_only"]
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+    runtime.current_run.set(None)
+    # The process died; Driver recovery has not run yet when the answer arrives.
+    await runs.expire_lease("s3")
+    await answer(row, approvals.ONCE)
+    assert (await read(SessionExecution, "s3")).resume_pending
+    assert await apply_answers("s3", "u1") is None
+    row = await read(QuestionCheckpoint, row.id)
+    assert (row.status, row.applied) == ("cancelled", True)
+    part = (await read(Part, "c1")).data
+    assert (part["status"], part["title"]) == ("error", approvals.UNAVAILABLE_TITLE)
+    assert not (await read(SessionExecution, "s3")).resume_pending
+    await runs.recover_expired()
+    assert not (await read(SessionExecution, "s3")).resume_pending
+    assert (await read(Session, "s3")).status != "queued"
+    assert await rules_saved() == []
+
+
+async def test_a_partner_sessions_card_only_lives_with_its_run(state):
+    # A /v1 partner cannot answer cards: its approval still fails when the run ends.
+    await _sub_agent("s4", api_key_id="key-1")
+    await started("s4")
+    await call("c1", "s4")
+    waiting = authorize("c1", "s4")
+    row = await card(waiting)
+    assert row.part_id == "c1" and row.continuation["live_only"]
+    await die(waiting, "s4")
+    assert (await read(QuestionCheckpoint, row.id)).status == "cancelled"
+    assert (await read(Part, "c1")).data["title"] == approvals.UNAVAILABLE_TITLE
 
 
 # -- A worker process killed while its call waits --------------------------------

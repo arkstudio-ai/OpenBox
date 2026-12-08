@@ -138,6 +138,14 @@ def transcript_parity_off():
 
 
 @pytest.fixture(autouse=True)
+def shutdown_flag_isolation():
+    """No test leaves the process marked as shutting down (``session.status.abort_all``) for the next."""
+    yield
+    from session import status
+    status._shutting_down = False
+
+
+@pytest.fixture(autouse=True)
 def event_fold_isolation():
     """No fold cached in one test is offered to the next.
 

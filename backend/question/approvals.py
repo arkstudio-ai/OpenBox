@@ -17,13 +17,16 @@ same call then goes on. The wait ends at ``continuation.live_deadline``
 Once the run is dead, its recovery (or the end of its run) leaves a durable card
 waiting like a question (``settle_turn_locked``); the continuation worker
 answers the call with "allowed, not executed yet" (``apply_locked``) and keeps
-a one-use grant on the card that the next call with the same checks in the same
-turn consumes before asking. Nested calls and sub-agent and cron sessions only
-wait while the run lives (``live_only``): their cards are cancelled instead.
+a one-use grant on the card that the next call with the same tool, arguments
+and checks in the same turn consumes before asking. A process shutting down
+parks a durable card's call on its card (``QuestionSuspended``) instead of
+cancelling it. Nested calls, sub-agent, cron and /v1 partner sessions only wait
+while the run lives (``live_only``): their cards are cancelled instead.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta
 
 from sqlalchemy import select
@@ -162,8 +165,19 @@ async def _assert_live_locked(db, execution, ticket: runtime.RunTicket) -> None:
         raise runtime.RunRevoked(ticket, reason, "approval")
 
 
-async def _take_grant_locked(db, execution, checks: list[dict], part_id: str) -> bool:
-    """Consume the turn's unused grant for exactly these checks, if a dead run's card left one."""
+def _same_input(saved, args) -> bool:
+    """The arguments a grant was given for, compared as the JSON the card stored."""
+    return json.dumps(saved, sort_keys=True, default=str) == json.dumps(args, sort_keys=True, default=str)
+
+
+async def _take_grant_locked(db, execution, *, tool: str, args: dict, checks: list[dict],
+                             part_id: str) -> QuestionCheckpoint | None:
+    """Consume the turn's unused grant for exactly this call, if a dead run's card left one.
+
+    A grant answers the same tool with the same arguments and checks: a tool
+    that declares no subjects asks as a whole (``"*"``), so its checks alone
+    would let any arguments through.
+    """
     rows = (await db.scalars(select(QuestionCheckpoint).where(
         QuestionCheckpoint.session_id == execution.session_id,
         QuestionCheckpoint.generation == execution.generation,
@@ -171,28 +185,33 @@ async def _take_grant_locked(db, execution, checks: list[dict], part_id: str) ->
     ).order_by(QuestionCheckpoint.created_at, QuestionCheckpoint.id))).all()
     for row in rows:
         grant = (row.continuation or {}).get("grant")
-        if is_approval(row) and grant and grant.get("consumed_by") is None and grant.get("checks") == checks:
+        if (is_approval(row) and grant and grant.get("consumed_by") is None and grant.get("checks") == checks
+                and grant.get("tool") == tool and _same_input(grant.get("input"), args)):
             row.continuation = {**row.continuation, "grant": {**grant, "consumed_by": part_id}}
             row.updated_at = runtime.now()
-            return True
-    return False
+            return row
+    return None
 
 
 async def _file_locked(db, session, execution, ticket, *, tool: str, args: dict, checks: list[dict],
                        part_id: str | None, message_id: str | None, nested: bool, project_id: str | None,
-                       execution_space_kind: str | None) -> QuestionCheckpoint | None:
-    """The call's card, or None when a grant this turn already answers it."""
+                       execution_space_kind: str | None) -> tuple[QuestionCheckpoint | None, QuestionCheckpoint | None]:
+    """The call's card, or (None, the granting card) when a grant this turn already answers it."""
     part = await db.get(Part, part_id) if part_id and not nested else None
     direct = (part is not None and part.session_id == session.id and part.user_id == session.user_id
               and part.message_id == message_id and part.provider_dialect != "nested")
-    if direct and await _take_grant_locked(db, execution, checks, part.id):
-        return None
+    if direct:
+        granted_by = await _take_grant_locked(db, execution, tool=tool, args=args, checks=checks, part_id=part.id)
+        if granted_by is not None:
+            return None, granted_by
     if direct and await db.scalar(select(QuestionCheckpoint.id).where(QuestionCheckpoint.part_id == part.id)):
         # The call's second authorization (a delegated target) asks on a card of its own.
         direct = False
     # A nested call's part is not a call the model can make again, and sub-agent and
     # cron sessions are resumed by their parent or not at all: those cards only live with the run.
-    live_only = not direct or bool(session.parent_id) or session.kind == "cron"
+    # A /v1 partner session's approval fails at its deadline as before: partners cannot answer cards.
+    live_only = (not direct or bool(session.parent_id) or session.kind == "cron"
+                 or bool(getattr(session, "api_key_id", None)))
     now = runtime.now()
     deadline = now + timedelta(seconds=LIVE_DEADLINE_SECONDS)
     from agent.recording import current
@@ -216,7 +235,30 @@ async def _file_locked(db, session, execution, ticket, *, tool: str, args: dict,
     await ext.bind_question_locked(db, session, execution, row)
     await record_checkpoint(db, row, execution, "question.asked")
     await ext.question_waiting_locked(db, session, row)
-    return row
+    return row, None
+
+
+#: Why a wait ends while its card may still be answered or ended later: each such fact has its own id,
+#: so the card's own end is not a conflicting duplicate in the trace store (keep-first by event id).
+_WAIT_ENDED = frozenset({"wait_cancelled", "run_revoked"})
+
+
+def _trace_ended(request: rules.PermissionRequest, reason: str, saved: dict | None) -> None:
+    """A card, or the wait on it, ended without a decision: the request expires in the trajectory, with why."""
+    rules._trace_permission(request, "permission.expired", {"status": "cancelled", "reason": reason}, saved=saved,
+                            key=reason if reason in _WAIT_ENDED else None)
+
+
+def _trace_grant(granted_by, *, tool: str, args: dict, checks: list[dict], part_id: str) -> None:
+    """The call a grant let through: its own request, resolved by that grant (``source_kind`` "grant")."""
+    request = rules.PermissionRequest(
+        id=f"{granted_by.id}:{part_id}", user_id=granted_by.user_id, session_id=granted_by.session_id, tool=tool,
+        input=args, patterns=_distinct(p for check in checks for p in check["patterns"]),
+        created_at=runtime.now().isoformat())
+    context = rules._trace_permission(request, "permission.requested",
+                                      {"source_kind": "grant", "granted_by": granted_by.id})
+    rules._trace_permission(request, "permission.resolved", {
+        "decision": ONCE, "source_kind": "grant", "granted_by": granted_by.id, "status": "completed"}, saved=context)
 
 
 async def authorize(ctx, *, session_id: str, user_id: str, tool: str, args: dict, checks: list[dict],
@@ -228,35 +270,96 @@ async def authorize(ctx, *, session_id: str, user_id: str, tool: str, args: dict
     ``PermissionUnavailableError`` (deadline, abort, a decision no longer
     verified) or ``PermissionApprovalRequiredError`` outside a run. A run whose
     fences fail stops with ``RunRevoked``; an answer it could not apply stays
-    on the card for the continuation path.
+    on the card for the continuation path. When the process is shutting down
+    (``session.status.shutting_down``), a durable card's wait ends with
+    ``QuestionSuspended``: the card and its call wait for the answer as a dead
+    run's would (``_suspend``), and the processor parks the call on its card.
     """
+    from question.question import QuestionSuspended
+    from session.status import shutting_down
     ticket = runtime.current_run.get()
     if ticket is None or ticket.session_id != session_id or ticket.user_id != user_id:
         # No run holds this session in this context: nothing could wait for the answer.
         raise rules.PermissionApprovalRequiredError(tool)
     async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
         await _assert_live_locked(db, execution, ticket)
-        row = await _file_locked(db, session, execution, ticket, tool=tool, args=args, checks=checks,
-                                 part_id=getattr(ctx, "part_id", "") or None,
-                                 message_id=getattr(ctx, "message_id", "") or None, nested=nested,
-                                 project_id=project_id, execution_space_kind=execution_space_kind)
-        if row is None:
-            return
-        from question.question import _request as question_request
-        row_id, asked, request = row.id, question_request(row), _request(row)
-        deadline = datetime.fromisoformat(row.continuation["live_deadline"])
+        row, granted_by = await _file_locked(
+            db, session, execution, ticket, tool=tool, args=args, checks=checks,
+            part_id=getattr(ctx, "part_id", "") or None, message_id=getattr(ctx, "message_id", "") or None,
+            nested=nested, project_id=project_id, execution_space_kind=execution_space_kind)
+        if row is not None:
+            from question.question import _request as question_request
+            row_id, asked, request = row.id, question_request(row), _request(row)
+            deadline = datetime.fromisoformat(row.continuation["live_deadline"])
+            live_only = bool(row.continuation.get("live_only"))
+    if row is None:
+        _trace_grant(granted_by, tool=tool, args=args, checks=checks, part_id=getattr(ctx, "part_id", ""))
+        return
     bus.publish("question.asked", {**asked.model_dump(), "userId": user_id})
     trace = rules._trace_permission(request, "permission.requested", {"source_kind": "user"})
     abort = getattr(ctx, "abort", None) or asyncio.Event()
-    ended = await _wait(row_id, abort, deadline)
-    if ended in ("answered", "rejected"):
-        action = await _apply_live(row_id, ticket, trace)
-    else:
-        action = await _close_live(row_id, ticket, "expired" if ended == "deadline" else "cancelled", trace)
+    try:
+        ended = await _wait(row_id, abort, deadline)
+        if ended == "aborted" and not live_only and shutting_down() and await _suspend(row_id, ticket):
+            # A deploy is not the user's stop: the card keeps waiting for the restarted process.
+            raise QuestionSuspended(row_id)
+        if ended in ("answered", "rejected"):
+            action = await _apply_live(row_id, ticket, trace)
+        else:
+            action = await _close_live(row_id, ticket, "expired" if ended == "deadline" else "cancelled", trace)
+    except asyncio.CancelledError:
+        _trace_ended(request, "wait_cancelled", trace)
+        raise
+    except runtime.RunRevoked:
+        _trace_ended(request, "run_revoked", trace)
+        raise
     if action == REJECT:
         raise rules.PermissionRejectedError()
     if action not in (ONCE, ALWAYS):
         raise rules.PermissionUnavailableError()
+
+
+async def _suspend(row_id: str, ticket: runtime.RunTicket) -> bool:
+    """Leave a durable card waiting past this process, under the run's fences; False if it already ended.
+
+    The call's part waits for input before the run's cleanup would close it
+    as an unfinished call (``agent.loop._post_loop_cleanup``).
+    """
+    from session import transcript_writer
+    async with runtime.transaction(ticket.session_id, ticket.user_id, fence=False) as (db, session, execution):
+        await _assert_live_locked(db, execution, ticket)
+        row = await db.get(QuestionCheckpoint, row_id, populate_existing=True)
+        if row is None or row.applied or row.status not in ("pending", "answered", "rejected"):
+            return False
+        await transcript_writer.prepare(db, session)
+        await _park_locked(db, session, row)
+    return True
+
+
+async def _park_locked(db, session, row) -> None:
+    """A durable card outlives its run: its countdown goes, and its running call waits for input.
+
+    Under the Session lock, after ``transcript_writer.prepare``.
+    """
+    from session import transcript_writer
+    if row.continuation.get("live_deadline") is not None:
+        questions = [dict(question) for question in row.questions]
+        questions[0]["detail"] = {**(questions[0].get("detail") or {}), "live_deadline": None}
+        row.questions = questions
+        row.continuation = {**row.continuation, "live_deadline": None}
+        row.updated_at = runtime.now()
+        # A product's binding hashes the card it shows (AssistantQuestions.deadline_changed).
+        ext.question_deadline_changed(row)
+    part = await db.get(Part, row.part_id) if row.part_id else None
+    if part is None or part.session_id != session.id:
+        return
+    data = part.data or {}
+    if data.get("status") in ("pending", "running"):
+        await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+            **data, "status": "waiting_input", "title": "Waiting for your answer",
+            "metadata": {**(data.get("metadata") or {}), "question_id": row.id, "question_status": row.status,
+                         "questions": [question["question"] for question in row.questions]}},
+            announce=True))
 
 
 async def _status(row_id: str) -> str | None:
@@ -288,7 +391,7 @@ async def _wait(row_id: str, abort: asyncio.Event, deadline: datetime) -> str:
         _wakers.pop(row_id, None)
 
 
-async def _settle_outbox_locked(db, execution) -> None:
+async def settle_outbox_locked(db, execution) -> None:
     """``resolve_locked`` scheduled a resume; the live run took the answer, so only another answer keeps it."""
     other = await db.scalar(select(QuestionCheckpoint.id).where(
         QuestionCheckpoint.session_id == execution.session_id,
@@ -317,13 +420,15 @@ async def _apply_live(row_id: str, ticket: runtime.RunTicket, trace) -> str | No
             row.status, row.applied, row.updated_at = "superseded", True, runtime.now()
             await ext.question_changed_locked(db, row, "question.apply_failed")
             action = None
+            gone = _request(row)
+            runtime.after_commit(db, lambda: _trace_ended(gone, "question_gone", trace))
         else:
             action = action_of(row)
             if action == ALWAYS:
                 granted = await rules.record_grant_locked(db, row.user_id, _granted_rules(row), *_scope(row))
             row.applied, row.updated_at = True, runtime.now()
             await ext.decisions_applied_locked(db, row, decisions)
-        await _settle_outbox_locked(db, execution)
+        await settle_outbox_locked(db, execution)
         request = _request(row)
     if granted:
         rules.remember_grant(row.user_id, granted, *_scope(row))
@@ -362,9 +467,7 @@ async def _close_live(row_id: str, ticket: runtime.RunTicket, status: str, trace
         return None
     if closed is not None:
         runtime.publish_invalidated([closed])
-        rules._trace_permission(request, "permission.expired", {
-            "status": "cancelled", "reason": "live_deadline" if status == "expired" else "run_aborted"},
-            saved=trace)
+        _trace_ended(request, "live_deadline" if status == "expired" else "run_aborted", trace)
         return None
     if answered and status == "expired":
         return await _apply_live(row_id, ticket, trace)
@@ -375,20 +478,23 @@ async def apply_locked(db, session, row, metadata: dict) -> dict:
     """A dead run's answered card: the result its call gets now (``question.continuation._apply``).
 
     The call itself never runs here. An allowed card keeps a one-use grant
-    that the turn's next call with the same checks consumes
-    (``_take_grant_locked``); "always" also stores its rules in this
-    transaction. A card that only lived with its run grants nothing.
+    that the turn's next call with the same tool, arguments and checks
+    consumes (``_take_grant_locked``); "always" also stores its rules in this
+    transaction. A card that only lived with its run never gets here
+    (``end_live_only_locked``).
     """
     action = action_of(row)
-    if row.continuation.get("live_only") or action is None:
+    if action is None:
         return {"title": UNAVAILABLE_TITLE, "output": UNAVAILABLE_OUTPUT,
                 "metadata": {**metadata, "blocked": True, "permission_expired": True}}
     if action == REJECT:
         result = {"title": REJECTED_TITLE, "output": REJECTED_OUTPUT,
                   "metadata": {**metadata, "blocked": True, "rejected": True}}
     else:
-        row.continuation = {**row.continuation,
-                            "grant": {"checks": row.continuation.get("checks") or [], "consumed_by": None}}
+        detail = (row.questions[0].get("detail") or {}) if row.questions else {}
+        row.continuation = {**row.continuation, "grant": {
+            "checks": row.continuation.get("checks") or [], "tool": detail.get("tool"),
+            "input": detail.get("input"), "consumed_by": None}}
         if action == ALWAYS:
             user_id, scope = row.user_id, _scope(row)
             granted = await rules.record_grant_locked(db, user_id, _granted_rules(row), *scope)
@@ -402,6 +508,45 @@ async def apply_locked(db, session, row, metadata: dict) -> dict:
     return result
 
 
+async def end_live_only_locked(db, session, execution, row) -> None:
+    """A card that only lived with its run outlived it: cancel it, and its call gets "Permission unavailable".
+
+    Under the Session lock, after ``transcript_writer.prepare``. An answer the
+    card already had is not applied (``PERMISSION_UNAVAILABLE`` to a product
+    that bound it). The caller announces the cards (``announce_ended``).
+    """
+    from question.question import record_checkpoint
+    from session import transcript_writer
+    if row.status != "pending":
+        await ext.decision_failed_locked(db, row, "PERMISSION_UNAVAILABLE")
+    # The notice and a product's binding end with the card (QuestionInteraction.invalidated_locked).
+    await ext.question_invalidated_locked(db, row)
+    row.status, row.applied, row.updated_at = "cancelled", True, runtime.now()
+    await record_checkpoint(db, row, execution, "question.cancelled", {"status": "cancelled", "reason": "run_ended"})
+    part = await db.get(Part, row.part_id) if row.part_id else None
+    if part is None or part.session_id != session.id:
+        return
+    data = part.data or {}
+    if data.get("status") in ("pending", "running", "waiting_input"):
+        await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+            **data, "status": "error", "title": UNAVAILABLE_TITLE, "error": UNAVAILABLE_OUTPUT,
+            "metadata": {**(data.get("metadata") or {}), "blocked": True, "permission_expired": True,
+                         "question_id": row.id, "question_status": "cancelled"}}, announce=True))
+
+
+def trace_ended_after_commit(db, rows: list, reason: str) -> None:
+    """After commit, each approval card among ``rows`` that ended undecided expires in the trajectory."""
+    ended = [(_request(row), row.continuation.get("trace_context")) for row in rows if is_approval(row)]
+    if ended:
+        runtime.after_commit(db, lambda: [_trace_ended(request, reason, saved) for request, saved in ended])
+
+
+def announce_ended(db, rows: list, reason: str) -> None:
+    """After commit: clients drop the ended cards, and each request expires in the trajectory."""
+    runtime.after_commit(db, lambda: runtime.publish_invalidated(rows))
+    trace_ended_after_commit(db, rows, reason)
+
+
 async def settle_turn_locked(db, session, execution) -> bool:
     """The turn's run ended or died: its approval cards stop waiting on it.
 
@@ -413,7 +558,6 @@ async def settle_turn_locked(db, session, execution) -> bool:
     A live-only card is cancelled, and its call gets "Permission unavailable".
     Returns whether a card changed.
     """
-    from question.question import record_checkpoint
     from session import transcript_writer
     rows = [row for row in (await db.scalars(select(QuestionCheckpoint).where(
         QuestionCheckpoint.session_id == execution.session_id,
@@ -427,49 +571,13 @@ async def settle_turn_locked(db, session, execution) -> bool:
     await transcript_writer.prepare(db, session)
     cancelled = []
     for row in rows:
-        part = await db.get(Part, row.part_id) if row.part_id else None
-        if part is not None and part.session_id != session.id:
-            part = None
-        status = (part.data or {}).get("status") if part is not None else None
-        metadata = dict((part.data or {}).get("metadata") or {}) if part is not None else {}
         if row.continuation.get("live_only"):
-            if row.status != "pending":
-                await ext.decision_failed_locked(db, row, "PERMISSION_UNAVAILABLE")
-            # The notice and a product's binding end with the card (QuestionInteraction.invalidated_locked).
-            await ext.question_invalidated_locked(db, row)
-            row.status, row.applied, row.updated_at = "cancelled", True, runtime.now()
-            await record_checkpoint(db, row, execution, "question.cancelled",
-                                    {"status": "cancelled", "reason": "run_ended"})
+            await end_live_only_locked(db, session, execution, row)
             cancelled.append(row)
-            if part is not None and status in ("pending", "running", "waiting_input"):
-                await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
-                    **part.data, "status": "error", "title": UNAVAILABLE_TITLE, "error": UNAVAILABLE_OUTPUT,
-                    "metadata": {**metadata, "blocked": True, "permission_expired": True,
-                                 "question_id": row.id, "question_status": "cancelled"}}, announce=True))
-            continue
-        if row.continuation.get("live_deadline") is not None:
-            questions = [dict(question) for question in row.questions]
-            questions[0]["detail"] = {**(questions[0].get("detail") or {}), "live_deadline": None}
-            row.questions = questions
-            row.continuation = {**row.continuation, "live_deadline": None}
-            row.updated_at = runtime.now()
-            # A product's binding hashes the card it shows (AssistantQuestions.deadline_changed).
-            ext.question_deadline_changed(row)
-        if part is not None and status in ("pending", "running"):
-            await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
-                **part.data, "status": "waiting_input", "title": "Waiting for your answer",
-                "metadata": {**metadata, "question_id": row.id, "question_status": row.status,
-                             "questions": [question["question"] for question in row.questions]}},
-                announce=True))
+        else:
+            await _park_locked(db, session, row)
     if cancelled and not any(row.status in ("answered", "rejected") and not row.applied for row in rows):
         # The answer ``resolve_locked`` scheduled went with its card.
-        await _settle_outbox_locked(db, execution)
-    ended = [(_request(row), row.continuation.get("trace_context")) for row in cancelled]
-
-    def announce():
-        runtime.publish_invalidated(cancelled)
-        for request, saved in ended:
-            rules._trace_permission(request, "permission.expired", {"status": "cancelled", "reason": "run_ended"},
-                                    saved=saved)
-    runtime.after_commit(db, announce)
+        await settle_outbox_locked(db, execution)
+    announce_ended(db, cancelled, "run_ended")
     return True

@@ -1448,11 +1448,15 @@ async def _authorise_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -
 
     if not _staged_hooks(s):
         return None
+    from question.question import QuestionSuspended
     try:
         hook_prepared = await s.hooks.prepare_execute(
             str(canonical_tool_id), tool_info.execute, tool_args, s.ctx,
             part_id=tool_part.id, isolate_context=state.is_parallel_safe(), tool=tool_info,
         )
+    except QuestionSuspended as suspended:
+        # Its approval card outlives this process (question.approvals.authorize at shutdown).
+        return _waiting_outcome(s, tool_part, suspended)
     except Exception as exc:
         stopped = _stopped_call(exc)
         if stopped is None:

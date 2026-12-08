@@ -17,8 +17,10 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # resource_subject went when tools declared their permission subjects, and listing,
     # from_snapshot and discover became the scoped catalogues' tool_ids and bind (重构 12).
     # 36 / 174: the tool guard, admission, wrapper and restriction became ToolHook (重构 15 step 2).
-    assert len(interfaces) <= 36
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 174
+    # 33 / 173: the context provider, isolation, transient output and history projection
+    # became ContextSource (step 3).
+    assert len(interfaces) <= 33
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 173
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

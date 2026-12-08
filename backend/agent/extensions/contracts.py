@@ -624,13 +624,13 @@ class ApprovalInteraction(Protocol):
         """A bound request's wait ended without a decision."""
 
 
-# Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context provider
+# Per-turn context (docs/kernel-refactor/memory-stage2-3.md). A context source
 # adds a step's per-turn input: text on the newest user message, the account
 # settings in the system prompt, and the turn's read scope. A contribution is
 # ephemeral: rebuilt each step, re-authorized before each request is frozen and
 # again close to dispatch, never saved as history, never shown to compaction.
 
-#: ``ContextProvider.failure``: what an exception or the time limit of ``contribute`` does.
+#: ``ContextSource.failure``: what an exception or the time limit of ``contribute`` does.
 CONTEXT_FAILURE_SKIP = "skip"        # the step goes on without this provider
 CONTEXT_FAILURE_STATUS = "status"    # the provider's ``unavailable`` contribution: a status the model discloses
 CONTEXT_FAILURE_RAISE = "raise"      # the error reaches the run, which ends the turn
@@ -704,7 +704,7 @@ class Contribution(Protocol):
 
 
 class ContextRun(Protocol):
-    """One provider's state for one run: opened with the run, closed when it ends."""
+    """One source's state for one run: opened with the run, closed when it ends."""
 
     def prefetch(self, turn: ContextTurn) -> None:
         """Start the turn's work early, at most once per turn. Must not block."""
@@ -712,76 +712,64 @@ class ContextRun(Protocol):
     async def contribute(self, step: ContextStep) -> Contribution | None: ...
 
     async def unavailable(self, step: ContextStep, error: BaseException) -> Contribution | None:
-        """What a ``status`` provider contributes when ``contribute`` failed or ran out of time."""
+        """What a ``status`` source contributes when ``contribute`` failed or ran out of time."""
 
     def close(self) -> None: ...
 
 
-class ContextProvider(Protocol):
-    """Registered once; the kernel opens one ``ContextRun`` per agent run.
+class ContextSource(Protocol):
+    """Where a request's context comes from beside saved history, and what of history it may carry.
 
-    ``failure`` is one of ``CONTEXT_FAILURES``. ``time_limit`` (seconds) bounds
-    ``contribute``; None leaves the bound to the provider. Optional:
-    ``claimed(lease, batch)`` when a woken run claims its input, before it starts.
+    Every method is optional: at each call point the kernel asks, in
+    registration order, every registered source that defines it.
+
+    - Per-turn input: ``open_run(session_id)`` opens one ``ContextRun`` per
+      agent run; ``failure`` (one of ``CONTEXT_FAILURES``) and ``time_limit``
+      (seconds bounding ``contribute``; None leaves the bound to the source)
+      come with it. ``claimed(lease, batch)``: a woken run claimed its input,
+      before it starts.
+    - Isolation: ``isolated(session)``, a persistent session policy that cuts
+      a session off from the person's own context. An isolated session gets
+      none of ``withheld`` (tool names or ids), and the kernel leaves the
+      person's account identity out of what it builds for it.
+    - Transient output: tool results whose text is only ever read fresh;
+      history keeps references, never the text. ``operation(tool, part)`` is
+      asked only about ``tool_ids`` (and fails closed only for them);
+      ``guard(part, verified=)`` is every request's copy of a history part.
+      It applies to records saved before the rule too, so it is registered
+      with the obligations that stay when the feature writing such results is
+      left out.
+    - History projection: ``project(messages, ...)`` re-reads transient tool
+      evidence of a request's history under current permissions and returns
+      detached messages (saved history never changes), with the step's
+      ``ctx`` or, for compaction, the session and user only;
+      ``needs_refresh(messages, ctx=)`` says whether evidence must be re-read
+      close to dispatch (with ``ctx``: what its latest projection used).
     """
 
     name: str
+    #: With ``open_run``.
     failure: str
     time_limit: float | None
+    #: With ``isolated``.
+    withheld: frozenset[str]
+    #: With ``operation``.
+    tool_ids: frozenset[str]
 
     def open_run(self, session_id: str) -> ContextRun: ...
 
-
-class ContextIsolation(Protocol):
-    """A persistent session policy that cuts a session off from the person's own context.
-
-    An isolated session gets none of ``withheld`` (tool names or ids), and the
-    kernel leaves the person's account identity out of what it builds for it.
-    """
-
-    name: str
-    withheld: frozenset[str]
+    def claimed(self, lease: Any, batch: Any) -> None: ...
 
     def isolated(self, session) -> bool: ...
 
+    def operation(self, tool: Any, part: Mapping[str, Any]) -> str | None: ...
 
-class TransientOutput(Protocol):
-    """Tool results whose text is only ever read fresh: history keeps references, never the text.
-
-    Applies to records saved before the rule too, so it is registered with the
-    obligations that stay when the feature that writes such results is left out.
-    ``tool_ids`` are the tools whose parts it may declare transient: it is asked
-    only about those, and when it fails it fails closed only for them.
-    """
-
-    name: str
-    tool_ids: frozenset[str]
-
-    def operation(self, tool: Any, part: Mapping[str, Any]) -> str | None:
-        """The transient read a tool part (or a batch of calls) performed, or None; asked only for ``tool_ids``."""
-
-    def guard(self, part: dict, *, verified: bool) -> dict:
-        """A request's copy of ``part``: unchanged only when ``verified`` by a history projection."""
-
-
-class HistoryProjection(Protocol):
-    """Re-reads transient tool evidence of a request's history under current permissions.
-
-    Returns detached messages; saved history is never changed. Called with the
-    step's ``ctx``, or (compaction) with the session and user only.
-    """
-
-    name: str
+    def guard(self, part: dict, *, verified: bool) -> dict: ...
 
     async def project(self, messages: list, *, ctx=None, session_id: str | None = None,
                       user_id: str | None = None, for_compaction: bool = False) -> list: ...
 
-    def needs_refresh(self, messages: Sequence[Any]) -> bool:
-        """Whether evidence in these messages must be re-read close to dispatch.
-
-        A projection that resolves evidence outside these messages can implement
-        ``request_needs_refresh(ctx)`` to report what its latest projection actually used.
-        """
+    def needs_refresh(self, messages: Sequence[Any], *, ctx=None) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)

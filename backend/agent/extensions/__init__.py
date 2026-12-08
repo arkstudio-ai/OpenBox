@@ -12,8 +12,8 @@ from .contracts import (
     AdmissionReceiptCheck, AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter,
     AnsweredQuestion, ApprovalInteraction, AuxiliaryContext, CONTEXT_FAILURES, ChatRoute, ChatRouter, ChatStep,
     CONTEXT_FAILURE_RAISE, CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS, CallWrapper, Claim,
-    ContextIsolation, ContextProvider, ContextRun, ContextStep, ContextTurn, ContinuationHandler,
-    Contribution, FULL_HISTORY, FollowThrough, HistoryProjection, HoldCheck, HoldPoint, KindStep,
+    ContextRun, ContextSource, ContextStep, ContextTurn, ContinuationHandler,
+    Contribution, FULL_HISTORY, FollowThrough, HoldCheck, HoldPoint, KindStep,
     Meter, ModelCall, ModelMeter, Outcome, OutcomeClassifier, PLAIN_SESSION_KIND,
     PROMPT_ORDER_PROJECT_BRIEF, PlainSessionKind, Plugin, PromptRequest, PromptSection,
     QuestionInteraction, REFUSALS, ReadScope, ReasoningProfile, RecordedDecision, Recorder, RecordingIdentity,
@@ -21,7 +21,7 @@ from .contracts import (
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
     SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolBody,
     ToolCall, ToolCatalog, ToolHook, ToolPack,
-    TransientOutput, TurnBudget, TurnInputRefused, TurnObserver, UnhandledClaim,
+    TurnBudget, TurnInputRefused, TurnObserver, UnhandledClaim,
     VerifiesAdmissionReceipt, current_turn_budget,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER, _NullCallWrapper

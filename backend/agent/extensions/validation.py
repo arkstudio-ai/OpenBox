@@ -101,12 +101,12 @@ _INTERFACES: dict[str, _Interface] = {
     "card kind": _Interface("question.cards.CardKind", ("kind", "voice_label", "apply")),
     "execution space": _Interface("agent.execution_space.ExecutionSpace", ("name",), ("files", "processes"),
                                   optional=("kind",)),
-    "context provider": _Interface("ContextProvider", ("name", "failure", "time_limit"), ("open_run",),
-                                   optional=("claimed",)),
-    "context isolation": _Interface("ContextIsolation", ("name", "withheld"), ("isolated",)),
-    "transient output": _Interface("TransientOutput", ("name", "tool_ids"), ("operation", "guard")),
-    "history projection": _Interface("HistoryProjection", ("name",), ("project", "needs_refresh"),
-                                     optional=("request_needs_refresh",)),
+    "context source": _Interface("ContextSource", ("name",), optional=(
+        "open_run", "claimed", "isolated", "operation", "guard", "project", "needs_refresh"), pairs=(
+        ("claimed", ("open_run",), "only a source that contributes gets a head start"),
+        ("operation", ("guard",), "a request's copy of a part it declares transient is guarded"),
+        ("project", ("needs_refresh",), "the kernel asks it before dispatch whether to project again"),
+    )),
     "inbox handler": _Interface("InboxSubscription", ("name",), ("apply_locked",)),
     "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
     "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),

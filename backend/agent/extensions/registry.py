@@ -8,15 +8,16 @@ from typing import Any, Callable, Iterator, Mapping
 from core.log import create_logger
 from .contracts import (
     AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
-    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectAdapter, FileDelivery,
-    FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
+    CONTEXT_FAILURES, CallWrapper, ContextSource, ContinuationHandler, EffectAdapter, FileDelivery,
+    FollowThrough, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort,
-    ToolCatalog, ToolHook, ToolPack, TransientOutput,
+    ToolCatalog, ToolHook, ToolPack,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
 from .validation import (
-    _INTERFACES, IncompleteRegistration, _background_services, _checked, _defining, _implements, _label, _member,
+    _ABSENT, _INTERFACES, IncompleteRegistration, _background_services, _checked, _defining, _implements, _label,
+    _member,
 )
 
 log = create_logger("agent.extensions")
@@ -33,7 +34,7 @@ FAILURES = {
     "propagate": "异常原样到调用方，不吞、不换类型；`_locked` 的随调用方事务回滚",
     "open": "记日志，跳过出错的这一个，其余照常，当作它没有意见",
     "closed": "记日志，按拒绝或收窄处理（失败即关闭）",
-    "declared": "每个注册自己声明（上下文提供者的 `failure`、提示段的 `required`、插件加入时的 `required`）",
+    "declared": "每个注册自己声明（上下文来源的 `failure`、提示段的 `required`、插件加入时的 `required`）",
 }
 
 
@@ -144,10 +145,7 @@ class KernelExtensions:
     card_kinds: Mapping[str, Any] = field(default_factory=dict)
     #: ``agent.execution_space.ExecutionSpace``; None means every call uses ``ctx.sandbox``.
     execution_space: Any = None
-    context_providers: tuple[ContextProvider, ...] = ()
-    context_isolations: tuple[ContextIsolation, ...] = ()
-    transient_outputs: tuple[TransientOutput, ...] = ()
-    history_projections: tuple[HistoryProjection, ...] = ()
+    context_sources: tuple[ContextSource, ...] = ()
     settlement_participants: tuple[SettlementParticipant, ...] = ()
     #: None: model calls are neither admitted by credit nor metered.
     model_meter: ModelMeter | None = None
@@ -400,28 +398,18 @@ class KernelExtensions:
             raise ValueError("one execution space is supported")
         self.execution_space = _checked(space, "execution space")
 
-    def add_context_provider(self, provider: ContextProvider) -> None:
+    def add_context_source(self, source: ContextSource) -> None:
         self._open()
-        _checked(provider, "context provider")
-        if provider.failure not in CONTEXT_FAILURES:
-            raise ValueError(f"context provider {provider.name!r} declares an unknown failure policy")
-        self.context_providers = (*self.context_providers,
-                                  _unique(self.context_providers, provider, "context provider"))
-
-    def add_context_isolation(self, isolation: ContextIsolation) -> None:
-        self._open()
-        self.context_isolations = (*self.context_isolations,
-                                   _unique(self.context_isolations, isolation, "context isolation"))
-
-    def add_transient_output(self, declaration: TransientOutput) -> None:
-        self._open()
-        self.transient_outputs = (*self.transient_outputs,
-                                  _unique(self.transient_outputs, declaration, "transient output"))
-
-    def add_history_projection(self, projection: HistoryProjection) -> None:
-        self._open()
-        self.history_projections = (*self.history_projections,
-                                    _unique(self.history_projections, projection, "history projection"))
+        _unique(self.context_sources, source, "context source")
+        for method, attributes in (("open_run", ("failure", "time_limit")), ("isolated", ("withheld",)),
+                                   ("operation", ("tool_ids",))):
+            absent = [name for name in attributes if _member(source, name) is _ABSENT]
+            if _implements(source, method) and absent:
+                raise IncompleteRegistration(f"context source {source.name!r} defines {method} without "
+                                             f"{', '.join(absent)} (agent.extensions.ContextSource)")
+        if _implements(source, "open_run") and source.failure not in CONTEXT_FAILURES:
+            raise ValueError(f"context source {source.name!r} declares an unknown failure policy")
+        self.context_sources = (*self.context_sources, source)
 
     def add_inbox_handler(self, transition: type, handler: InboxSubscription) -> None:
         self._open()

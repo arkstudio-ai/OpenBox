@@ -1,4 +1,4 @@
-"""Dispatch prompt, step-context and model metering contributions."""
+"""Dispatch prompt sections, context sources and model metering."""
 from __future__ import annotations
 
 import asyncio
@@ -10,6 +10,7 @@ from .contracts import (
     PromptRequest, ReadScope, Settlement,
 )
 from .registry import dispatcher, extensions, require_installed
+from .validation import _defining
 
 log = create_logger("agent.extensions")
 
@@ -46,35 +47,32 @@ async def render_prompt_sections(request: PromptRequest, *, start: int | None = 
 
 @dispatcher("open")
 def claim_context(lease, batch) -> None:
-    """A woken run claimed its input: providers may start the turn's work before the run starts.
+    """A woken run claimed its input: sources may start the turn's work before the run starts.
 
-    Only a head start: a provider whose ``claimed`` fails is logged and skipped,
+    Only a head start: a source whose ``claimed`` fails is logged and skipped,
     the others still run, and its run does that work itself once it starts. The
     claimed input and its lease always reach the run (``agent.inbox``).
     """
-    for provider in extensions().context_providers:
-        claimed = getattr(provider, "claimed", None)
-        if claimed is None:
-            continue
+    for source, claimed in _defining(extensions().context_sources, "claimed"):
         try:
             claimed(lease, batch)
         except Exception:
             log.exception("Context provider head start skipped provider=%s",
-                          getattr(provider, "name", type(provider).__name__))
+                          getattr(source, "name", type(source).__name__))
 
 
 @dispatcher("propagate")
 def open_context_runs(session_id: str) -> tuple:
-    """``(provider, run)`` for every provider, in registration order.
+    """``(source, run)`` for every source that contributes per turn, in registration order.
 
-    When a provider's ``open_run`` raises, the runs opened before it are closed
+    When a source's ``open_run`` raises, the runs opened before it are closed
     and the exception reaches the caller: ``run_loop`` opens them inside its
     guarded section, so the run fails and releases what it holds.
     """
     runs = []
     try:
-        for provider in extensions().context_providers:
-            runs.append((provider, provider.open_run(session_id)))
+        for source, open_run in _defining(extensions().context_sources, "open_run"):
+            runs.append((source, open_run(session_id)))
     except BaseException:
         close_context_runs(runs)
         raise
@@ -83,10 +81,10 @@ def open_context_runs(session_id: str) -> tuple:
 
 @dispatcher("declared")
 def prefetch_context(runs: Sequence, turn: ContextTurn) -> None:
-    """Let each provider start the turn's work early, under its declared failure policy.
+    """Let each source start the turn's work early, under its declared failure policy.
 
     A prefetch is only a head start: under ``skip`` or ``status`` its failure is
-    logged and the provider's ``contribute`` does the work itself, or fails
+    logged and the source's ``contribute`` does the work itself, or fails
     there and the same policy applies. Under ``raise`` it reaches the run.
     """
     for provider, run in runs:
@@ -118,9 +116,9 @@ async def _contribution(provider, run, step: ContextStep):
 
 @dispatcher("declared")
 async def gather_context(runs: Sequence, step: ContextStep) -> tuple:
-    """Every provider's contribution to this step, gathered concurrently, in registration order.
+    """Every source's contribution to this step, gathered concurrently, in registration order.
 
-    Each provider's failure policy applies to its own exception or time limit;
+    Each source's failure policy applies to its own exception or time limit;
     an exception the policy lets through (``raise``, or ``unavailable`` failing)
     reaches the caller.
     """
@@ -135,7 +133,7 @@ async def gather_context(runs: Sequence, step: ContextStep) -> tuple:
 
 @dispatcher("open")
 def close_context_runs(runs: Sequence) -> None:
-    """End each provider's run state; one failure never stops the rest or the run's own release."""
+    """End each source's run state; one failure never stops the rest or the run's own release."""
     for provider, run in runs:
         try:
             run.close()
@@ -156,16 +154,16 @@ def context_read_scope(contributions: Sequence) -> ReadScope:
 @dispatcher("propagate")
 def context_isolated(session) -> bool:
     """Whether a registered isolation policy cuts this session off from the person's context."""
-    return any(isolation.isolated(session) for isolation in extensions().context_isolations)
+    return any(isolated(session) for _source, isolated in _defining(extensions().context_sources, "isolated"))
 
 
 @dispatcher("propagate")
 def withheld_tools(session) -> frozenset[str]:
     """Tool names and ids this session never gets under its persistent isolation policies."""
     withheld: frozenset[str] = frozenset()
-    for isolation in extensions().context_isolations:
-        if isolation.isolated(session):
-            withheld |= isolation.withheld
+    for source, isolated in _defining(extensions().context_sources, "isolated"):
+        if isolated(session):
+            withheld |= source.withheld
     return withheld
 
 
@@ -179,11 +177,11 @@ def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
     """
     if not isinstance(tool, str):
         return None
-    for declaration in extensions().transient_outputs:
+    for declaration, read in _defining(extensions().context_sources, "operation"):
         if tool not in declaration.tool_ids:
             continue
         try:
-            operation = declaration.operation(tool, part)
+            operation = read(tool, part)
         except Exception:
             log.exception("Transient output check failed declaration=%s tool=%s", declaration.name, tool)
             return "unknown"
@@ -195,8 +193,8 @@ def transient_operation(tool: Any, part: Mapping[str, Any]) -> str | None:
 @dispatcher("propagate")
 def guard_transient_part(part: dict, *, verified: bool) -> dict:
     """A request's copy of a history part after every transient-output guard."""
-    for declaration in extensions().transient_outputs:
-        part = declaration.guard(part, verified=verified)
+    for _source, guard in _defining(extensions().context_sources, "guard"):
+        part = guard(part, verified=verified)
     return part
 
 
@@ -204,22 +202,17 @@ def guard_transient_part(part: dict, *, verified: bool) -> dict:
 async def project_history(messages: list, *, ctx=None, session_id: str | None = None, user_id: str | None = None,
                           for_compaction: bool = False) -> list:
     """A request's history after every history projection; unchanged when none is registered."""
-    for projection in extensions().history_projections:
-        messages = await projection.project(messages, ctx=ctx, session_id=session_id, user_id=user_id,
-                                            for_compaction=for_compaction)
+    for _source, project in _defining(extensions().context_sources, "project"):
+        messages = await project(messages, ctx=ctx, session_id=session_id, user_id=user_id,
+                                 for_compaction=for_compaction)
     return messages
 
 
 @dispatcher("propagate")
 def history_needs_refresh(messages: Sequence[Any], *, ctx=None) -> bool:
-    for projection in extensions().history_projections:
-        check = getattr(projection, "request_needs_refresh", None)
-        if ctx is not None and check is not None:
-            if check(ctx):
-                return True
-        elif projection.needs_refresh(messages):
-            return True
-    return False
+    """Whether a history projection must re-read its evidence close to dispatch."""
+    return any(needs_refresh(messages, ctx=ctx)
+               for _source, needs_refresh in _defining(extensions().context_sources, "needs_refresh"))
 
 
 @dispatcher("propagate")

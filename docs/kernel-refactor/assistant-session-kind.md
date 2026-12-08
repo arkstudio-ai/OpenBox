@@ -176,7 +176,7 @@
 |---|---|
 | `inbox.py` 的提交账本和执行结果（`commands` ×4、`results` ×4、`attachment_delivery` 的 `results` ×2）、受理时的语音和审阅基线绑定 | 不按会话类型区分，是认领、受理、结算、取消四处事务里的参与者；结算那处还要在提交后调 `on_execution_result_committed`，现有的 `SettlementParticipant` 没有提交后的回调。要先定试探 (i) 的事务参与者接口（受理、认领、取消三个调用点，加提交后回调），归属这一波没有分配 |
 | `recovery_service.py` 的 7 个恢复函数 | 现有 `RecoveryHook` 排在内核固定顺序（含 effects）之后；助理的恢复现在在"孤儿认领结算"和"Inbox 恢复"之间，恢复出的结果在同一遍里就被 Inbox 唤醒。挪成钩子会晚一遍，是行为变化。要给恢复钩子加"Inbox 恢复之前"的位置，另做 |
-| `review_guard.context_fragment` | 每次组请求（预检、候选重建）都重读一次修订基线，是按请求的片段；`ContextProvider` 的贡献每步算一次，搬过去会改变查库的时机和次数 |
+| `review_guard.context_fragment` | 每次组请求（预检、候选重建）都重读一次修订基线，是按请求的片段；`ContextSource` 的贡献每步算一次，搬过去会改变查库的时机和次数 |
 | 资源控制（`effect_ledger` ×3、`agent_event_log` 的桌面上下文、`loop` 的池状态、`hooks` 的失败元数据） | 按桌面或资源 id，不按会话类型；归执行空间和资源控制租约，这一波没人负责 |
 | `r.assistant_view`、`r.ctx._assistant_context` 这些名字 | 结局组的预算准入代码大量读 `r.assistant_view`，同时改名会让三组的合并冲突更多；值已经由策略给出，名字留到合并后统一改 |
 | 每种会话类型一列（记忆组在 `memory-stage2-3.md` 里提过，用来替代 `memory_policy == "assistant_isolated"` 判断委派会话） | 是改表和回填，按要求不做。`IsolationBirth` 和记忆的隔离策略仍按 `memory_policy` 判断 |

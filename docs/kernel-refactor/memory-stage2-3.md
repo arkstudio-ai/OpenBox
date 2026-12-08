@@ -1,6 +1,8 @@
 # 长期记忆第二、三段：记忆搬出内核（第二轮第二波，2026-11-29）
 
-当前回合和摘要共用[过滤后的历史投影](../../backend/agent/context/history.py)。上下文贡献、隔离与临时输出由[上下文分发](../../backend/agent/extensions/context.py)接入；记忆实现和配置归[记忆插件](../../backend/memory/plugin.py)。以下记录保留 2026-11-29 的迁移依据与验证结果。
+当前回合和摘要共用[过滤后的历史投影](../../backend/agent/context/history.py)。上下文贡献、隔离、临时输出与历史投影都是上下文来源 `ContextSource`（`add_context_source`）的可选方法，由[上下文分发](../../backend/agent/extensions/context.py)接入；记忆实现和配置归[记忆插件](../../backend/memory/plugin.py)。以下记录保留 2026-11-29 的迁移依据与验证结果。
+
+> 2026-12-08（[修复计划](../plans/v2-review-fixes.md)重构 15 第三步）：下表的上下文提供者、隔离策略、临时输出、历史投影合并为 `ContextSource`，表里各接口的方法、附带属性、调用点和失败策略原样成为它的 `context.run`、`context.isolate`、`context.transient`、`context.project` 钩子（[通用钩子](plugin-interfaces.md#通用钩子)）。`needs_refresh` 多收本步的 `ctx`，Skill 选择投影据此改用这一步投影时记下的结果，原来单独的 `request_needs_refresh` 删除。
 
 
 > 2026-11-29 第二次审查之后的改动：空查询不再调用路由和搜索；`semantic_recall` 关的时候读取失败也会告诉模型；临时输出声明要写明覆盖哪些工具。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。

@@ -78,7 +78,7 @@ class _Provider:
 def _providers(*providers):
     def register(registry):
         for provider in providers:
-            registry.add_context_provider(provider)
+            registry.add_context_source(provider)
     return ext.KernelExtensions().add(_Plugin("probe.context", register))
 
 
@@ -544,7 +544,7 @@ class _FailingReads:
 def _reads(*declarations):
     def register(registry):
         for declaration in declarations:
-            registry.add_transient_output(declaration)
+            registry.add_context_source(declaration)
     return ext.KernelExtensions().add(_Plugin("probe.transient", register))
 
 

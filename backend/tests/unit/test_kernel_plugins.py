@@ -108,7 +108,7 @@ def _rendered_without(monkeypatch, dropped):
 @pytest.mark.parametrize("dropped, registration", [
     ("billing", "`model_meter`：`billing.usage_meter`"),
     ("assistant", "`hold_checks`：`assistant.scheduling`"),
-    ("memory.cleanup", "`transient_outputs`：`memory.transient_reads`"),
+    ("memory.cleanup", "`context_sources`：`memory.isolation`（`isolated`）、`memory.transient_reads`"),
     ("sandbox", "`tool_hooks`：`sandbox.resource_scope`（`around`）"),
     ("trajectory", "`recorder`：`TrajectoryRecorder`"),
     ("tool.builtin", "`mcp`（`scope` `bind` `resource_tool`）"),

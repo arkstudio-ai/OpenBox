@@ -18,7 +18,7 @@
 
 | 需要介入的时刻 | 选择的接口 |
 |---|---|
-| 构造模型请求 | 会话提示段用 `PromptSection`。临时召回用 `ContextProvider`，声明失败策略，召回正文只进入本次请求。涉及读取权限或历史脱敏时，核对隔离、临时输出和历史投影。[上下文契约](../docs/kernel-refactor/memory-stage2-3.md) |
+| 构造模型请求 | 会话提示段用 `PromptSection`。临时召回、隔离、临时输出和历史投影都实现上下文来源 `ContextSource` 的对应方法；召回声明失败策略，正文只进入本次请求。涉及读取权限或历史脱敏时，核对这几组方法。[上下文契约](../docs/kernel-refactor/memory-stage2-3.md) |
 | 提供或执行工具 | 通用实现放在 [builtin/](tool/builtin/) 并在[内置目录](tool/catalogs/builtin.py)登记。产品工具随所有者注册 `ToolCatalog`；预加载和可见性策略由 `ToolPack` 提供。每次派发使用[本步绑定](agent/tools/runtime.py)中的执行范围与别名，直接调用、批量子调用共用。执行前的拒绝、计数和执行中的包装分别是 `ToolHook` 的 `tool.before`、`tool.admit`、`tool.around`。单次调用的产品状态用 `plugin_state`。[工具流水线](../docs/kernel-refactor/tool-pipeline.md) |
 | 按会话类型改变行为 | 用 `SessionKindPolicy` 选择会话的 agent、可见性或步骤投影。先前工具结果需要限制后续工具时用 `ToolHook` 的 `tool.restrict`。创建会话时须同时写入的业务记录用 `SessionCreation`。[会话类型契约](../docs/kernel-refactor/assistant-session-kind.md) |
 | 处理提问或审批 | 答案校验用 `AnswerGate`，答案解释用 `AnswerInterpreter`，持久化问题的后续动作用 `ContinuationHandler`。产品参与提问或审批生命周期分别用 `QuestionInteraction`、`ApprovalInteraction`。 |

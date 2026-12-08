@@ -284,6 +284,18 @@ class LocalSandbox:
                 return None
             raise
 
+    async def read_text(self, path: str) -> str:
+        self.calls.append(f"read_text:{path}")
+        target = self.host(path)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+        if not target.is_file():
+            raise ValueError(f"Not a file: {path}")
+        try:
+            return target.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"File is not UTF-8 text: {path}") from exc
+
     async def read_file_raw(self, path: str) -> str:
         target = self.host(path)
         if not target.is_file():

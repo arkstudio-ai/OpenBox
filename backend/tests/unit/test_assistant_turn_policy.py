@@ -32,12 +32,11 @@ def _agent_run(*, kind="normal", agent="build"):
     r.chat_route = None
     r.context_runs = ()
     r.model_id = r.config.model
-    r.step_request.compaction_pending = None
     r.step = 0
     r.step_trace_scope = None
     r.run_trace = None
     r.run_fence = ("session", "run", 1)
-    return r
+    return r, loop._StepRequest(loop._StepInputs(None, []))
 
 
 @pytest.mark.parametrize("chosen", [None, "plan"])
@@ -59,13 +58,13 @@ async def test_the_turn_s_agent_is_the_one_the_assistant_chose(chosen, monkeypat
     monkeypatch.setattr(loop, "update_session", update_session)
     monkeypatch.setattr(loop, "get_session", reloaded)
     monkeypatch.setattr(loop.bus, "publish", lambda *_args, **_kwargs: None)
-    r = _agent_run()
-    assert await loop._resolve_step_agent(r) is None
+    r, request = _agent_run()
+    assert await loop._resolve_step_agent(r, request) is None
     assert asked == [("session", "message-1")]
     if chosen is None:
-        assert r.agent_name == "build" and updated == []
+        assert request.agent.name == "build" and updated == []
     else:
-        assert r.agent_name == "plan" and r.agent_def.name == "plan"
+        assert request.agent.name == "plan" and request.agent.definition.name == "plan"
         assert updated == [("session", {"user_id": "user", "agent": "plan", "run_fence": ("session", "run", 1)})]
 
 
@@ -79,10 +78,8 @@ def _reply_run(*, mode):
     r.follow_through_nudge = None
     r.provider_step.result = loop.StepResult(loop.StepOutcome.CONTINUE, text="I will retry it later.")
     r.step = 1
-    r.agent_def = SimpleNamespace(max_steps=10)
     r.main_budget = None
     r.abort = SimpleNamespace(is_set=lambda: False)
-    r.assistant_view = None if mode is None else {"mode": mode}
     r.ctx = SimpleNamespace(session_id="session")
     r.run_message_ids = {"assistant-1"}
     r.session = SimpleNamespace(kind="assistant" if mode else "normal")
@@ -92,7 +89,10 @@ def _reply_run(*, mode):
     r.run_fence = None
     from agent.context.stall import ContextStallDetector
     r.context_stall = ContextStallDetector()
-    return r
+    request = loop._StepRequest()
+    request.agent.definition = SimpleNamespace(max_steps=10)
+    request.tools.assistant_view = None if mode is None else {"mode": mode}
+    return r, request
 
 
 @pytest.mark.parametrize("mode", [None, "ordinary", "report_only"])
@@ -114,8 +114,8 @@ async def test_a_reply_gets_one_corrective_step_from_the_first_check_that_asks_f
     for name in CHECKS:
         monkeypatch.setattr(follow_through, name, check(name))
     monkeypatch.setattr(loop, "update_message_info", saved)
-    r = _reply_run(mode=mode)
-    await loop._record_step_reply(r)
+    r, request = _reply_run(mode=mode)
+    await loop._record_step_reply(r, request)
     order = [name for name in CHECKS if mode == "ordinary" or name not in {"unfinished_revision", "unfinished_batch"}]
     stop = order.index(answer) + 1 if answer in order else len(order)
     assert [name for name, _, _ in asked] == order[:stop]
@@ -148,7 +148,7 @@ async def test_no_corrective_step_is_considered_when_the_loop_would_not_take_one
     for name in CHECKS:
         monkeypatch.setattr(follow_through, name, check)
     monkeypatch.setattr(loop, "update_message_info", saved)
-    r = _reply_run(mode="ordinary")
+    r, request = _reply_run(mode="ordinary")
     if blocked == "nudged":
         r.follow_through_nudge = (0, "earlier")
     elif blocked == "aborted":
@@ -170,5 +170,5 @@ async def test_no_corrective_step_is_considered_when_the_loop_would_not_take_one
         r.main_budget = _Budget()
     else:
         r.step_reply.finish_reason = "tool_calls"
-    await loop._record_step_reply(r)
+    await loop._record_step_reply(r, request)
     assert asked == [] and r.step_reply.continue_reply is False

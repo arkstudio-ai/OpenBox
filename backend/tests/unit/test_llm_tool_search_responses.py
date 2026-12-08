@@ -541,6 +541,7 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
     from tests.support.model_routes import route_to_responses
     route_to_responses(monkeypatch, "openai/gpt-5.4")
     from unittest.mock import AsyncMock
+    from agent import loop
     from agent.loop import _bind_provider_tools
     from agent.tools.prompt_visibility import build_tool_visibility_fragment
     from agent.tools.runtime import assemble_tool_runtime
@@ -564,25 +565,25 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
     async def bind(revealed):
         runtime = assemble_tool_runtime(tools, mode="native_auto", agent_name="build", revealed_ids=revealed)
         step_catalogue = SimpleNamespace(runtime=runtime, availability="available", prompt=SimpleNamespace(resident=resident))
-        provider = SimpleNamespace(catalogue=step_catalogue, tools=dict(runtime.provider_tools), structured={})
-        material = SimpleNamespace(system=["workspace", portable], last_assistant=None)
-        run = SimpleNamespace(provider_step=provider, step_request=material, model_id="openai/gpt-5.4",
-            exposure_mode="native_auto", config=config,
+        step_tools = loop._StepTools(exposure_mode="native_auto", catalogue=step_catalogue,
+                                     provider_tools=dict(runtime.provider_tools), structured={})
+        request = SimpleNamespace(system=["workspace", portable], tools=step_tools)
+        run = SimpleNamespace(model_id="openai/gpt-5.4", config=config,
             session_id="test-native-prefix", user_id="user", ctx=SimpleNamespace(exposure=StepExposure()))
-        await _bind_provider_tools(run)
-        return run
+        await _bind_provider_tools(run, request)
+        return SimpleNamespace(ctx=run.ctx, request=request)
 
     wide, narrow = await bind(["lookup_optional"]), await bind([])
     assert wide.ctx.exposure.native_binding.digest() == narrow.ctx.exposure.native_binding.digest()
-    assert "lookup_optional" in wide.provider_step.native_plan.direct_wire_names
-    assert "lookup_optional" in narrow.provider_step.native_plan.deferred_wire_names
-    assert narrow.step_request.system == wide.step_request.system
+    assert "lookup_optional" in wide.request.tools.native_plan.direct_wire_names
+    assert "lookup_optional" in narrow.request.tools.native_plan.deferred_wire_names
+    assert narrow.request.system == wide.request.system
     for run in (wide, narrow):
-        native, fallback = run.step_request.system, run.ctx.exposure.native_portable_system
+        native, fallback = run.request.system, run.ctx.exposure.native_portable_system
         assert "native tool search" in native[-1] and "capability_search" not in native[-1]
         assert "lookup_optional" not in native[-1]
         assert "Use capability_search" in fallback[-1] and "native tool search" not in fallback[-1]
-        assert "capability_search" in run.ctx.exposure.native_portable_tools and "capability_search" not in run.provider_step.tools
+        assert "capability_search" in run.ctx.exposure.native_portable_tools and "capability_search" not in run.request.tools.provider_tools
         assert native[0] == fallback[0] == "workspace"
         for fragment in (native[-1], fallback[-1]):
             assert fragment.count("studio-kit") == 1 and "private-kit" not in fragment
@@ -591,8 +592,8 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
     persist = AsyncMock()
     monkeypatch.setattr("agent.model.native_tool_search.NATIVE_CAPABILITY_CACHE", NativeCapabilityCache())
     monkeypatch.setattr("session.internal_parts.set_provider_fallback_status", persist)
-    key = narrow.provider_step.capability_key.digest()
-    narrow.provider_step = SimpleNamespace()
+    key = narrow.request.tools.capability_key.digest()
+    narrow.request.tools = SimpleNamespace()
     await narrow.ctx.exposure.native_record_capability("supported")
     assert persist.await_args.kwargs["capability_key_digest"] == key
 
@@ -609,15 +610,15 @@ async def test_native_rebuild_refreshes_both_system_prompts_from_their_original_
     monkeypatch.setattr("session.request_checkpoint.checkpoint_model_request", checkpoint)
     monkeypatch.setattr("question.runtime.assert_current", AsyncMock())
     _, plan = _native_plan()
-    provider = loop._ProviderStep(native_plan=plan,
-        binding=loop.StepToolBinding({}, frozenset(), {}, "a" * 64, "responses"))
+    provider = loop._ProviderStep()
+    tools = loop._StepTools(native_plan=plan, binding=loop.StepToolBinding({}, frozenset(), {}, "a" * 64, "responses"))
     ctx = loop.ToolContext(session_id="s", exposure=StepExposure(
         native_portable_tools={"capability_search": _tool("capability_search")}))
     scope = loop.KindStep(session=None, session_id="s", user_id="u", run_id="run", generation=1)
     prefix = RequestPrefix(system=["native"])
     memory = MemoryContribution(None)
     additional = SimpleNamespace(system=lambda parts: [*parts, "additional guidance"], refresh=AsyncMock())
-    material = SimpleNamespace(contributions=(memory, additional), single_candidate=False)
+    material = SimpleNamespace(contributions=(memory, additional), single_candidate=False, tools=tools)
     project = AsyncMock(return_value=[{"role": "user", "content": "Hello"}])
 
     async def freeze(settings):

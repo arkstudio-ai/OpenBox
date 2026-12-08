@@ -284,7 +284,7 @@ async def _prepare(single, provider_step, *, project=None, pressure=None):
     request = loop._StepRequest()
     request.contributions, request.system = (), []
     request.single_candidate = single
-    provider_step.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
+    request.tools.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
     scope = loop.KindStep(session=None, session_id="session", user_id="user", run_id="run", generation=1)
     ctx = loop.ToolContext(session_id="session")
     return await loop._prepare_provider_attempt(
@@ -398,12 +398,13 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
     r.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
     r.provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
     r.context_stall = ContextStallDetector()
+    request = loop._StepRequest()
     if kind == "budget":
-        assert await loop._record_step_reply(r) is None
+        assert await loop._record_step_reply(r, request) is None
         assert saved == ["stop"]
         return
     with pytest.raises(type(error)) as caught:
-        await loop._record_step_reply(r)
+        await loop._record_step_reply(r, request)
     assert caught.value is error and not saved
 
 

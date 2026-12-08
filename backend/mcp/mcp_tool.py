@@ -7,10 +7,10 @@ import hashlib
 import json
 import time
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.log import create_logger
-from tool.framework.tool import DelegatedToolArguments, ToolInfo, ToolResult, ToolContext, permission_arguments_key
+from tool.framework.tool import DelegatedToolArguments, ToolInfo, ToolResult, ToolContext, define_tool
 
 from mcp.catalogue import (
     MCP_CANONICAL_DIGEST_LEN, McpBinding, McpMetaIndexEntry, bounded_meta_text, build_bindings,
@@ -59,74 +59,25 @@ def _canonical_resource_id(server: object, uri: object) -> str:
     return f"{MCP_RESOURCE_CANONICAL_PREFIX}{token}"
 
 
-def _bounded_resource_contents(contents: object) -> tuple[str, bool]:
-    """Render only MCP resource body fields, within the shared output cap.
+def _resource_text(contents: object) -> str:
+    """Render only an MCP resource's body fields: each text, and a placeholder for each binary.
 
-    This renderer creates the bounded model preview. Enabled trajectory
-    recording retains the public body through its credential-redacted,
-    authorized payload store, never an ungoverned host output file.
+    Unknown remote fields (including a generic ``content``) are not a resource
+    body contract and are never reflected. The dispatcher bounds the length of
+    this text like any tool output (``bound_tool_output``).
     """
-
-    from tool.framework.truncation import MAX_BYTES, MAX_LINES
-
-    notice = "\n\n... MCP resource output truncated at the safe context limit ..."
-    notice_bytes = len(notice.encode("utf-8"))
-    payload_byte_limit = max(0, MAX_BYTES - notice_bytes)
-    payload_line_limit = max(1, MAX_LINES - notice.count("\n"))
     if not isinstance(contents, list):
-        return "(empty)", False
-
+        return "(empty)"
     chunks: list[str] = []
-    used_bytes = 0
-    used_lines = 0
-    truncated = False
     for item in contents:
         if not isinstance(item, dict):
             continue
         if "text" in item:
-            raw = str(item.get("text") or "")
+            chunks.append(str(item.get("text") or ""))
         elif "blob" in item:
             mime = bounded_meta_text(item.get("mimeType", "unknown"), 120)
-            raw = f"[Binary data: {mime or 'unknown'}]"
-        else:
-            # Unknown remote fields (including a generic `content`) are not a
-            # resource body contract and must not be reflected accidentally.
-            continue
-
-        separator = "\n" if chunks else ""
-        remaining_bytes = payload_byte_limit - used_bytes
-        remaining_lines = payload_line_limit - used_lines
-        separator_bytes = len(separator.encode("utf-8"))
-        if remaining_bytes <= separator_bytes or remaining_lines <= 0:
-            truncated = True
-            break
-        content_byte_limit = remaining_bytes - separator_bytes
-
-        # Slice before UTF-8 encoding or line splitting. At most MAX_BYTES
-        # characters from any untrusted field are copied for this preview.
-        char_prefix = raw[:content_byte_limit]
-        encoded = char_prefix.encode("utf-8")
-        if len(encoded) > content_byte_limit:
-            char_prefix = encoded[:content_byte_limit].decode("utf-8", errors="ignore")
-        line_prefix = "\n".join(char_prefix.split("\n")[:remaining_lines])
-        candidate = separator + line_prefix
-        candidate_bytes = len(candidate.encode("utf-8"))
-        chunks.append(candidate)
-        used_bytes += candidate_bytes
-        used_lines += line_prefix.count("\n") + 1
-
-        if len(line_prefix) < len(raw):
-            truncated = True
-            break
-
-    rendered = "".join(chunks) or "(empty)"
-    if truncated:
-        rendered += notice
-    # Keep this assertion beside the renderer: future notice edits must not
-    # silently turn the documented hard limit into a soft target.
-    assert len(rendered.encode("utf-8")) <= MAX_BYTES
-    assert rendered.count("\n") + 1 <= MAX_LINES
-    return rendered, truncated
+            chunks.append(f"[Binary data: {mime or 'unknown'}]")
+    return "\n".join(chunks) or "(empty)"
 
 
 def _binding_rule_action(
@@ -255,26 +206,6 @@ def _has_evidence(
     return key is not None and _DISCOVERY_EVIDENCE.get(key, 0.0) > now
 
 
-async def _authorize_underlying(
-    ctx: ToolContext, canonical_id: str, arguments: dict
-) -> ToolResult | None:
-    # Reuse the call-local grant only for the exact canonical operation and wire arguments.
-    arguments_key = permission_arguments_key(arguments)
-    if (
-        ctx._authorized_tool_id == canonical_id
-        and ctx._authorized_tool_args_key == arguments_key
-    ):
-        return None
-    authorize = ctx._authorize_tool
-    if authorize is None:
-        return ToolResult(
-            title="Permission unavailable",
-            output="MCP execution was blocked because its underlying permission could not be checked.",
-            metadata={"blocked": True},
-        )
-    return await authorize(canonical_id, arguments)
-
-
 def _bounded_utf8_text(value: object, max_bytes: int) -> tuple[str, bool]:
     """Return a UTF-8-safe prefix without encoding an unbounded input."""
 
@@ -372,6 +303,7 @@ def _mcp_failure_result(
                 or output_truncated
             ),
             "identity_redacted": True,
+            "error": True,
         },
     )
 
@@ -382,106 +314,104 @@ def _mcp_result_title(canonical_id: str, *, is_error: bool) -> str:
     return f"{'Error: ' if is_error else ''}{canonical_id}"
 
 
-async def _render_mcp_result(result: dict, canonical_id: str, ctx: ToolContext) -> ToolResult:
-    """Keep the original wire JSON and put any model-readable copy in this call's file system."""
-    from agent.recording import retain_full_output
-    from core.identifier import ascending
-    from tool.framework.truncation import MAX_BYTES, MAX_LINES, SANDBOX_WRITE_TIMEOUT_S, head_within, overflow_dir
+def _render_mcp_result(result: dict, canonical_id: str) -> ToolResult:
+    """The MCP result as the model reads it: its wire JSON, unchanged.
 
-    raw = json.dumps(result, ensure_ascii=False, default=str)
-    retain_full_output(ctx, raw)
+    The dispatcher bounds its length like any tool output and, with the
+    overflow switch on, saves the whole text in the sandbox
+    (``bound_tool_output``).
+    """
     is_error = bool(result.get("isError"))
-    title = _mcp_result_title(canonical_id, is_error=is_error)
-    if len(raw.encode("utf-8")) <= MAX_BYTES and raw.count("\n") < MAX_LINES:
-        return ToolResult(title=title, output=raw, metadata={"error": is_error})
-
-    hint = "Full output could not be saved in this execution space."
-    directory = overflow_dir(ctx.session_id)
-    if directory is not None:
-        stem = f"{directory}/{ascending('tool')}"
-        raw_path = f"{stem}.json"
-        try:
-            files = ctx.files
-            await asyncio.wait_for(files.write_file(raw_path, raw), timeout=SANDBOX_WRITE_TIMEOUT_S)
-            hint = f"Full output saved to: {raw_path}"
-            # Deployed Action Servers clip each physical line of a read at 2,000
-            # characters. The compact JSON is a single line, so also paginate a
-            # lossless view without changing the file that JSON consumers open.
-            if len(raw) > 2000:
-                view_path = f"{stem}.txt"
-                view = "\n".join(raw[i:i + 2000] for i in range(0, len(raw), 2000))
-                await asyncio.wait_for(files.write_file(view_path, view), timeout=SANDBOX_WRITE_TIMEOUT_S)
-                hint += (f"\nUse read with offset/limit on {view_path}. "
-                         "Remove the line-number prefixes and join the lines without separators to recover the original JSON.")
-        except Exception as exc:
-            log.warning("MCP output write failed: %s", type(exc).__name__)
-    note = "\n\n" + hint
-    preview = head_within(raw, MAX_LINES - note.count("\n"), MAX_BYTES - len(note.encode("utf-8")))
-    return ToolResult(title=title, output=preview + note, metadata={"truncated": True, "error": is_error})
+    return ToolResult(
+        title=_mcp_result_title(canonical_id, is_error=is_error),
+        output=json.dumps(result, ensure_ascii=False, default=str),
+        metadata={"error": is_error},
+    )
 
 
-def _make_mcp_executor(server_name: str, tool_name: str, canonical_id: str, parameter_model: type[BaseModel]):
-    """Authorize and dispatch the exact arguments accepted by the advertised tool."""
+def _stops_run(error: Exception) -> bool:
+    """Whether ``error`` stops the run rather than failing this MCP call (as in bash and read)."""
+    from agent.driver import LeaseLostError
+    from agent.extensions import stops_tool_call
+    from question.question import QuestionSuspended
+    from question.runtime import RunRevoked
 
-    async def executor(args, ctx: ToolContext) -> ToolResult:
-        if not ctx.sandbox:
-            return ToolResult(
-                title=f"MCP tool error: {canonical_id}",
-                output="No sandbox available for MCP tool execution.",
-                metadata={"identity_redacted": True},
-            )
-        try:
-            try:
-                if isinstance(args, parameter_model):
-                    arguments = args.model_dump()
-                else:
-                    raw = args.model_dump() if isinstance(args, BaseModel) else args
-                    arguments = parameter_model.model_validate(raw).model_dump()
-            except ValidationError as exc:
-                return ToolResult(title="Invalid MCP arguments", output=str(exc),
-                                  metadata={"error": True, "error_code": "invalid_arguments"})
+    return isinstance(error, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(error)
 
-            blocked = await _authorize_underlying(ctx, canonical_id, arguments)
-            if blocked is not None:
-                return blocked
 
-            log.info(
-                "Calling MCP tool %s argument_count=%s",
-                canonical_id,
-                len(arguments),
-            )
-            result = await ctx.sandbox.call_mcp_tool(
-                server_name, tool_name, arguments,
-            )
-            log.info(
-                "MCP tool %s returned is_error=%s",
-                canonical_id,
-                bool(result.get("isError")),
-            )
+async def _call_mcp(
+    ctx: ToolContext,
+    binding: McpBinding,
+    arguments: dict,
+    *,
+    title_prefix: str,
+) -> ToolResult:
+    """Send arguments the dispatcher validated and authorized, and render the result as text."""
+    canonical_id = binding.canonical_id
+    if not ctx.sandbox:
+        return ToolResult(
+            title=f"{title_prefix}: {canonical_id}",
+            output="No sandbox available for MCP tool execution.",
+            metadata={"error": True, "identity_redacted": True},
+        )
+    try:
+        log.info(
+            "Calling MCP tool %s argument_count=%s",
+            canonical_id,
+            len(arguments),
+        )
+        result = await ctx.sandbox.call_mcp_tool(binding.server, binding.name, arguments)
+        log.info(
+            "MCP tool %s returned is_error=%s",
+            canonical_id,
+            bool(result.get("isError")),
+        )
+        return _render_mcp_result(result, canonical_id)
+    except Exception as e:
+        # A revoked run or lost lease stops the run now, not at its next fence.
+        if _stops_run(e):
+            raise
+        # Exception messages from remote clients can embed full URLs or
+        # rejected argument values. The model receives a bounded actionable
+        # error below; shared logs keep only the exception class.
+        log.error(
+            "MCP tool %s failed: %s",
+            canonical_id,
+            type(e).__name__,
+        )
+        return _mcp_failure_result(
+            e,
+            canonical_id=canonical_id,
+            raw_server=binding.server,
+            raw_tool=binding.name,
+            title_prefix=title_prefix,
+        )
 
-            return await _render_mcp_result(result, canonical_id, ctx)
-        except Exception as e:
-            # Exception messages from remote clients can embed full URLs or
-            # rejected argument values. The model receives a bounded actionable
-            # error below; shared logs keep only the exception class.
-            log.error(
-                "MCP tool %s failed: %s",
-                canonical_id,
-                type(e).__name__,
-            )
-            return _mcp_failure_result(
-                e,
-                canonical_id=canonical_id,
-                raw_server=server_name,
-                raw_tool=tool_name,
-                title_prefix="MCP tool error",
-            )
 
+def _direct_tool(binding: McpBinding, parameter_model: type[BaseModel]) -> ToolInfo:
+    """One advertised MCP tool: its schema model (also its permission target) and the sandbox call."""
+
+    async def call(arguments: BaseModel, ctx: ToolContext) -> ToolResult:
+        return await _call_mcp(ctx, binding, arguments.model_dump(), title_prefix="MCP tool error")
+
+    tool = define_tool(
+        binding.provider_name,
+        description=f"[MCP:{binding.server}] {binding.description}",
+        parameters=parameter_model,
+        execute=call,
+        sandbox_required=True,
+        source="mcp",
+        plane="sandbox",
+        canonical_id=binding.canonical_id,
+        provider_name=binding.provider_name,
+        pack=None,
+        same_response_safe=False,
+    )
     # Internal-only identity metadata used by catalogue/wire contract tests and
     # collision-safe merge code; it is never serialized to the provider.
-    executor._mcp_canonical_id = canonical_id
-    executor._mcp_raw_identity = (server_name, tool_name)
-    return executor
+    tool.execute._mcp_canonical_id = binding.canonical_id
+    tool.execute._mcp_raw_identity = (binding.server, binding.name)
+    return tool
 
 
 # When MCP tools exceed this threshold, switch to the two meta-tool pattern
@@ -494,7 +424,7 @@ MCP_META_TOOL_THRESHOLD = 40
 
 def _create_direct_tools(
     bindings: list[McpBinding],
-    schema_models: dict[str, type[BaseModel]] | None = None,
+    schema_models: dict[str, type[BaseModel]] | None,
 ) -> dict[str, ToolInfo]:
     """Materialize permission-filtered bindings without editing their schemas."""
     tools: dict[str, ToolInfo] = {}
@@ -511,20 +441,7 @@ def _create_direct_tools(
             )
             continue
 
-        executor = _make_mcp_executor(binding.server, binding.name, binding.canonical_id, param_model)
-        tools[binding.provider_name] = ToolInfo(
-            id=binding.provider_name,
-            description=f"[MCP:{binding.server}] {binding.description}",
-            parameters=param_model,
-            execute=executor,
-            sandbox_required=True,
-            source="mcp",
-            plane="sandbox",
-            canonical_id=binding.canonical_id,
-            provider_name=binding.provider_name,
-            pack=None,
-            same_response_safe=False,
-        )
+        tools[binding.provider_name] = _direct_tool(binding, param_model)
     return tools
 
 
@@ -599,10 +516,9 @@ def _create_meta_tools(
             ),
         )
 
-    async def find_executor(args, ctx: ToolContext) -> ToolResult:
-        params = args.model_dump() if hasattr(args, "model_dump") else dict(args)
-        query = params.get("query", "").casefold().strip()
-        server_filter = params.get("server", "")
+    async def find_executor(args: FindToolParams, ctx: ToolContext) -> ToolResult:
+        query = args.query.casefold().strip()
+        server_filter = args.server
 
         max_calls = max(1, int(ctx._capability_max_search_calls))
         max_reveals = max(1, int(ctx._capability_max_reveals))
@@ -743,8 +659,8 @@ def _create_meta_tools(
 
         return ToolResult(title=f"Found {len(matches)} MCP tools", output=output)
 
-    find_tool = ToolInfo(
-        id="mcp_find_tool",
+    find_tool = define_tool(
+        "mcp_find_tool",
         description=(
             f"Search {len(bindings)} available MCP tools by keyword. Returns canonical IDs, descriptions, and parameter schemas. "
             f"Bounded server hints: {server_summary or '(none)'}. Use this FIRST to find the right tool, then use mcp_call_tool to execute it."
@@ -796,64 +712,25 @@ def _create_meta_tools(
             self.arguments = checked_meta_arguments(self.canonical_id, self.arguments)
             return self
 
-    async def call_executor(args, ctx: ToolContext) -> ToolResult:
-        if not ctx.sandbox:
-            return ToolResult(title="Error", output="No sandbox available")
-        params = args.model_dump() if hasattr(args, "model_dump") else dict(args)
-        canonical_id = params.get("canonical_id", "")
-        arguments = params.get("arguments", {})
-
-        binding = tool_index.get(canonical_id)
+    async def call_executor(args: CallToolParams, ctx: ToolContext) -> ToolResult:
+        binding = tool_index.get(args.canonical_id)
         if binding is None:
             return ToolResult(
                 title="MCP tool unavailable",
                 output="That exact MCP canonical_id is not available. Use mcp_find_tool again.",
                 metadata={"blocked": True},
             )
+        # Validation checked the evidence too; it may have expired since.
         if not is_discovered(binding, ctx):
             return ToolResult(
                 title="MCP discovery required",
                 output="This MCP tool is not authorized by current discovery evidence. Use mcp_find_tool first.",
                 metadata={"blocked": True},
             )
+        return await _call_mcp(ctx, binding, args.arguments, title_prefix="MCP call failed")
 
-        try:
-            if not isinstance(args, CallToolParams):
-                from tool.framework.argument_repair import validate
-                arguments = validate(CallToolParams, params, tool_id="mcp_call_tool").arguments
-        except ValueError as exc:
-            return ToolResult(title="Invalid MCP arguments", output=str(exc),
-                              metadata={"error": True, "error_code": "invalid_arguments"})
-        blocked = await _authorize_underlying(ctx, binding.canonical_id, arguments)
-        if blocked is not None:
-            return blocked
-
-        try:
-            log.info(
-                "Calling MCP tool %s argument_count=%s",
-                binding.canonical_id,
-                len(arguments),
-            )
-            result = await ctx.sandbox.call_mcp_tool(
-                binding.server, binding.name, arguments
-            )
-            return await _render_mcp_result(result, binding.canonical_id, ctx)
-        except Exception as e:
-            log.error(
-                "MCP tool %s failed: %s",
-                binding.canonical_id,
-                type(e).__name__,
-            )
-            return _mcp_failure_result(
-                e,
-                canonical_id=binding.canonical_id,
-                raw_server=binding.server,
-                raw_tool=binding.name,
-                title_prefix="MCP call failed",
-            )
-
-    call_tool = ToolInfo(
-        id="mcp_call_tool",
+    call_tool = define_tool(
+        "mcp_call_tool",
         description=(
             "Call an MCP tool by the exact canonical_id returned by mcp_find_tool. "
             "Pass arguments as a JSON object matching the discovered parameter schema."
@@ -989,37 +866,28 @@ def create_mcp_resource_tool() -> ToolInfo:
         server: str = Field(description="MCP server name that owns the resource")
         uri: str = Field(description="Resource URI to read")
 
-    async def executor(args, ctx: ToolContext) -> ToolResult:
+    async def executor(args: ReadResourceParams, ctx: ToolContext) -> ToolResult:
         if not ctx.sandbox:
-            return ToolResult(title="Error", output="No sandbox available")
+            return ToolResult(title="Error", output="No sandbox available", metadata={"error": True})
         try:
-            params = ReadResourceParams.model_validate(
-                args.model_dump() if hasattr(args, "model_dump") else args
-            ).model_dump()
-            result = await ctx.sandbox.read_mcp_resource(params["server"], params["uri"])
-            contents = result.get("contents", []) if isinstance(result, dict) else []
-            from agent.recording import enabled, retain_full_output
-            if enabled(getattr(ctx, "user_id", None)) and isinstance(contents, list):
-                retain_full_output(ctx, json.dumps([
-                    {key: value for key, value in item.items() if key in {"text", "blob", "mimeType", "uri"}}
-                    for item in contents if isinstance(item, dict) and ("text" in item or "blob" in item)
-                ], ensure_ascii=False, default=str))
-            output, truncated = _bounded_resource_contents(contents)
-            return ToolResult(
-                title=f"Resource: {bounded_meta_text(params['uri'], MCP_RESOURCE_TITLE_CHARS)}",
-                output=output,
-                metadata={"truncated": truncated},
-            )
+            result = await ctx.sandbox.read_mcp_resource(args.server, args.uri)
         except Exception as e:
+            if _stops_run(e):
+                raise
             log.error("MCP resource read failed error_type=%s", type(e).__name__)
             return ToolResult(
                 title="Resource read error",
                 output="The MCP resource could not be read safely.",
                 metadata={"error": True},
             )
+        contents = result.get("contents", []) if isinstance(result, dict) else []
+        return ToolResult(
+            title=f"Resource: {bounded_meta_text(args.uri, MCP_RESOURCE_TITLE_CHARS)}",
+            output=_resource_text(contents),
+        )
 
-    return ToolInfo(
-        id="mcp_read_resource",
+    return define_tool(
+        "mcp_read_resource",
         description="Read a resource from a connected MCP server by URI. Use this to fetch context from MCP resources.",
         parameters=ReadResourceParams,
         execute=executor,

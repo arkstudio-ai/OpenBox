@@ -155,15 +155,19 @@ def tools(state, monkeypatch):
 
 
 async def test_revoked_run_executes_no_tool_batch_child_or_defined_tool(state, tools):
+    import copy
+    from tests.unit.test_batch_parallel_safety import _install_batch_dispatcher
     from tool import batch
 
     async def plain(args, ctx):
         tools.executed.append("plain")
         return ToolResult(output="plain")
 
+    batch_ctx = await _install_batch_dispatcher(copy.copy(tools.ctx), tools.hooks)
+
     def batched(label):
         return batch.execute(batch.BatchArgs(invocations=[batch.Invocation(tool="effect",
-                                                                           parameters={"label": label})]), tools.ctx)
+                                                                           parameters={"label": label})]), batch_ctx)
     ticket = await runtime.start_run("s1", "u1")
     with acting_as(ticket):
         await tools.hooks.wrap_execute("effect", tools.defined.execute, {"label": "owned"}, tools.ctx,

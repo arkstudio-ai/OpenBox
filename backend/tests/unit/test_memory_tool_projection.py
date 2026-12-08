@@ -19,6 +19,7 @@ from memory.tool_projection import revalidate_memory_tool_messages
 from models.message import TextPart, ToolPartData, ToolStateCompleted
 from session.agent_event_log import load_canonical_model_surface
 from session.session import create_assistant_message, get_messages, save_part, update_message_info
+from tests.unit.test_batch_parallel_safety import _install_batch_dispatcher
 from tests.unit.test_memory_pipeline import _finish_turn, pipeline_database  # noqa: F401
 from tests.unit.test_memory_tools import manual_memory, seed_tools, tool_context
 from memory import tools
@@ -305,6 +306,7 @@ async def test_batch_refuses_memory_reads_before_execution(monkeypatch, operatio
     ctx = tool_context(seed)
     ctx._tool_execution_lookup = {operation: define_tool(operation, description="test",
         parameters=tools.MemorySearchArgs, execute=read, parallel_safe=True)}
+    await _install_batch_dispatcher(ctx)
     result = await batch.execute(batch.BatchArgs(invocations=[batch.Invocation(tool=operation, parameters={})]), ctx)
     assert "Call memory and task reads directly" in result.output and not calls
 

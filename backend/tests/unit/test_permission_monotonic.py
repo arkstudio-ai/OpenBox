@@ -11,6 +11,7 @@ from agent.loop import _get_permission_rules, _get_platform_guard_rules
 from permission.permission import PermissionDeniedError, Rule
 from tool.batch import BatchArgs, Invocation, execute as execute_batch
 from tool.tool import ToolContext, ToolResult
+from tests.unit.test_batch_parallel_safety import _batch_ctx, state  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -299,7 +300,7 @@ async def test_read_like_search_tools_cannot_bypass_a_sensitive_path_deny(
 
 
 @pytest.mark.asyncio
-async def test_batch_grep_reuses_the_same_sensitive_read_authorization(monkeypatch):
+async def test_batch_grep_reuses_the_same_sensitive_read_authorization(state, monkeypatch):
     import tool.registry as registry
     from tool.grep import grep_tool
 
@@ -312,10 +313,7 @@ async def test_batch_grep_reuses_the_same_sensitive_read_authorization(monkeypat
         ],
     )
     monkeypatch.setitem(registry._tools, "grep", grep_tool)
-    ctx = ToolContext(
-        available_tools=frozenset({"batch", "grep"}),
-        _authorize_tool=hooks.authorize_tool,
-    )
+    ctx = await _batch_ctx(hooks, available_tools=frozenset({"batch", "grep"}))
 
     result = await execute_batch(
         BatchArgs(

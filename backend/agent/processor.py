@@ -1375,7 +1375,7 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
         try:
             hook_prepared = await s.hooks.prepare_execute(
                 str(canonical_tool_id), tool_info.execute, tool_args, s.ctx,
-                part_id=tool_part.id, isolate_context=parallel_safe,
+                part_id=tool_part.id, isolate_context=parallel_safe, tool=tool_info,
             )
         except Exception as exc:
             stopped = _stopped_call(exc)

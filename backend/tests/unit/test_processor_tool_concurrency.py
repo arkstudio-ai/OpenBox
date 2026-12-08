@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel
 
 from agent import processor as processor_mod
 from agent.agent import AgentDef
@@ -16,8 +17,9 @@ from models.message import ToolPartData
 from tool.tool import ToolContext, ToolInfo, ToolResult
 
 
-class Args:
-    """ToolInfo parameter placeholder; the mocked provider never serializes it."""
+class Args(BaseModel):
+    """The mocked calls' arguments; the dispatcher validates each call against it before the body runs."""
+    id: str = ""
 
 
 def tool_info(tool_id: str, body, *, parallel_safe: bool) -> ToolInfo:
@@ -162,6 +164,7 @@ async def run_step(
     abort: asyncio.Event,
     stream,
     tool_body_timeout_seconds: float | None = None,
+    **binding,
 ):
     monkeypatch.setattr(processor_mod, "stream_llm", stream)
     timeout_kwargs = (
@@ -185,6 +188,7 @@ async def run_step(
         abort=abort,
         doom_loop_history=[],
         **timeout_kwargs,
+        **binding,
     )
 
 
@@ -538,8 +542,6 @@ async def test_processor_timeout_cleans_hook_context_and_commits_explicit_error(
     previous_nested_authorizer = object()
     ctx = ToolContext(
         sandbox=Sandbox(),
-        _authorized_tool_id="outer-tool",
-        _authorized_tool_args_key="outer-args",
         _on_output=previous_output,
         _authorize_tool=previous_nested_authorizer,
     )
@@ -562,8 +564,6 @@ async def test_processor_timeout_cleans_hook_context_and_commits_explicit_error(
         "body-cancelled",
         "request-exit",
     ]
-    assert ctx._authorized_tool_id == "outer-tool"
-    assert ctx._authorized_tool_args_key == "outer-args"
     assert ctx._on_output is previous_output
     assert ctx._authorize_tool is previous_nested_authorizer
 
@@ -606,8 +606,6 @@ async def test_processor_external_cancellation_is_not_persisted_as_timeout(
     monkeypatch.setattr(hooks, "authorize_tool", allow)
     previous_output = object()
     ctx = ToolContext(
-        _authorized_tool_id="outer-tool",
-        _authorized_tool_args_key="outer-args",
         _on_output=previous_output,
     )
     running = asyncio.create_task(run_step(
@@ -624,8 +622,6 @@ async def test_processor_external_cancellation_is_not_persisted_as_timeout(
     with pytest.raises(asyncio.CancelledError):
         await running
     assert body_cancelled.is_set()
-    assert ctx._authorized_tool_id == "outer-tool"
-    assert ctx._authorized_tool_args_key == "outer-args"
     assert ctx._on_output is previous_output
     assert not any(
         save["metadata"].get("failure_code") == "tool_timeout"

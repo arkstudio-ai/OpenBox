@@ -127,6 +127,8 @@ async def finish_tool_call(call: ToolCall, result: Any) -> Any:
 class _StagedCall:
     ctx: Any
     part_id: str
+    #: The call's arguments as the dispatcher validated them, or None.
+    arguments: Any = None
     open: bool = True
     claimed: bool = False
 
@@ -135,14 +137,13 @@ _staged_call: ContextVar[_StagedCall | None] = ContextVar("staged_tool_call", de
 
 
 @contextmanager
-def staged_tool_call(ctx, part_id: str) -> Iterator[_StagedCall]:
+def staged_tool_call(ctx, part_id: str, arguments=None) -> Iterator[_StagedCall]:
     """A dispatcher runs this call's stages itself around the body it calls in this block.
 
-    The body claims the call (``claim_staged_call``) when it runs a pipeline of
-    its own (``define_tool``): it then runs only its finishers. After the body,
-    ``claimed`` tells the dispatcher whether to run the finishers itself.
+    The body claims the call (``claim_staged_call``) when it has a pipeline of
+    its own (``define_tool``): it then runs only the body, on ``arguments``.
     """
-    state = _StagedCall(ctx, part_id)
+    state = _StagedCall(ctx, part_id, arguments)
     token = _staged_call.set(state)
     try:
         yield state
@@ -151,19 +152,18 @@ def staged_tool_call(ctx, part_id: str) -> Iterator[_StagedCall]:
         _staged_call.reset(token)
 
 
-def claim_staged_call(ctx) -> bool:
-    """``define_tool``: whether a dispatcher staged exactly this call, and nothing claimed it yet.
+def claim_staged_call(ctx) -> _StagedCall | None:
+    """``define_tool``: the staged call when a dispatcher staged exactly this call and nothing claimed it yet.
 
-    True claims it, so its body runs only the finishers. False means nobody
-    staged this call (a direct call, or a body's own nested call): the body runs
-    every stage itself.
+    Claiming it means the body runs alone. None means nobody staged this call
+    (a direct call, or a body's own nested call): the body runs every stage itself.
     """
     state = _staged_call.get()
     if (state is None or not state.open or state.claimed or state.ctx is not ctx
             or state.part_id != getattr(ctx, "part_id", None)):
-        return False
+        return None
     state.claimed = True
-    return True
+    return state
 
 
 def tool_control_exceptions() -> tuple[type[BaseException], ...]:

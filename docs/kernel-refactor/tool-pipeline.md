@@ -8,13 +8,15 @@ Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性�
 
 批量调用按本步绑定解析模型传来的子调用。付费计数、运行环境准备和超时计算采用同一套参数解析规则。每个子调用通过授权后校验本地参数模型，整批通过后才派发。如果授权期间工具改为独占，调度器先等待在途工具提交结果，再使用已取得的授权执行该工具。控制异常会停止派发并取消在途任务，已取得回执、未开始和结果未知分别落库；媒体工具按当前输入和持久化业务记录确认已提交的作业，接管运行可以继续核对作业。批次分别报告已返回的调用、已完成、失败、等待供应商完成和结果未知的数量。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
 
-图片插件负责付费调用的计数规则和模型可见上限。生产启动校验图片目录提供的 `check_batch` 与 `batch_guidance`，独立装配的图片工具也携带同一计数规则。顶层调用和 `batch` 子调用先按本步绑定解析别名，再校验整个响应。模型查询和参数预检不占付费额度。批量子调用共用预检规则；没有运行凭据的直接调用也按模型顺序发布终态，已超时的调用保留结果未知标记。[图片策略](../../backend/image/batch_policy.py) · [批量回归](../../backend/tests/unit/test_batch_parallel_safety.py)
+图片插件负责付费调用的计数规则和模型可见上限。生产启动校验图片目录提供的 `check_batch` 与 `batch_guidance`，独立装配的图片工具也携带同一计数规则。顶层调用和 `batch` 子调用先按本步绑定解析别名，再校验整个响应。模型查询和参数预检不占付费额度。批量子调用共用预检规则，按模型顺序发布终态，已超时的调用保留结果未知标记。[图片策略](../../backend/image/batch_policy.py) · [批量回归](../../backend/tests/unit/test_batch_parallel_safety.py)
 
-`read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。MCP 的普通工具和动态工具共用结果处理。超长 JSON 保存到同一文件后端的会话目录，过长的单行另提供可分段读取的文本视图。保存失败时保留有界预览，轨迹录制继续遵循独立策略。[目录指令](../../backend/session/instruction.py) · [MCP 结果处理](../../backend/mcp/mcp_tool.py)
+`read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。路径无效和读取失败都是失败的调用。[目录指令](../../backend/session/instruction.py)
+
+MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_tool` 定义，只提供三样：参数模型、权限目标（规范 ID 和发出的参数），以及把结果渲染成文本的函数（工具结果是原样的 JSON，资源只取正文字段）。校验、授权、限长和溢出文件都走下文的统一流程：超长结果按 `bound_tool_output` 截断，开关 `agent_tuning.tool_output_overflow_in_sandbox` 打开时整份写成会话目录里的 `tool_<ULID>.txt`，由同一处定期清理。调用超时、服务端失败和没有沙箱都是失败的调用；运行被撤销、租约丢失或阶段拒绝时，异常原样抛出。[MCP 工具](../../backend/mcp/mcp_tool.py) · [MCP 回归](../../backend/tests/unit/test_mcp_security.py)
 
 ### 同一响应中的调用边界
 
-显式 `batch` 接受 1 至 25 个独立子调用。派发前逐项校验外层权限、参数，以及 MCP 实际工具的规范 ID 和规范化参数所需的权限。任一项被拒时，新子调用的派发次数为零。执行器使用预检通过的参数，动态 MCP 在发送前仍核对当前发现凭据。调用内的授权只对相同规范 ID 和参数生效。工具声明中的对象数组和本地引用按服务端契约向模型公布。外部服务在派发后仍可能失败，批次按子调用保存和返回结果。[MCP 回归](../../backend/tests/unit/test_mcp_security.py) · [事件回归](../../backend/tests/unit/test_tool_pipeline.py)
+显式 `batch` 接受 1 至 25 个独立子调用。派发前逐项校验参数，再检查外层权限，以及 MCP 实际工具按规范 ID 和规范化参数所需的权限。任一项被拒时，新子调用的派发次数为零。工具体使用校验后的参数，动态 MCP 在发送前仍核对当前发现凭据。每个调用只授权这一次，工具体内不再授权。工具声明中的对象数组和本地引用按服务端契约向模型公布。外部服务在派发后仍可能失败，批次按子调用保存和返回结果。[MCP 回归](../../backend/tests/unit/test_mcp_security.py) · [事件回归](../../backend/tests/unit/test_tool_pipeline.py)
 
 持久化批次在执行守卫和预算准入通过后才写入 `running`，然后发布 `tool.running` 并交给工具执行。中断时，恢复代码用 `recovery_code=tool_not_started` 标记已证明未派发的位置，下次接管仍需重新授权。可能已经派发的位置继续核对业务回执。已有结果和结果未知的位置都不会再次提交。已发布运行事件的子调用，在当前代次仍有效时按实际回执发布完成或错误事件。[中断与恢复回归](../../backend/tests/unit/test_tool_pipeline.py) · [付费回执回归](../../backend/tests/unit/test_image_batch_recovery.py)
 
@@ -22,20 +24,35 @@ Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性�
 
 恢复已持久化的图片批次时，调度器按原用户、会话、消息和父调用定位子调用，再核对工具、位置及输入。已经返回的回执沿用原结果，运行中或结果未知的条目通过已有业务记录对账。图片上限收紧时，仅待派发的条目进入本次限额计算。相同位置的输入发生变化会报冲突。[图片批次恢复回归](../../backend/tests/unit/test_image_batch_recovery.py)
 
-显式 `batch` 在普通路径和持久化路径都只检查一次本批子项。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py)
+显式 `batch` 只经持久化调度执行，每批只检查一次子项；没有持久化调度的调用（没有会话或消息）得到「Batch unavailable」。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py)
 
-MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、搜索索引与参数模型。工具入口在每次调用时核对当前权限，搜索后调用还会验证该作用域中的发现记录。[目录和缓存](../../backend/mcp/catalogue.py) · [工具执行](../../backend/mcp/mcp_tool.py)
+MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、搜索索引与参数模型。每次调用由调度器按规范 ID 授权。搜索后调用在校验参数时就核对该作用域中的发现记录，未发现的调用不会询问任何人。[目录和缓存](../../backend/mcp/catalogue.py) · [工具执行](../../backend/mcp/mcp_tool.py)
 
 ## 审批和实际执行
 
 工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)
 
-`define_tool` 的参数校验、执行守卫、准入、包装和结果收尾位于[工具框架](../../backend/tool/framework/tool.py)。调用方的权限策略及工具阶段继续在原检查点运行。新增平台工具通过[加载器](../../backend/tool/platform_loader/)接入；产品工具在各自的包中维护定义。[生产装配](../../backend/kernel_plugins.py)
+每个工具调用（顶层、`batch` 和 `browser_action` 的子调用）都由 [ToolHooks](../../backend/agent/hooks.py) 按同一顺序执行：
+
+| 顺序 | 阶段 | 位置 |
+|---|---|---|
+| 1 | 执行守卫、提问跳过、桌面准备 | `prepare_execute` |
+| 2 | 按工具定义的参数模型校验（含修复）；失败即结束，不询问、不发布 `TOOL_RUNNING` | `prepare_execute` |
+| 3 | 授权：工具本身，以及委托参数的实际目标（`DelegatedToolArguments.permission_target`），用校验后的参数各一次 | `prepare_execute` |
+| 4 | 守卫、准入（`ToolAdmission`） | `dispatch_execute` |
+| 5 | `TOOL_RUNNING`、`tool.started`（记录校验后的参数）、工具体计时开始 | `dispatch_execute` |
+| 6 | 包装（`ToolWrapper`）里的工具体，工具体之后的 `ToolFinisher` | `dispatch_execute` |
+| 7 | `tool.output` 记录限长前的结果，然后 `bound_tool_output` 限长并写入 `duration` | `dispatch_execute` |
+| 8 | `TOOL_COMPLETED` 或 `TOOL_ERROR`：结果带 `error` 或 `blocked` 即为失败 | `finalize_execute` |
+
+`define_tool` 只提供工具体：调度器把校验后的参数经 `staged_tool_call` 交给它。延迟目录和 Light 的包装器把原始参数转交给内层工具时，内层不再记录 `tool.started`、不再限长；内层的参数模型不同时只重新校验。没有调度器的直接调用（测试、工具体自己发起的调用）由 `define_tool` 自己走第 2、4 至 7 步，委托参数经 `ctx._authorize_tool` 授权。[工具框架](../../backend/tool/framework/tool.py) · [流水线回归](../../backend/tests/unit/test_tool_pipeline.py)
+
+新增平台工具通过[加载器](../../backend/tool/platform_loader/)接入；产品工具在各自的包中维护定义。[生产装配](../../backend/kernel_plugins.py)
 
 ## 2026-11-29 的迁移记录
 
 
-> 2026-11-29 第二次审查之后的改动：工具阶段现在每次调用只跑一次，通用捕获处还会原样抛出结局为 ABORT 或 END_TURN 的异常。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。
+> 2026-11-29 第二次审查之后的改动：工具阶段现在每次调用只跑一次，通用捕获处还会原样抛出结局为 ABORT 或 END_TURN 的异常。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。2026-12-08 起校验和限长也由调度器负责，现行顺序见上文「审批和实际执行」；下表第 1、4、7 行只描述直接调用。
 
 依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 第 6、8 节，第 10 节"其余几个内核接口"里的三项（工具流水线的三个阶段和守卫；文件和进程两个执行接口；提问续跑的注册表），第 16 节。接口都在 `agent/extensions.py`（执行空间在 `agent/execution_space.py`），注册都在入口 `main._build_kernel_extensions`，测试用的同一套在 `tests/conftest.py`。
 

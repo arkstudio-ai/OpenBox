@@ -151,6 +151,34 @@ async def test_invalid_tool_arguments_never_have_execution_start(recorded):
 
 
 @pytest.mark.asyncio
+async def test_a_wrapped_tool_records_one_start_and_one_output(recorded):
+    """The deferred and Light wrappers pass the call on to a define_tool body:
+    the hooks and that body each recorded tool.started and tool.output."""
+    from dataclasses import replace
+    from agent.hooks import ToolHooks
+
+    class Args(BaseModel):
+        value: str
+
+    async def execute(args, ctx):
+        return ToolResult(output=f"inner {args.value}")
+    inner = define_tool("example", description="Example", parameters=Args, execute=execute, sandbox_required=False)
+
+    async def wrapper(args, ctx):
+        return await inner.execute(args, ctx)
+    tool = replace(inner, execute=wrapper)
+    hooks = ToolHooks("session", "owner")
+
+    async def allow(*args, **kwargs):
+        return None
+    hooks.authorize_tool = allow
+    result = await hooks.wrap_execute("example", tool.execute, {"value": "x"}, context(), part_id="call", tool_info=tool)
+    assert result.output == "inner x"
+    kinds = [event["type"] for event in recorded]
+    assert kinds == ["tool.requested", "tool.started", "tool.output", "tool.finished"]
+
+
+@pytest.mark.asyncio
 async def test_custom_executor_full_output_slot_is_cleared_between_calls(recorded):
     from agent.hooks import ToolHooks
     hooks = ToolHooks("session", "owner")
@@ -359,37 +387,6 @@ def test_responses_final_only_output_is_a_replace_checkpoint():
     ]}})
     assert blocks[0] == {"type": "text", "block_id": "item", "delta": "answer", "mode": "replace"}
     assert blocks[1]["provider_call_id"] == "provider-id"
-
-
-@pytest.mark.asyncio
-async def test_parallel_batch_keeps_parent_and_sibling_contexts_separate(monkeypatch, recorded):
-    import tool.registry as registry
-    from tool.batch import BatchArgs, Invocation, execute as batch
-
-    class Args(BaseModel):
-        label: str
-
-    seen = []
-    async def execute(args, ctx):
-        await asyncio.sleep(0)
-        seen.append((args.label, ctx.part_id, call_state(ctx, "context")))
-        await ctx.update_output(args.label)
-        return ToolResult(output=args.label)
-    tool = define_tool("example", description="Example", parameters=Args, execute=execute, sandbox_required=False)
-    monkeypatch.setitem(registry._tools, "example", tool)
-    ctx = context()
-    set_call_state(ctx, "context", call_state(ctx, "context").derive(call_id="parent"))
-    ctx.available_tools = frozenset({"batch", "example"})
-
-    async def allow(*args):
-        return None
-    ctx._authorize_tool = allow
-    await batch(BatchArgs(invocations=[Invocation(tool="example", parameters={"label": label}) for label in ("a", "b")]), ctx)
-    assert call_state(ctx, "context").call_id == "parent"
-    assert ctx.part_id == ""
-    assert len({part_id for _, part_id, _ in seen}) == 2
-    assert {trace.parent_call_id for _, _, trace in seen} == {"parent"}
-    assert {trace.session_id for _, _, trace in seen} == {"session"}
 
 
 @pytest.mark.asyncio

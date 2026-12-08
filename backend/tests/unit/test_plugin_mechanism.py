@@ -244,10 +244,11 @@ async def test_tool_hooks_re_raise_an_exception_whose_outcome_stops_the_call(sto
     assert result.title == "Error in probe" and result.output == "ordinary failure"
 
 
-async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call():
+async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call(state):
     from pydantic import BaseModel
+    from tests.unit.test_batch_parallel_safety import _batch_ctx
     from tool.batch import batch_tool
-    from tool.tool import ToolContext, define_tool
+    from tool.tool import define_tool
 
     class Args(BaseModel):
         pass
@@ -255,13 +256,8 @@ async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call()
     async def held(args, ctx):
         raise _Held("child held")
 
-    ctx = ToolContext(session_id="s", user_id="u")
-    ctx._tool_execution_lookup = {"held": define_tool("held", description="x", parameters=Args, execute=held,
-                                                      sandbox_required=False)}
-
-    async def allow(*_args):
-        return None
-    ctx._authorize_tool = allow
+    ctx = await _batch_ctx(_tool_execution_lookup={"held": define_tool(
+        "held", description="x", parameters=Args, execute=held, sandbox_required=False)})
     with ext.use(_stopping_registry()), pytest.raises(_Held):
         await batch_tool.execute({"invocations": [{"tool": "held", "parameters": {}}]}, ctx)
 

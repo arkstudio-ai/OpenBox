@@ -17,6 +17,7 @@ from agent.tool_resolution import attach_skill_listing, strip_denied
 from permission.permission import Rule
 from skill.skill import SkillInfo
 from tool.batch import BatchArgs, Invocation, execute as execute_batch
+from tests.unit.test_batch_parallel_safety import _batch_ctx, state  # noqa: F401
 from tool.capability_search import capability_search_tool
 from tool.mcp_tool import create_mcp_tools
 from tool.skill_tool import (
@@ -231,6 +232,7 @@ async def test_skill_mcp_and_capability_search_share_one_step_budget(no_host_ski
 @pytest.mark.asyncio
 async def test_skill_search_is_not_callable_through_batch(
     no_host_skills,
+    state,
     monkeypatch,
 ):
     tools = await attach_skill_listing(
@@ -243,7 +245,7 @@ async def test_skill_search_is_not_callable_through_batch(
     from tool.framework import registry
     monkeypatch.setattr(registry, "_tools", {})
     registry.register(search)
-    ctx = ToolContext(available_tools=frozenset({"skill_search"}))
+    ctx = await _batch_ctx(available_tools=frozenset({"skill_search"}))
 
     result = await execute_batch(
         BatchArgs(

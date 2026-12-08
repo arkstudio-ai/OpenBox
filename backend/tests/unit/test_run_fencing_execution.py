@@ -312,7 +312,12 @@ async def test_run_start_times_are_bounded_and_taken_by_terminal_paths_that_reco
     assert "run-5" not in starts and len(starts) == runtime._RUN_STARTS_LIMIT - 1
 
 
-async def test_poisoned_lease_is_released_quietly_by_recovery_and_by_new_input(state, emitted, monkeypatch):
+async def test_a_poisoned_mirror_is_ignored_by_recovery_and_cleared_quietly_by_new_input(state, emitted, monkeypatch):
+    """The execution row's run copies are written only for processes of the previous release.
+
+    A leftover copy without a live Driver row is no run: recovery leaves the
+    session alone, and new input clears it without a second terminal fact.
+    """
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
     await create_user_message("s1", "Work", user_id="u1")
     ticket = await runs.start_run("s1", "u1")
@@ -331,7 +336,8 @@ async def test_poisoned_lease_is_released_quietly_by_recovery_and_by_new_input(s
     await poison(runtime.now() - PAST)
     await runs.recover_expired()
     execution = await read(SessionExecution, "s1")
-    assert execution.run_id is None and execution.resume_error is None
+    # Nothing of this release reads the copy; the next start or new input overwrites it.
+    assert execution.run_id == ticket.run_id and execution.resume_error is None
     assert (await read(Session, "s1")).status == "idle"
     assert not published(state, "session.error")
     assert len(_terminal_facts(emitted, ticket.run_id)) == 1
@@ -383,21 +389,21 @@ async def test_question_expiry_isolates_each_session(state, monkeypatch):
     assert (await read(QuestionCheckpoint, healthy)).status == "expired"
 
 
-@pytest.mark.parametrize("failing_phase", ["lease recovery", "question expiry"])
+@pytest.mark.parametrize("failing_phase", ["question expiry", "question resume"])
 async def test_tick_phases_run_even_when_another_phase_fails(state, monkeypatch, failing_phase):
     expiring = await ask_in("s3", expires_at=runtime.now() - PAST)
     answered = await ask_in("s4")
     await q.reply(answered, [["Yes"]], "u1")
     started = resumed_runs(monkeypatch)
 
-    async def broken():
+    async def broken(*_worker):
         raise RuntimeError(f"injected {failing_phase} failure")
-    if failing_phase == "lease recovery":
-        monkeypatch.setattr(runtime, "recover_expired_runs", broken)
-    else:
+    if failing_phase == "question expiry":
         monkeypatch.setattr("question.continuation.expire_questions", broken)
+    else:
+        monkeypatch.setattr(QuestionContinuationWorker, "_resume_answered", broken)
     await sweep()
-    assert started == ["s4"]
+    assert started == ([] if failing_phase == "question resume" else ["s4"])
     expected = "pending" if failing_phase == "question expiry" else "expired"
     assert (await read(QuestionCheckpoint, expiring)).status == expected
 

@@ -356,10 +356,10 @@ class QuestionContinuationWorker:
         self.runs.clear()
 
     async def tick(self):
-        # Recovery, expiry and resume are independent: one failing phase must
-        # not stall the others for every session.
-        for phase, sweep in (("lease recovery", runtime.recover_expired_runs),
-                             ("question expiry", expire_questions),
+        # Expiry and resume are independent: one failing phase must not stall
+        # the other for every session. A dead run's turn is settled by its
+        # Driver recovery (agent.recovery.repair_interrupted_session).
+        for phase, sweep in (("question expiry", expire_questions),
                              ("question resume", self._resume_answered)):
             try:
                 await sweep()

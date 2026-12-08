@@ -59,10 +59,9 @@ async def ask(session, owner, question="人物画面怎么准备？", options=PO
                         {"messageID": message.id, "callID": part.id}, owner)
         message.finish = "waiting_input"
         await update_message_info(message, user_id=owner, run_fence=fence)
-        await runtime.finish_run(ticket)
     finally:
         runtime.current_run.reset(token)
-        await lease.release(session_status="waiting_input")
+        await lease.release(session_status="waiting_input", ending=runtime.RunEnd(ticket))
     return suspended.value.request_id
 
 
@@ -203,10 +202,9 @@ async def test_a_watched_tasks_file_choice_goes_through_the_versioned_command_wi
                 user_id=owner, workspace_id=workspace, message_id=message.id, part_id=part.id))
         message.finish = "waiting_input"
         await update_message_info(message, user_id=owner, run_fence=fence)
-        await runtime.finish_run(ticket)
     finally:
         runtime.current_run.reset(token)
-        await lease.release(session_status="waiting_input")
+        await lease.release(session_status="waiting_input", ending=runtime.RunEnd(ticket))
     request_id = suspended.value.request_id
     async with get_db_session() as db:
         main = await db.get(Session, args["main_id"])

@@ -376,7 +376,7 @@ class _Run:
         "run_context", "abort", "failed", "completed", "interrupted",
         "run_message_ids", "suggestion_target", "main_budget",
         "ctx",  # the latest step's ToolContext; a failed run clears its plugin state on close
-        "budget_context", "context_runs", "run_finished",
+        "budget_context", "context_runs",
         # first set in _start_run
         "session", "kind_policy", "inherited_authority", "run_fence",
         "sandbox_error", "sandbox", "sandbox_directory_prepared",
@@ -569,8 +569,7 @@ async def _open_run(r: _Run, expected_generation: int | None) -> bool:
     try:
         r.trace = _RunTrace(await question_runtime.get_run_trace(r.ticket))
     except BaseException:
-        await question_runtime.finish_run(r.ticket, failed=True)
-        await r.lease.preserve_for_recovery()
+        await r.lease.preserve_for_recovery(ending=question_runtime.RunEnd(r.ticket, failed=True))
         raise
     r.trace.scope = bind_trace(r.trace.run)
     r.trace.scope.__enter__()
@@ -583,10 +582,6 @@ async def _open_run(r: _Run, expected_generation: int | None) -> bool:
     r.failed = False
     r.completed = False
     r.interrupted = False
-    # True once question_runtime.finish_run has returned for r.ticket: the
-    # ticket no longer owns its execution row, so finishing it again is a
-    # transaction that changes nothing.
-    r.run_finished = False
     r.run_message_ids = set()
     r.suggestion_target = None
     from agent.extensions import current_turn_budget
@@ -759,6 +754,9 @@ async def _claim_step_inputs(r: _Run) -> "_StepInputs | _StepFlow":
     from question import runtime as question_runtime
     latency_phase("history")
     try:
+        # The run's lease checks itself and the run's turn in one statement
+        # (agent.driver.RunLease.assert_current): it fences the step before it
+        # can dispatch another model request or tool side effect.
         await question_runtime.assert_current("step")
     except question_runtime.RunRevoked:
         r.abort.set()
@@ -794,11 +792,6 @@ async def _claim_step_inputs(r: _Run) -> "_StepInputs | _StepFlow":
                 run_fence=r.run_fence,
             )
         return _StepFlow.BREAK
-
-    # Fence each step before it can dispatch another model request or
-    # tool side effect.  Heartbeats keep healthy long steps alive;
-    # takeover makes this worker stale and therefore silent.
-    await r.lease.assert_current()
 
     # Inbox materialization is the step boundary: claim, Message,
     # FileParts, lifecycle evidence and Driver trigger all commit under
@@ -1816,8 +1809,14 @@ async def _prepare_provider_attempt(
     provider_step.frozen, provider_step.compact, provider_step.error = None, False, None
     if budget is not None:
         budget.check()
-    await assert_current(progress=True)
-    await question_runtime.assert_current("request", progress=True)
+    ticket = question_runtime.current_run.get()
+    if ticket is not None and ticket.run_id == scope.run_id:
+        # The run's lease checks itself and the run's turn, and marks the
+        # run's progress, in one statement (agent.driver.RunLease.assert_current).
+        await assert_current(question_ticket=ticket, progress=True, boundary="request")
+    else:
+        await assert_current(progress=True)
+        await question_runtime.assert_current("request", progress=True)
     if refresh_memory:
         for contribution in request.contributions:
             await contribution.refresh()
@@ -2458,15 +2457,10 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
             and r.main_budget.mode == "ordinary" and r.config.compaction.auto):
         await _roll_history(r, request)
         await r.lease.assert_current()
-    await question_runtime.finish_run(r.ticket, failed=r.failed, completed=r.completed, aborted=run_aborted)
-    r.run_finished = True
-    final_session = await get_session(r.session_id, user_id=r.user_id)
-    await _settle_run_status(
-        r.lease,
-        session_id=r.session_id,
-        user_id=r.user_id,
-        status=final_session.status if final_session is not None else SessionStatus.IDLE,
-    )
+    # One transaction settles the turn, sets the Session status and ends the
+    # lease, then publishes that status (agent.driver.RunLease.release).
+    if not await r.lease.release(ending=_run_end(r)):
+        raise LeaseLostError(f"agent lease lost while settling {r.session_id} generation {r.lease.generation}")
     # Release first; the dispatcher can then reserve the next generation.
     # The periodic recovery scan provides the durable fallback if this
     # process exits in the small release-to-schedule window.
@@ -2526,7 +2520,7 @@ async def _post_loop_cleanup(r: _Run) -> None:
 async def _on_run_revoked(r: _Run):
     """A newer request revoked this run: release quietly."""
     r.abort.set()
-    await r.lease.release()
+    await r.lease.release(ending=_run_end(r))
     return None
 
 
@@ -2544,6 +2538,7 @@ async def _on_run_cancelled(r: _Run):
             r.lease,
             session_id=r.session_id,
             user_id=r.user_id,
+            ending=_run_end(r),
         )
     except asyncio.CancelledError:
         # A repeated cancellation is re-raised below after the shielded
@@ -2560,7 +2555,7 @@ async def _on_run_cancelled(r: _Run):
 
 async def _on_turn_failed(r: _Run, refusal):
     """Close the turn on a refusal of its input (``Outcome.FAIL_TURN``: a changed plan approval)."""
-    from question import runtime as question_runtime
+    from agent.driver import LeaseLostError
     r.failed = True
     try:
         await r.lease.assert_current()
@@ -2578,14 +2573,13 @@ async def _on_turn_failed(r: _Run, refusal):
         from agent.inbox import settle_claimed_inbox_items
         await settle_claimed_inbox_items(r.lease, result_message_id=r.last_step_info.id,
             outcome="error", error=r.last_step_info.error)
-        await question_runtime.finish_run(r.ticket, failed=True)
-        r.run_finished = True
-        await _settle_run_status(r.lease, session_id=r.session_id, user_id=r.user_id, status=SessionStatus.ERROR)
+        if not await r.lease.release(session_status=SessionStatus.ERROR.value, ending=_run_end(r)):
+            raise LeaseLostError(f"agent lease lost while settling {r.session_id} generation {r.lease.generation}")
         bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
             "generation": r.lease.generation, "error": r.last_step_info.error})
         return r.last_step_info
     except Exception:
-        await _preserve_failed_run(r.lease, session_id=r.session_id, user_id=r.user_id)
+        await _preserve_failed_run(r.lease, session_id=r.session_id, user_id=r.user_id, ending=_run_end(r))
         raise
 
 
@@ -2598,6 +2592,7 @@ async def _on_run_error(r: _Run, e: Exception):
             r.lease,
             session_id=r.session_id,
             user_id=r.user_id,
+            ending=_run_end(r),
         )
     except Exception:
         # A failed preserve does not clear the driver identity. The
@@ -2619,24 +2614,33 @@ async def _on_run_error(r: _Run, e: Exception):
     return None
 
 
+def _run_end(r: _Run):
+    """How the run ended, for the release of its lease to settle its turn (``question.runtime.RunEnd``)."""
+    from question import runtime as question_runtime
+    budget_error = r.main_budget is not None and r.main_budget.error
+    return question_runtime.RunEnd(r.ticket, failed=r.failed, interrupted=r.interrupted, completed=r.completed,
+                                   aborted=r.abort.is_set() and not r.interrupted and not budget_error)
+
+
 async def _close_run(r: _Run):
     """Release everything the run holds, whatever way it ended.
 
-    Finishing the ticket tolerates only the session's deletion; any other
-    failure propagates, after the lease below was released or preserved.
+    A run that ended without settling its turn (an error before its handler
+    ran, a lost lease) settles it with this release; a release that matches
+    nothing leaves it to its new owner or to recovery.
     """
+    ending = _run_end(r)
     try:
         await _close_run_ticket(r)
     finally:
-        await _close_run_lease(r)
+        await _close_run_lease(r, ending)
 
 
 async def _close_run_ticket(r: _Run) -> None:
-    """Close the run's context, budget and traces, and finish its question ticket."""
+    """Close the run's context, budget, traces and question ticket context."""
     from agent.extensions import close_context_runs, current_turn_budget
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
-    from session.internal_parts import SessionNotFound
     from session.status import clear_abort
     close_context_runs(r.context_runs)
     if r.failed and r.ctx is not None:
@@ -2656,17 +2660,6 @@ async def _close_run_ticket(r: _Run) -> None:
                 "duration_ms": (time.monotonic() - r.trace.started[unfinished_step]) * 1000,
                 "timing_source": "producer_monotonic",
             }, context=r.trace.steps[unfinished_step])
-        if not r.run_finished:
-            # The run ended without its own settlement (an error, a revocation,
-            # a cancellation): finish the ticket here. A ticket already finished
-            # no longer owns its execution, and finishing it again would change
-            # nothing, so that transaction is skipped.
-            await question_runtime.finish_run(r.ticket, failed=r.failed, interrupted=r.interrupted,
-                                              completed=r.completed,
-                                              aborted=r.abort.is_set() and not r.interrupted and not (
-                                                  r.main_budget is not None and r.main_budget.error))
-    except SessionNotFound:
-        pass  # The owner deleted this session while its run was stopping.
     finally:
         question_runtime.current_run.reset(r.run_context)
         clear_abort(r.session_id, r.abort)
@@ -2683,8 +2676,8 @@ async def _close_run_ticket(r: _Run) -> None:
             r.trace.scope.__exit__(None, None, None)
 
 
-async def _close_run_lease(r: _Run) -> None:
-    """Release the run's lease, or preserve it for recovery when the release fails."""
+async def _close_run_lease(r: _Run, ending) -> None:
+    """Release the run's lease with ``ending``, or preserve it for recovery when the release fails."""
     from agent.driver import reset_current_lease
     from question import runtime as question_runtime
     try:
@@ -2692,21 +2685,17 @@ async def _close_run_lease(r: _Run) -> None:
             reset_current_lease(r.lease_context)
     finally:
         # Idempotent after a successful release/preserve. On stale-owner
-        # paths it retires only the exact old identity; on an earlier
-        # preserve failure it is the last safe atomic error settlement.
-        # Normal success/preserve paths are already closed, while a stale
-        # generation cannot match and therefore cannot overwrite status.
+        # paths it retires only the exact old identity; after a handler's
+        # release failed it is the last safe atomic settlement, an error
+        # unless the run was revoked. Normal success/preserve paths are
+        # already closed, while a stale generation cannot match and
+        # therefore cannot overwrite status.
+        revoked = question_runtime.is_revoked(r.ticket.run_id)
         try:
-            matched = await r.lease.release(
-                session_status=None if question_runtime.is_revoked(r.ticket.run_id) else SessionStatus.ERROR.value,
+            await r.lease.release(
+                session_status=None if revoked else SessionStatus.ERROR.value,
+                ending=ending if revoked else replace(ending, failed=True),
             )
-            if matched:
-                _publish_session_status(
-                    r.session_id,
-                    r.user_id,
-                    SessionStatus.ERROR,
-                    r.lease.generation,
-                )
         except Exception:
             log.exception(
                 "Could not release agent lease in finalizer session=%s",

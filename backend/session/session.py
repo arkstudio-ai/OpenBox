@@ -24,39 +24,6 @@ log = create_logger("session")
 RunFence = tuple[str, str, int]
 
 
-async def _assert_run_fence(
-    db,
-    run_fence: RunFence | None,
-    *,
-    session_id: str,
-    user_id: str,
-    session_locked: bool = False,
-) -> None:
-    """``session_locked``: the caller already holds the owned Session row lock."""
-    if run_fence is None:
-        return
-    fence_session_id, run_id, generation = run_fence
-    if fence_session_id != session_id:
-        from agent.driver import LeaseLostError
-
-        raise LeaseLostError("agent transcript fence targets another session")
-    if session_locked:
-        from agent.driver import _assert_owned_driver_fence_locked
-
-        await _assert_owned_driver_fence_locked(
-            db, session_id=session_id, user_id=user_id, run_id=run_id, generation=generation)
-        return
-    from agent.driver import assert_run_fence_locked
-
-    await assert_run_fence_locked(
-        db,
-        session_id=session_id,
-        user_id=user_id,
-        run_id=run_id,
-        generation=generation,
-    )
-
-
 class Session(BaseModel):
     """Session model matching frontend types/session.ts."""
     id: str
@@ -704,7 +671,8 @@ async def _write_session_fields(
     async with get_db_session() as db:
         protected_keys = {"kind", "visibility", "memory_policy", "workspace_id"}
         setting_keys = set(kwargs) & {"title", "model", "variant", "agent", "project_id", "directory", "revert"}
-        await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id)
+        from agent.driver import assert_run_fence_locked
+        await assert_run_fence_locked(db, run_fence, session_id=session_id, user_id=user_id)
         previous = await db.get(SessionORM, session_id, with_for_update=manual_title) if setting_keys or protected_keys.intersection(kwargs) else None
         if previous is not None and previous.user_id == user_id:
             if manual_title and "title" in kwargs:
@@ -818,7 +786,8 @@ async def update_session_tokens(
         )).one_or_none()
         if stored is None or stored.is_deleted:
             return
-        await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id, session_locked=True)
+        from agent.driver import assert_run_fence_locked
+        await assert_run_fence_locked(db, run_fence, session_id=session_id, user_id=user_id, session_locked=True)
         cu = await _add_step_tokens_locked(db, session_id, user_id, stored.token_usage, stored.model, step_tokens)
     _publish_session_tokens(session_id, user_id, cu, run_fence)
 
@@ -1794,7 +1763,8 @@ async def delete_messages_from(
                     replacement_run_id,
                     replacement_generation,
                 )
-                await _assert_run_fence(
+                from agent.driver import assert_run_fence_locked
+                await assert_run_fence_locked(
                     db,
                     run_fence,
                     session_id=session_id,

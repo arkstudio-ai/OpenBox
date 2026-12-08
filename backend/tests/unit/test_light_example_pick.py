@@ -130,10 +130,10 @@ async def _call(session, owner, *, _tool="example_pick", _run=None, **arguments)
             request_id = suspended.request_id
             message.finish = "waiting_input"
             await update_message_info(message, user_id=owner, run_fence=fence)
-        await runtime.finish_run(ticket)
     finally:
         runtime.current_run.reset(token)
-        await lease.release(session_status="waiting_input" if request_id else "idle")
+        await lease.release(session_status="waiting_input" if request_id else "idle",
+                            ending=runtime.RunEnd(ticket))
     return result, request_id
 
 

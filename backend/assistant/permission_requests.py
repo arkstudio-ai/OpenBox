@@ -142,8 +142,7 @@ async def register(request):
         driver = await db.get(AgentDriverState, request.session_id)
         if driver is None or driver.run_id != ticket.run_id:
             raise gone("superseded")
-        await assert_run_fence_locked(db, session_id=session.id, user_id=request.user_id,
-            run_id=driver.run_id, generation=driver.generation)
+        await assert_run_fence_locked(db, (session.id, driver.run_id, driver.generation), user_id=request.user_id)
         from assistant.scheduling import require_runnable_locked
         await require_runnable_locked(db, session)
         request.expires_at = (runtime.now() + timedelta(seconds=REQUEST_TTL_SECONDS)).isoformat()

@@ -21,6 +21,7 @@ from db.models.file_asset import FileAsset
 from db.models.session import Session as SessionRow
 from db.models.user import User
 from db.models.workspace import Workspace, WorkspaceMember
+from tests.unit.test_durable_questions import read, state  # noqa: F401  (migration-backed database)
 
 
 async def seed_scope() -> tuple[str, str]:
@@ -738,3 +739,102 @@ async def test_list_sessions_pages_newest_first_within_the_workspace(default_con
         assert "not mine" not in [s["title"] for s in page["data"] + second.json()["data"]]
         bad = await http.get("/sessions", params={"cursor": "nope"})
         assert bad.status_code == 400
+
+
+async def _settle_inbox_runs() -> None:
+    """Wait for the runs an Inbox wake started (agent.inbox's wake and dispatch tasks)."""
+    import asyncio
+    while pending := [task for task in asyncio.all_tasks()
+                      if task.get_name().startswith("agent-inbox-") and not task.done()]:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=5)
+
+
+async def test_a_question_a_v1_turn_asks_is_answered_over_v1_and_its_turn_resumes(state, monkeypatch):
+    """Run-single-lease 验收「/v1 运行」: send, the run asks, the partner answers, the continuation finishes.
+
+    The real loop, Inbox and continuation worker run against the durable
+    question schema; only the provider, the prompt and the tool list are stubbed.
+    """
+    import asyncio
+    from agent import loop, processor
+    from agent.agent import AgentDef
+    from agent.tools.resolution import ResolvedStepTools
+    from core.config import get_config
+    from question import runtime
+    from question.continuation import QuestionContinuationWorker
+    from tool.question_tool import question_tool
+    config = get_config().model_copy(deep=True)
+    config.tool_exposure.mode = "legacy_eager"
+    config.model = "openai/gpt-4o"
+    config.models = []
+    config.permission = {"*": "allow"}
+    config.jwt_secret = ""
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+
+    async def no_sandbox(*args, **kwargs):
+        return None
+
+    async def system(*args, **kwargs):
+        return ["Test conversation"]
+
+    async def tools(*args, **kwargs):
+        return ResolvedStepTools(tools={"question": question_tool}, catalogue_availability="available")
+    monkeypatch.setattr("sandbox.sandbox_manager.get_client", no_sandbox)
+    monkeypatch.setattr("sandbox.entitlement.subscription_sandbox_enabled", lambda: False)
+    monkeypatch.setattr(loop, "_build_system_prompt", system)
+    monkeypatch.setattr(loop, "resolve_step_tools", tools)
+    monkeypatch.setattr(loop, "get_agent", lambda _name: AgentDef(name="build", description="test"))
+    requests = []
+
+    async def stream(**kwargs):
+        requests.append(kwargs)
+        if len(requests) == 1:
+            yield {"type": "tool_call", "tool": next(iter(kwargs["tools"])), "call_id": "duration", "invalid": False,
+                   "args": {"questions": [{"question": "Duration?", "options": [{"label": "30s"}]}]}}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {}}
+        else:
+            yield {"type": "text_delta", "text": "Continuing with your 30s answer."}
+            yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(processor, "stream_llm", stream)
+    turns = []
+    start_run = runtime.start_run
+
+    async def observed_start(*args, **kwargs):
+        ticket = await start_run(*args, **kwargs)
+        turns.append(ticket.generation if ticket is not None else None)
+        return ticket
+    monkeypatch.setattr(runtime, "start_run", observed_start)
+
+    def cards(page) -> list[dict]:
+        return [part for message in page.json()["data"] for part in message["parts"] if part["type"] == "question"]
+
+    async with client(key_identity("u1", "w1")) as http:
+        sent = await http.post("/sessions/s1/messages", json={"text": "Prepare a video; ask me for the duration"})
+        assert sent.status_code == 202, sent.text
+        await _settle_inbox_runs()
+        # The contract shows a session waiting on its card as busy.
+        assert (await http.get("/sessions/s1")).json()["status"] == "busy"
+        assert (await read(SessionRow, "s1")).status == "waiting_input"
+        [card] = cards(await http.get("/sessions/s1/messages"))
+        assert card["status"] == "pending" and card["question_id"].startswith("qst_")
+
+        answered = await http.post(f"/sessions/s1/questions/{card['question_id']}", json={"answers": [["30s"]]})
+        assert answered.status_code == 200, answered.text
+        worker = QuestionContinuationWorker()
+        try:
+            await worker.tick()
+            await asyncio.wait_for(asyncio.gather(*worker.runs.values()), timeout=5)
+        finally:
+            await worker.stop()
+        await _settle_inbox_runs()
+
+        assert len(requests) == 2 and "30s" in str(requests[1]["messages"])
+        # The continuation is a new run of the same turn.
+        assert len(turns) == 2 and turns[0] == turns[1] is not None
+        assert (await http.get("/sessions/s1")).json()["status"] == "idle"
+        page = await http.get("/sessions/s1/messages")
+        [card] = cards(page)
+        assert card["status"] == "answered"
+        reply = page.json()["data"][-1]
+        assert reply["role"] == "assistant" and reply["finish"] == "stop"
+        assert "Continuing with your 30s answer." in str(reply["parts"])

@@ -3,8 +3,9 @@
 ``question.runtime.start_run`` admits a run that already holds the session's
 Driver lease, the run's only lease (docs/plans/run-single-lease.md). Tests that
 drive the runtime without the loop reserve that lease here, end the run the
-way the loop's finalizer does (settle the turn, then release the lease), and
-recover a lapsed lease the way the recovery services do after a crash.
+way the loop's finalizer does (one release settles the turn and ends the
+lease), and recover a lapsed lease the way the recovery service does after a
+crash.
 """
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ from sqlalchemy import update
 import db.base as database
 from agent.driver import DriverBusyError, RunLease, reserve_run
 from db.models.agent_driver import AgentDriverState
-from db.models.question import SessionExecution
 from question import runtime
 
 _leases: dict[str, RunLease] = {}
@@ -48,12 +48,15 @@ def lease_of(ticket) -> RunLease:
     return _leases[ticket.run_id]
 
 
-async def finish_run(ticket, **outcome) -> None:
-    """End the run as the loop does: settle its turn with ``outcome``, then release its lease."""
-    await runtime.finish_run(ticket, **outcome)
+async def finish_run(ticket, **outcome) -> bool:
+    """End the run as the loop does: its lease's release settles its turn with ``outcome`` (``runtime.RunEnd``).
+
+    False when the release matched nothing: another owner or recovery ends the run.
+    """
     lease = _leases.pop(ticket.run_id, None)
-    if lease is not None:
-        await lease.release()
+    if lease is None:
+        return False
+    return await lease.release(ending=runtime.RunEnd(ticket, **outcome))
 
 
 async def expire_lease(session_id: str = "s1") -> None:
@@ -65,21 +68,15 @@ async def expire_lease(session_id: str = "s1") -> None:
         await db.execute(update(AgentDriverState).where(
             AgentDriverState.session_id == session_id, AgentDriverState.phase != "idle",
         ).values(lease_expires_at=expired))
-        # The execution row's mirror, for the expired-run recovery that still reads it.
-        await db.execute(update(SessionExecution).where(
-            SessionExecution.session_id == session_id, SessionExecution.run_id.is_not(None),
-        ).values(lease_until=expired))
 
 
 async def recover_expired() -> None:
-    """Recover every run whose lease lapsed: the Driver recovery, then the expired-run recovery."""
+    """Recover every run whose lease lapsed, as the Driver recovery service does."""
     from agent.driver import recover_expired_driver_records
     from agent.recovery import repair_expired_sessions
     await repair_expired_sessions(await recover_expired_driver_records())
-    await runtime.recover_expired_runs()
 
 
 async def make_progress(ticket) -> None:
     """Pass a model request's boundary: the run is past its first side effect and may not be replayed."""
-    await lease_of(ticket).assert_current(progress=True)
-    await runtime.still_current(ticket, progress=True)
+    await lease_of(ticket).assert_current(question_ticket=ticket, progress=True, boundary="request")

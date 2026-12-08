@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import event, select, update
 
 import db.base as database
+from db.models.agent_driver import AgentDriverState
 from db.models.question import SessionExecution
 from db.models.session import Session
 from question import runtime
@@ -173,7 +174,7 @@ async def test_lease_check_is_one_statement_and_classifies_refusals(state, state
         # The adapter's own request check reuses the loop's check just before it.
         await runtime.assert_current("request")
     assert len(statements) == 1 and statements[0].lstrip().upper().startswith("UPDATE")
-    assert (await read(SessionExecution, "s1")).run_progress
+    assert (await read(AgentDriverState, "s1")).run_progress
 
     await expire_lease()
     with acting_as(ticket), pytest.raises(runtime.RunRevoked) as refused:
@@ -190,7 +191,96 @@ async def test_lease_check_is_one_statement_and_classifies_refusals(state, state
     with acting_as(second), pytest.raises(runtime.RunRevoked) as refused:
         await runtime.assert_current("spawn")
     assert refused.value.reason == "superseded"
-    assert not await runtime.still_current(second)
+    # The database's start rule alone refuses it too (a context without the run's lease).
+    with pytest.raises(runtime.RunRevoked) as refused:
+        await runtime.check_start(second, "tool")
+    assert refused.value.reason == "superseded"
+
+
+async def taken_over(monkeypatch):
+    """A run whose process stalled past its lease while another process recovered the session.
+
+    Returns the stalled run's lease and ticket, and the recovering process's lease.
+    """
+    from agent import driver
+    monkeypatch.setattr("agent.driver.ABORT_POLL_SECONDS", 3600.0)  # Count the boundaries' statements only.
+    old = await driver.reserve_run("s1", "u1")
+    ticket = await runtime.start_run("s1", "u1", driver_lease=old)
+    await asyncio.sleep(0.05)  # The monitor's first poll.
+    async with database.get_db_session() as db:
+        await db.execute(update(AgentDriverState).where(AgentDriverState.session_id == "s1").values(
+            lease_expires_at=runtime.now() - timedelta(seconds=1)))
+    [record] = await driver.recover_expired_driver_records()
+    monkeypatch.setattr(driver, "WORKER_ID", "another-process")
+    new = await driver.reserve_recovered_run(record, initial_phase="finalizing")
+    await asyncio.sleep(0.05)  # Its monitor's first poll.
+    return old, ticket, new
+
+
+@pytest.mark.parametrize("boundary", ["model request", "tool dispatch"])
+async def test_a_takeover_refuses_the_old_runs_request_and_dispatch_in_one_statement_each(
+        state, statements, monkeypatch, boundary):
+    """验收「两个后端争同一会话」: the stalled run's next side effect is refused by the statement that checks it."""
+    from agent import loop
+    from agent.context.budget import RequestPrefix
+    from agent.driver import LeaseLostError
+    from tool.tool import ToolContext
+    old, ticket, new = await taken_over(monkeypatch)
+    ctx = ToolContext(session_id="s1", user_id="u1", _assert_current=old.assert_current,
+                      _assert_all_current=old.assert_tool_current)
+    try:
+        with acting_as(ticket):
+            statements.clear()
+            with pytest.raises(LeaseLostError):
+                if boundary == "model request":
+                    request = loop._StepRequest()
+                    request.contributions, request.system, request.single_candidate = (), [], False
+                    scope = loop.KindStep(session=None, session_id="s1", user_id="u1", run_id=old.run_id,
+                                          generation=old.generation)
+                    await loop._prepare_provider_attempt(
+                        request, loop._ProviderStep(), ctx, scope=scope, model_id="test/model",
+                        assert_current=old.assert_current, message_id="assistant", turn_id="user", step=1,
+                        prefix=RequestPrefix(), budget=None, pressure=None, view=None, admit=None,
+                        project=None, request_context=None)
+                else:
+                    await ctx.assert_run_current(progress=True)
+            assert len(statements) == 1
+            # The refused run marked nothing on the row the other process now holds.
+            driver = await read(AgentDriverState, "s1")
+            assert (driver.run_id, driver.owner_id, driver.run_progress) == (new.run_id, "another-process", False)
+            assert old.abort.is_set()
+    finally:
+        await new.release(session_status="idle")
+        await old.release()
+
+
+async def test_a_sandbox_request_after_the_lease_moved_makes_one_check_and_a_stop_still_goes(
+        state, statements, monkeypatch):
+    """验收「租约转移后的沙箱写入」: the request is refused before it is sent; stopping a command is cleanup."""
+    from unittest.mock import AsyncMock
+    import httpx
+    from agent.driver import LeaseLostError, bind_current_lease, reset_current_lease
+    from sandbox.client import SandboxClient
+    old, ticket, new = await taken_over(monkeypatch)
+    # What the run fence is checked before: the tenant and resource checks of every request.
+    shared, resource = AsyncMock(), AsyncMock()
+    monkeypatch.setattr("sandbox.privacy.require_shared_runtime", shared)
+    monkeypatch.setattr("sandbox.resource_operation.authorize_request", resource)
+    client = SandboxClient("127.0.0.1", 9, "key")
+    token = bind_current_lease(old)
+    try:
+        with acting_as(ticket):
+            statements.clear()
+            with pytest.raises(LeaseLostError):
+                await client._authorize_request(httpx.Request("POST", "http://sandbox/execute"))
+            assert len(statements) == 1
+            assert not resource.await_count
+            await client._authorize_request(httpx.Request("POST", "http://sandbox/kill"))
+            assert len(statements) == 1 and resource.await_count == 1
+    finally:
+        reset_current_lease(token)
+        await new.release(session_status="idle")
+        await old.release()
 
 
 async def test_driver_poll_observes_committed_abort_without_writing(state, statements):

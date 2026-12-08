@@ -2,7 +2,7 @@
 
 The video tool's inline wait budget ends the model's turn while the job is
 in flight; video.job_recovery.resume_conversation later wakes the session
-with a followup turn, whose own finish_run sends the notice once the film is
+with a followup turn, whose own run end sends the notice once the film is
 attached. task_finished therefore stays silent while any video job of the
 session is unsettled (gw2, 30 days to 2026-11-04: 204 of 1167 task_completed
 rows went out with a job still in flight, median 217s early).

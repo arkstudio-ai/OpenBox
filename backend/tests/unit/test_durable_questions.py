@@ -587,9 +587,13 @@ async def test_transient_worker_failure_preserves_delivery_intent(state, monkeyp
 
 
 async def test_expired_lease_cannot_authorize_more_work(state):
+    from db.models.agent_driver import AgentDriverState
     ticket = await runs.start_run("s1", "u1")
     await runs.expire_lease()
-    assert not await runtime.still_current(ticket, progress=True)
+    with pytest.raises(runtime.RunRevoked) as refused:
+        await runtime.check_start(ticket, "request", progress=True)
+    assert refused.value.reason == "lease_lost"
+    assert not (await read(AgentDriverState, "s1")).run_progress
 
 
 async def test_question_migration_can_round_trip_without_touching_history(state):

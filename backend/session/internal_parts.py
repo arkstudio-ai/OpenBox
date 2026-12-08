@@ -49,31 +49,6 @@ FaultInjector = Callable[[str], None]
 RunFence = tuple[str, str, int]
 
 
-async def _assert_run_fence(
-    db: AsyncSession,
-    run_fence: RunFence | None,
-    *,
-    session_id: str,
-    user_id: str,
-) -> None:
-    if run_fence is None:
-        return
-    fence_session_id, run_id, generation = run_fence
-    if fence_session_id != session_id:
-        from agent.driver import LeaseLostError
-
-        raise LeaseLostError("provider transcript fence targets another session")
-    from agent.driver import assert_run_fence_locked
-
-    await assert_run_fence_locked(
-        db,
-        session_id=session_id,
-        user_id=user_id,
-        run_id=run_id,
-        generation=generation,
-    )
-
-
 class ProviderCapabilityBinding(BaseModel):
     """Every provider dimension that controls opaque transcript replay."""
 
@@ -532,7 +507,8 @@ async def save_internal_part(
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
             await begin_session_write(db)
-            await _assert_run_fence(
+            from agent.driver import assert_run_fence_locked
+            await assert_run_fence_locked(
                 db,
                 run_fence,
                 session_id=session_id,
@@ -749,7 +725,8 @@ async def commit_tool_reveals(
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
             await begin_session_write(db)
-            await _assert_run_fence(
+            from agent.driver import assert_run_fence_locked
+            await assert_run_fence_locked(
                 db,
                 run_fence,
                 session_id=session_id,

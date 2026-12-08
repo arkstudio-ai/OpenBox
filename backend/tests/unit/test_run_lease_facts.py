@@ -1,7 +1,8 @@
 """The Driver row carries the facts of the run it leases (docs/plans/run-single-lease.md).
 
 ``turn_epoch``, ``run_origin`` and ``run_progress`` are written with the run
-(step 1) and are what readers judge a run by (step 2); the execution row's
+(step 1), are what readers judge a run by (step 2), and are what the release
+or the recovery of the run settles its turn from (step 4); the execution row's
 copies are still written for processes of the previous release. Uses the
 migration-backed durable question schema, so OBX_QUESTION_TEST_DATABASE_URL
 runs the same statements on PostgreSQL.
@@ -213,8 +214,7 @@ async def test_a_started_run_names_its_turn_on_the_driver_row(state):
     assert await facts() == (ticket.generation, "prompt", False)
     assert (execution.run_generation, execution.run_origin, execution.run_progress) == (
         ticket.generation, "prompt", False)
-    await runtime.finish_run(ticket, completed=True)
-    await lease.release(session_status="idle")
+    await lease.release(session_status="idle", ending=runtime.RunEnd(ticket, completed=True))
     assert await facts() == NO_FACTS
 
     # An answer's continuation starts its run with the question origin.
@@ -224,8 +224,7 @@ async def test_a_started_run_names_its_turn_on_the_driver_row(state):
     lease = await reserve_run("s1", "u1")
     ticket = await runtime.start_run("s1", "u1", expected_generation=resumed, driver_lease=lease)
     assert ticket is not None and await facts() == (resumed, "question", False)
-    await runtime.finish_run(ticket, completed=True)
-    await lease.release(session_status="idle")
+    await lease.release(session_status="idle", ending=runtime.RunEnd(ticket, completed=True))
 
 
 async def test_a_lease_lost_at_start_admits_nothing(state, monkeypatch):
@@ -378,40 +377,48 @@ async def test_a_recovery_marker_keeps_the_facts_that_a_release_clears(state):
     assert await facts("s2") == NO_FACTS
 
 
-@pytest.mark.parametrize(("first", "rests_at"), [("driver", "waiting_input"), ("question", "error")])
-async def test_a_run_that_dies_waiting_on_its_question_rests_where_the_last_recovery_puts_it(
-        state, first, rests_at):
-    """Today both recoveries write the session status and the later one wins.
+@pytest.mark.parametrize("first", ["driver", "question"])
+async def test_a_run_that_dies_waiting_on_its_question_rests_waiting_input(state, first):
+    """验收「步骤之间崩溃」: the Driver recovery alone settles a dead run's turn, whichever pass comes first.
 
-    Pins the behaviour the plan changes (run-single-lease.md, 验收「步骤之间崩溃」):
-    once step 4 leaves the Driver recovery as the only writer, a dead run with a
-    pending card rests at ``waiting_input`` whichever pass comes first.
+    Before step 4 the question worker's expired-run recovery wrote the status
+    too, and the later pass won (``error`` when the Driver recovery came last).
     """
     from agent.driver import recover_expired_driver_records, reserve_run
     from agent.recovery import repair_expired_sessions
     from db.models.question import QuestionCheckpoint
     from db.models.session import Session
+    from question.continuation import QuestionContinuationWorker
     from tests.unit.test_durable_questions import checkpoint
-    from tests.unit.test_run_fencing_api import expire_lease
 
     lease = await reserve_run("s1", "u1")
     ticket = await runtime.start_run("s1", "u1", driver_lease=lease)
     await lease.set_phase("running")
     with acting_as(ticket):
         request_id = await checkpoint()
-    # The process dies: neither its lease nor its ticket is closed, and both expire.
+    # The process dies: its lease is never released, and expires.
     await lease.stop_monitor()
     await drive(lease_expires_at=runtime.now() - timedelta(seconds=1))
-    await expire_lease()
 
     async def driver_recovery():
         await repair_expired_sessions(await recover_expired_driver_records())
 
-    passes = (driver_recovery, runtime.recover_expired_runs)
+    async def question_sweep():
+        worker = QuestionContinuationWorker()
+        try:
+            await worker.tick()
+        finally:
+            await worker.stop()
+
+    passes = (driver_recovery, question_sweep)
     for recover in passes if first == "driver" else reversed(passes):
         await recover()
-    assert (await read(Session, "s1")).status == rests_at
+    assert (await read(Session, "s1")).status == "waiting_input"
     assert (await read(QuestionCheckpoint, request_id)).status == "pending"
+    execution = await read(SessionExecution, "s1")
+    # The card still waits: no interruption error, no redelivery, and no mirror of the dead run.
+    assert (execution.run_id, execution.resume_error, execution.resume_pending) == (None, None, False)
+    assert await facts() == NO_FACTS
 
 
 async def test_the_resume_sweep_skips_an_answered_session_while_its_driver_row_is_live(state, monkeypatch):

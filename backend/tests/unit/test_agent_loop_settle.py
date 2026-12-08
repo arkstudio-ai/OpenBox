@@ -24,7 +24,6 @@ def isolate_question_lifecycle(monkeypatch):
         return None
 
     monkeypatch.setattr(runtime, "start_run", start)
-    monkeypatch.setattr(runtime, "finish_run", no_op)
     monkeypatch.setattr(runtime, "get_run_trace", no_op)
 
 
@@ -48,16 +47,21 @@ class FakeLease:
         self.preserve_error = preserve_error
         self.closed = False
         self.events: list[tuple[str, str | None]] = []
+        # How the run ended, as each release or preservation was told
+        # (question.runtime.RunEnd); a real lease publishes the status it settles.
+        self.endings: list = []
 
-    async def release(self, *, session_status=None):
+    async def release(self, *, session_status=None, ending=None):
         self.events.append(("release", session_status))
+        self.endings.append(ending)
         if self.closed:
             return False
         self.closed = True
         return self.release_result
 
-    async def preserve_for_recovery(self, *, session_status="error"):
+    async def preserve_for_recovery(self, *, session_status="error", ending=None):
         self.events.append(("preserve", session_status))
+        self.endings.append(ending)
         if self.preserve_error is not None:
             raise self.preserve_error
         if self.closed:
@@ -171,7 +175,9 @@ async def test_first_session_read_failure_preserves_passed_lease(monkeypatch):
 
     assert lease.events[0] == ("preserve", "error")
     assert lease.events[-1] == ("release", "error")
-    assert any(data.get("status") == "error" for _, data in published)
+    # The preservation settles the turn as failed; the lease publishes that status.
+    assert lease.endings[0].failed and not lease.endings[0].interrupted
+    assert any(event == "session.error" for event, _ in published)
 
 
 @pytest.mark.asyncio
@@ -194,7 +200,7 @@ async def test_cancellation_preserves_marker_before_propagating(monkeypatch):
 
     assert lease.events[0] == ("preserve", "error")
     assert lease.events[-1] == ("release", "error")
-    assert any(data.get("status") == "error" for _, data in published)
+    assert lease.endings[0].interrupted and not lease.endings[0].aborted
 
 
 @pytest.mark.asyncio
@@ -222,4 +228,5 @@ async def test_finalizer_atomically_sets_error_when_first_preserve_fails(monkeyp
         ("preserve", "error"),
         ("release", "error"),
     ]
-    assert any(data.get("status") == "error" for _, data in published)
+    # The finalizer's release is the error settlement the failed preservation could not make.
+    assert lease.endings[-1].failed

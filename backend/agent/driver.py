@@ -89,7 +89,12 @@ class StaleRecoveryError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class RecoveredDriver:
-    """Durable wake metadata captured before an expired owner is fenced out."""
+    """Durable wake metadata captured before an expired owner is fenced out.
+
+    ``turn_epoch``, ``run_origin`` and ``run_progress`` are the facts of the
+    run it leased; recovery settles that run's turn from them
+    (``question.runtime.recover_turn_locked``) once the takeover cleared them.
+    """
 
     session_id: str
     user_id: str
@@ -98,6 +103,9 @@ class RecoveredDriver:
     phase: str
     trigger_message_id: str | None
     abort_requested: bool = False
+    turn_epoch: int | None = None
+    run_origin: str | None = None
+    run_progress: bool = False
 
 
 class DriverRecoveryRequiredError(DriverBusyError):
@@ -402,33 +410,42 @@ async def _enforce_agent_quota_locked(db, *, session_id: str, user_id: str) -> N
 
 async def assert_run_fence_locked(
     db,
+    run_fence: tuple[str, str, int] | None,
     *,
-    session_id: str,
     user_id: str,
-    run_id: str,
-    generation: int,
+    session_id: str | None = None,
+    session_locked: bool = False,
 ) -> None:
-    """Fence an Agent transcript write inside its database transaction.
+    """Fence a write of the generation ``run_fence`` names inside the write's database transaction.
 
-    Session then Driver are locked in the same global order as reserve/release.
-    Both rows remain locked until the caller commits its write. A takeover
-    therefore happens wholly before this check (and fails it) or wholly after
-    the old write commits; it cannot interleave between a normal
-    ``assert_current`` transaction and the subsequent Part/Message commit.
+    ``run_fence`` is ``(session_id, run_id, generation)`` (``ToolContext.run_fence``,
+    ``current_run_fence``); None is a write no generation makes, and passes.
+    ``session_id``, when the caller names the session it writes, refuses a
+    fence of another session. Session then Driver are locked in the same
+    global order as reserve/release, and both stay locked until the caller
+    commits its write: a takeover happens wholly before this check (and
+    fails it) or wholly after the old write commits. ``session_locked``: the
+    caller already holds the owned Session row in this transaction.
     """
-    owned_session = (
-        await db.execute(
-            select(SessionRow.id)
-            .where(
-                SessionRow.id == session_id,
-                SessionRow.user_id == user_id,
+    if run_fence is None:
+        return
+    fence_session_id, run_id, generation = run_fence
+    if session_id is not None and fence_session_id != session_id:
+        raise LeaseLostError("agent transcript fence targets another session")
+    if not session_locked:
+        owned_session = (
+            await db.execute(
+                select(SessionRow.id)
+                .where(
+                    SessionRow.id == fence_session_id,
+                    SessionRow.user_id == user_id,
+                )
+                .with_for_update()
             )
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
-    if owned_session is None:
-        raise LeaseLostError(f"agent transcript session fence lost for {session_id}")
-    await _assert_owned_driver_fence_locked(db, session_id=session_id, user_id=user_id,
+        ).scalar_one_or_none()
+        if owned_session is None:
+            raise LeaseLostError(f"agent transcript session fence lost for {fence_session_id}")
+    await _assert_owned_driver_fence_locked(db, session_id=fence_session_id, user_id=user_id,
                                           run_id=run_id, generation=generation)
 
 
@@ -721,20 +738,19 @@ class RunLease:
         return await hold_of(self.session_id, self.user_id, HoldPoint.HEARTBEAT) is not None
 
     async def assert_tool_current(self, *, progress: bool = False) -> None:
-        """Check the lease and the bound run's turn in one fresh statement for Agent tools.
+        """Check the lease and the bound run's turn in one fresh statement for Agent tools and sandbox requests.
 
         ``progress`` is the tool dispatch boundary (:meth:`assert_current`).
         """
         from question import runtime
         ticket = runtime.current_run.get()
         if (ticket is not None and ticket.session_id == self.session_id
-                and ticket.user_id == self.user_id and ticket.run_id == self.run_id
-                and not self._lost and self._monitor is not None and not self._monitor.done()):
+                and ticket.user_id == self.user_id and ticket.run_id == self.run_id):
             runtime.assert_not_revoked("tool", ticket)
             await self.assert_current(question_ticket=ticket, progress=progress)
         else:
-            # Auxiliary/legacy contexts and unmonitored renewal keep their
-            # original checks; no mismatched ticket can use the joint path.
+            # Auxiliary work (a title, suggestions) has only its turn to check;
+            # no mismatched ticket can use the joint statement.
             await runtime.assert_current("tool")
             await self.assert_current(progress=progress)
 
@@ -775,14 +791,17 @@ class RunLease:
                     .returning(*columns).execution_options(synchronize_session=False))
         return select(*columns).where(AgentDriverState.session_id == self.session_id)
 
-    async def assert_current(self, *, question_ticket=None, progress: bool = False) -> None:
+    async def assert_current(self, *, question_ticket=None, progress: bool = False,
+                             boundary: str = "tool") -> None:
         """Fence an external side-effect boundary with one statement (:meth:`_lease_statement`).
 
         ``question_ticket`` adds the run's turn: a superseded or deleted turn
-        raises :class:`question.runtime.RunRevoked`, a moved lease
-        :class:`LeaseLostError`, both from the same statement. ``progress``
-        is a boundary that makes the run's first side effect (a model
-        request, a tool dispatch) and marks ``run_progress`` with the check.
+        raises :class:`question.runtime.RunRevoked` (naming ``boundary``), a
+        moved lease :class:`LeaseLostError`, both from the same statement.
+        ``progress`` is a boundary that makes the run's first side effect (a
+        model request, a tool dispatch) and marks ``run_progress`` with the
+        check. Without a running monitor the boundary renews instead, and the
+        renewal judges the turn (:meth:`renew`).
         """
         if self._lost:
             raise LeaseLostError(
@@ -801,16 +820,20 @@ class RunLease:
                 from question import runtime
                 if row is None:
                     # No Driver row at all (its Session was removed): the
-                    # ordinary check names the turn's refusal, if it sees one.
-                    await runtime.assert_current("tool")
+                    # database's start rule names the turn's refusal, if any.
+                    await runtime.check_start(question_ticket, boundary)
                 else:
-                    runtime.assert_observed_run(question_ticket, "tool", row.turn, held=bool(row.held))
+                    runtime.assert_observed_run(question_ticket, boundary, row.turn, held=bool(row.held))
             if row is not None and row.held:
                 live = (_aware(row.lease_expires_at) - _aware(row.clock)).total_seconds() > 2 * HEARTBEAT_SECONDS
                 if not live:
                     live = await self.renew()
         else:
             live = await self.renew(progress=progress)
+            if question_ticket is not None:
+                from question import runtime
+                # The renewal revoked the run if its turn moved on.
+                runtime.assert_not_revoked(boundary, question_ticket)
         if not live:
             self._lost = True
             self.abort.set()
@@ -935,7 +958,7 @@ class RunLease:
             )
         return expiry
 
-    async def release(self, *, session_status: str | None = None) -> bool:
+    async def release(self, *, session_status: str | None = None, ending=None) -> bool:
         """Release exactly this still-live generation.
 
         Once the database lease expires, its identity becomes a durable recovery
@@ -943,6 +966,13 @@ class RunLease:
         snapshotting or repairing it.  A failed transaction deliberately leaves
         the local lease open (with its monitor stopped) so the caller's finalizer
         can retry or convert the identity into an expired recovery marker.
+
+        ``ending`` (``question.runtime.RunEnd``) is how the run ended: the
+        same transaction settles the turn the run served and sets the
+        session's status from it (``question.runtime.settle_run_locked``),
+        which takes precedence over ``session_status``. With ``ending``, the
+        release publishes the status it wrote and tells the run's end after
+        commit; matching nothing means another owner or recovery ends the run.
         """
         async with self._settle_lock:
             if self._closed:
@@ -960,12 +990,15 @@ class RunLease:
             # connection).
             await self.stop_monitor()
 
+            settled = written = None
             # SQLite ignores SELECT ... FOR UPDATE. The in-process lock gives
             # desktop mode the same release/reserve serialization PostgreSQL
             # gets from row locks, while the database fence remains authority
             # across API workers.
             async with _session_lock(self.session_id):
                 async with get_db_session() as db:
+                    if ending is not None:
+                        await _begin_turn_write(db)
                     # All paths that may touch both ownership rows use Session
                     # -> Driver order. Otherwise a release holding Driver while
                     # a prompt reservation holds Session can deadlock on
@@ -980,6 +1013,8 @@ class RunLease:
                             .with_for_update()
                         )
                     ).scalar_one_or_none()
+                    facts = (await self._run_facts_locked(db)
+                             if ending is not None and session is not None else None)
                     database_now = _database_now(db)
                     result = await db.execute(
                         update(AgentDriverState)
@@ -1008,30 +1043,37 @@ class RunLease:
                     matched = bool(result.rowcount)
                     result.close()
                     if matched and session is not None:
+                        settled = await _settle_run_locked(db, session, ending, facts)
                         await run_released_locked(db, session, {
                             "run_id": self.run_id, "generation": self.generation})
-                    if session_status is not None and matched and session is not None:
-                        session.status = session_status
-                        session.updated_at = database_now
+                        written = _write_status(session, settled, session_status, database_now)
 
             # Marking the object closed before get_db_session exits used to
             # strand a live finalizing row when its commit failed.  Only a
             # successful context exit makes this local terminal state durable.
             self._closed = True
             self._retire_local_activity()
-            return matched
+        await self._announce_end(ending, written, settled)
+        return matched
 
     async def preserve_for_recovery(
         self,
         *,
         session_status: str | None = "error",
+        ending=None,
     ) -> bool:
         """Stop locally and make this identity an immediately expired marker.
 
         Maintenance repair uses this on exceptions and cancellation. Clearing
         the row would lose the only durable pointer to an unfinished repair;
         preserving it lets the next periodic pass retry safely.
+
+        ``ending`` settles the run's turn in the same transaction, as
+        :meth:`release` does, and takes the turn off the marker: its recovery
+        then repairs only the transcript. Without it, recovery settles the
+        turn from the marker's facts (``question.runtime.recover_turn_locked``).
         """
+        settled = written = None
         async with self._settle_lock:
             if self._closed:
                 return False
@@ -1040,6 +1082,8 @@ class RunLease:
             try:
                 async with _session_lock(self.session_id):
                     async with get_db_session() as db:
+                        if ending is not None:
+                            await _begin_turn_write(db)
                         session = (
                             await db.execute(
                                 select(SessionRow)
@@ -1050,6 +1094,8 @@ class RunLease:
                                 .with_for_update()
                             )
                         ).scalar_one_or_none()
+                        facts = (await self._run_facts_locked(db)
+                                 if ending is not None and session is not None else None)
                         database_now = _database_now(db)
                         result = await db.execute(
                             update(AgentDriverState)
@@ -1064,18 +1110,15 @@ class RunLease:
                             .values(
                                 lease_expires_at=database_now,
                                 updated_at=database_now,
+                                **({"turn_epoch": None} if ending is not None else {}),
                             )
                             .execution_options(synchronize_session=False)
                         )
                         matched = bool(result.rowcount)
                         result.close()
-                        if (
-                            session_status is not None
-                            and matched
-                            and session is not None
-                        ):
-                            session.status = session_status
-                            session.updated_at = database_now
+                        if matched and session is not None:
+                            settled = await _settle_run_locked(db, session, ending, facts)
+                            written = _write_status(session, settled, session_status, database_now)
             finally:
                 # If the database is unavailable the existing deadline still
                 # turns this exact identity into a recovery marker. Retire the
@@ -1083,7 +1126,45 @@ class RunLease:
                 # than an unmonitored in-process activity forever.
                 self._closed = True
                 self._retire_local_activity()
-            return matched
+        await self._announce_end(ending, written, settled)
+        return matched
+
+    async def _run_facts_locked(self, db):
+        """This run's ``turn_epoch``, ``run_origin`` and ``run_progress``, locked before its row changes.
+
+        The lock keeps a progress mark (which takes no Session lock) from
+        landing between this read and the release or preservation.
+        """
+        result = await db.execute(
+            select(AgentDriverState.turn_epoch, AgentDriverState.run_origin, AgentDriverState.run_progress)
+            .where(
+                AgentDriverState.session_id == self.session_id,
+                AgentDriverState.user_id == self.user_id,
+                AgentDriverState.run_id == self.run_id,
+                AgentDriverState.generation == self.generation,
+                AgentDriverState.owner_id == self.owner_id,
+                AgentDriverState.phase != "idle",
+            )
+            .with_for_update()
+        )
+        facts = result.one_or_none()
+        result.close()
+        return facts
+
+    async def _announce_end(self, ending, written: str | None, settled) -> None:
+        """After a release or preservation with ``ending`` committed: its status, then the run's end."""
+        if ending is None or written is None:
+            return
+        bus.publish(SESSION_STATUS, {
+            "userId": self.user_id,
+            "sessionId": self.session_id,
+            "status": written,
+            "generation": self.generation,
+        })
+        if settled is not None and settled[1]:
+            from question import runtime
+            # Only the transaction that ended the run gets here, so the end is told once.
+            await runtime.run_ended(ending.ticket, failed=written == "error")
 
     def _retire_local_activity(self) -> None:
         clear_abort(self.session_id, self.abort)
@@ -1095,6 +1176,30 @@ class RunLease:
         ):
             activity.idle.set()
             _activities.pop(self.session_id, None)
+
+
+async def _begin_turn_write(db) -> None:
+    """A release that settles a turn writes what ``question.runtime.transaction`` writes: take its SQLite fence."""
+    from session.internal_parts import begin_session_write
+    await begin_session_write(db)
+
+
+async def _settle_run_locked(db, session, ending, facts):
+    """Settle ``ending``'s turn (``question.runtime.settle_run_locked``) from the run's Driver facts, or None."""
+    if ending is None or facts is None:
+        return None
+    from question import runtime
+    return await runtime.settle_run_locked(db, session, ending, turn_epoch=facts.turn_epoch,
+                                           origin=facts.run_origin, progress=bool(facts.run_progress))
+
+
+def _write_status(session, settled, session_status: str | None, database_now) -> str | None:
+    """Set the session's status a release or preservation ends with; the settled one wins."""
+    status = settled[0] if settled is not None else session_status
+    if status is not None:
+        session.status = status
+        session.updated_at = database_now
+    return status
 
 
 def _activate_local_lease(
@@ -1216,6 +1321,9 @@ async def reserve_run(
                     phase=state.phase,
                     trigger_message_id=state.trigger_message_id,
                     abort_requested=state.abort_requested_at is not None,
+                    turn_epoch=state.turn_epoch,
+                    run_origin=state.run_origin,
+                    run_progress=bool(state.run_progress),
                 )
             )
 
@@ -1749,6 +1857,9 @@ async def recover_expired_driver_records() -> list[RecoveredDriver]:
                 phase=state.phase,
                 trigger_message_id=state.trigger_message_id,
                 abort_requested=state.abort_requested_at is not None,
+                turn_epoch=state.turn_epoch,
+                run_origin=state.run_origin,
+                run_progress=bool(state.run_progress),
             )
             for state in states
         ]

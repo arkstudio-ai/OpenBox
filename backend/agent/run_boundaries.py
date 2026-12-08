@@ -137,15 +137,21 @@ async def _preserve_failed_run(
     *,
     session_id: str,
     user_id: str,
+    ending=None,
 ) -> bool:
     """Atomically expose ERROR and retain the exact run as a repair marker.
+
+    ``ending`` (``question.runtime.RunEnd``) settles the run's turn in the
+    same transaction, whose status wins and is published by the lease
+    (``agent.driver.RunLease.preserve_for_recovery``); recovery then repairs
+    only the transcript.
 
     A second cancellation must not interrupt the marker transaction halfway.
     Shielding a child task lets the settlement finish before cancellation is
     propagated back through ``run_loop``.
     """
     task = asyncio.create_task(
-        lease.preserve_for_recovery(session_status=SessionStatus.ERROR.value),
+        lease.preserve_for_recovery(session_status=SessionStatus.ERROR.value, ending=ending),
         name=f"agent-preserve:{session_id}:{lease.generation}",
     )
     cancelled = False
@@ -155,7 +161,7 @@ async def _preserve_failed_run(
         except asyncio.CancelledError:
             cancelled = True
     matched = task.result()
-    if matched:
+    if matched and ending is None:
         _publish_session_status(
             session_id,
             user_id,

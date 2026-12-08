@@ -74,7 +74,7 @@ async def task_finished(db, session, ticket, *, failed=False):
         # The video tool's inline wait budget lets the model end its run while
         # the film is still rendering upstream; video.job_recovery wakes the
         # session with a followup turn once the job settles, and that turn's
-        # own finish_run sends 「任务完成」 after the film is attached. A Light
+        # own run end sends 「任务完成」 after the film is attached. A Light
         # cut likewise attaches itself later with its own footage_edit_ready /
         # first_video_ready. Sending it here would reach the owner minutes
         # before the film does.

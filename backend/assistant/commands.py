@@ -349,8 +349,7 @@ async def task_locked(db, *, user_id: str, workspace_id: str, main_id: str,
 
 async def _tool_source_locked(db, main: Session, source: ToolSource, action: str) -> dict:
     from agent.driver import assert_run_fence_locked
-    await assert_run_fence_locked(db, session_id=main.id, user_id=main.user_id,
-                                  run_id=source.run_id, generation=source.generation)
+    await assert_run_fence_locked(db, (main.id, source.run_id, source.generation), user_id=main.user_id)
     part = await db.scalar(select(Part).join(Message, Message.id == Part.message_id).where(
         Part.id == source.part_id, Part.session_id == main.id, Part.user_id == main.user_id,
         Part.type == "tool", Message.session_id == main.id, Message.user_id == main.user_id,

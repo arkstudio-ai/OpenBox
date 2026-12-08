@@ -557,6 +557,8 @@ async def repair_interrupted_session(
     closed_steps = 0
     closed_messages = 0
     release_status = "error"
+    # The dead run's turn, when this repair settled it (question.runtime.recover_turn_locked).
+    turn = None
     repair_completed = False
     try:
         if recovered is not None:
@@ -591,14 +593,15 @@ async def repair_interrupted_session(
             from agent.driver import assert_run_fence_locked
             from session.event_append import ensure_surface_seed_locked
 
-            await assert_run_fence_locked(
-                db,
-                session_id=session_id,
-                user_id=user_id,
-                run_id=lease.run_id,
-                generation=lease.generation,
-            )
+            await assert_run_fence_locked(db, (session_id, lease.run_id, lease.generation), user_id=user_id)
             await ensure_surface_seed_locked(db, session)
+            if recovered is not None:
+                from question import runtime as question_runtime
+
+                # Only this repair settles a dead run's turn, in the transaction
+                # that repairs its tail: the Session's status then comes from
+                # the turn (a pending card keeps it waiting_input).
+                turn = await question_runtime.recover_turn_locked(db, recovered)
             maintenance_fence = (session_id, lease.run_id, lease.generation)
             # The maintenance generation authorizes this transaction, but the
             # lifecycle events close the logical run that actually started the
@@ -805,12 +808,18 @@ async def repair_interrupted_session(
                 )
         if repair_completed:
             try:
-                matched = await _release_recovery_status(lease, release_status)
+                matched = await _release_recovery_status(
+                    lease, turn.status if turn is not None else release_status,
+                )
                 if not matched:
                     log.warning(
                         "Recovery lease changed before settle session=%s",
                         session_id,
                     )
+                elif turn is not None:
+                    from question import runtime as question_runtime
+
+                    await question_runtime.recovered_turn_ended(turn, lease.generation)
             except Exception:
                 # The repaired transcript is durable but its maintenance
                 # identity was not cleared. Expire that exact marker and let a

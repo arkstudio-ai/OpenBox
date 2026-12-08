@@ -170,8 +170,7 @@ async def deliver_asset_ids(session_id: str, user_id: str, asset_ids,
     from db.models.part import Part
     from core.oss import get_oss
     from sandbox import sandbox_manager
-    from session.session import _assert_run_fence
-    from agent.driver import current_run_fence
+    from agent.driver import assert_run_fence_locked, current_run_fence
     from agent.effect_ledger import EffectLedgerError, request_hash
     from assistant.policy import AssistantError
     from sandbox.privacy import PrivateRuntimeUnavailable, require_session_asset_sources, require_shared_runtime
@@ -201,7 +200,7 @@ async def deliver_asset_ids(session_id: str, user_id: str, asset_ids,
             if session is None or session.user_id != user_id or session.is_deleted:
                 raise LookupError("Session not found")
             destination.update(user_id=user_id, workspace_id=session.workspace_id)
-            await _assert_run_fence(db, run_fence, session_id=session_id, user_id=user_id)
+            await assert_run_fence_locked(db, run_fence, session_id=session_id, user_id=user_id)
             assets = list((await db.scalars(select(FileAsset).where(
                 FileAsset.id.in_(asset_ids), FileAsset.user_id == user_id,
                 FileAsset.workspace_id == session.workspace_id,
@@ -359,9 +358,9 @@ async def attach_sandbox_image(
     if managed:
         # Recovery must be able to identify the owner and destination even if
         # the worker crashes after copying the sole completed local output.
-        from session.session import _assert_run_fence
+        from agent.driver import assert_run_fence_locked
         async with get_db_session() as db:
-            await _assert_run_fence(db, ctx.run_fence, session_id=ctx.session_id, user_id=ctx.user_id)
+            await assert_run_fence_locked(db, ctx.run_fence, session_id=ctx.session_id, user_id=ctx.user_id)
             db.add(FileAsset(id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
                 session_id=ctx.session_id, project_id=await _session_project(db, ctx.session_id, ctx.user_id),
                 name=obj_name, oss_key=key, mime=mime, size=size, status="pending", source="agent",

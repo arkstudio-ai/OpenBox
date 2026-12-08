@@ -1124,8 +1124,8 @@ class StoppedReply:
 
 @dataclass(frozen=True, slots=True)
 class RunFinished:
-    """A run of the question runtime ended in error or completed idle (``finish_run``),
-    or a lost lease ended it in error; told once, after the transaction that ended it committed."""
+    """A run ended in error or completed idle (the release of its Driver lease settled its turn),
+    or its recovery ended it in error; told once, after the transaction that ended it committed."""
 
     ticket: Any
     failed: bool

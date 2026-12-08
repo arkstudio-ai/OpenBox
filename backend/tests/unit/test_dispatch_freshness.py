@@ -97,7 +97,8 @@ async def test_nonprogress_checks_do_not_write_and_stale_turn_still_fails(state)
         assert statements and all(s.lstrip().upper().startswith("SELECT") for s in statements)
         await runtime._check_run(ticket, "request", progress=True)
         async with get_db_session() as db:
-            assert (await db.get(SessionExecution, "s1")).run_progress is True
+            # The run's Driver row holds the mark; renewals copy it to the execution row.
+            assert (await db.get(AgentDriverState, "s1")).run_progress is True
             await db.execute(update(SessionExecution).where(SessionExecution.session_id == "s1")
                 .values(generation=ticket.generation + 1))
         with pytest.raises(runtime.RunRevoked):

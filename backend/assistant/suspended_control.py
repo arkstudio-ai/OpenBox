@@ -74,24 +74,23 @@ async def cancel_suspended_locked(db, session):
     original = SuspendedCompletion(session.id, session.user_id, terminal.run_id, terminal.generation)
     fence = (session.id, original.run_id, original.generation)
     from question import runtime
-    from session.agent_event_log import append_agent_event_locked, append_message_events_locked, ensure_surface_seed_locked
-    await ensure_surface_seed_locked(db, session)
+    from session import transcript_writer
+    from session.agent_event_log import append_agent_event_locked
+    # Invalidating the question appends to the log before the reply is written.
+    await transcript_writer.prepare(db, session)
     invalidated = await runtime.invalidate_locked(db, execution, "cancelled")
     now = datetime.now(timezone.utc)
     latest = await db.scalar(select(func.max(Message.created_at)).where(Message.session_id == session.id))
     if latest is not None:
         latest = latest.replace(tzinfo=timezone.utc) if latest.tzinfo is None else latest
         now = max(now, latest + timedelta(microseconds=1))
-    answer = Message(id=ascending("message"), session_id=session.id, user_id=session.user_id,
-        role="assistant", parent_id=parent.id, agent=waiting.agent, model_id=waiting.model_id, created_at=now)
-    db.add(answer)
-    await db.flush()
-    await append_message_events_locked(db, session, answer, operation="created",
-        run_fence=fence, logical_turn_id=terminal.turn_id)
-    answer.finish = "aborted"
-    await db.flush()
-    await append_message_events_locked(db, session, answer, operation="updated",
-        run_fence=fence, logical_turn_id=terminal.turn_id)
+    answer = await transcript_writer.append(db, session, transcript_writer.MessageCreated(
+        id=ascending("message"), role="assistant", parent_id=parent.id, agent=waiting.agent,
+        model_id=waiting.model_id, created_at=now, turn_id=terminal.turn_id,
+    ), run_fence=fence)
+    await transcript_writer.append(db, session, transcript_writer.MessageUpdated(
+        answer, {"finish": "aborted"}, turn_id=terminal.turn_id,
+    ), run_fence=fence)
     # A crash can leave the old Inbox claimed after the Question became durable.
     # The original run's own input ends with this aborted turn; previously
     # settled input is not rewritten.

@@ -22,10 +22,9 @@ from db.models.message import Message
 from db.models.part import Part
 from db.models.session import Session
 from models.message import MessageWithParts, TokenUsage
+from session import transcript_writer
 from session.event_append import (
     append_agent_event_locked,
-    append_message_events_locked,
-    append_part_event_locked,
     ensure_model_seed_locked,
     prepare_agent_event_write,
 )
@@ -674,7 +673,6 @@ async def finalize_compaction_replacement(
 
         text_data = deepcopy(text_part.data or {})
         text_data["text"] = summary_text
-        text_part.data = text_data
         descriptor = deepcopy(compaction_part.data or {})
         descriptor.update({
             "tail_start_id": tail_start_id,
@@ -684,57 +682,32 @@ async def finalize_compaction_replacement(
             "covered_message_ids": list(frozen.covered_message_ids),
             "replacement_id": replacement_id,
         })
-        compaction_part.data = descriptor
-        assistant.summary = True
-        assistant.finish = "stop"
-        assistant.model_id = model_id
+        changes: dict[str, Any] = {"summary": True, "finish": "stop", "model_id": model_id}
         if usage:
-            assistant.tokens = TokenUsage.model_validate(usage).model_dump()
-        await db.flush()
-        await append_part_event_locked(
-            db,
-            session_row,
-            text_part,
-            assistant,
-            operation="updated",
-            run_fence=run_fence,
-        )
-        await append_part_event_locked(
-            db,
-            session_row,
-            compaction_part,
-            boundary,
-            operation="updated",
-            run_fence=run_fence,
-        )
-        await append_message_events_locked(
-            db,
-            session_row,
-            assistant,
-            operation="updated",
-            run_fence=run_fence,
-        )
-        # The atomic replacement owns these writes, so it must also preserve
-        # main's independent trajectory facts produced by save_part and
-        # update_message_info. Keep them in the same commit as the boundary.
+            changes["tokens"] = TokenUsage.model_validate(usage).model_dump()
+        # The atomic replacement owns these writes, so it also records the
+        # trajectory facts save_part and update_message_info would have, in
+        # the same commit as the boundary.
         from models.message import MessageInfo
         from session.event_append import public_message_state
         from session.session import record_projection_in_tx
 
-        for part_row in (text_part, compaction_part):
-            await record_projection_in_tx(
-                db, frozen.session_id, user_id, "part.committed",
-                {"part": deepcopy(part_row.data), "operation": "updated"},
-                message_id=part_row.message_id, part_id=part_row.id,
-            )
-        message_info = MessageInfo.model_validate({
-            **public_message_state(assistant), "model_id": assistant.model_id,
-        })
-        await record_projection_in_tx(
-            db, frozen.session_id, user_id, "message.committed",
-            {"message": message_info.model_dump(mode="json"), "operation": "updated"},
-            message_id=assistant.id,
-        )
+        await transcript_writer.append(db, session_row, transcript_writer.PartUpdated(
+            text_part, text_data, message=assistant, record=True,
+        ), run_fence=run_fence)
+        await transcript_writer.append(db, session_row, transcript_writer.PartUpdated(
+            compaction_part, descriptor, message=boundary, record=True,
+        ), run_fence=run_fence)
+        await transcript_writer.append(db, session_row, transcript_writer.MessageUpdated(
+            assistant,
+            changes,
+            fact=transcript_writer.Fact("message.committed", lambda: {
+                "message": MessageInfo.model_validate({
+                    **public_message_state(assistant), "model_id": assistant.model_id,
+                }).model_dump(mode="json"),
+                "operation": "updated",
+            }),
+        ), run_fence=run_fence)
         await record_projection_in_tx(
             db, frozen.session_id, user_id, "context.replaced",
             {"reason": "compaction", "summary_message_id": assistant.id,

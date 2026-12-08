@@ -1658,7 +1658,7 @@ async def create_delivery_error_locked(db, owner, *, lease, parent_id, turn_id, 
 
     ``lease`` only names the fence (session_id, user_id, run_id, generation).
     """
-    from session.event_append import append_message_events_locked, ensure_surface_seed_locked
+    from session import transcript_writer
     parent = await db.scalar(select(MessageRow).where(MessageRow.id == parent_id,
         MessageRow.session_id == lease.session_id, MessageRow.user_id == lease.user_id,
         MessageRow.role == "user")) if parent_id else None
@@ -1671,19 +1671,14 @@ async def create_delivery_error_locked(db, owner, *, lease, parent_id, turn_id, 
             latest_created = latest_created.replace(tzinfo=timezone.utc)
         if latest_created >= now:
             now = latest_created + timedelta(microseconds=1)
-    await ensure_surface_seed_locked(db, owner)
-    assistant = MessageRow(id=ascending("message"), session_id=lease.session_id,
-        user_id=lease.user_id, role="assistant", parent_id=parent_id,
-        model_id=parent.model or parent.model_id, agent=parent.agent, created_at=now)
-    db.add(assistant)
-    await db.flush()
     fence = (lease.session_id, lease.run_id, lease.generation)
-    await append_message_events_locked(db, owner, assistant, operation="created",
-        run_fence=fence, logical_turn_id=turn_id)
-    assistant.finish, assistant.error = "error", dict(error)
-    await db.flush()
-    await append_message_events_locked(db, owner, assistant, operation="updated",
-        run_fence=fence, logical_turn_id=turn_id)
+    assistant = await transcript_writer.append(db, owner, transcript_writer.MessageCreated(
+        id=ascending("message"), role="assistant", parent_id=parent_id,
+        model_id=parent.model or parent.model_id, agent=parent.agent, created_at=now, turn_id=turn_id,
+    ), run_fence=fence)
+    await transcript_writer.append(db, owner, transcript_writer.MessageUpdated(
+        assistant, {"finish": "error", "error": dict(error)}, turn_id=turn_id,
+    ), run_fence=fence)
     return assistant
 
 

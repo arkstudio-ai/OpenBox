@@ -724,7 +724,7 @@ async def repair_interrupted_session(
             for part in parts:
                 by_message.setdefault(part.message_id, []).append(part)
 
-            from session.event_append import append_message_events_locked
+            from session import transcript_writer
             from session.tail_repair import close_open_parts_locked
 
             transcript_mutated = bool(applied_subagents.updates)
@@ -748,14 +748,9 @@ async def repair_interrupted_session(
                     transcript_mutated = True
 
                 if touched and message.finish not in {"stop", "aborted"}:
-                    message.finish = "aborted"
-                    await append_message_events_locked(
-                        db,
-                        session,
-                        message,
-                        operation="updated",
-                        run_fence=logical_run_fence,
-                    )
+                    await transcript_writer.append(db, session, transcript_writer.MessageUpdated(
+                        message, {"finish": "aborted"},
+                    ), run_fence=logical_run_fence)
                     closed_messages += 1
                     transcript_mutated = True
 

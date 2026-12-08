@@ -151,8 +151,11 @@ def _without_nul(value: Any) -> Any:
     return value
 
 
-def json_safe_copy(value: Any) -> Any:
-    """Return a detached JSON value while preserving ordinary Unicode text."""
+def json_safe_copy(value: Any, *, sort_keys: bool = True) -> Any:
+    """Return a detached JSON value while preserving ordinary Unicode text.
+
+    ``sort_keys=False`` keeps each object's key order (a stored row body).
+    """
     # Fail before appending if a supposedly canonical payload is not JSON.
     # PostgreSQL JSONB also rejects NUL bytes, so canonicalization strips them
     # before encoding. Replacing the encoded ``\\u0000`` spelling would also
@@ -160,7 +163,7 @@ def json_safe_copy(value: Any) -> Any:
     encoded = json.dumps(
         _without_nul(value),
         ensure_ascii=False,
-        sort_keys=True,
+        sort_keys=sort_keys,
         separators=(",", ":"),
     )
     return json.loads(encoded)
@@ -326,6 +329,52 @@ def _ignorable(kind: str) -> bool:
 
 def _without_ignorable(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in payload.items() if key != IGNORABLE}
+
+
+@dataclass(frozen=True, slots=True)
+class SurfaceDelta:
+    """What one event changes in the public Surface: one Message or Part state, or removed Messages.
+
+    The fold applies it to its maps (``EventFold.apply``); the transcript writer
+    applies it to the rows (``session.transcript_writer``). Both take it from
+    ``surface_delta``, so the two cannot disagree on what an event changes.
+    """
+
+    message: dict[str, Any] | None = None
+    part: dict[str, Any] | None = None
+    removed: tuple[str, ...] = ()
+
+
+def surface_delta(kind: str, payload: Mapping[str, Any], session_id: str | None) -> SurfaceDelta | None:
+    """The public Surface change of one event other than a seed; None when it changes nothing there.
+
+    Validates what the event alone can show. Whether a Part's Message exists
+    is the fold's to check, against the prefix before it.
+    """
+    if kind in {"message.created", "message.updated"}:
+        state = payload.get("message")
+        if not isinstance(state, dict):
+            raise AgentEventProjectionError("Message event has no state")
+        if not str(state.get("id") or "") or str(state.get("session_id")) != session_id:
+            raise AgentEventProjectionError("Message event targets another Session")
+        return SurfaceDelta(message=state)
+    if kind in _PART_EVENT_KINDS:
+        state = payload.get("part")
+        if not isinstance(state, dict):
+            raise AgentEventProjectionError("Part event has no state")
+        if (
+            not str(state.get("id") or "")
+            or not str(state.get("message_id") or "")
+            or str(state.get("session_id")) != session_id
+        ):
+            raise AgentEventProjectionError("Part event has no owning Message")
+        return SurfaceDelta(part=state)
+    if kind == "surface.messages_removed":
+        removed = payload.get("message_ids")
+        if not isinstance(removed, list):
+            raise AgentEventProjectionError("Surface removal has no Message ids")
+        return SurfaceDelta(removed=tuple(str(message_id) for message_id in removed))
+    return None
 
 
 # Digests of the newest prefixes, for a caller that compares two adjacent ones.
@@ -567,42 +616,23 @@ class EventFold:
             self.seeded = True
             return
 
-        if kind in {"message.created", "message.updated"}:
-            state = payload.get("message")
-            if not isinstance(state, dict):
-                raise AgentEventProjectionError("Message event has no state")
-            message_id = str(state.get("id") or "")
-            if not message_id or str(state.get("session_id")) != session_id:
-                raise AgentEventProjectionError("Message event targets another Session")
-            self.messages[message_id] = state
-            if message_id not in self.parts:
-                self.parts[message_id] = {}
-                self._owned_parts.add(message_id)
-            return
-
-        if kind in _PART_EVENT_KINDS:
-            state = payload.get("part")
-            if not isinstance(state, dict):
-                raise AgentEventProjectionError("Part event has no state")
-            message_id = str(state.get("message_id") or "")
-            part_id = str(state.get("id") or "")
-            if (
-                not part_id
-                or message_id not in self.messages
-                or str(state.get("session_id")) != session_id
-            ):
-                raise AgentEventProjectionError("Part event has no owning Message")
-            self._parts_of(message_id)[part_id] = state
-            return
-
-        if kind == "surface.messages_removed":
-            removed = payload.get("message_ids")
-            if not isinstance(removed, list):
-                raise AgentEventProjectionError("Surface removal has no Message ids")
-            for message_id in removed:
-                self.messages.pop(str(message_id), None)
-                self.parts.pop(str(message_id), None)
-                self._owned_parts.discard(str(message_id))
+        delta = surface_delta(kind, payload, session_id)
+        if delta is not None:
+            if delta.message is not None:
+                message_id = str(delta.message["id"])
+                self.messages[message_id] = delta.message
+                if message_id not in self.parts:
+                    self.parts[message_id] = {}
+                    self._owned_parts.add(message_id)
+            elif delta.part is not None:
+                message_id = str(delta.part["message_id"])
+                if message_id not in self.messages:
+                    raise AgentEventProjectionError("Part event has no owning Message")
+                self._parts_of(message_id)[str(delta.part["id"])] = delta.part
+            for message_id in delta.removed:
+                self.messages.pop(message_id, None)
+                self.parts.pop(message_id, None)
+                self._owned_parts.discard(message_id)
             return
 
         if kind == "surface.model_exclusion":

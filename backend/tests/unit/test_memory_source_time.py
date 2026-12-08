@@ -20,7 +20,8 @@ from memory.source_time import canonical_user_occurrence, source_occurred_at
 from memory.time_context import resolve_query_time
 from models.message import TextPart
 from session import session as session_module
-from session.event_append import append_surface_remove_locked, prepare_agent_event_write
+from session.event_append import prepare_agent_event_write
+from session.transcript_writer import _append_removal
 from tests.unit.test_memory_pipeline import _finish_turn, _job, _proposal, _seed, pipeline_database  # noqa: F401
 
 OCCURRED = datetime(2026, 10, 1, 16, 37, 12, 345678, tzinfo=timezone.utc)
@@ -211,7 +212,7 @@ async def test_legacy_fallback_never_dates_unavailable_or_stale_evidence(monkeyp
         # the statement itself is what makes its evidence unavailable.
         async with get_db_session() as db:
             owner = await prepare_agent_event_write(db, session_id=seed[3], user_id=seed[0], run_fence=None)
-            await append_surface_remove_locked(db, owner, message_ids=[source.message_id, assistant.id])
+            await _append_removal(db, owner, message_ids=[source.message_id, assistant.id])
     elif change == "forgotten":
         await service.forget_memory(user_id=seed[0], workspace_id=seed[1], memory_id=memory_id,
                                     expected_revision=1, mode="sources", source_ids=[source.id])
@@ -274,7 +275,7 @@ async def test_batched_conversation_evidence_preserves_live_source_authority(mon
             await db.execute(update(Session).where(Session.id == source.session_id).values(is_deleted=True))
         else:
             owner = await prepare_agent_event_write(db, session_id=seed[3], user_id=seed[0], run_fence=None)
-            await append_surface_remove_locked(db, owner, message_ids=[source.message_id])
+            await _append_removal(db, owner, message_ids=[source.message_id])
     async with get_db_session() as db:
         assert not await service.source_is_available(db, scope, source)
         async with service.source_authority(db, scope):

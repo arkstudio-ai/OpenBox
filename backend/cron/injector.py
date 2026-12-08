@@ -291,8 +291,6 @@ async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, 
     from core.identifier import ascending
     from question import runtime
     from db.models.cron import CronRun
-    from db.models.message import Message as MessageORM
-    from db.models.part import Part as PartORM
     from models.message import TextPart, MessageWithParts, id_to_iso
     from session.session import record_projection_in_tx
     from trajectory import current, record
@@ -319,34 +317,26 @@ async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, 
         if run is not None and run.injected:
             return
         from agent.driver import current_run_fence
-        from session.agent_event_log import (
-            append_message_events_locked, append_part_event_locked,
-            ensure_surface_seed_locked,
-        )
+        from session import transcript_writer
         from session.internal_parts import _assert_run_fence
         fence = current_run_fence()
         # runtime.transaction already owns the Session write transaction.
         # Validate a flushing Agent's fence without starting another one.
         await _assert_run_fence(db, fence if fence and fence[0] == session_id else None,
                                 session_id=session_id, user_id=user_id)
-        await ensure_surface_seed_locked(db, owner)
-        user_row = MessageORM(id=user_message_id, session_id=session_id, user_id=user_id, role="user",
-                          summary=False, client_message_id=f"cron:{run_id}" if run_id else None,
-                          created_at=stamp)
-        answer_row = MessageORM(id=assistant_message_id, session_id=session_id, user_id=user_id, role="assistant",
-                          summary=False, parent_id=user_message_id, agent="cron", created_at=stamp)
-        for message, part in ((user_row, user_part), (answer_row, answer_part)):
-            part_row = PartORM(id=part.id, message_id=part.message_id, session_id=session_id, user_id=user_id,
-                              type="text", data=part.model_dump(), created_at=stamp)
-            db.add_all([message, part_row])
-            await db.flush()
-            # A callback is its own completed synthetic exchange, independent
-            # of the human turn whose finally block may be flushing it.
-            await append_message_events_locked(db, owner, message, operation="created", run_fence=None)
-            await append_part_event_locked(db, owner, part_row, message, operation="created", run_fence=None)
-        answer_row.finish = "stop"
-        await db.flush()
-        await append_message_events_locked(db, owner, answer_row, operation="updated", run_fence=None)
+        # A callback is its own completed synthetic exchange, independent of
+        # the human turn whose finally block may be flushing it (no run fence).
+        # Its facts follow input.injected below; it is announced after commit.
+        await transcript_writer.append(db, owner, transcript_writer.MessageCreated(
+            id=user_message_id, role="user", summary=False,
+            client_message_id=f"cron:{run_id}" if run_id else None, created_at=stamp,
+            parts=(transcript_writer.PartCreated(user_part.model_dump()),),
+        ))
+        answer_row = await transcript_writer.append(db, owner, transcript_writer.MessageCreated(
+            id=assistant_message_id, role="assistant", summary=False, parent_id=user_message_id,
+            agent="cron", created_at=stamp, parts=(transcript_writer.PartCreated(answer_part.model_dump()),),
+        ))
+        await transcript_writer.append(db, owner, transcript_writer.MessageUpdated(answer_row, {"finish": "stop"}))
         await record("input.injected", {"text": user_text, "synthetic": True, "source": "cron",
             "job_id": run_id}, context=current(), db=db, message_id=user_message_id, part_id=user_part.id,
             event_id=f"cron:{run_id}:input" if run_id else None)

@@ -54,7 +54,8 @@ async def stop_report_locked(db, main, *, expected_run_id: str) -> bool:
     if reference.get("execution_mode") != "report_only" or result is None:
         return False
     from assistant.reporting import mark_report_failed
-    from session.agent_event_log import append_agent_event_locked, append_message_events_locked, append_part_event_locked
+    from session import transcript_writer
+    from session.agent_event_log import append_agent_event_locked
     fence = (main.id, driver.run_id, driver.generation)
     now = datetime.now(timezone.utc)
     message_ids = select(AgentEvent.message_id).where(
@@ -68,14 +69,10 @@ async def stop_report_locked(db, main, *, expected_run_id: str) -> bool:
     ).order_by(Message.created_at, Message.id))).all())
     if not messages:
         # A stop can arrive after claim but before the first provider step.
-        answer = Message(id=ascending("message"), session_id=main.id, user_id=main.user_id,
-            role="assistant", parent_id=item.message_id, agent="assistant", model_id=main.model,
-            created_at=now)
-        db.add(answer)
-        await db.flush()
-        await append_message_events_locked(db, main, answer, operation="created",
-            run_fence=fence, logical_turn_id=item.turn_id)
-        messages.append(answer)
+        messages.append(await transcript_writer.append(db, main, transcript_writer.MessageCreated(
+            id=ascending("message"), role="assistant", parent_id=item.message_id, agent="assistant",
+            model_id=main.model, created_at=now, turn_id=item.turn_id,
+        ), run_fence=fence))
     for message in messages:
         parts = list((await db.scalars(select(Part).where(Part.message_id == message.id,
             Part.session_id == main.id, Part.user_id == main.user_id,
@@ -84,10 +81,11 @@ async def stop_report_locked(db, main, *, expected_run_id: str) -> bool:
         for part in parts:
             if part.type == "tool" and part.data.get("status") in {"pending", "running"}:
                 status = part.data["status"]
-                part.data = {**part.data, "status": "error", "error": "Report stopped by the user.",
+                await transcript_writer.append(db, main, transcript_writer.PartUpdated(part, {
+                    **part.data, "status": "error", "error": "Report stopped by the user.",
                     "metadata": {**(part.data.get("metadata") or {}),
-                        "execution_outcome": "unknown" if status == "running" else "not_started"}}
-                await append_part_event_locked(db, main, part, message, operation="updated", run_fence=fence)
+                        "execution_outcome": "unknown" if status == "running" else "not_started"}},
+                    message=message), run_fence=fence)
             if part.type != "step-start":
                 continue
             step = part.data.get("step")
@@ -96,15 +94,11 @@ async def stop_report_locked(db, main, *, expected_run_id: str) -> bool:
                 continue
             finish = StepFinishPart(id=ascending("part"), step=int(step or 0),
                 session_id=main.id, message_id=message.id, duration=0, snapshot=part.data.get("snapshot"))
-            row = Part(id=finish.id, message_id=message.id, session_id=main.id,
-                user_id=main.user_id, type="step-finish", data=finish.model_dump(), created_at=now)
-            db.add(row)
-            await db.flush()
-            await append_part_event_locked(db, main, row, message, operation="created", run_fence=fence)
+            await transcript_writer.append(db, main, transcript_writer.PartCreated(
+                finish.model_dump(), message=message, created_at=now), run_fence=fence)
         if message is messages[-1] or message.finish is None:
-            message.finish, message.error = "aborted", None
-            await append_message_events_locked(db, main, message, operation="updated",
-                run_fence=fence, logical_turn_id=item.turn_id)
+            await transcript_writer.append(db, main, transcript_writer.MessageUpdated(
+                message, {"finish": "aborted", "error": None}, turn_id=item.turn_id), run_fence=fence)
     answer = messages[-1]
     # No evidence read is necessary to record a stop. The original result and
     # all its source bytes remain untouched and still require fresh read ACLs.

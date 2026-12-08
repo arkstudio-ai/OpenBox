@@ -122,6 +122,13 @@ async def recall_ahead_isolation():
 
 
 @pytest.fixture(autouse=True)
+def transcript_parity_off(monkeypatch):
+    """No sampled parity check runs behind a test (test_transcript_writer turns it on)."""
+    from session import transcript_writer
+    monkeypatch.setattr(transcript_writer, "_sampled", lambda rate: False)
+
+
+@pytest.fixture(autouse=True)
 def event_fold_isolation():
     """No fold cached in one test is offered to the next.
 

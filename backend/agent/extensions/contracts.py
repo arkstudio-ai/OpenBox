@@ -1477,7 +1477,8 @@ class SessionCreation(Protocol):
     """Runs when a session row is created (``create_session``, a fork), in that transaction.
 
     It writes only through ``db``; its exception rolls the creation back.
-    ``source_session_id`` names the session a fork copied.
+    ``source_session_id`` names the session a fork copied; a fork runs it
+    after the copied history, so its events follow the copy's seed.
     """
 
     name: str

@@ -117,7 +117,7 @@ async def test_partner_schedule_reserves_and_charges_vision_and_live_hot_lists_w
         assert (await quota_for_workspace(db, workspace_id, now())).limit == 0
     from cron import executor
     from sandbox import sandbox_manager
-    import litellm
+    from agent.model import llm
 
     ratio = video_ratio()
     scheduler = CronService()
@@ -131,12 +131,16 @@ async def test_partner_schedule_reserves_and_charges_vision_and_live_hot_lists_w
     # Restore the real vision meter and request handling; only the provider is doubled.
     monkeypatch.setattr(video_analyze, "_complete", complete_analysis)
     monkeypatch.setenv("BILLING_MODE", "enforce")
-    response = litellm.ModelResponse(choices=[{
-        "finish_reason": "stop", "index": 0, "message": {"role": "assistant", "content": GOOD_JSON},
-    }], usage={"prompt_tokens": 1000, "completion_tokens": 600, "total_tokens": 1600})
-    vision = AsyncMock(return_value=response)
+    # The vision report is read through agent.model.llm.complete, which streams.
+    vision_calls = []
+
+    async def vision(model_id, system, messages, tools, **kwargs):
+        vision_calls.append(model_id)
+        yield {"type": "text_delta", "text": GOOD_JSON}
+        yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 600}}
+
     desktop = AsyncMock(return_value={"value": DOUHOT_VIDEO})
-    monkeypatch.setattr(litellm, "acompletion", vision)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", vision)
     monkeypatch.setattr(trend_service, "run_page", desktop)
     monkeypatch.setattr(trend_service, "site_status", AsyncMock(return_value="bound"))
     monkeypatch.setattr(trend_service, "day_key", lambda when=None: job["id"])
@@ -195,7 +199,7 @@ async def test_partner_schedule_reserves_and_charges_vision_and_live_hot_lists_w
     monkeypatch.setattr(executor, "_run_agent_loop", run_tools)
     result = await execute_cron_job(job)
     assert result["status"] == "ok", result
-    vision.assert_awaited_once()
+    assert vision_calls == ["openai/qwen3.8-max"]
     desktop.assert_awaited_once()
 
 

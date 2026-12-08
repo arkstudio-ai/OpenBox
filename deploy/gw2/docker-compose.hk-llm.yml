@@ -1,0 +1,9 @@
+# Add this file last in gw2 COMPOSE_FILE to select the Hong Kong LLM relay.
+services:
+  backend:
+    environment:
+      # Empty values mask the legacy Shanghai overrides from config/backend.env.
+      OPENBOX_BASE_URL: ""
+      OPENBOX_API_KEY: ""
+    volumes:
+      - ./config/openbox.hk-newapi.json:/app/openbox.json:ro

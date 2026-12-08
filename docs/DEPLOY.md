@@ -17,6 +17,14 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
 5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
 
+## 2026-12-08 08:47 gw2 恢复香港 LLM 中转（backend 配置）
+
+- 生产已挂载 `config/openbox.hk-newapi.json`。旧 `config/backend.env` 中非空的 `OPENBOX_BASE_URL` 和 `OPENBOX_API_KEY` 覆盖了香港地址与凭据，流量进入上海 New API 的 `openbox` 分组。该分组缺少 `gpt-6.2-sol` 上游，返回 503 `model_not_found`。
+- 将 [香港中转 Compose 配置](../deploy/gw2/docker-compose.hk-llm.yml)放到 `/opt/openbox`，追加为 `COMPOSE_FILE` 最后一项。它将后端的两个覆盖项同时置空，由挂载文件提供 `uee` 的地址与凭据。生效路由为 `host.docker.internal:18155/v1` → SSH 隧道 → 香港 New API。
+- 持有发布锁，配置与 RDS 业务库备份经校验。候选 Compose 与切换前的差异仅为后端清空这两个环境变量。执行租约和通话均为 0 后，使用原镜像 `openbox-backend:20261208-reseller-db77d82b` 单独重建后端。前端与轨迹 worker 保持原容器。
+- 候选和正式容器都从香港模型清单找到 `uee` 的 4 个已配置模型。GPT 6.2 Responses 流式探针均返回 200 和 `response.completed`。公网登录配置接口在 08:46:42 采样到 502，08:47:02 已恢复 200，官网首页探针返回 200。
+- 备份位于 `/opt/openbox/releases/20261208-hk-llm-restore/activation-20261208T004443Z.YJqgSR`。回滚时持发布锁，恢复备份的 `.env` 后单独重建 `backend`。恢复的是切换前的上海路由，GPT 6.2 仍需可用的上游渠道。后续发布的配置检查、模型探针与回滚见 [gw2 运维手册](../deploy/gw2/RUNBOOK.md#hong-kong-llm-relay)。
+
 ## 2026-12-08 00:55 gw2 → `20261208-reseller-db77d82b`（backend / frontend / Android）
 
 - `main@db77d82b` 干净归档全量构建，后端和前端不再叠补丁。服务商端、双计量计费、成片水印和扫码建联首次上线。轨迹 worker 未动，仍是 `20261125-chat-retry-5b822d02-worker`。

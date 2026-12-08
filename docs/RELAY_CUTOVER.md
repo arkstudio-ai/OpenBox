@@ -1,5 +1,7 @@
 # OpenBox 切换到自有 new-api 操作单
 
+> 生产 `uee` 模型的香港中转配置、检查和回滚见 [gw2 运维手册](../deploy/gw2/RUNBOOK.md#hong-kong-llm-relay)。下文记录 2026-09-02 上海网关初次切换。
+
 > 状态：操作单 v1（2026-09-02），按节顺序执行。<br>
 > 决策：OpenBox 全部模型流量（LLM / 图片 / 视频 / 可选 ASR）走我们自己部署的 new-api
 > （bossip-gw-1 上的 `bossip-newapi`），后续多上游渠道、计费、日志都在自己手里。

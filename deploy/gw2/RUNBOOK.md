@@ -10,6 +10,54 @@ back up first, change one service at a time with `--no-deps`, never a bare `dock
 wait for healthy before the next service, and recreate backend or postgres only while no run holds an
 execution lease.
 
+### Hong Kong LLM relay
+
+The production backend on Shanghai gw2 sends models configured with
+`provider: uee`, including `openai/gpt-6.2-sol`, through this route.
+
+```text
+backend → host.docker.internal:18155 → openbox-hk-newapi-tunnel.service
+        → cc-hongkong-1:127.0.0.1:13000 → Hong Kong New API
+```
+
+Keep [docker-compose.hk-llm.yml](docker-compose.hk-llm.yml) at
+`/opt/openbox/docker-compose.hk-llm.yml` and last in `COMPOSE_FILE` in the
+host's `.env`, after the existing RDS overlay. It mounts the protected
+`config/openbox.hk-newapi.json` and gives `OPENBOX_BASE_URL` and
+`OPENBOX_API_KEY` explicit empty values on `backend`. The application applies
+nonempty environment values after reading `/app/openbox.json`. An inherited
+Shanghai URL can therefore send the request to the Shanghai gateway even when
+the Hong Kong file is mounted. Clear both overrides together so the URL and
+credential come from the same file. Keep the media gateway's `BOSSIP_BASE_URL`
+and the worker environment as configured.
+
+For a backend release, use the following checks.
+
+1. Confirm `openbox-hk-newapi-tunnel.service` is active on gw2 and listening
+   for the backend on the bridge host. Hold `/opt/openbox/.deployment.lock`
+   and take versioned configuration and business DB backups before changing
+   the Compose chain.
+2. Run `docker compose config --quiet`. In a one-off container created from
+   the candidate `backend` service, load the app's effective config and
+   verify the `uee` URL is `http://host.docker.internal:18155/v1` and both
+   environment overrides are empty. Use that config's credential for
+   `GET /v1/models` and a small streaming `gpt-6.2-sol` `POST /v1/responses`.
+   Expect HTTP 200 and `response.completed`. Print only the effective endpoint
+   and probe result. Keep the credential and full resolved Compose config
+   out of logs.
+3. Wait for active execution leases to clear, then run
+   `docker compose up -d --no-deps --timeout 70 backend`. Once healthy, repeat
+   the model probe in the running container and check the public home page
+   and `/api/auth/logto/config`.
+4. If the backend fails health or the model probe fails after activation,
+   restore the saved `.env` under the deployment lock and recreate only
+   `backend`. Removing the overlay from `COMPOSE_FILE` restores the previous
+   routing and environment. Use the DB backup for data recovery only.
+
+The failure signature when the Shanghai override resurfaces is HTTP 503
+`model_not_found` with no channel for `gpt-6.2-sol` in group `openbox`.
+Check the effective URL and credential source before changing gateway channels.
+
 ### Prebuilt frontend releases
 
 For a release built from a Vite `dist/`, put the compiled directory,

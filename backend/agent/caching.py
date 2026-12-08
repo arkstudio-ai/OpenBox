@@ -2,14 +2,14 @@
 
 Applies ephemeral cache markers to system and conversation messages
 to reduce token costs and latency for providers that support it.
-Which routes take markers is the capability table's
-(``agent.model_capabilities.prompt_cache_markers``); OpenAI cache affinity is
-the request-level ``prompt_cache_key`` the adapters send instead.
+Which routes take markers is the model profile's ``cache_mode``
+(``markers``); OpenAI cache affinity is the request-level
+``prompt_cache_key`` the adapters send instead (``key``).
 """
 import copy
 import hashlib
 
-from agent.model.capabilities import prompt_cache_markers
+from agent.model.profile import model_profile
 from core.log import create_logger
 
 log = create_logger("agent.caching")
@@ -32,7 +32,7 @@ def apply_caching(messages: list[dict], model_id: str) -> list[dict]:
     unmarked copy. The input is never mutated.
     """
     copied = copy.deepcopy(messages)
-    if prompt_cache_markers(model_id):
+    if model_profile(model_id).cache_mode == "markers":
         return _apply_anthropic_caching(copied)
     return copied
 

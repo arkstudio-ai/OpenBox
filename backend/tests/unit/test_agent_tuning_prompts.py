@@ -11,6 +11,7 @@ import pytest
 
 import core.config as config_mod
 from agent.agent import AGENTS, AgentDef
+from agent.model.profile import model_profile
 from agent.prompts import system as S
 from agent.tool_resolution import strip_denied
 from core.config import AgentTuningConfig, OpenBoxConfig
@@ -106,7 +107,7 @@ def referenced_tools(text: str, known: set[str]) -> set[str]:
 
 def test_switches_off_keep_every_variant_byte_identical(tuning, eligible):
     for model, family in MODELS.items():
-        assert S.prompt_family(model) == family, model
+        assert model_profile(model).prompt_family == family, model
         constant, digest = BASELINE_SHA256[family]
         expected = getattr(S, constant)
         assert _sha(expected) == digest, constant

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from agent.model.profile import model_profile
 from agent.prompts.base import compose_base_prompt
 from agent.prompts.sections import browser_challenge, has_browser_tools, on_demand_internet_and_browser
 
@@ -1189,32 +1190,6 @@ def _validate_variant_edits() -> None:
 _validate_variant_edits()
 
 
-def prompt_family(model_id: str) -> str:
-    """The prompt variant a model id routes to.
-
-    Routing logic ported from opencode's system.ts:
-    - gpt-5 / codex  → codex
-    - gpt-* / o1 / o3 → openai (beast)
-    - gemini-*        → gemini
-    - claude*         → anthropic
-    - trinity         → trinity
-    - default         → qwen (Qwen, DeepSeek, Kimi, GLM, MiniMax and unknown models)
-    """
-    model_lower = model_id.lower()
-
-    if "gpt-5" in model_lower or "codex" in model_lower:
-        return "codex"
-    if any(x in model_lower for x in ("gpt-", "o1", "o3")):
-        return "openai"
-    if "gemini" in model_lower:
-        return "gemini"
-    if "claude" in model_lower:
-        return "anthropic"
-    if "trinity" in model_lower:
-        return "trinity"
-    return "qwen"
-
-
 #: Every tool a section of the unified prompt or the on-demand browser text
 #: can name: the eligible set assumed when the caller does not pass one, so
 #: the text is then left as complete as the per-family prompts' is.
@@ -1304,7 +1279,7 @@ def compose_system_prompt(
             browser_on_demand=browser_on_demand,
             legacy_browser=legacy_browser,
         ) + catalogue_note
-    family = prompt_family(model_id)
+    family = model_profile(model_id).prompt_family
     text = _FAMILY_PROMPTS[family]
     if relaxed and family == "qwen":
         text = PROMPT_QWEN_RELAXED_ONE_TOOL if _keeps_one_tool(model_id) else PROMPT_QWEN_RELAXED

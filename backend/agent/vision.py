@@ -13,19 +13,11 @@ makes this the same defect class as model names and tool-call ids: something
 persisted under one provider, replayed to another.
 
 Config wins over the heuristic here, because only the gateway operator knows
-which variant they actually route to.
+which variant they actually route to: the answer is the model profile's
+``vision`` (``models[].vision``, else the family rule in
+``agent.model.capabilities``).
 """
-from core.log import create_logger
-
-log = create_logger("agent.vision")
-
-#: Families that are text-only regardless of how modern they are. DeepSeek
-#: ships vision as separate `-vision-*` models rather than as a capability of
-#: the base one, so the base ids must be excluded by name.
-_TEXT_ONLY_FAMILIES = ("deepseek", "qwq", "o1-mini")
-
-#: Substrings that re-enable vision inside an otherwise text-only family.
-_VISION_MARKERS = ("vision", "-vl", "multimodal")
+from agent.model.profile import model_profile
 
 
 def supports_vision(model_id: str) -> bool:
@@ -36,22 +28,7 @@ def supports_vision(model_id: str) -> bool:
     quietly — silently dropping a screenshot would leave the model answering
     confidently about a screen it never saw, which is strictly worse.
     """
-    # 1. Explicit config, which the gateway operator controls.
-    try:
-        from core.config import get_config
-        for m in get_config().models:
-            if m.id == model_id and m.vision is not None:
-                return m.vision
-    except Exception:
-        pass
-
-    # 2. Family heuristic.
-    lowered = model_id.lower()
-    if any(marker in lowered for marker in _VISION_MARKERS):
-        return True
-    if any(family in lowered for family in _TEXT_ONLY_FAMILIES):
-        return False
-    return True
+    return model_profile(model_id).vision
 
 
 def describe_dropped(count: int) -> str:

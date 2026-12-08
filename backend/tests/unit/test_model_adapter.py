@@ -111,6 +111,38 @@ def test_builtin_output_allowance(model_id, expected):
     assert model_profile(model_id).max_output == expected
 
 
+def test_former_name_checks_follow_the_profile(monkeypatch):
+    """Vision, prompt family, editor, image tokens, deadlines, caching and tool dialect read the profile.
+
+    The profile below says the opposite of what the id's rules would, so a
+    caller that still tested the id would answer differently.
+    """
+    from dataclasses import replace
+
+    from agent.caching import apply_caching
+    from agent.model import capabilities
+    from agent.model.image_tokens import TileProfile, route_image_profile
+    from agent.model.stream_deadline import limits_for
+    from agent.prompts.system import PROMPT_ANTHROPIC, get_system_prompt
+    from agent.tools.exposure import preferred_editor_id
+    from agent.vision import supports_vision
+
+    model = "openai/gpt-5.4"
+    seeded = capabilities.seed_profile
+    tiles = TileProfile(1, 2)
+    monkeypatch.setattr(capabilities, "seed_profile", lambda model_id, declared=None: replace(
+        seeded(model_id, declared), vision=False, prompt_family="anthropic", prefers_patch=False,
+        image_token_rule=tiles, slow=True, cache_mode="markers", tool_dialect="responses"))
+
+    assert supports_vision(model) is False
+    assert get_system_prompt(model) == PROMPT_ANTHROPIC
+    assert preferred_editor_id(model, {"edit", "apply_patch"}) == "edit"
+    assert route_image_profile(model, provider_kwargs={"api_base": llm.OPENAI_DEFAULT_API_BASE}) is tiles
+    assert limits_for(model, None, "chat").total == 600
+    assert "cache_control" in str(apply_caching([{"role": "system", "content": "s"}], model))
+    assert llm.provider_tool_binding(model, provider_to_canonical={}).dialect == "responses"
+
+
 @pytest.mark.parametrize("model_id,expected", [
     ("anthropic/claude-sonnet", True), ("bedrock/anthropic.claude", True), ("bedrock/amazon.nova", True),
     ("claude-3-5-sonnet", True), ("openai/claude-opus-5", False), ("openrouter/anthropic/claude", False),
@@ -358,6 +390,6 @@ def test_old_import_paths_still_resolve():
         build_responses_input, ensure_fc_id, history_has_tool_calls, metered_completion,
         provider_api_base, provider_tool_binding, reasoning_profile, request_output_tokens,
         request_timeout, resolved_subagent_provider_binding, responses_event_error, stream_llm,
-        tool_dialect_for_model, validate_reasoning_variant,
+        validate_reasoning_variant,
     )
     assert LegacyOutputLimitReached is OutputLimitReached

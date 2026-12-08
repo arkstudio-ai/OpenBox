@@ -558,12 +558,6 @@ def _simplify_schema(schema: dict) -> dict:
     return result
 
 
-def tool_dialect_for_model(model_id: str) -> str:
-    """Return the definition wrapper used by the actual provider path."""
-
-    return model_profile(model_id).tool_dialect
-
-
 def _binding_endpoint(raw: str, provider_name: str) -> str:
     """Return a route identity without retaining URL credentials or queries."""
 
@@ -612,6 +606,7 @@ def provider_tool_binding(
 
     from session.internal_parts import ProviderCapabilityBinding
 
+    dialect = dialect or model_profile(model_id).tool_dialect
     if config is None:
         try:
             from core.config import get_config
@@ -639,7 +634,7 @@ def provider_tool_binding(
     endpoint_raw = provider_api_base(model_id, config=config)
     endpoint = _binding_endpoint(endpoint_raw, provider_slot or provider_name)
 
-    if (dialect or tool_dialect_for_model(model_id)) == "responses":
+    if dialect == "responses":
         api_version = RESPONSES_API_VERSION
     else:
         api_version = str(
@@ -664,7 +659,7 @@ def provider_tool_binding(
         # input to HMAC and is never returned, logged or persisted.
         "provider_config": cfg_payload,
         "wire_projection": exact_projection,
-        "dialect": dialect or tool_dialect_for_model(model_id),
+        "dialect": dialect,
     }
     encoded = _json.dumps(
         private_account_payload,
@@ -691,7 +686,7 @@ def provider_tool_binding(
         account_id=f"account-config:{account_config_id}",
         api_version=api_version[:128] or "default",
         model=safe_model,
-        dialect=dialect or tool_dialect_for_model(model_id),
+        dialect=dialect,
         beta_headers=_binding_beta_headers(options),
     )
 

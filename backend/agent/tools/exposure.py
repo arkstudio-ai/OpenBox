@@ -383,11 +383,10 @@ def _pack_member_allowed(entry: CatalogEntry | None) -> bool:
 
 
 def preferred_editor_id(model_id: str, eligible_ids: Iterable[str]) -> str | None:
-    """Select one schema-compatible editor for the current model family."""
+    """Select one schema-compatible editor for the current model (``ModelProfile.prefers_patch``)."""
+    from agent.model.profile import model_profile
     eligible = set(eligible_ids)
-    model = (model_id or "").lower()
-    prefers_patch = "codex" in model or "gpt-5" in model or "trinity" in model
-    order = ("apply_patch", "edit") if prefers_patch else ("edit", "apply_patch")
+    order = ("apply_patch", "edit") if model_profile(model_id or "").prefers_patch else ("edit", "apply_patch")
     return next((tool_id for tool_id in order if tool_id in eligible), None)
 
 

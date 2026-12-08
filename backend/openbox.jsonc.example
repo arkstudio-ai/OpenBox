@@ -29,6 +29,8 @@
   // conversation are replaced with a note instead of failing the whole turn.
   // "channel" picks the adapter: "litellm" (Chat Completions, the default) or
   // "responses" (the OpenAI Responses API); the model id never decides it.
+  // "one_tool_per_message": true makes the base prompt ask for one tool call
+  // per message, for a model shown to emit malformed parallel tool calls.
   "models": [
     { "id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol", "max_tokens": 128000, "context_limit": 1050000, "vision": true, "channel": "litellm" },
     { "id": "openai/gemini-3.8-flash", "name": "Gemini 3.8 Flash", "max_tokens": 64000, "context_limit": 1000000, "vision": true },

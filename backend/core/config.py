@@ -102,6 +102,10 @@ class ModelConfig(BaseModel):
     # LiteLLM) or "responses" (the OpenAI Responses API, reasoning summaries and
     # native Tool Search). None = Chat Completions; the id never decides it.
     channel: str | None = None
+    # The base prompt asks for exactly one tool call per assistant message
+    # instead of independent calls together. Set it for a model shown to emit
+    # malformed parallel tool calls. None = seeded from the id.
+    one_tool_per_message: bool | None = None
     # None uses chat defaults (30s first progress / 60s idle / 180s total
     # provider wait); explicit reasoning and compaction get 90s / 60s / 600s.
     first_progress_timeout_seconds: float | None = Field(default=None, gt=0, le=1800)

@@ -19,7 +19,8 @@ replaced after the evaluation in sections 27.4 and 29.4:
 - tool text only in the tool sections (agent/prompts/sections.py), for
   eligible tools; file paths may be relative (A2);
 - model families differ only by validated patches. Today that is the one
-  tool per message rule for ``system.ONE_TOOL_PER_MESSAGE_MODELS`` (empty).
+  tool per message rule, read from the model profile
+  (``ModelProfile.one_tool_per_message``; no model has it yet).
 
 The text depends on the model id and the static eligible tool set only, so
 it is byte-identical across the steps of a session and across product forms.

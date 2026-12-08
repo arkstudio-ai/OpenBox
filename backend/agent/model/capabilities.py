@@ -5,8 +5,9 @@ declares; ``seed_profile`` fills every field it does not declare from rules
 keyed on the model id, and logs once per model which fields it filled. Every
 name-based rule of the model layer lives here: the transport and model
 family, the context window, the output allowance, the reasoning tiers and how
-each reaches the wire, image input, prompt caching, the preferred editor and
-the image token rule. The channel is the exception: no
+each reaches the wire, image input, prompt caching, the preferred editor,
+the image token rule and the base prompt's one-tool rule. The channel is the
+exception: no
 rule reads it from the id, a route that declares none uses Chat Completions.
 
 Pure: no I/O, no configuration, no provider calls.
@@ -33,6 +34,11 @@ THINKING_OUTPUT_RESERVE = 8000
 DEFAULT_CHANNEL = "litellm"
 #: Models already told which fields were seeded.
 _SEEDED: set[str] = set()
+#: Model-id substrings (lower case) whose base prompt says "use exactly one
+#: tool per assistant message" instead of calling independent tools together.
+#: Add one when that model is shown to emit malformed parallel tool calls, or
+#: declare ``one_tool_per_message`` on its ``models[]`` entry.
+ONE_TOOL_PER_MESSAGE_MODELS: tuple[str, ...] = ()
 
 
 def seed_profile(model_id: str, declared: Mapping[str, Any] | None = None) -> ModelProfile:
@@ -62,7 +68,7 @@ def seed_profile(model_id: str, declared: Mapping[str, Any] | None = None) -> Mo
 
 #: Profile fields read from the id alone (besides ``reasoning``).
 _FROM_ID = ("context_limit", "max_output", "vision", "prefers_patch", "image_token_rule",
-            "openai_compatible", "reasoning_in_extra_body")
+            "openai_compatible", "reasoning_in_extra_body", "one_tool_per_message")
 
 
 @lru_cache(maxsize=512)
@@ -79,6 +85,7 @@ def _rules(model_id: str) -> dict[str, Any]:
         "image_token_rule": _OPENAI_TILES.get(model_id),
         "openai_compatible": provider == "openai",
         "reasoning_in_extra_body": provider == "openai" or family == "deepseek",
+        "one_tool_per_message": any(marker in lowered for marker in ONE_TOOL_PER_MESSAGE_MODELS),
         "cache_markers": prompt_cache_markers(model_id),
     }
 

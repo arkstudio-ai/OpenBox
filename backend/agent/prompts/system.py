@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from agent.model.profile import model_profile
 from agent.prompts.base import compose_base_prompt
 from agent.prompts.sections import browser_challenge, has_browser_tools, on_demand_internet_and_browser
 
@@ -95,13 +96,6 @@ def _pieces(text: str, markers: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(text[a:b] for a, b in zip(bounds, bounds[1:]))
 
 
-#: Model-id substrings (lower case) whose base prompt says "use exactly one
-#: tool per assistant message" instead of calling independent tools
-#: together. Add one when that model is shown to emit malformed parallel
-#: tool calls (section 21, risks).
-ONE_TOOL_PER_MESSAGE_MODELS: tuple[str, ...] = ()
-
-
 _IB_PIECES = _pieces(_INTERNET_AND_BROWSER, (
     "- `web_search` —",
     "- `web_fetch` —",
@@ -165,10 +159,6 @@ SECTION_TOOLS = frozenset({
 })
 
 
-def _keeps_one_tool(model_id: str) -> bool:
-    return any(marker in model_id.lower() for marker in ONE_TOOL_PER_MESSAGE_MODELS)
-
-
 def _browser_without_skill(tools: frozenset[str]) -> str:
     # Preserve independent browser/desktop routes and the human-verification rule.
     return on_demand_internet_and_browser(tools) if has_browser_tools(tools) else _internet_and_browser(tools)
@@ -210,7 +200,7 @@ def compose_system_prompt(
     return compose_base_prompt(
         tools,
         browser_tools=browser_tools,
-        one_tool_per_message=_keeps_one_tool(model_id),
+        one_tool_per_message=model_profile(model_id).one_tool_per_message,
         browser_on_demand=browser_on_demand,
         legacy_browser=_browser_without_skill if not named_browser else _internet_and_browser,
     ) + catalogue_note

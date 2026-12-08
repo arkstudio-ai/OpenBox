@@ -9,7 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from audit import record
 from auth.middleware import require_admin
 from skill import catalog_admin
-from skill.package_validation import MAX_ZIP_BYTES, validate_zip
+from skill.archive import SKILL_ARCHIVE_MAX_COMPRESSED_BYTES
+from skill.package_validation import validate_zip
 
 router = APIRouter(dependencies=[Depends(require_admin)])
 
@@ -89,7 +90,7 @@ async def upload(
         try:
             if not filename.lower().endswith(".zip"):
                 raise ValueError("Only ZIP files are accepted")
-            data = await file.read(MAX_ZIP_BYTES + 1)
+            data = await file.read(SKILL_ARCHIVE_MAX_COMPRESSED_BYTES + 1)
             total += len(data)
             if total > 128 * 1024 * 1024:
                 raise ValueError(

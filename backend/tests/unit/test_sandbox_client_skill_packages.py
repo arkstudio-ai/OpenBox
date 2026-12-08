@@ -66,6 +66,32 @@ async def test_skill_package_client_methods_use_the_action_server_contract(monke
 
 
 @pytest.mark.asyncio
+async def test_skill_archive_download_stops_reading_past_the_archive_limit(monkeypatch):
+    """The bytes come from a user-controlled desktop and end up in a database column."""
+    from skill.archive import SkillArchiveValidationError
+
+    consumed: list[int] = []
+
+    async def oversized():
+        for index in range(1_000):
+            consumed.append(index)
+            yield b"x" * 10
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=oversized())
+
+    client = SandboxClient("sandbox", 8000, "test-key")
+    monkeypatch.setattr(client, "_client", lambda timeout=30.0: httpx.AsyncClient(
+        base_url="http://sandbox:8000", transport=httpx.MockTransport(handle), timeout=timeout))
+    monkeypatch.setattr("skill.archive.SKILL_ARCHIVE_MAX_COMPRESSED_BYTES", 25)
+
+    with pytest.raises(SkillArchiveValidationError) as refused:
+        await client.download_skill_archive("huge")
+    assert refused.value.code == "compressed_too_large"
+    assert len(consumed) < 10
+
+
+@pytest.mark.asyncio
 async def test_skill_package_client_falls_back_for_legacy_wuying(monkeypatch):
     requests: list[tuple[str, str]] = []
 

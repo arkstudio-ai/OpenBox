@@ -29,6 +29,23 @@ def _sandbox_scope(current_user: dict) -> dict[str, str]:
     return {"workspace_id": workspace_id} if workspace_id else {}
 
 
+async def _install_stored_archive(client, data: bytes, install_dir: str):
+    """Forward a stored Skill ZIP to a desktop under the shared archive policy.
+
+    Rows stored before every write path validated, or accepted under older
+    operator limits, are refused here instead of being replayed onto desktops.
+    """
+    import asyncio
+
+    from skill.archive import SkillArchiveValidationError, validate_skill_zip
+
+    try:
+        await asyncio.to_thread(validate_skill_zip, data)
+    except SkillArchiveValidationError as exc:
+        raise HTTPException(409, detail=f"Stored Skill package failed the archive check: {exc}") from exc
+    return await client.upload_skill_archive(data, f"{install_dir}.zip", install_dir)
+
+
 class InstallSkillBody(BaseModel):
     url: str | None = None
     name: str | None = None
@@ -266,11 +283,7 @@ async def list_skills(current_user: dict = Depends(get_current_user),
                         install_dir = (snapshot or owned).get("install_dir")
                         if not isinstance(archive, bytes) or not install_dir:
                             continue
-                        result = await client.upload_skill_archive(
-                            archive,
-                            f"{install_dir}.zip",
-                            install_dir,
-                        )
+                        result = await _install_stored_archive(client, archive, install_dir)
                         # Keep a truthful fallback if the post-restore rescan
                         # below is temporarily unavailable.
                         container.append({
@@ -631,6 +644,12 @@ async def uninstall_skill(name: str, current_user: dict = Depends(get_current_us
         raise HTTPException(status_code=500, detail=str(e))
 
 
+#: The Action Server refuses larger uploads (container/action_server.py
+#: upload_skill_archive). This is the user's own zip/tar/rar going straight to
+#: their desktop, not a stored archive, so skill/archive.py does not apply.
+_SKILL_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+
+
 @router.post("/skill/upload")
 async def upload_skill_archive(
     file: UploadFile = File(...),
@@ -644,8 +663,12 @@ async def upload_skill_archive(
         client = await sandbox_manager.get_client_any(user_id=user_id, **_sandbox_scope(current_user))
         if not client:
             raise HTTPException(status_code=503, detail="No sandbox available")
-        file_bytes = await file.read()
-        return await client.upload_skill_archive(file_bytes, file.filename or "archive.zip", name)
+        body = bytearray()
+        while chunk := await file.read(1024 * 1024):
+            body.extend(chunk)
+            if len(body) > _SKILL_UPLOAD_MAX_BYTES:
+                raise HTTPException(413, detail="Archive too large (max 50MB)")
+        return await client.upload_skill_archive(bytes(body), file.filename or "archive.zip", name)
     except HTTPException:
         raise
     except Exception as e:
@@ -953,11 +976,7 @@ async def install_from_catalog(
                 detail=f"A skill named '{row['name']}' is already installed; remove it before installing this store copy.",
             )
 
-        result = await client.upload_skill_archive(
-            row["archive_data"],
-            f"{row['install_dir']}.zip",
-            row["install_dir"],
-        )
+        result = await _install_stored_archive(client, row["archive_data"], row["install_dir"])
         reported_dir = result.get("install_dir") if isinstance(result, dict) else None
         installed_dir = (
             reported_dir
@@ -1011,7 +1030,7 @@ async def install_from_catalog(
             existing = await client.list_skills() or []
             if any((item.get("install_dir") or item.get("name")) == entry["name"] for item in existing):
                 raise HTTPException(409, detail="Skill already exists; uninstall it before installing this release")
-            result = await client.upload_skill_archive(data, f"{entry['name']}.zip", entry["name"])
+            result = await _install_stored_archive(client, data, entry["name"])
         else:
             result = await client.install_skill(
                 url=spec.get("url"), name=spec.get("name"), content=spec.get("content"),

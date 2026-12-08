@@ -85,15 +85,23 @@ class McpServerConfig(BaseModel):
 
 
 class ModelConfig(BaseModel):
+    """One model route. A field set here is the model's profile (agent/model/profile.py);
+    one left out is seeded from the id by agent/model/capabilities.py."""
     id: str
     name: str | None = None       # Display name; defaults to last segment of id
     provider: str | None = None    # Defaults to first segment of id
+    # Output allowance of one response. Only a value written in the entry counts;
+    # this default never reaches a request.
     max_tokens: int = 200000
-    context_limit: int | None = None  # Override context window size (tokens)
+    context_limit: int | None = None  # Context window size (tokens)
     # Whether the model accepts image input. None = fall back to the family
-    # heuristic in agent.vision. Set it explicitly when a gateway exposes a
-    # text-only variant of an otherwise multimodal family.
+    # heuristic. Set it explicitly when a gateway exposes a text-only variant
+    # of an otherwise multimodal family.
     vision: bool | None = None
+    # The adapter that sends its requests: "litellm" (Chat Completions through
+    # LiteLLM) or "responses" (the OpenAI Responses API, reasoning summaries and
+    # native Tool Search). None = Chat Completions; the id never decides it.
+    channel: str | None = None
     # None uses chat defaults (30s first progress / 60s idle / 180s total
     # provider wait); explicit reasoning and compaction get 90s / 60s / 600s.
     first_progress_timeout_seconds: float | None = Field(default=None, gt=0, le=1800)
@@ -679,8 +687,10 @@ ChatTier = Literal["high", "medium", "low", "standard", "creative", "deep", "fas
 PRODUCT_CHAT_MODEL = "openai/gpt-6.2-sol"
 PRODUCT_CHAT_VARIANT = "medium"
 PRODUCT_CHAT_TIER = "standard"
+#: (tier, model, reasoning variant, output allowance, context window, channel).
+#: The pinned route stays on Chat Completions by decision (plan 重构 19, 待拍板 6).
 PRODUCT_CHAT_TIERS = (
-    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, 128_000, 1_050_000),
+    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, 128_000, 1_050_000, "litellm"),
 )
 
 
@@ -1129,11 +1139,11 @@ class OpenBoxConfig(BaseModel):
             tiers = []
             models = list(self.models)
             known = {model.id for model in models}
-            for tier, model, variant, output_limit, context_limit in PRODUCT_CHAT_TIERS:
+            for tier, model, variant, output_limit, context_limit, channel in PRODUCT_CHAT_TIERS:
                 tiers.append(ChatTierConfig(tier=tier, model=model, variant=variant))
                 if model not in known:
                     models.append(ModelConfig(id=model, vision=True, max_tokens=output_limit,
-                                              context_limit=context_limit))
+                                              context_limit=context_limit, channel=channel))
             self.models = models
             self.model_tiers.chat = tiers
             self.model = tiers[0].model

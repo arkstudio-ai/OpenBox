@@ -1,4 +1,5 @@
 """Compaction follows the conversation model and never commits partial summaries."""
+from dataclasses import replace
 import asyncio
 import json
 
@@ -38,6 +39,7 @@ async def test_compaction_and_continuation_use_the_fixed_model(
     ))
     get_config().mcp_filter_model = "test/unrelated-helper"
     # Give the fixed model a different limit from the historical models.
+    get_config().models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=60000)]
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda model: (
         60000 if model == PRODUCT_CHAT_MODEL else 128000
     ))
@@ -85,7 +87,8 @@ async def test_compaction_and_continuation_use_the_fixed_model(
 async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_success(
     state, long_chat, monkeypatch, previous_input, fresh_input,
 ):
-    monkeypatch.setattr(compaction, "get_model_context_limit", lambda _: 128000)
+    from core.config import get_config
+    get_config().models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=128000)]
     ids = await _seed("s1", "u1", turns=5)
     async with get_db_session() as db:
         await db.execute(update(Message).where(Message.id == ids[-1]).values(
@@ -162,7 +165,8 @@ async def test_failed_pressure_compaction_continues_while_the_request_fits(
     """A summary that fails past the 80% threshold leaves the turn on its original context."""
     from agent.context.pressure import PRESSURE_FAILED_NOTE
 
-    monkeypatch.setattr(compaction, "get_model_context_limit", lambda _: 200000)
+    from core.config import get_config
+    get_config().models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=200000)]
     await _seed("s1", "u1", turns=5)
     calls, requests = [], []
 
@@ -409,7 +413,7 @@ async def test_abort_api_stops_compaction_and_next_input_can_run(state, long_cha
     # Stop during a summary is under test: pruning would first bring the
     # request under the threshold and no summary would start.
     cfg.compaction.prune = False
-    monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 2048)
+    monkeypatch.setattr(llm, "model_profile", lambda model, real=llm.model_profile: replace(real(model), max_output=2048))
     # Real source size must still cross the threshold after the aborted
     # attempt, even though that attempt has no provider usage of its own.
     await _seed("s1", "u1", turns=5, tool_output="1 " * 2500)

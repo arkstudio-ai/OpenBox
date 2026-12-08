@@ -10,8 +10,8 @@ import pytest
 import agent.llm as llm
 from agent.llm import (
     THINKING_OUTPUT_RESERVE,
-    _get_max_output_tokens,
     _get_variant_kwargs,
+    model_profile,
     reasoning_profile,
     validate_reasoning_variant,
 )
@@ -37,7 +37,7 @@ def test_claude4_max_budget_would_collide_with_the_output_cap():
     exactly, so the request needs headroom added."""
     kwargs = _get_variant_kwargs("anthropic/claude-sonnet-4-20250514", "max")
     budget = kwargs["thinking"]["budget_tokens"]
-    assert budget == _get_max_output_tokens("anthropic/claude-sonnet-4-20250514"), (
+    assert budget == model_profile("anthropic/claude-sonnet-4-20250514").max_output, (
         "this collision is the bug being guarded"
     )
     assert budget + THINKING_OUTPUT_RESERVE > budget

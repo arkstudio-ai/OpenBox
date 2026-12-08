@@ -4,21 +4,20 @@
 what is not a provider's business: the run checks before a request, metering
 (the registered model meter, ``agent.extensions.ModelMeter``, admits the call
 and the facade settles it exactly once) and its capture. ``_stream_litellm_direct`` and
-``_stream_responses_api`` resolve one request (credentials, the capability
-row, reasoning parameters, the output allowance) into a ``ModelRequest`` and
+``_stream_responses_api`` resolve one request (credentials, the model's
+profile, reasoning parameters, the output allowance) into a ``ModelRequest`` and
 hand it to its adapter: ``agent.model_chat`` (Chat Completions via LiteLLM)
 or ``agent.model_responses`` (the OpenAI Responses API). The interface and the
 logic both adapters share are in ``agent.model_adapter``; what a model can do
-is ``agent.model_capabilities``.
+is its profile (``agent.model.profile``).
 
 Also here: provider configuration (credentials, readiness, the tool-binding
 identity) and the tool-schema normalisation both dialects send.
 
-The capability and channel names below stay importable from here, and the
+The profile and reasoning names below stay importable from here, and the
 facade resolves a request through this module's names, so a caller or test
-that replaces ``agent.llm.provider_kwargs`` (or ``_get_variant_kwargs``,
-``_get_max_output_tokens``, ``request_timeout``, ``_needs_responses_api``)
-still changes what is sent.
+that replaces ``agent.llm.provider_kwargs`` (or ``model_profile``,
+``_get_variant_kwargs``, ``request_timeout``) still changes what is sent.
 """
 from __future__ import annotations
 
@@ -41,17 +40,17 @@ from agent.model.adapter import (
     NativeToolSearch,
     OutputLimitReached,  # noqa: F401 - re-exported
 )
-from agent.model.capabilities import (  # noqa: F401 - the table's names stay importable here
+from agent.model.capabilities import (  # noqa: F401 - the seed's names stay importable here
     OUTPUT_TOKEN_MAX,
     THINKING_OUTPUT_RESERVE,
-    ReasoningProfile,
-    _configured_max_tokens,
     _detect_provider,
-    _get_max_output_tokens,
-    _get_variant_kwargs,
     _model_family,
-    _needs_responses_api,
-    model_capabilities,
+)
+from agent.model.profile import (  # noqa: F401 - the profile's names stay importable here
+    ModelProfile,
+    ReasoningProfile,
+    _get_variant_kwargs,
+    model_profile,
     reasoning_profile,
     vision_reasoning_variant,
     validate_reasoning_variant,
@@ -94,15 +93,17 @@ def request_output_tokens(model_id: str, variant: str | None = None,
                           max_output_tokens: int | None = None) -> int:
     """One output allowance shared by request sizing and both adapters.
 
-    A caller's own allowance (compaction's summary size, the example cards'
-    12,000) is capped by the catalogue's ``models[].max_tokens`` as the
-    built-in allowance is. The thinking-budget rule below still wins.
+    The profile's ``max_output`` is the model's allowance. A caller's own
+    allowance (compaction's summary size, the example cards' 12,000) is capped
+    by it when configuration declares it. The thinking-budget rule below still
+    wins.
     """
+    profile = model_profile(model_id)
     if max_output_tokens:
-        cap = _configured_max_tokens(model_id)
+        cap = profile.max_output if "max_output" in profile.declared else None
         limit = min(max_output_tokens, cap) if cap else max_output_tokens
     else:
-        limit = _get_max_output_tokens(model_id)
+        limit = profile.max_output
     params = _get_variant_kwargs(model_id, variant)
     budget = (params.get("thinking") or {}).get("budget_tokens", 0)
     return max(limit, budget + THINKING_OUTPUT_RESERVE) if budget else limit
@@ -560,7 +561,7 @@ def _simplify_schema(schema: dict) -> dict:
 def tool_dialect_for_model(model_id: str) -> str:
     """Return the definition wrapper used by the actual provider path."""
 
-    return "responses" if _needs_responses_api(model_id) else "litellm"
+    return model_profile(model_id).tool_dialect
 
 
 def _binding_endpoint(raw: str, provider_name: str) -> str:
@@ -732,7 +733,7 @@ def _model_request(
         system=system,
         messages=messages,
         tools=tools,
-        capabilities=model_capabilities(model_id),
+        profile=model_profile(model_id),
         provider_kwargs=provider_kwargs(model_id),
         variant=variant,
         variant_kwargs=_get_variant_kwargs(model_id, variant, visual_inspection),
@@ -944,8 +945,8 @@ async def stream_llm(
     limits = limits_for(model_id, variant, billing_kind, prompt_tokens)
     meter = await _start_meter(model_id, ctx, billing_kind)
     usage = None
-    # GPT-5.x models: use Responses API for reasoning content
-    if _needs_responses_api(model_id):
+    # The profile's channel picks the adapter; the model id never does.
+    if model_profile(model_id).channel == "responses":
         stream = _stream_responses_api(
             model_id,
             system,

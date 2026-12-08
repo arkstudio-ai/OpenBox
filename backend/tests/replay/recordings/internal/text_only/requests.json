@@ -22,7 +22,7 @@
    "stream_options": {
     "include_usage": true
    },
-   "max_tokens": 32000,
+   "max_tokens": 128000,
    "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
    "num_retries": 0,
    "extra_body": {

@@ -73,7 +73,7 @@ async def get_config():
     # passed through raw, so the frontend always receives a real number and a
     # real boolean — it has no business re-deriving either from a model id.
     from agent.agent import default_agent_name
-    from agent.model.capabilities import get_model_context_limit
+    from agent.model.profile import get_model_context_limit
     from agent.vision import supports_vision
     from voice.config import enabled as voice_enabled
     from assistant.voice_messages import enabled as voice_input_enabled
@@ -128,7 +128,7 @@ def _compaction_policy(model_id: str, variants: list[str]) -> dict:
 def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
     """Publish the fixed chat route for clients that read the model catalogue."""
     from agent.model.llm import request_output_tokens
-    _, model_id, variant, _, _ = PRODUCT_CHAT_TIERS[0]
+    _, model_id, variant, *_ = PRODUCT_CHAT_TIERS[0]
     provider, name = model_id.split("/", 1)
     declared = next((model for model in config.models if model.id == model_id), None)
     return [{

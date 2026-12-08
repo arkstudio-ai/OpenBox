@@ -1570,7 +1570,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -1676,7 +1676,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -1729,7 +1729,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -1782,7 +1782,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -1834,7 +1834,7 @@
        "type": "disabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -1887,7 +1887,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -1942,7 +1942,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2048,7 +2048,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2101,7 +2101,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2154,7 +2154,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2206,7 +2206,7 @@
        "type": "disabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2259,7 +2259,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2314,7 +2314,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2420,7 +2420,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32576,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2473,7 +2473,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2526,7 +2526,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2579,7 +2579,7 @@
        "type": "enabled"
       }
      },
-     "max_tokens": 32000,
+     "max_tokens": 64000,
      "messages": [
       {
        "content": "System",
@@ -2631,7 +2631,7 @@
      "extra_body": {
       "reasoning_effort": "medium"
      },
-     "max_tokens": 32000,
+     "max_tokens": 128000,
      "messages": [
       {
        "content": "System",
@@ -2731,7 +2731,7 @@
      "extra_body": {
       "reasoning_effort": "medium"
      },
-     "max_tokens": 32000,
+     "max_tokens": 128000,
      "messages": [
       {
        "content": "System",
@@ -2781,7 +2781,7 @@
      "extra_body": {
       "reasoning_effort": "low"
      },
-     "max_tokens": 32000,
+     "max_tokens": 128000,
      "messages": [
       {
        "content": "System",
@@ -2833,7 +2833,7 @@
      "extra_body": {
       "reasoning_effort": "xhigh"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -2933,7 +2933,7 @@
      "extra_body": {
       "reasoning_effort": "low"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -2983,7 +2983,7 @@
      "extra_body": {
       "reasoning_effort": "medium"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3033,7 +3033,7 @@
      "extra_body": {
       "reasoning_effort": "none"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3083,7 +3083,7 @@
      "extra_body": {
       "reasoning_effort": "xhigh"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3133,7 +3133,7 @@
      "extra_body": {
       "reasoning_effort": "xhigh"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3185,7 +3185,7 @@
      "extra_body": {
       "reasoning_effort": "xhigh"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3285,7 +3285,7 @@
      "extra_body": {
       "reasoning_effort": "low"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3335,7 +3335,7 @@
      "extra_body": {
       "reasoning_effort": "medium"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3385,7 +3385,7 @@
      "extra_body": {
       "reasoning_effort": "none"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3435,7 +3435,7 @@
      "extra_body": {
       "reasoning_effort": "xhigh"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3485,7 +3485,7 @@
      "extra_body": {
       "reasoning_effort": "xhigh"
      },
-     "max_tokens": 32000,
+     "max_tokens": 131072,
      "messages": [
       {
        "content": "System",
@@ -3537,7 +3537,7 @@
      "extra_body": {
       "reasoning_effort": "medium"
      },
-     "max_tokens": 32000,
+     "max_tokens": 128000,
      "messages": [
       {
        "content": "System",
@@ -3633,7 +3633,7 @@
      "extra_body": {
       "reasoning_effort": "medium"
      },
-     "max_tokens": 32000,
+     "max_tokens": 128000,
      "messages": [
       {
        "content": "System",
@@ -3681,7 +3681,7 @@
      "extra_body": {
       "reasoning_effort": "low"
      },
-     "max_tokens": 32000,
+     "max_tokens": 128000,
      "messages": [
       {
        "content": "System",

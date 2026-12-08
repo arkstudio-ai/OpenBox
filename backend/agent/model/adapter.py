@@ -3,7 +3,7 @@
 A model call goes through three layers:
 
 - ``agent.llm`` (the facade) resolves the call once into a ``ModelRequest``:
-  credentials, the capability row (``agent.model_capabilities``), the
+  credentials, the model's profile (``agent.model.profile``), the
   reasoning parameters and the output allowance. Billing and the run checks
   stay there, outside the adapters.
 - an adapter (``ModelAdapter``) builds the exact provider request and turns
@@ -36,7 +36,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from agent.model.capabilities import Channel, ModelCapabilities
+from agent.model.profile import ModelProfile
 from agent.model.retry import ContextOverflowError, RetryableError, is_context_overflow
 from agent.model.stream_deadline import StreamLimits
 from agent.recording import begin_model_call, chunk_blocks
@@ -87,7 +87,7 @@ class ModelRequest:
     system: list[str]
     messages: list[dict]
     tools: Mapping[str, Any]
-    capabilities: ModelCapabilities
+    profile: ModelProfile
     #: Credentials and provider options. Secret-bearing: never log it, and
     #: kept out of ``repr`` so a logged request or traceback cannot show it.
     provider_kwargs: dict[str, Any] = field(repr=False)
@@ -141,7 +141,8 @@ class ModelAdapter(Protocol):
     the pure part of it, so the exact request can be inspected without I/O.
     """
 
-    channel: Channel
+    #: The ``ModelProfile.channel`` it serves.
+    channel: str
 
     def build_request(self, request: ModelRequest, run: "ChannelRun") -> WireRequest:
         """The exact provider request for ``request``."""
@@ -161,7 +162,7 @@ class ModelAdapter(Protocol):
 class ChannelRun:
     """Capture, dispatch check, usage and the single finish of one provider request."""
 
-    def __init__(self, request: ModelRequest, deps: ChannelDeps, channel: Channel):
+    def __init__(self, request: ModelRequest, deps: ChannelDeps, channel: str):
         self.request = request
         self.deps = deps
         self.channel = channel

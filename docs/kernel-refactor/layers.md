@@ -49,6 +49,7 @@
 | `agent.inbox` | `accept_inbox_item`、`accept_inbox_item_locked`、`InboxError`、`InboxIdempotencyConflict`、`InboxAttachmentError`、`InboxAttachmentDeliveryPending` |
 | `agent.driver` | `current_lease` |
 | `agent.model.llm` | `provider_kwargs` |
+| `agent.model.profile` | `ModelProfile`、`model_profile`、`get_model_context_limit` |
 | `session.internal_parts` | `begin_session_write`、`lock_fenced` |
 
 ## 同属一个产品的包

@@ -537,6 +537,8 @@ def test_native_normalizer_finalize_requires_completed_and_closed_search():
 
 
 async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portable_fallback(monkeypatch):
+    from tests.support.model_routes import route_to_responses
+    route_to_responses(monkeypatch, "openai/gpt-5.4")
     from unittest.mock import AsyncMock
     from agent.loop import _bind_provider_tools
     from agent.prompts.layout import step_system

@@ -1025,7 +1025,6 @@ async def test_cancelled_provider_receipt_belongs_to_its_attempt(monkeypatch, st
     monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=Meter() if metered else None))
     monkeypatch.setattr(llm, "capture_billing", AsyncMock())
     monkeypatch.setattr(llm, "active_request", lambda _ctx: None)
-    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
     monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
     writes = AsyncMock()
     for name in ("save_part", "update_message_info", "update_session"):

@@ -1,4 +1,5 @@
 """Whole requests, prefix reuse, pruning and measured compaction recovery."""
+from dataclasses import replace
 import json
 
 import pytest
@@ -257,9 +258,12 @@ def test_attempt_measurement_tracks_actual_wire_and_budget_settings(monkeypatch)
     from agent.context.budget import AttemptMeasurement
     from models.message import InputTokenAnchor, TokenUsage
 
+    from tests.support.model_routes import route_to_responses
+
     model = "openai/gpt-5.4"
     config = OpenBoxConfig()
     monkeypatch.setattr("core.config.get_config", lambda: config)
+    route_to_responses(monkeypatch, model)
     plan = SimpleNamespace(tools=[{"type": "function", "name": "read"}])
     prefix = RequestPrefix(system=["Rules"], native_plan=plan, binding_digest="a" * 64)
     messages = [{"role": "user", "content": "A"}]
@@ -315,7 +319,10 @@ async def test_compaction_reuses_chat_wire_prefix_and_caps_output(long_chat, mon
     from tests.unit.test_llm_tool_search_responses import _FakeAsyncClient, _FakeResponse
 
     captured = []
+    from tests.support.model_routes import route_to_responses
+
     model = "openai/gpt-5.4" if responses else "openai/gpt-4o"
+    route_to_responses(monkeypatch, "openai/gpt-5.4")
     prefix = RequestPrefix(system=["Stable system prefix", "Project instructions"],
                            tools=long_chat.tools, cache_key="tenant-session-digest")
     messages = [{"role": "user", "content": "Summarize our work"}]
@@ -358,7 +365,7 @@ def _small_window(monkeypatch, *, prune):
     # The loop pins product chat to one route; give that route the small window.
     cfg.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=20000)]
     cfg.compaction.prune = prune
-    monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _: 2048)
+    monkeypatch.setattr(llm, "model_profile", lambda model, real=llm.model_profile: replace(real(model), max_output=2048))
     return cfg
 
 

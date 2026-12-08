@@ -24,14 +24,17 @@
   "tool_exposure": { "mode": "portable" },
 
   // Provider capabilities for the product chat route and specialized background callers.
-  // max_tokens caps one response; context_limit is the whole window and drives
+  // Each field set here is sent as set. max_tokens caps one response (keep it
+  // within the provider's limit); context_limit is the whole window and drives
   // both the composer's context ring and when compaction fires. Both are
   // optional — omitted, they fall back to a family heuristic keyed off the id,
   // which is deliberately conservative for models it does not recognise.
   // Set "vision": false for a text-only model, so old screenshots in a
   // conversation are replaced with a note instead of failing the whole turn.
+  // "channel" picks the adapter: "litellm" (Chat Completions, the default) or
+  // "responses" (the OpenAI Responses API); the model id never decides it.
   "models": [
-    { "id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol", "max_tokens": 128000, "context_limit": 1050000, "vision": true },
+    { "id": "openai/gpt-6.2-sol", "name": "GPT-6.2 Sol", "max_tokens": 128000, "context_limit": 1050000, "vision": true, "channel": "litellm" },
     { "id": "openai/gemini-3.8-flash", "name": "Gemini 3.8 Flash", "max_tokens": 64000, "context_limit": 1000000, "vision": true },
     { "id": "openai/deepseek-v4-pro", "name": "DeepSeek V4 Pro", "max_tokens": 64000, "context_limit": 1048576, "vision": false },
     { "id": "openai/deepseek-v4-flash", "name": "DeepSeek V4 Flash", "max_tokens": 64000, "context_limit": 1048576, "vision": false },

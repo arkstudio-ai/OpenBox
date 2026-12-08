@@ -1,5 +1,6 @@
 """Regression tests for provider-compatible tool schemas."""
 
+from dataclasses import replace
 import copy
 import json
 from types import SimpleNamespace
@@ -289,7 +290,7 @@ async def test_responses_payload_uses_stable_normalized_schemas(monkeypatch):
         lambda _model: {"api_key": "test", "api_base": "https://example.test/v1"},
     )
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
-    monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 1000)
+    monkeypatch.setattr(llm, "model_profile", lambda model, real=llm.model_profile: replace(real(model), max_output=1000))
 
     for _ in range(2):
         events = [
@@ -341,7 +342,7 @@ async def test_litellm_payload_uses_stable_normalized_schemas(monkeypatch):
     monkeypatch.setattr(litellm, "acompletion", fake_completion)
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
-    monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 1000)
+    monkeypatch.setattr(llm, "model_profile", lambda model, real=llm.model_profile: replace(real(model), max_output=1000))
     monkeypatch.setattr(llm, "_detect_provider", lambda _model: "anthropic")
 
     for _ in range(2):

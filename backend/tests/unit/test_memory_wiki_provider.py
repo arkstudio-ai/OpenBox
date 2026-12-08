@@ -27,7 +27,6 @@ def wiki_request(monkeypatch):
     config = OpenBoxConfig(model="provider/strong", memory={"compilation_timeout_seconds": 120, "provider_timeout_seconds": 20})
     monkeypatch.setattr("core.config.get_config", lambda: config)
     monkeypatch.setattr("agent.llm.provider_kwargs", lambda _model: {"api_key": "synthetic-test-key", "api_base": "https://wiki-provider.invalid/v1"})
-    monkeypatch.setattr("agent.llm._needs_responses_api", lambda _model: False)
     text = "这个项目使用中文答复。"
     return CompileRequest("agreement", "项目约定", "opaque-authorized-domain",
         (SourceSnapshot("source-1", 1, text, text_hash(text), "opaque-authorized-domain", 1),),
@@ -83,7 +82,9 @@ async def test_exact_json_fence_is_supported_without_relaxing_the_contract(wiki_
 async def test_reconciliation_explicitly_requests_json_on_both_transports(wiki_request, monkeypatch, responses):
     from memory.reconciliation import SYSTEM
 
-    monkeypatch.setattr("agent.llm._needs_responses_api", lambda _model: responses)
+    from tests.support.model_routes import route_to_responses
+    if responses:
+        route_to_responses(monkeypatch)
     value = {"revisions": [], "separate": []}
     payload = ({"status": "completed", "output_text": json.dumps(value)} if responses
                else response(json.dumps(value)))
@@ -99,7 +100,9 @@ async def test_reconciliation_explicitly_requests_json_on_both_transports(wiki_r
 
 @pytest.mark.parametrize("responses,terminal", [(False, None), (False, "length"), (True, None), (True, "failed"), (True, "in_progress")])
 async def test_unconfirmed_provider_completion_cannot_be_grounding_evidence(wiki_request, monkeypatch, responses, terminal):
-    monkeypatch.setattr("agent.llm._needs_responses_api", lambda _: responses)
+    from tests.support.model_routes import route_to_responses
+    if responses:
+        route_to_responses(monkeypatch)
     body = '{"verdicts":[{"index":0,"supported":true}]}'
     payload = {"status": terminal, "output_text": body} if responses else response(body, finish=terminal)
     with pytest.raises(MemoryProviderError, match="wiki_provider_incomplete"):
@@ -127,7 +130,9 @@ async def test_grounding_requests_complete_contract_on_verified_official_route(w
 
 @pytest.mark.parametrize("responses", [False, True])
 async def test_review_images_use_inline_pixels_on_both_transports(wiki_request, monkeypatch, responses):
-    monkeypatch.setattr("agent.llm._needs_responses_api", lambda _: responses)
+    from tests.support.model_routes import route_to_responses
+    if responses:
+        route_to_responses(monkeypatch)
     uri = "data:image/png;base64,aW1hZ2U="
     value = {"allowed": True, "violations": []}
     payload = {"status": "completed", "output_text": json.dumps(value)} if responses else response(json.dumps(value))

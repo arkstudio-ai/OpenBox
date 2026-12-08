@@ -143,8 +143,10 @@ def test_frozen_definitions_own_nested_schemas_and_refresh_on_the_next_step(dial
     assert "integer" in _compact(current) and "new version" in _compact(current)
 
 
-def test_empty_frozen_tools_select_noop_from_each_projected_history():
+def test_empty_frozen_tools_select_noop_from_each_projected_history(monkeypatch):
     from agent.context.budget import RequestPrefix, request_payload
+    from tests.support.model_routes import route_to_responses
+    route_to_responses(monkeypatch, "openai/gpt-5.4")
 
     prefix = RequestPrefix(tools=payload.FrozenProviderTools.freeze({}, "litellm"))
     history = [{"role": "tool", "content": "result", "tool_call_id": "call"}]
@@ -173,6 +175,9 @@ def test_proxy_tokenizer_failure_falls_back_without_blocking(monkeypatch):
 @pytest.mark.parametrize(("model", "dialect"), [("openai/gpt-4o", "litellm"), ("openai/gpt-5.1", "responses")])
 def test_frozen_schemas_decode_once_on_budget_hit_and_reprice_new_binding(monkeypatch, model, dialect):
     from agent.context.budget import AttemptMeasurement, RequestPrefix, measure_request
+    from tests.support.model_routes import route_to_responses
+    if dialect == "responses":
+        route_to_responses(monkeypatch, model)
 
     schema, tools = _tools()
     frozen = payload.FrozenProviderTools.freeze(tools, dialect)

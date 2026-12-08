@@ -107,6 +107,8 @@ catalogs = "products"
 "agent.driver" = ["current_lease"]
 # A model's provider options (API base and key) for calls made outside the agent loop.
 "agent.model.llm" = ["provider_kwargs"]
+# A model's profile: its channel, window, output allowance and capabilities.
+"agent.model.profile" = ["ModelProfile", "model_profile", "get_model_context_limit"]
 # Writing to a session row from a product transaction: open the write, lock the row
 # and refuse a revoked run.
 "session.internal_parts" = ["begin_session_write", "lock_fenced"]

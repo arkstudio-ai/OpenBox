@@ -7,7 +7,7 @@ then never fires and every long run dies on a provider error instead.
 """
 import pytest
 
-from agent.compaction import _heuristic_context_limit
+from agent.model.capabilities import _heuristic_context_limit
 from agent.vision import supports_vision
 
 

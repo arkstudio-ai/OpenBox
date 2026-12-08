@@ -102,6 +102,26 @@ def query_vector_isolation():
 
 
 @pytest.fixture(autouse=True)
+async def recall_ahead_isolation():
+    """No recall started early in one test is left for the next to adopt.
+
+    ``memory.recall_ahead.start`` keeps one background recall per claimed input
+    in a module-level map. A test that claims inputs without running the turn
+    (the Inbox tests) would leave the entry there, and its task running on the
+    session-wide loop into the next test.
+    """
+    yield
+    from memory import recall_ahead
+    entries = list(recall_ahead._early.values())
+    recall_ahead._early.clear()
+    pending = [entry.task for entry in entries if entry.task is not None and not entry.task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+@pytest.fixture(autouse=True)
 def event_fold_isolation():
     """No fold cached in one test is offered to the next.
 

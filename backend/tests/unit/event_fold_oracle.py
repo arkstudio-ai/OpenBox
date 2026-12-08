@@ -194,7 +194,8 @@ def oracle_public(
         # summary shadows, while the compatible SQL Surface continues to keep
         # the visible transcript rows.  Fork lineage likewise never inserts or
         # removes a Message by itself.  Products register their evidence kinds
-        # (refactor 24): the kernel's own are listed here.
+        # (refactor 24): the kernel's own are listed here. Evidence of a kind
+        # this reader does not know is skipped when it is marked ignorable.
         if kind in {
             "turn.started",
             "turn.finished",
@@ -210,7 +211,7 @@ def oracle_public(
             "inbox.claimed",
             "inbox.canceled",
             "inbox.settled",
-        } or kind in evidence_kinds():
+        } or kind in evidence_kinds() or payload.get("ignorable") is True:
             continue
         raise AgentEventProjectionError(f"unsupported Agent event kind: {kind}")
 

@@ -12,7 +12,7 @@
 | 确定会话中的操作 | `SessionStepPolicy` 面向单步投影、工具和提示，`SessionTransactionPolicy` 承接事务写入。产品可在已有 `SessionKindPolicy` 上同时实现两者。[会话策略](assistant-session-kind.md) |
 | 原子处理输入或交付结果 | Inbox 在自己的事务中分发带类型的事件。语音输入必须有且只有一个校验者。订阅者沿用调用方的锁与数据库会话，异常导致事务回滚；提交后才投递需要等到持久化完成的结果。[Inbox 分发](../../backend/agent/extensions/inbox.py) · [Assistant 订阅](../../backend/assistant/inbox_participants.py) |
 | 恢复持久任务 | 按 `BEFORE_DRIVER`、`BEFORE_INBOX_WAKE`、`BEFORE_EFFECTS` 注册，分别在回收 Driver、唤醒待处理输入、对账外部副作用之前执行。同一阶段按注册顺序运行。[阶段分发](../../backend/agent/extensions/runs.py) · [生产挂载](../../backend/assistant/recovery_hooks.py) |
-| 在会话事件里记录产品事实 | 产品在 `register` 里用 `add_evidence_kinds` 登记自己追加的证据类事件类型，折叠跳过它们，不从中投影消息。内核只列自己的类型。新增产品事件不改内核。[事件日志](../../backend/session/agent_event_log.py) · [助理的登记](../../backend/assistant/plugin.py) |
+| 在会话事件里记录产品事实 | 产品在 `register` 里用 `add_evidence_kinds` 登记自己追加的证据类事件类型，折叠跳过它们，不从中投影消息。内核只列自己的类型。新增产品事件不改内核。追加证据类事件时内核在载荷里写 `ignorable: true`，不认识这个类型的读取方（回滚后的旧版本、没装这个产品的进程）跳过它；没有这个标记的未知类型仍然报错。[事件日志](../../backend/session/agent_event_log.py) · [助理的登记](../../backend/assistant/plugin.py) |
 
 
 

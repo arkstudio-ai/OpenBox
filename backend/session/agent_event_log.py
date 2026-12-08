@@ -16,6 +16,13 @@ request, hashes it without persisting prompt bytes, then appends
 ``model.requested`` with an expected sequence+digest compare-and-swap.  Event
 drift forces a fresh projection and payload build; a stale payload is never
 sent after its checkpoint.
+
+Kinds.  The kernel lists its own kinds; a product registers the evidence kinds
+it appends at startup (``KernelExtensions.add_evidence_kinds``).  Evidence is
+what no projection is built from, and append marks it ``ignorable: true`` in
+the payload.  The fold skips an unknown kind that carries the mark and refuses
+one that does not, so a session written by a newer release, or by a product
+this process does not run, still loads after a rollback.
 """
 from __future__ import annotations
 
@@ -555,7 +562,9 @@ async def append_agent_event_locked(
         if not run_id or isinstance(generation, bool) or generation < 1:
             raise ValueError("Agent event run identity is invalid")
 
-    clean_payload = _json_copy({**dict(payload), "version": EVENT_SCHEMA_VERSION})
+    clean_payload = _json_copy({**_without_ignorable(payload), "version": EVENT_SCHEMA_VERSION})
+    if _ignorable(kind):
+        clean_payload[IGNORABLE] = True
     event_id = ascending("aevt")
     key = _event_key(
         kind=kind,
@@ -590,7 +599,7 @@ async def append_agent_event_locked(
                 and existing.message_id == message_id
                 and existing.part_id == part_id
                 and existing.tool_call_id == tool_call_id
-                and existing.payload == clean_payload
+                and _without_ignorable(existing.payload) == _without_ignorable(clean_payload)
             )
             if not expected:
                 raise AgentEventProjectionError("Agent event idempotency conflict")
@@ -1106,6 +1115,33 @@ _EVIDENCE_EVENT_KINDS = frozenset({
     "inbox.canceled",
     "inbox.settled",
 })
+#: Evidence the model fold or the turn map still reads: a reader that did not
+#: know one of these would project something else, so none is ignorable.
+_PROJECTED_EVIDENCE_KINDS = frozenset({
+    "turn.started", "surface.replacement", "surface.model_seed", "surface.model_import", "provider.transcript",
+})
+#: Every kind the kernel itself appends or projects.
+_KERNEL_EVENT_KINDS = _EVIDENCE_EVENT_KINDS | _PART_EVENT_KINDS | _MODEL_SEED_KINDS | {
+    "message.created", "message.updated", "surface.messages_removed", "surface.model_exclusion",
+}
+#: Payload flag of an event no projection is built from. A reader that does not
+#: know its kind skips it instead of failing: a newer writer's evidence (or one a
+#: product registered only there) must not make the session unreadable after a
+#: rollback. The kernel sets it at append, from the kind; callers cannot.
+IGNORABLE = "ignorable"
+
+
+def _ignorable(kind: str) -> bool:
+    """Whether an event of ``kind`` is written as skippable evidence."""
+    if kind in _PROJECTED_EVIDENCE_KINDS:
+        return False
+    return kind in _EVIDENCE_EVENT_KINDS or (kind not in _KERNEL_EVENT_KINDS and kind in evidence_kinds())
+
+
+def _without_ignorable(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in payload.items() if key != IGNORABLE}
+
+
 # Digests of the newest prefixes, for a caller that compares two adjacent ones.
 _RECENT_DIGESTS = 256
 
@@ -1390,6 +1426,10 @@ class EventFold:
             return
 
         if kind in _EVIDENCE_EVENT_KINDS or kind in evidence_kinds():
+            return
+        if payload.get(IGNORABLE) is True:
+            # Evidence of a kind this reader does not know: a newer release, or a
+            # product this process does not run, wrote it. Nothing is projected from it.
             return
         raise AgentEventProjectionError(f"unsupported Agent event kind: {kind}")
 

@@ -201,7 +201,9 @@ async def _matches_request_receipt(db, receipt: AgentEvent, *, budget: TurnBudge
         *scope, AgentEvent.kind == "assistant.budget.request")) or 0)
     started = await db.scalar(select(AgentEvent).where(
         *scope, AgentEvent.kind == "assistant.budget.started").order_by(AgentEvent.sequence).limit(1))
-    if (receipt.payload != {"version": EVENT_SCHEMA_VERSION, "ordinal": requests}
+    # The event log marks evidence ignorable (receipts written before it was are not).
+    receipt_fields = {key: value for key, value in receipt.payload.items() if key != "ignorable"}
+    if (receipt_fields != {"version": EVENT_SCHEMA_VERSION, "ordinal": requests}
             or requests > budget.limits["model_requests"] or started is None
             or started.payload.get("mode") != budget.mode
             or started.payload.get("deadline") != budget.deadline

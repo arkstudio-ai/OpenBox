@@ -117,6 +117,7 @@
     "alwaysScopeProject": "Luôn cho phép chỉ ghi nhớ các đối tượng này, chỉ trong dự án này và cùng loại môi trường (sandbox hoặc máy tính đám mây): {{patterns}}",
     "alwaysNotRemembered": "Có đối tượng chứa ký tự đại diện, nên Luôn cho phép chỉ áp dụng cho lần này và lần sau sẽ hỏi lại",
     "details": "Xem đầy đủ chi tiết thao tác",
+    "countdown": "Nếu không có trả lời trong {{time}}, trợ lý sẽ tiếp tục mà không có quyền này",
     "expired": "Yêu cầu duyệt này đã hết hạn (không có trả lời trong 5 phút). Trợ lý đã tiếp tục mà không có quyền này; bạn không cần làm gì thêm."
   },
   "question": {

@@ -6,7 +6,7 @@ import pytest
 import main
 from agent import extensions as ext
 from question import cards
-from question.continuation import _apply
+from question.continuation import UnknownContinuation, _apply
 
 
 def _row(kind, status="answered", answers=(("A",),), **continuation):
@@ -112,8 +112,9 @@ async def test_an_unregistered_kind_is_skipped_when_dismissed_and_refused_when_a
     with ext.use(ext.KernelExtensions()):
         skipped, _ = await _apply(None, None, _row("memory_forget", "rejected", memory_id="m"))
         assert skipped["title"] == "Question skipped" and skipped["metadata"]["rejected"] is True
-        with pytest.raises(ValueError, match="Unknown saved question continuation"):
+        with pytest.raises(UnknownContinuation) as unknown:
             await _apply(None, None, _row("memory_proposal", memory_id="m", workspace_id="w"))
+        assert unknown.value.kind == "memory_proposal"
 
 
 async def test_interpreters_run_by_order_and_the_first_result_wins():

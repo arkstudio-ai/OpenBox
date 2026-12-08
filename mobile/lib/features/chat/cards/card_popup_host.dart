@@ -176,6 +176,12 @@ class _CardSheet extends ConsumerWidget {
                     ),
                   ),
                 MarkdownView(card.question),
+                if (renderer?.cardDetail?.call(context, card)
+                    case final detail?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: detail,
+                  ),
                 const SizedBox(height: 14),
                 for (final option in card.options)
                   Padding(

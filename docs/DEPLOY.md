@@ -17,6 +17,14 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
 5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
 
+## 2026-12-08 11:18 gw2 → `20261208-template-attachments-d28487fb`（backend / Android）
+
+- `main@d28487fb` 包含两项修复。固定视频模板由后端解析镜头、任务和切点，并记录工具失败。移动端试做的高级自定义会话支持只发送附件。发布前通过 188 项后端和 8 项 Flutter 定向测试。
+- 在生产镜像 `openbox-backend:20261208-reseller-db77d82b` 上覆盖与该提交一致的 10 个运行文件。构建前校对生产底版文件，切换后逐文件校对 SHA-256。Compose 仅替换 backend 镜像，RDS 的 Alembic 版本为 `rf06a1b2c3d4`。
+- 按优先发布指令，于 11:17:49 暂停新对话和制作请求并重启 backend，11:18:30 恢复接单。首页在切换期间的采样均为 200，登录配置接口从 11:17:49 的 502 样本到 11:18:12 恢复 200。新容器 healthy，固定模板探针通过，香港 GPT 6.2 探针返回 200 和 `response.completed`。
+- [Android 1.2.19（146）](https://ai.bossipai.com.cn/#download) 已切换到正式签名包。官网版本清单、OSS 跳转和 206 范围下载已验证。公开 ZIP 解出的 APK SHA-256 为 `af0c5ca7f1c20fa27e9e8524e844ca99963a36cba940ff57a2e6288b3fd9e06a`。
+- 配置和经校验的业务库备份位于 `/opt/openbox/releases/20261208-template-attachments-d28487fb/before-20261208T030130Z.j4HsNI`。回退时持发布锁，恢复备份的 `.env` 并单独重建 backend。
+
 ## 2026-12-08 08:47 gw2 恢复香港 LLM 中转（backend 配置）
 
 - 生产已挂载 `config/openbox.hk-newapi.json`。旧 `config/backend.env` 中非空的 `OPENBOX_BASE_URL` 和 `OPENBOX_API_KEY` 覆盖了香港地址与凭据，流量进入上海 New API 的 `openbox` 分组。该分组缺少 `gpt-6.2-sol` 上游，返回 503 `model_not_found`。

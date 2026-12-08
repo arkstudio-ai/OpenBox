@@ -6,6 +6,10 @@ state, or a User with no reply. Before a run reads its model context, the
 older open turns of other runs are closed conservatively: an unstarted tool
 says it was not executed, a running one that its outcome is unknown, and the
 turn ends ``aborted``. The current run's own turn is never repaired.
+
+``plan_tail_repair`` decides what to close from the fold alone, with no
+database; ``repair_canonical_tail_locked`` reads the Driver, plans, then
+writes the plan under the caller's Session lock.
 """
 from __future__ import annotations
 
@@ -195,20 +199,68 @@ async def repair_canonical_tail_locked(
     )
 
 
-async def _repair_projected_tail_locked(
-    db: AsyncSession,
-    session_row: Session,
-    *,
+#: A logical turn's identity: ``(run_id, generation, turn_id)``.
+TurnIdentity = tuple[str, int, str]
+
+
+@dataclass(frozen=True, slots=True)
+class TurnRepair:
+    """How one open logical turn is closed.
+
+    ``run`` is the run identity its closing events carry (the interrupted
+    run's, not the repairing transaction's); ``None`` writes them unfenced (an
+    imported Assistant-only tail has no run to recover). ``legacy`` marks a
+    turn without any run identity: repair first appends a recovered
+    ``turn.started`` for ``turn_id`` under a run id derived from the Session
+    and the turn, and gives its parentless Assistants ``last_user`` as parent.
+    Every open part of ``assistant_ids`` is closed, and the newest of them is
+    finished ``aborted`` when it is in ``unfinished``. ``reply`` adds an ``aborted``
+    Assistant answering ``last_user``, hidden from the model when that User is
+    (``reply_excluded``).
+    """
+
+    last_user: Mapping[str, Any]
+    assistant_ids: tuple[str, ...]
+    unfinished: frozenset[str]
+    run: tuple[str, int] | None
+    turn_id: str
+    legacy: bool
+    reply: bool
+    reply_excluded: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TailRepairPlan:
+    """What tail repair writes for one fold: ``anchor`` first, then each turn in Surface order.
+
+    ``anchor`` is ``(trigger message id, turn id)``: the current run is running
+    but its trigger has no ``turn.started`` of this run yet.
+    """
+
+    anchor: tuple[str, str] | None = None
+    turns: tuple[TurnRepair, ...] = ()
+
+
+def plan_tail_repair(
     fold: EventFold,
-    run_fence: RunFence | None,
+    *,
+    current_run: tuple[str, int] | None = None,
+    current_trigger_message_id: str | None = None,
     target_user_message_id: str | None = None,
     allow_unanchored_assistant: bool = False,
-) -> CanonicalTailRepair:
-    """Repair the prefix already read and validated under this Session lock."""
-    # The fold's shared states are read only here; repairs append new events.
+) -> TailRepairPlan:
+    """Decide, from the fold alone, which open turns repair closes and how.
+
+    ``current_run`` is the run repairing (its own turn is never repaired);
+    ``current_trigger_message_id`` is that run's bound trigger while its Driver
+    is running or finalizing. ``target_user_message_id`` limits repair to the
+    turn of that User. Raises ``AgentEventProjectionError`` for a tail that
+    cannot be grouped into turns without guessing.
+    """
+    # The fold's shared states are only read here.
     messages = fold.public_messages()
     if not messages:
-        return CanonicalTailRepair()
+        return TailRepairPlan()
     messages_by_id = {str(item["id"]): item for item in messages}
     excluded_message_ids = frozenset(fold.excluded_message_ids)
 
@@ -233,71 +285,24 @@ async def _repair_projected_tail_locked(
         # model-visible content for it during recovery.
         return users, assistants
 
-    current_identity = (
-        (run_fence[1], int(run_fence[2])) if run_fence is not None else None
-    )
-    current_trigger_message_id: str | None = None
-    if run_fence is not None:
-        # Task/direct triggers are accepted before Driver reservation, so the
-        # immutable User event can legitimately be unowned. Once this exact
-        # Driver is running/finalizing, anchor its bound trigger durably before
-        # a synthetic User (compaction/steering) can become the first owned
-        # turn.started. Reserved recovery still requires original Event evidence.
-        from db.models.agent_driver import AgentDriverState
-
-        driver = (await db.execute(select(AgentDriverState).where(
-            AgentDriverState.session_id == session_row.id,
-            AgentDriverState.user_id == session_row.user_id,
-            AgentDriverState.run_id == run_fence[1],
-            AgentDriverState.generation == run_fence[2],
-        ))).scalar_one_or_none()
-        if (
-            driver is not None
-            and driver.phase in {"running", "finalizing"}
-            and driver.trigger_message_id
-        ):
-            current_trigger_message_id = str(driver.trigger_message_id)
-    if run_fence is None:
-        from db.models.agent_driver import AgentDriverState
-        from agent.driver import _aware, _database_now, _is_live
-
-        driver = (await db.execute(select(AgentDriverState).where(
-            AgentDriverState.session_id == session_row.id,
-            AgentDriverState.user_id == session_row.user_id,
-        ).with_for_update())).scalar_one_or_none()
-        if driver is not None:
-            clock_result = await db.execute(select(_database_now(db)))
-            database_now = _aware(clock_result.scalar_one())
-            clock_result.close()
-            assert database_now is not None
-            if _is_live(driver, database_now):
-                return CanonicalTailRepair()
-
     # A recovered legacy User already exists in surface.seed; it has no
     # message.created event. Its turn.started is the durable anchor for
     # repaired assistant updates on subsequent reads (including pruning).
     canonical_turn_by_run, message_turn, started_by_message = fold.turn_index()
 
-    if current_trigger_message_id is not None and current_identity is not None and not allow_unanchored_assistant:
+    anchor: tuple[str, str] | None = None
+    if current_trigger_message_id is not None and current_run is not None and not allow_unanchored_assistant:
         existing = message_turn.get(current_trigger_message_id)
         if messages_by_id.get(current_trigger_message_id, {}).get("role") != "user":
             raise AgentEventProjectionError("Driver trigger has no User Message")
         logical = (
-            str(current_identity[0]),
-            int(current_identity[1]),
+            str(current_run[0]),
+            int(current_run[1]),
             existing[2] if existing is not None else current_trigger_message_id,
         )
-        if current_identity not in canonical_turn_by_run:
-            await append_agent_event_locked(
-                db,
-                session_row,
-                kind="turn.started",
-                payload={"message_id": current_trigger_message_id},
-                run_fence=run_fence,
-                turn_id=logical[2],
-                message_id=current_trigger_message_id,
-            )
-        canonical_turn_by_run.setdefault(current_identity, logical[2])
+        if current_run not in canonical_turn_by_run:
+            anchor = (current_trigger_message_id, logical[2])
+        canonical_turn_by_run.setdefault(current_run, logical[2])
         message_turn[current_trigger_message_id] = logical
         started_by_message.setdefault(current_trigger_message_id, logical)
 
@@ -307,30 +312,24 @@ async def _repair_projected_tail_locked(
     identities_by_turn = {}
     for identity in message_turn.values():
         identities_by_turn.setdefault(identity[2], identity)
-    if current_trigger_message_id is not None and current_identity is not None and not allow_unanchored_assistant:
-        anchor = message_turn.get(current_trigger_message_id)
-        if anchor is not None:
-            identities_by_turn[anchor[2]] = (*current_identity, anchor[2])
+    if current_trigger_message_id is not None and current_run is not None and not allow_unanchored_assistant:
+        trigger = message_turn.get(current_trigger_message_id)
+        if trigger is not None:
+            identities_by_turn[trigger[2]] = (*current_run, trigger[2])
     for message_id, identity in tuple(message_turn.items()):
         message_turn[message_id] = identities_by_turn[identity[2]]
 
     # A recovery reply is appended at recovery time, possibly after a newer
     # User. Logical membership is durable; adjacency in the public timeline
     # is not. Keep public/model ordering intact and group only for repair.
-    logical_members: dict[tuple[str, int, str], list[dict[str, Any]]] = {}
+    logical_members: dict[TurnIdentity, list[dict[str, Any]]] = {}
     for item in messages:
         identity = message_turn.get(str(item.get("id") or ""))
         if identity is not None:
             logical_members.setdefault(identity, []).append(item)
-    visited: set[tuple[str, int, str]] = set()
+    visited: set[TurnIdentity] = set()
 
-    groups: list[
-        tuple[
-            list[dict[str, Any]],
-            list[dict[str, Any]],
-            tuple[str, int, str] | None,
-        ]
-    ] = []
+    groups: list[tuple[list[dict[str, Any]], list[dict[str, Any]], TurnIdentity | None]] = []
     index = 0
     while index < len(messages):
         identity = message_turn.get(str(messages[index].get("id") or ""))
@@ -400,13 +399,13 @@ async def _repair_projected_tail_locked(
             groups.append((users, assistants, identity))
             continue
 
-        users: list[dict[str, Any]] = []
+        users = []
         while (index < len(messages)
                and str(messages[index].get("role")) == "user"
                and str(messages[index].get("id") or "") not in message_turn):
             users.append(messages[index])
             index += 1
-        assistants: list[dict[str, Any]] = []
+        assistants = []
         while (index < len(messages)
                and str(messages[index].get("role")) != "user"
                and str(messages[index].get("id") or "") not in message_turn):
@@ -430,9 +429,9 @@ async def _repair_projected_tail_locked(
                 # closed on normal model loads. Explicit recovery of a known
                 # legacy driver may still conservatively close its tools.
                 raise AgentEventProjectionError("assistant tail has no User turn anchor")
-            anchor = str(assistants[-1].get("parent_id") or "")
+            anchor_id = str(assistants[-1].get("parent_id") or "")
             groups.append(([{
-                "id": anchor or f"legacy-anchor:{assistants[-1]['id']}",
+                "id": anchor_id or f"legacy-anchor:{assistants[-1]['id']}",
                 "role": "user",
                 "agent": assistants[-1].get("agent"),
                 "model": assistants[-1].get("model"),
@@ -440,52 +439,7 @@ async def _repair_projected_tail_locked(
                 "_unanchored": True,
             }], assistants, None))
 
-    now = datetime.now(timezone.utc)
-    repaired_tools = 0
-    closed_steps = 0
-    closed_messages = 0
-
-    async def synthesize_aborted_reply(
-        last_user: Mapping[str, Any],
-        logical_fence: RunFence | None,
-    ) -> None:
-        nonlocal closed_messages
-        terminal = Message(
-            id=ascending("message"),
-            session_id=session_row.id,
-            user_id=session_row.user_id,
-            role="assistant",
-            agent=last_user.get("agent"),
-            model_id=last_user.get("model"),
-            parent_id=str(last_user["id"]),
-            created_at=now,
-        )
-        db.add(terminal)
-        await db.flush()
-        await append_message_events_locked(
-            db,
-            session_row,
-            terminal,
-            operation="created",
-            run_fence=logical_fence,
-        )
-        terminal.finish = "aborted"
-        await append_message_events_locked(
-            db,
-            session_row,
-            terminal,
-            operation="updated",
-            run_fence=logical_fence,
-        )
-        if terminal.parent_id in excluded_message_ids:
-            # Closing an audit-only failed input must not introduce an orphan
-            # Assistant into the model view after its old error was removed.
-            await append_agent_event_locked(db, session_row, kind="surface.model_exclusion",
-                payload={"message_ids": [terminal.id], "reason": "recovery_of_excluded_input"},
-                run_fence=logical_fence, message_id=terminal.id,
-                idempotency_key=f"recovery-exclusion:{terminal.id}")
-        closed_messages += 1
-
+    turns: list[TurnRepair] = []
     for users, assistants, logical in groups:
         last_user = users[-1]
         user_ids = [str(item.get("id") or "") for item in users]
@@ -497,7 +451,7 @@ async def _repair_projected_tail_locked(
             )
         ):
             continue
-        if logical is not None and (logical[0], logical[1]) == current_identity:
+        if logical is not None and (logical[0], logical[1]) == current_run:
             continue
 
         last_assistant = assistants[-1] if assistants else None
@@ -546,47 +500,174 @@ async def _repair_projected_tail_locked(
         ):
             continue
 
-        legacy_implicit_parent = logical is None and not last_user.get("_unanchored")
+        legacy = logical is None and not last_user.get("_unanchored")
         turn_id = logical[2] if logical is not None else str(last_user["id"])
-        if logical is None and last_user.get("_unanchored"):
+        if logical is not None:
+            run: tuple[str, int] | None = (logical[0], logical[1])
+        elif legacy:
+            run = ("legacy-tail-" + hashlib.sha256(
+                f"{fold.session_id}:{turn_id}".encode("utf-8")
+            ).hexdigest()[:40], 1)
+        else:
             # There is no original User/run identity to recover for an
             # imported Assistant-only tail. Repair its read model and append
             # mutation evidence, but do not fabricate a balanced Agent turn
             # around a User Message that never existed.
-            logical_fence = None
-        elif logical is None:
-            logical = (
-                "legacy-tail-" + hashlib.sha256(
-                    f"{session_row.id}:{turn_id}".encode("utf-8")
-                ).hexdigest()[:40],
-                1,
-                turn_id,
-            )
+            run = None
+        turns.append(TurnRepair(
+            last_user=last_user,
+            assistant_ids=tuple(str(item["id"]) for item in assistants),
+            unfinished=frozenset(
+                str(item["id"]) for item in assistants if not _terminal_message_state(item)
+            ),
+            run=run,
+            turn_id=turn_id,
+            legacy=legacy,
+            reply=not latest_user_parented,
+            reply_excluded=str(last_user["id"]) in excluded_message_ids,
+        ))
+    return TailRepairPlan(anchor=anchor, turns=tuple(turns))
+
+
+async def _repair_projected_tail_locked(
+    db: AsyncSession,
+    session_row: Session,
+    *,
+    fold: EventFold,
+    run_fence: RunFence | None,
+    target_user_message_id: str | None = None,
+    allow_unanchored_assistant: bool = False,
+) -> CanonicalTailRepair:
+    """Carry out ``plan_tail_repair`` for the prefix read under this Session lock."""
+    if not fold.messages:
+        return CanonicalTailRepair()
+    current_identity = (
+        (run_fence[1], int(run_fence[2])) if run_fence is not None else None
+    )
+    current_trigger_message_id: str | None = None
+    if run_fence is not None:
+        # Task/direct triggers are accepted before Driver reservation, so the
+        # immutable User event can legitimately be unowned. Once this exact
+        # Driver is running/finalizing, anchor its bound trigger durably before
+        # a synthetic User (compaction/steering) can become the first owned
+        # turn.started. Reserved recovery still requires original Event evidence.
+        from db.models.agent_driver import AgentDriverState
+
+        driver = (await db.execute(select(AgentDriverState).where(
+            AgentDriverState.session_id == session_row.id,
+            AgentDriverState.user_id == session_row.user_id,
+            AgentDriverState.run_id == run_fence[1],
+            AgentDriverState.generation == run_fence[2],
+        ))).scalar_one_or_none()
+        if (
+            driver is not None
+            and driver.phase in {"running", "finalizing"}
+            and driver.trigger_message_id
+        ):
+            current_trigger_message_id = str(driver.trigger_message_id)
+    if run_fence is None:
+        from db.models.agent_driver import AgentDriverState
+        from agent.driver import _aware, _database_now, _is_live
+
+        driver = (await db.execute(select(AgentDriverState).where(
+            AgentDriverState.session_id == session_row.id,
+            AgentDriverState.user_id == session_row.user_id,
+        ).with_for_update())).scalar_one_or_none()
+        if driver is not None:
+            clock_result = await db.execute(select(_database_now(db)))
+            database_now = _aware(clock_result.scalar_one())
+            clock_result.close()
+            assert database_now is not None
+            if _is_live(driver, database_now):
+                return CanonicalTailRepair()
+
+    plan = plan_tail_repair(
+        fold,
+        current_run=current_identity,
+        current_trigger_message_id=current_trigger_message_id,
+        target_user_message_id=target_user_message_id,
+        allow_unanchored_assistant=allow_unanchored_assistant,
+    )
+    if plan.anchor is not None:
+        trigger_id, turn_id = plan.anchor
+        await append_agent_event_locked(
+            db,
+            session_row,
+            kind="turn.started",
+            payload={"message_id": trigger_id},
+            run_fence=run_fence,
+            turn_id=turn_id,
+            message_id=trigger_id,
+        )
+
+    now = datetime.now(timezone.utc)
+    repaired_tools = 0
+    closed_steps = 0
+    closed_messages = 0
+
+    async def synthesize_aborted_reply(
+        turn: TurnRepair,
+        logical_fence: RunFence | None,
+    ) -> None:
+        nonlocal closed_messages
+        last_user = turn.last_user
+        terminal = Message(
+            id=ascending("message"),
+            session_id=session_row.id,
+            user_id=session_row.user_id,
+            role="assistant",
+            agent=last_user.get("agent"),
+            model_id=last_user.get("model"),
+            parent_id=str(last_user["id"]),
+            created_at=now,
+        )
+        db.add(terminal)
+        await db.flush()
+        await append_message_events_locked(
+            db,
+            session_row,
+            terminal,
+            operation="created",
+            run_fence=logical_fence,
+        )
+        terminal.finish = "aborted"
+        await append_message_events_locked(
+            db,
+            session_row,
+            terminal,
+            operation="updated",
+            run_fence=logical_fence,
+        )
+        if turn.reply_excluded:
+            # Closing an audit-only failed input must not introduce an orphan
+            # Assistant into the model view after its old error was removed.
+            await append_agent_event_locked(db, session_row, kind="surface.model_exclusion",
+                payload={"message_ids": [terminal.id], "reason": "recovery_of_excluded_input"},
+                run_fence=logical_fence, message_id=terminal.id,
+                idempotency_key=f"recovery-exclusion:{terminal.id}")
+        closed_messages += 1
+
+    for turn in plan.turns:
+        logical_fence = (session_row.id, *turn.run) if turn.run is not None else None
+        if turn.legacy:
             await append_agent_event_locked(
                 db,
                 session_row,
                 kind="turn.started",
-                payload={"message_id": str(last_user["id"]), "recovered": True},
-                run_fence=(session_row.id, logical[0], logical[1]),
-                turn_id=turn_id,
-                message_id=str(last_user["id"]),
-                idempotency_key=f"tail-repair-start:{turn_id}",
+                payload={"message_id": str(turn.last_user["id"]), "recovered": True},
+                run_fence=logical_fence,
+                turn_id=turn.turn_id,
+                message_id=str(turn.last_user["id"]),
+                idempotency_key=f"tail-repair-start:{turn.turn_id}",
             )
-            logical_fence = (session_row.id, logical[0], logical[1])
-        else:
-            logical_fence = (session_row.id, logical[0], logical[1])
 
         rows = list((await db.execute(select(Message).where(
-            Message.id.in_([str(item["id"]) for item in assistants]),
+            Message.id.in_(turn.assistant_ids),
             Message.session_id == session_row.id,
             Message.user_id == session_row.user_id,
-        ).order_by(Message.created_at, Message.id))).scalars().all()) if assistants else []
-        if len(rows) != len(assistants):
+        ).order_by(Message.created_at, Message.id))).scalars().all()) if turn.assistant_ids else []
+        if len(rows) != len(turn.assistant_ids):
             raise AgentEventProjectionError("open-tail SQL Message read model drifted")
-
-        if not rows:
-            await synthesize_aborted_reply(last_user, logical_fence)
-            continue
 
         for row in rows:
             part_rows = list((await db.execute(select(Part).where(
@@ -595,11 +676,11 @@ async def _repair_projected_tail_locked(
                 Part.user_id == session_row.user_id,
             ).order_by(Part.created_at, Part.id))).scalars().all())
             touched = False
-            if legacy_implicit_parent and not row.parent_id:
-                # The legacy grouping above already established this parent.
+            if turn.legacy and not row.parent_id:
+                # The legacy grouping already established this parent.
                 # Persist it when assigning a durable logical turn so the next
                 # read can validate the same relationship without guessing.
-                row.parent_id = str(last_user["id"])
+                row.parent_id = str(turn.last_user["id"])
                 touched = True
             row_tools, row_steps = await close_open_parts_locked(
                 db, session_row, row, part_rows, run_fence=logical_fence, now=now,
@@ -607,7 +688,7 @@ async def _repair_projected_tail_locked(
             repaired_tools += row_tools
             closed_steps += row_steps
             touched = touched or bool(row_tools or row_steps)
-            if row is rows[-1] and not _terminal_message_state(messages_by_id[str(row.id)]):
+            if row is rows[-1] and str(row.id) in turn.unfinished:
                 row.finish = "aborted"
                 touched = True
                 closed_messages += 1
@@ -615,8 +696,8 @@ async def _repair_projected_tail_locked(
                 await append_message_events_locked(
                     db, session_row, row, operation="updated", run_fence=logical_fence,
                 )
-        if not latest_user_parented:
-            await synthesize_aborted_reply(last_user, logical_fence)
+        if turn.reply:
+            await synthesize_aborted_reply(turn, logical_fence)
     return CanonicalTailRepair(
         repaired_tools=repaired_tools,
         closed_steps=closed_steps,

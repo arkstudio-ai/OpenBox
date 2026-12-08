@@ -12,7 +12,7 @@ from assistant.service import ensure_main_session
 from db.base import close_engine, get_db_session, init_engine
 from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
 
@@ -28,7 +28,7 @@ async def enqueue(owner, workspace, main, mode, number):
             client_id=f"human-{number}", text=f"Human question {number}"))["inbox_id"]
     async with get_db_session() as db:
         await begin_session_write(db)
-        locked = await _lock_fenced(db, main.id, owner)
+        locked = await lock_fenced(db, main.id, owner)
         receipt = await inbox.accept_inbox_item_locked(db, locked, delivery="followup",
             prompt=f"Queued result {number}", client_id=f"report-{number}", origin="task_result",
             origin_ref={"result_id": f"result-{number}", "report_attempt": 1, "execution_mode": "report_only"})

@@ -288,7 +288,7 @@ async def _run_litellm(case: dict, monkeypatch) -> dict:
     for setting in ("modify_params", "drop_params", "reasoning_auto_summary"):
         monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
     monkeypatch.setattr(litellm, "acompletion", acompletion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: dict(case.get("provider") or {}))
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(case.get("provider") or {}))
     wrapper = _Wrapper()
     with use(_registry(wrapper)):
         events = [event async for event in llm._stream_litellm_direct(
@@ -469,7 +469,7 @@ async def _run_responses(case: dict, monkeypatch) -> dict:
     client = _Client(case["responses"], sent)
     monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
     provider = case.get("provider") or {"api_key": "test-key", "api_base": "https://gw.invalid/v1"}
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: dict(provider))
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(provider))
     wrapper = _Wrapper()
     with use(_registry(wrapper)):
         events = [event async for event in llm._stream_responses_api(
@@ -533,7 +533,7 @@ async def _run_native(name: str, monkeypatch, *, lines=None, limits=None) -> dic
     sent: list = []
     client = _Client(responses, sent)
     monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: dict(PROVIDER))
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(PROVIDER))
     recorded: list = []
 
     async def record(status, reason=""):
@@ -619,7 +619,7 @@ async def _prepare_litellm(case, monkeypatch):
     for setting in ("modify_params", "drop_params", "reasoning_auto_summary"):
         monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
     monkeypatch.setattr(litellm, "acompletion", acompletion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     return sent
 
 
@@ -628,7 +628,7 @@ async def _prepare_responses(case, monkeypatch):
     client = _Client(case["responses"], sent)
     monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
     provider = case.get("provider") or {"api_key": "test-key", "api_base": "https://gw.invalid/v1"}
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: dict(provider))
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: dict(provider))
     return sent
 
 

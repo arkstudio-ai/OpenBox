@@ -40,10 +40,10 @@ class ConfiguredWikiModel:
         """Share transport/usage handling across compilation and concept extraction."""
         self.last_usage = None
         from core.config import get_config
-        from agent.model.llm import _get_provider_kwargs, _needs_responses_api, _model_family
+        from agent.model.llm import provider_kwargs, _needs_responses_api, _model_family
         config = get_config()
         memory = self.memory_config or config.memory
-        provider = _get_provider_kwargs(model)
+        provider = provider_kwargs(model)
         api_key, base = provider.get("api_key"), (provider.get("api_base") or "").rstrip("/")
         if not api_key or not base:
             raise MemoryProviderError("wiki_provider_not_configured")

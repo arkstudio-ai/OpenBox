@@ -105,7 +105,7 @@ async def test_reply_streams_and_finishes_while_title_is_still_pending(
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
     monkeypatch.setattr(litellm, "acompletion", title_provider)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr(loop_harness.processor, "stream_llm", reply_provider)
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
     await update_session("s1", user_id="u1", title="", model="openai/selected")

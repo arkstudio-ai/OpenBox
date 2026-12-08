@@ -199,7 +199,7 @@ async def owned_images(ctx, ids):
 async def ask(ctx, name, schema, guide, data, images, *, attempts=2, max_tokens=6000, timeout=90,
               reasoning_effort=None):
     import litellm
-    from agent.model.llm import _get_provider_kwargs
+    from agent.model.llm import provider_kwargs
     from trajectory.capture import capture_service_dispatch, service_scope
 
     urls = await owned_images(ctx, images)
@@ -218,7 +218,7 @@ async def ask(ctx, name, schema, guide, data, images, *, attempts=2, max_tokens=
     for _ in range(attempts):
         await _check(ctx)
         try:
-            route = vision_contract.request_options(model, name, _get_provider_kwargs(model),
+            route = vision_contract.request_options(model, name, provider_kwargs(model),
                                                     reasoning_effort=reasoning_effort)
             options = dict(model=model, messages=messages, temperature=0.1, max_tokens=max_tokens, timeout=timeout,
                            tools=[{"type": "function", "function": function}], **route)

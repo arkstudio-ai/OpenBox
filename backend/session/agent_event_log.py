@@ -485,8 +485,8 @@ async def prepare_agent_event_write(
             execution = await runtime.execution_locked(db, session_id, user_id)
             runtime.assert_current_locked(execution, session_id)
         return session_row
-    from session.internal_parts import _lock_fenced
-    return await _lock_fenced(db, session_id, user_id)
+    from session.internal_parts import lock_fenced
+    return await lock_fenced(db, session_id, user_id)
 
 
 def _event_key(

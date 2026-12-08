@@ -268,7 +268,7 @@ def _scripted_completions(monkeypatch, replies):
     monkeypatch.setattr(llm, "_admit", AsyncMock())
     monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=None))
     monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     return sent
 
 

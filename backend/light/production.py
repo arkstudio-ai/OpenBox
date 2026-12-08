@@ -31,7 +31,7 @@ from light.commercial import plan as commercial_plan
 from light.mode import LightError
 from light.production_title import production_title
 from session.agent_event_log import prepare_agent_event_write
-from session.internal_parts import _lock_fenced
+from session.internal_parts import lock_fenced
 from video.storyboard_template import GALLERY_WISHES, GALLERY_WISHES_VERSION
 
 _IN_FLIGHT = {"queued", "submitting", "in_progress", "generating", "finalizing", "transfer_failed"}
@@ -1340,7 +1340,7 @@ async def _task_for_production_action(db, user_id: str, workspace_id: str, sessi
     ))
     if task is not None:
         await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=task.assistant_session_id)
-        await _lock_fenced(db, task.assistant_session_id, user_id)
+        await lock_fenced(db, task.assistant_session_id, user_id)
         await db.refresh(task)
     return task
 
@@ -1357,7 +1357,7 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
         task = (await _task_for_production_action(db, user_id, workspace_id, session_id)
                 if body.action in {"prepare", "render", "apply"} else None)
         try:
-            row = _require_form(await _lock_fenced(db, session_id, user_id), workspace_id)
+            row = _require_form(await lock_fenced(db, session_id, user_id), workspace_id)
         except LookupError as exc:
             raise _not_found() from exc
         form = _form(row)

@@ -43,7 +43,7 @@ async def test_kill_reaches_the_sandbox_after_the_run_is_revoked(state, monkeypa
 
 
 async def test_kill_after_a_lost_driver_lease_is_still_sent(state):
-    from agent.driver import LeaseLostError, _current_lease
+    from agent.driver import LeaseLostError, bind_current_lease, reset_current_lease
     sent = []
 
     def respond(request):
@@ -53,11 +53,11 @@ async def test_kill_after_a_lost_driver_lease_is_still_sent(state):
     lease = SimpleNamespace(session_id="s1", user_id="u1", abort=asyncio.Event(),
                             assert_current=AsyncMock(side_effect=LeaseLostError("fixture takeover")))
     client = _sandbox(respond)
-    token = _current_lease.set(lease)
+    token = bind_current_lease(lease)
     try:
         await client.kill_command(4321)
     finally:
-        _current_lease.reset(token)
+        reset_current_lease(token)
         await client.aclose()
     assert sent == ["/kill"]
 

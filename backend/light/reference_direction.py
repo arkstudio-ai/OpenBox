@@ -179,7 +179,7 @@ async def crop_frame(ctx, asset, box):
 async def bind(ctx, plan, index, first, anchor, feedback="", *, reference_copy=""):
     import litellm
 
-    from agent.model.llm import _get_provider_kwargs
+    from agent.model.llm import provider_kwargs
     from trajectory.capture import capture_service_dispatch, service_scope
     from core.oss import get_oss
     from db.base import get_db_session
@@ -249,7 +249,7 @@ async def bind(ctx, plan, index, first, anchor, feedback="", *, reference_copy="
                 max_tokens=4000,
                 timeout=75,
                 tools=[{"type": "function", "function": function}],
-                **vision_contract.request_options(model, "bind_frame", _get_provider_kwargs(model)),
+                **vision_contract.request_options(model, "bind_frame", provider_kwargs(model)),
             )
             async with (
                 service_scope(ctx, asset_urls=urls),

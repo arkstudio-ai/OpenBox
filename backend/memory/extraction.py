@@ -310,11 +310,11 @@ class ConfiguredMemoryExtractor:
 
     async def __call__(self, frozen: ExtractionInput) -> ExtractionResult:
         from core.config import get_config
-        from agent.model.llm import _get_provider_kwargs, _needs_responses_api, _model_family
+        from agent.model.llm import provider_kwargs, _needs_responses_api, _model_family
         config = get_config()
         memory = getattr(config, "memory", None)
         model = self.model or getattr(memory, "extract_model", "") or config.model
-        provider = _get_provider_kwargs(model)
+        provider = provider_kwargs(model)
         api_key = self.api_key or provider.get("api_key")
         base_url = (self.base_url or provider.get("api_base") or "").rstrip("/")
         if not api_key or not base_url:

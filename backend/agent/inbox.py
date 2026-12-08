@@ -594,8 +594,8 @@ async def accept_inbox_item_locked(
             idempotency_key=f"inbox:{row.id}:accepted",
         )
         result = _receipt(row, created=True)
-        from question.runtime import _after_commit
-        _after_commit(db, lambda: _notify((result.id,)))
+        from question.runtime import after_commit
+        after_commit(db, lambda: _notify((result.id,)))
     return result
 
 
@@ -1253,7 +1253,7 @@ async def cancel_inbox_items(
 
 
 async def _cancel_accepted_locked(db, owner, *filters, reason: str, error_code: str | None = None) -> tuple[str, ...]:
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
     from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
 
     rows = (await db.scalars(select(AgentInboxItem).where(
@@ -1275,7 +1275,7 @@ async def _cancel_accepted_locked(db, owner, *filters, reason: str, error_code: 
                      **({"code": error_code} if error_code else {})},
             idempotency_key=f"inbox:{row.id}:canceled")
     canceled = tuple(row.id for row in rows)
-    _after_commit(db, lambda: _notify(canceled))
+    after_commit(db, lambda: _notify(canceled))
     return canceled
 
 

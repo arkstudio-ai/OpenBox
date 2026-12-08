@@ -888,7 +888,7 @@ async def test_another_session_kind_runs_its_turns_with_its_own_budget(state, lo
         return chunks()
 
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
     async with database.get_db_session() as db:
         await db.execute(update(Session).where(Session.id == "s1").values(kind="probe_budgeted",

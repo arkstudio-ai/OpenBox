@@ -20,7 +20,7 @@ from db.models.assistant import AssistantEventProjection
 from db.models.session import Session
 from db.models.workspace import WorkspaceMember
 from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked, verify_agent_event_parity
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 from tests.unit.test_assistant_api import client_for
 from tests.unit.test_assistant_commands import setup_task
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
@@ -169,7 +169,7 @@ async def test_large_source_manifests_are_not_loaded_and_byte_limited_replay_adv
     before = await get_snapshot(**scope)
     async with get_db_session() as db:
         await begin_session_write(db)
-        locked = await _lock_fenced(db, main.id, scope["user_id"])
+        locked = await lock_fenced(db, main.id, scope["user_id"])
         await ensure_surface_seed_locked(db, locked)
         for _ in range(4):
             await append_agent_event_locked(db, locked, kind="assistant.message.committed",
@@ -199,7 +199,7 @@ async def test_projection_pages_keep_source_identity_and_attachment_receipts_do_
     before = await get_snapshot(user_id=owner, workspace_id=workspace)
     async with get_db_session() as db:
         await begin_session_write(db)
-        execution = await _lock_fenced(db, accepted["execution_session_id"], owner)
+        execution = await lock_fenced(db, accepted["execution_session_id"], owner)
         for status in (None, "failed", "succeeded"):
             await append_agent_event_locked(db, execution, kind="inbox.claimed",
                 payload={"item_id": accepted["inbox_id"], "message_id": "fixture-message",

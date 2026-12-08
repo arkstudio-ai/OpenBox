@@ -162,7 +162,7 @@ async def test_provider_owned_effort_reaches_extra_body(monkeypatch, model, vari
     for setting in ("modify_params", "drop_params", "reasoning_auto_summary"):
         monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
     monkeypatch.setattr(litellm, "acompletion", fake_completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
 
     _ = [
         event

@@ -24,7 +24,7 @@ from db.models.agent_event import AgentEvent
 from db.models.assistant import AssistantEventProjection, AssistantTask, TaskResult
 from db.models.session import Session
 from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 from session.policy import active_membership
 
 CURSOR_TTL_SECONDS = 7 * 86400
@@ -201,7 +201,7 @@ async def project_task_events(task_id, *, limit=100):
         task = await db.get(AssistantTask, task_id)
         if task is None:
             return 0
-        main = await _lock_fenced(db, task.assistant_session_id, task.user_id)
+        main = await lock_fenced(db, task.assistant_session_id, task.user_id)
         await _authority(db, user_id=task.user_id, workspace_id=task.workspace_id, main_id=main.id)
         cursor = await db.get(AssistantEventProjection, task.id)
         if cursor is None:

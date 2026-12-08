@@ -22,7 +22,7 @@ from db.models.session import Session
 from db.models.user import User
 from db.models.workspace import WorkspaceMember
 from session.agent_event_log import append_agent_event_locked
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 from tests.unit.test_assistant_api import client_for, complete_answer, signing_key  # noqa: F401
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
@@ -185,7 +185,7 @@ async def test_exact_51_metadata_window_preserves_lower_bound_even_for_unavailab
     # exercises the exact 51-row window without creating a 51-turn source DAG.
     async with get_db_session() as db:
         await begin_session_write(db)
-        row = await _lock_fenced(db, main.id, owner)
+        row = await lock_fenced(db, main.id, owner)
         for index in range(51):
             message_id = uuid4().hex
             ids.append(message_id)

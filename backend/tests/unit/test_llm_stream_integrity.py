@@ -36,7 +36,7 @@ async def test_wire_completion_is_required_for_a_full_filename(monkeypatch, fini
                 wrappers.append(response)
                 return response
             monkeypatch.setattr(litellm, "acompletion", completion)
-            monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _: {})
+            monkeypatch.setattr(llm, "provider_kwargs", lambda _: {})
             events = [event async for event in llm._stream_litellm_direct(
                 "openai/gpt-4o", [], [{"role": "user", "content": "Return the filename"}], {},
                 purpose=purpose,
@@ -65,7 +65,7 @@ async def test_incomplete_tool_arguments_are_never_dispatched(monkeypatch):
     async def completion(**kwargs):
         return chunks()
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _: {})
     events = [e async for e in llm._stream_litellm_direct(
         "openai/gpt-4o", [], [{"role": "user", "content": "test"}], {})]
     assert events[-1]["type"] == "error"

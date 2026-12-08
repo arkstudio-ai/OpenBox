@@ -121,7 +121,7 @@ def _request(model_id, **fields):
 
 
 def test_build_request_is_what_the_responses_adapter_sends(monkeypatch):
-    monkeypatch.setattr(llm, "_get_provider_kwargs",
+    monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "api_base": "https://gw.invalid"})
     request = _request("openai/gpt-5.4", cache_key="c" * 64, variant="high")
     wire = RESPONSES.build_request(request)
@@ -139,7 +139,7 @@ def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
     from agent.model_adapter import ChannelRun
 
     secret = "sk-repr-test-secret"
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {
         "api_key": secret, "api_base": f"https://user:{secret}@gw.invalid/v1",
         "extra_headers": {"X-Api-Key": secret}})
     request = _request(model_id)
@@ -166,7 +166,7 @@ def test_reprs_keep_credentials_out(monkeypatch, model_id, adapter):
 def test_provider_max_tokens_is_raised_above_the_thinking_budget(monkeypatch, variant, options_max_tokens, sent):
     from agent.model_adapter import ChannelRun
 
-    monkeypatch.setattr(llm, "_get_provider_kwargs",
+    monkeypatch.setattr(llm, "provider_kwargs",
                         lambda _model: {"api_key": "k", "max_tokens": options_max_tokens})
     request = _request("anthropic/claude-3-7-sonnet", variant=variant)
     budget = request.variant_kwargs["thinking"]["budget_tokens"]
@@ -177,7 +177,7 @@ def test_provider_max_tokens_is_raised_above_the_thinking_budget(monkeypatch, va
 
 def test_a_request_is_resolved_through_the_facade_names(monkeypatch):
     """Replacing agent.llm's resolution names still changes what is sent."""
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {"api_key": "patched"})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {"api_key": "patched"})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {"reasoning_effort": "low"})
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 123)
     request = _request("openai/gpt-4o")
@@ -317,7 +317,7 @@ async def test_closing_the_facade_stream_closes_the_responses_request_at_once(mo
     response = _Hanging()
     client = SimpleNamespace(stream=lambda *_args, **_kwargs: response)
     monkeypatch.setattr("agent.gateway.responses_client", lambda: client)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {"api_key": "k", "api_base": "https://x.invalid"})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {"api_key": "k", "api_base": "https://x.invalid"})
     registry = KernelExtensions()
     registry.set_call_wrapper(Wrapper())
     with use(registry):
@@ -332,7 +332,7 @@ def test_old_import_paths_still_resolve():
     from agent.llm import (  # noqa: F401
         OUTPUT_TOKEN_MAX, RESPONSES_API_VERSION, THINKING_OUTPUT_RESERVE, TRUNCATED_REPLY_NOTE, _FC_ID_OK,
         OutputLimitReached as LegacyOutputLimitReached, ReasoningProfile, _detect_provider,
-        _get_max_output_tokens, _get_provider_kwargs, _get_variant_kwargs, _model_family,
+        _get_max_output_tokens, provider_kwargs, _get_variant_kwargs, _model_family,
         _needs_responses_api, _stream_litellm_direct, _stream_responses_api, build_litellm_messages,
         build_responses_input, ensure_fc_id, history_has_tool_calls, metered_completion,
         provider_api_base, provider_tool_binding, reasoning_profile, request_output_tokens,

@@ -396,7 +396,7 @@ class SandboxManager:
 
         workdir = project_directory(slug)
         command = f"mkdir -p -- {shlex.quote(workdir)} {shlex.quote(INTERNAL_ROOT)}"
-        from agent.driver import _current_lease
+        from agent.driver import current_lease
         from agent.effect_ledger import EffectLedgerError
         from assistant.policy import AssistantError
         from sandbox.runtime_operation import run_runtime_operation
@@ -408,7 +408,7 @@ class SandboxManager:
             return {"directory": workdir}
 
         try:
-            lease = _current_lease.get()
+            lease = current_lease()
             if lease is None:
                 await initialize()
             else:
@@ -481,8 +481,8 @@ class SandboxManager:
 
     async def get_client(self, session_id: str, *, user_id: str, prepare: bool = True) -> SandboxClient:
         """Get the SandboxClient for a session. Acquires sandbox if needed."""
-        from agent.driver import _current_lease
-        lease = _current_lease.get()
+        from agent.driver import current_lease
+        lease = current_lease()
         if lease is not None:
             from assistant.scheduling import require_runnable
             await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)

@@ -69,7 +69,7 @@ async def serve(monkeypatch):
         listener = await asyncio.start_server(server.handle, "127.0.0.1", 0)
         servers.append(listener)
         port = listener.sockets[0].getsockname()[1]
-        monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {
+        monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {
             "api_key": "fixture-key", "api_base": f"http://127.0.0.1:{port}/v1",
         })
         return server

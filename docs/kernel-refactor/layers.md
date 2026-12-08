@@ -45,8 +45,11 @@
 | `tool.framework.registry` | 全部公开名字 |
 | `agent.effect_ledger` | 全部公开名字 |
 | `session.session` | `Session`、`create_session`、`get_session`、`get_session_in_workspace`、`list_sessions`、`search_sessions`、`get_messages`、`get_message_window`、`MessageWindow`、`HistoryCursorGone`、`project_id_for`、`plan_path`、`plan_path_for` |
-| `question.runtime` | `RunRevoked`、`assert_current` |
+| `question.runtime` | `RunRevoked`、`assert_current`、`after_commit` |
 | `agent.inbox` | `accept_inbox_item`、`accept_inbox_item_locked`、`InboxError`、`InboxIdempotencyConflict`、`InboxAttachmentError`、`InboxAttachmentDeliveryPending` |
+| `agent.driver` | `current_lease` |
+| `agent.model.llm` | `provider_kwargs` |
+| `session.internal_parts` | `begin_session_write`、`lock_fenced` |
 
 ## 同属一个产品的包
 

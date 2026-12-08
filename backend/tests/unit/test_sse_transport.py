@@ -55,7 +55,7 @@ async def test_completed_sdk_streams_reuse_tcp_connection(monkeypatch):
     await gateway.close_clients()
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _: {
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _: {
         "api_base": f"http://127.0.0.1:{port}/v1", "api_key": "fixture"})
     try:
         async with asyncio.timeout(5):

@@ -139,11 +139,11 @@ async def cancel_suspended_locked(db, session):
     # Result delivery already has a durable periodic outbox. UI hints publish
     # only after the whole cancellation/terminal transaction commits.
     from bus import bus
-    runtime._after_commit(db, lambda: runtime.publish_invalidated(invalidated))
+    runtime.after_commit(db, lambda: runtime.publish_invalidated(invalidated))
     for closing in closings:
-        runtime._after_commit(db, lambda closing=closing: publish_closing(
+        runtime.after_commit(db, lambda closing=closing: publish_closing(
             closing, user_id=session.user_id, session_id=session.id, generation=None))
     # The status names the Driver's current generation: clients ignore older ones.
     payload = {"userId": session.user_id, "sessionId": session.id,
         "generation": driver.generation, "status": "idle"}
-    runtime._after_commit(db, lambda: bus.publish("session.status", payload))
+    runtime.after_commit(db, lambda: bus.publish("session.status", payload))

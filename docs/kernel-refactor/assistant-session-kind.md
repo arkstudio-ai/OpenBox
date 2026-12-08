@@ -37,7 +37,7 @@
 | `protects_current_input` | `session/event_range.py` 压缩时保护本次运行的人工输入 | 否 | 是 |
 | `interruption_note_opens_turn`、`interruption_marker()` | `agent_event_log` 判断服务端的"上次被停止"说明算不算一个回合；`session/abort.py` 写这条说明时的消息字段 | 是 / `{}` | 否 / 以 `assistant` 身份、`system_recovery` 来源写 |
 | `reserved_tools` | `_assemble_step_tools` 的可用工具和提示词工具名单、`_activate_tool_catalog`（`reserved_tools(kind)`：别的类型保留的工具） | 空 | `ASSISTANT_TOOLS | COORDINATION_TOOLS` |
-| `step_view()` 及 `view_tools`、`view_fragments`、`project_history`、`request_built`、`request_context`、`single_candidate`、`ends_turn` | 每一步的视图（助理的回合模式）：工具范围、运行状态片段（report_only、简报）、主会话的历史投影、请求摘要、单候选模式、协调回合在决定后结束；`_admit_assistant_request` 发请求前重读视图 | 没有视图，这些都不问 | `assistant.runtime.runtime_view` 等原函数 |
+| `step_view()` 及 `view_tools`、`view_fragments`、`project_history`、`request_built`、`request_context`、`single_candidate`、`ends_turn` | 每一步的视图（助理的回合模式）：工具范围（按回合选定，系统消息直接列出，同一回合各步不变）、运行状态片段（report_only、简报）、主会话的历史投影、请求摘要、单候选模式、协调回合在决定后结束；`_admit_assistant_request` 发请求前重读视图 | 没有视图，这些都不问 | `assistant.runtime.runtime_view` 等原函数 |
 | `guard_history_part()` | `_to_llm_messages`：每个已注册类型的守卫都过一遍，只有投影了这段历史的类型算"已复核"（参数 `projected_kind`） | 不改 | `guard_assistant_read` |
 | `model_request_context()` | `checkpoint_model_request` 记进 `model.requested` 的内容（参数改名 `kind_context`） | 不记 | `{"assistant_context": {version, mode, continuation_ref}}`，键名和位置不变 |
 | `select_turn_locked()`、`claimed_locked()` | `_claim_inbox_boundary_once`：选这一轮的输入、认领之后记一笔 | 内核自己的 Inbox 顺序 / 不记 | 主会话队列 `select_main_turn_locked` / `record_main_claim_locked` |

@@ -20,6 +20,7 @@
   "SANDBOX_NOT_READY": "Sandbox chưa sẵn sàng — hãy tạo sandbox trước.",
   "AUTH_INVALID_CREDENTIALS": "Sai tài khoản hoặc mật khẩu.",
   "AUTH_USER_EXISTS": "Tài khoản này đã tồn tại.",
+  "AUTH_REGISTRATION_DISABLED": "Trang này hiện không mở đăng ký. Vui lòng đăng nhập bằng tài khoản hiện có.",
   "SESSION_BUSY": "Cuộc trò chuyện vẫn đang chạy — bạn chờ chút nhé.",
   "HTTP_429": "Thao tác quá nhiều lần. Bạn thử lại sau chút nhé.",
   "SESSION_QUOTA_EXCEEDED": "Đã đầy cuộc trò chuyện ({{used}}/{{limit}}). Hãy xóa bớt cuộc trò chuyện cũ.",

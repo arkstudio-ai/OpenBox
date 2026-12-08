@@ -38,7 +38,7 @@ void main() {
       find.byWidgetPredicate(
         (widget) =>
             widget is Text &&
-            RegExp(r'^(早上好|下午好|晚上好)。$').hasMatch(widget.data ?? ''),
+            RegExp(r'^(早上好|下午好|晚上好)$').hasMatch(widget.data ?? ''),
       ),
       findsOneWidget,
     );
@@ -47,7 +47,7 @@ void main() {
       find.byWidgetPredicate(
         (widget) =>
             widget is Text &&
-            RegExp(r'^(早上好|下午好|晚上好)，老王。$').hasMatch(widget.data ?? ''),
+            RegExp(r'^(早上好|下午好|晚上好)，老王$').hasMatch(widget.data ?? ''),
       ),
       findsOneWidget,
     );

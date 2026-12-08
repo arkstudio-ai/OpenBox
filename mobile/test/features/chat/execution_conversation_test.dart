@@ -5,6 +5,7 @@ import 'package:bossip_mobile/shared/models/message.dart';
 import 'package:bossip_mobile/shared/models/message_part.dart';
 import 'package:bossip_mobile/shared/ws/ws_client.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,12 +68,14 @@ void main() {
       expect(find.text('Unavailable'), findsNothing);
       expect(paths, isEmpty);
       // The history is kept as evidence: copying works, rewriting does not.
-      await tester.longPress(find.text('The page is dark now.'));
+      // A long press selects words in the answer, so the reply's actions
+      // open from its More button.
+      await tester.tap(find.byKey(const Key('chat-reply-actions')));
       await tester.pumpAndSettle();
-      expect(find.text('Copy'), findsOneWidget);
+      expect(find.text('Copy full reply'), findsOneWidget);
       expect(find.text('Regenerate'), findsNothing);
       expect(find.text('Fork to a new chat'), findsNothing);
-      await tester.tap(find.text('Copy'));
+      await tester.tap(find.text('Copy full reply'));
       await tester.pumpAndSettle();
       // A copied answer keeps its AI-generated label.
       expect(writes.single, {'text': 'The page is dark now.\n\nAI-generated'});

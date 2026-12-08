@@ -424,4 +424,4 @@ class ChatRouter(Protocol):
 
 ## 会话类型策略（第二轮第三波，2026-11-29）
 
-助理搬出内核用的接口，都在 `agent/extensions.py`：`SessionKindPolicy`（默认 `PlainSessionKind`，按 `Session.kind` 注册）、`SessionCreation`、`ToolRestriction`、`AuxiliaryContext`、反馈原因，以及 `PromptSection.required` 和 `PromptRequest` 的 `calendar`、`language`、`carries_settings`。成员、调用点、事务和助理注册的值见 `docs/kernel-refactor/assistant-session-kind.md`。
+助理搬出内核用的接口，都在 `agent/extensions.py`：`SessionKindPolicy`（默认 `PlainSessionKind`，按 `Session.kind` 注册）、`SessionCreation`、`ToolRestriction`（2026-12-08 起是 `ToolHook` 的 `tool.restrict`）、`AuxiliaryContext`、反馈原因，以及 `PromptSection.required` 和 `PromptRequest` 的 `calendar`、`language`、`carries_settings`。成员、调用点、事务和助理注册的值见 `docs/kernel-refactor/assistant-session-kind.md`。

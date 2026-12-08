@@ -48,7 +48,7 @@
 | 接口 | 内核调用点 | 助理注册的 |
 |---|---|---|
 | `SessionCreation.created_locked(db, row, source_session_id=)` | `create_session` 建行之后、`fork_session` 复制之前，在调用方事务里 | `IsolationBirth`：私有且 `assistant_isolated` 的会话记出生事件（原 `assistant.linking.record_isolation_birth_locked`，条件和 flush 都在里面） |
-| `ToolRestriction`：`state`、`admits`、`admits_call`、`instruction`、`refusal` | `_assemble_step_tools` 收窄工具、`_build_step_system` 加片段；`process_step` 的 `_prepare_tool_call` 拒绝范围外的调用 | `ReviewRepair`、`TaskRecovery`，按原来的检查顺序注册 |
+| `ToolRestriction`：`state`、`admits`、`admits_call`、`instruction`、`refusal` | `_assemble_step_tools` 收窄工具、`_build_step_system` 把指令放进历史之后的本步消息；`process_step` 的 `_prepare_tool_call` 拒绝范围外的调用 | `ReviewRepair`、`TaskRecovery`，按原来的检查顺序注册 |
 | `AuxiliaryContext.suggestions(user_id)` | `agent/suggestions.py`：没被隔离的会话生成下一步建议时 | `SuggestionIdentity`：账号身份那段文字，原样 |
 | `add_reaction_reasons` / `reaction_reasons()` | `session.set_message_reaction` 校验"不满意"的原因 | `assistant.style.REACTION_REASONS` |
 | `PromptSection.required` | `render_prompt_sections`：`required = True` 的段落出错时异常到调用方，不跳过 | `AccountSettingsSection`（order 0） |

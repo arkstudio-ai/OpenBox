@@ -618,6 +618,24 @@
         },
         "source": "BossIP 2026-11-30 省钱档价格；480p 和 768p 沿用历史价格"
       },
+      "Metaso-MiniMax-H3": {
+        "vendor": "minimax",
+        "currency": "CNY",
+        "per_second": {
+          "768p": "0.25"
+        },
+        "source": "BossIP 2026-12-08 省钱档改走秘塔直连，售价沿用 MiniMax-H3 768p 表列值 0.25",
+        "cost": {
+          "basis": "metaso",
+          "channel": "直连 metaso.cn/api/minimax（秘塔分销，H3 V2 协议）",
+          "currency": "CNY",
+          "per_second": {
+            "768p": "0.09"
+          },
+          "source": "秘塔定价页：768P ¥0.09 每秒；省钱档单镜 5–15 秒，不进 16–30 秒翻倍区间",
+          "verified_at": "2026-10-10"
+        }
+      },
       "JusuanHub-MiniMax-H3": {
         "vendor": "jusuanhub",
         "currency": "CNY",

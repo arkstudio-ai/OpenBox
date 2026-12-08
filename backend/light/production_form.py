@@ -13,6 +13,7 @@ from light.production_music import MusicStyle, preference as music_preference
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, PromotionBrief
 from light.video_tiers import VideoTier
 from tool.video_comfyui import MODEL as COMFYUI_H3
+from tool.video_jusuanhub import MODELS as CLOUD_H3
 from tool.video_template import GALLERY_WISHES, promote_legacy_gallery_copy, recipe as gallery_recipe
 
 EntryId = Literal["video", "footage_edit", "menu", "poster"]
@@ -804,7 +805,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
                 "Use frame roles for actual opening or ending stills. When the active model routing supports it, "
                 "submit these together with reference_video to preserve both composition and motion."
             )
-        elif (form.get("run") or {}).get("video_model") == "JusuanHub-MiniMax-H3":
+        elif (form.get("run") or {}).get("video_model") in CLOUD_H3:
             task += (
                 " Follow the minimax-h3 skill. The selected cloud tier uses fixed aspect ratios, 5–15 seconds, and a native audio track. "
                 "Use 9:16 for portraits. For wordless shots use no_speech=true and keep ambience. "
@@ -891,7 +892,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             if (form.get("run") or {}).get("creative_motion"):
                 tools += ", video_generate"
                 model = (form.get("run") or {}).get("video_model")
-                ratio = "9:16" if model in {COMFYUI_H3, "JusuanHub-MiniMax-H3"} else "adaptive"
+                ratio = "9:16" if model == COMFYUI_H3 or model in CLOUD_H3 else "adaptive"
                 task += (
                     "When animation improves a cut, animate one graphic with video_generate. "
                     "Use the selected video tier: omit model/resolution, set duration=5, "

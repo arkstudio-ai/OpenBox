@@ -7,6 +7,12 @@ from urllib.parse import quote, urlsplit
 from tool.video_providers import VideoRequestError
 
 MODEL = "JusuanHub-MiniMax-H3"
+#: 秘塔 (metaso.cn/api/minimax) resells the same H3 V2 endpoints, so it is
+#: declared on this channel with its own provider. Measured 2026-12-08: 768P
+#: 9:16 text and first+last-frame takes are accepted with `optimizePrompt`,
+#: return a native audio track, and deliver from files.metaso.cn.
+METASO_MODEL = "Metaso-MiniMax-H3"
+MODELS = frozenset({MODEL, METASO_MODEL})
 SUBMIT_PATH = "/v2/video_generation"
 RESOLUTIONS = ("544p", "768p", "1080p")
 RATIOS = {"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
@@ -82,8 +88,10 @@ def result_url(task, base_url):
     url = content.get("url") if isinstance(content, dict) else None
     if not isinstance(url, str):
         return ""
-    address = urlsplit(url)
-    if address.scheme != "https" or address.netloc != urlsplit(base_url).netloc:
+    address, host = urlsplit(url), urlsplit(base_url).hostname or ""
+    # A reseller may serve the file from a subdomain of its API host.
+    if (address.scheme != "https" or address.port not in (None, 443) or address.username is not None
+            or not (address.hostname == host or (address.hostname or "").endswith("." + host))):
         raise VideoRequestError("星海云返回了无效的视频下载地址。")
     return url
 

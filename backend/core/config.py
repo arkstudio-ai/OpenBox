@@ -1041,6 +1041,8 @@ class OpenBoxConfig(BaseModel):
                     and (not allowed or model in allowed)
                     and (not declared[model].resolutions or res in declared[model].resolutions)
                 }
+                for res in [res for res in offered if res != "1080p"][1:]:
+                    del offered[res]
                 if offered:
                     resolution = default if default in offered else next(iter(offered))
                     model = offered[resolution]

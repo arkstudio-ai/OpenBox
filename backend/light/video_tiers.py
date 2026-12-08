@@ -5,7 +5,7 @@ from core.config import OpenBoxConfig, VideoTierConfig, get_config
 from core.model_tiers import PRODUCT_DEFAULT_VIDEO_TIER
 from light.mode import LightError
 from tool.video_comfyui import MODEL as COMFYUI_H3
-from tool.video_jusuanhub import MODEL as JUSUANHUB_H3
+from tool.video_jusuanhub import MODEL as JUSUANHUB_H3, MODELS as CLOUD_H3
 from tool.video_providers import declared_model, resolve_route
 from tool.video_runninghub import MODEL as TURBO
 
@@ -26,7 +26,7 @@ def _available(model: str, resolution: str, config: OpenBoxConfig) -> bool:
         return False
     if entry.resolutions and resolution not in entry.resolutions:
         return False
-    required_ratios = {"9:16"} if model in {COMFYUI_H3, JUSUANHUB_H3} else {"adaptive", "9:16"}
+    required_ratios = {"9:16"} if model == COMFYUI_H3 or model in CLOUD_H3 else {"adaptive", "9:16"}
     if entry.ratios and not required_ratios.issubset(entry.ratios):
         return False
     try:
@@ -37,7 +37,7 @@ def _available(model: str, resolution: str, config: OpenBoxConfig) -> bool:
         return False
     if model == COMFYUI_H3:
         return route.channel == "comfyui"
-    if model == JUSUANHUB_H3:
+    if model in CLOUD_H3:
         return route.channel == "jusuanhub"
     if model == TURBO:
         return route.channel == "runninghub"

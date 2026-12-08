@@ -116,7 +116,10 @@ async def test_compaction_keeps_the_requested_output_format(state, monkeypatch, 
     assert plain.get("tool_choice") == "required" and "StructuredOutput" in _tools(plain)
     assert compacted.get("tool_choice") == plain.get("tool_choice")
     assert _tools(compacted) == _tools(plain)
-    assert "You MUST use the StructuredOutput tool" in _system(compacted)
+    # The output format is this step's instruction, which follows the (compacted) history.
+    instruction = compacted["messages"][-1]
+    assert instruction["role"] == "user" and instruction["content"].startswith("<system-reminder>")
+    assert "You MUST use the StructuredOutput tool" in instruction["content"]
 
 
 @COMPACTIONS

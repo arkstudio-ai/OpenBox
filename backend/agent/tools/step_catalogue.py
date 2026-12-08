@@ -81,15 +81,21 @@ class StepToolScope:
         return replace(self, workflow=workflow) if workflow is not self.workflow else self
 
     def tools(self, definitions: Mapping[str, ToolInfo], *, for_prompt: bool = False) -> dict[str, ToolInfo]:
+        """The step's tools; ``for_prompt``: the turn's, which the system message lists.
+
+        The kind's view (``allowed``) is chosen per turn, so the prompt set
+        honours it and a turn's steps share one system message; only the
+        restrictions a step's own history puts it in are left out of it.
+        """
         static = restrict_tools(definitions, self.inherited)
         scoped = self.workflow.tools(static, for_prompt=for_prompt)
         tools = {name: tool for name, tool in scoped.items()
-                 if tool.id not in self.reserved and name not in self.withheld and tool.id not in self.withheld}
+                 if tool.id not in self.reserved and name not in self.withheld and tool.id not in self.withheld
+                 and (self.allowed is None or (name in self.allowed and tool.id in self.allowed))}
         if for_prompt:
             return tools
         return {name: tool for name, tool in tools.items()
-                if (self.allowed is None or (name in self.allowed and tool.id in self.allowed))
-                and all(rule.admits(state, tool.id) for rule, state in self.restrictions)}
+                if all(rule.admits(state, tool.id) for rule, state in self.restrictions)}
 
 
 @dataclass(slots=True)

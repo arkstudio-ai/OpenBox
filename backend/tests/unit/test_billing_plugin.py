@@ -101,12 +101,12 @@ def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_ex
     # Registered before the sandbox and the scheduler, so its deployment checks
     # run before anything schedules work (tests/unit/test_startup_order.py), and
     # after memory, whose recovery hook keeps running first. It adds no tool
-    # stage, prompt section or tool, so nothing else's order changes.
+    # hook, prompt section or tool, so nothing else's order changes.
     names = [plugin.name for plugin in production.plugins]
     assert names.index("memory") < names.index("billing") < names.index("sandbox") < names.index("cron")
     alone = ext.KernelExtensions().add(BillingPlugin())
     assert (alone.prompt_sections, alone.tool_packs, alone.tool_catalogs) == ((), (), ())
-    assert (alone.tool_guards, alone.tool_admissions, alone.tool_wrappers) == ((), (), ())
+    assert alone.tool_hooks == ()
 
 
 def test_one_model_meter_and_unique_answer_gates():

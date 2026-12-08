@@ -36,14 +36,25 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 
 | 顺序 | 阶段 | 位置 |
 |---|---|---|
-| 1 | 执行守卫、提问跳过、桌面准备 | `prepare_execute` |
+| 1 | `tool.before`、提问跳过、桌面准备 | `prepare_execute` |
 | 2 | 按工具定义的参数模型校验（含修复）；失败即结束，不询问、不发布 `TOOL_RUNNING` | `prepare_execute` |
 | 3 | 授权：工具本身，以及委托参数的实际目标（`DelegatedToolArguments.permission_target` 和 `permission_aliases`），用校验后的参数各一次 | `prepare_execute` |
-| 4 | 守卫、准入（`ToolAdmission`） | `dispatch_execute` |
+| 4 | 再次 `tool.before`，运行围栏、提问跳过之后 `tool.admit` | `dispatch_execute` |
 | 5 | `TOOL_RUNNING`、`tool.started`（记录校验后的参数）、工具体计时开始 | `dispatch_execute` |
-| 6 | 包装（`ToolWrapper`）里的工具体 | `dispatch_execute` |
+| 6 | `tool.around` 包住的工具体 | `dispatch_execute` |
 | 7 | `tool.output` 记录限长前的结果，然后 `bound_tool_output` 限长并写入 `duration` | `dispatch_execute` |
 | 8 | `TOOL_COMPLETED` 或 `TOOL_ERROR`：结果带 `error` 或 `blocked` 即为失败 | `finalize_execute` |
+
+插件经 `ToolHook`（`add_tool_hook`）参与工具调用，每个方法可选，各是一个有序的钩子。没有 `db` 参数，都不在调用方事务里执行；异常原样到调用方、拒绝这次调用，按插件的结局分类决定对运行的影响，结局为 ABORT 或 END_TURN 的由通用捕获处原样抛出（`stops_tool_call`）。
+
+| 钩子 | 方法 | 时机与顺序 | 生产实现（按顺序） |
+|---|---|---|---|
+| `tool.before` | `before(call)` | 第 1 步和第 4 步开头各一次，先问挂起检查的 `HoldPoint.TOOL`，再按注册顺序；只能拒绝 | 挂起检查 `assistant.scheduling`；`assistant.budget`（回合预算用尽即拒绝） |
+| `tool.admit` | `admit(call)` | 第 4 步，运行围栏和提问跳过之后、工具体计时开始之前，一次；按注册顺序 | `assistant.budget`（计一次工具调用）；行为评测另加 `eval.external_actions` |
+| `tool.around` | `around(call, proceed)` 与 `order` | 第 6 步包住工具体，`order` 小的在外，同序按注册顺序 | `sandbox.resource_scope`（100，资源围栏）→ `assistant.budget`（200，回合截止时间） |
+| `tool.restrict` | `restrict(parts)`、`admits(mode, tool_id, arguments=None)`、`instruction(mode)`、`refusal(mode)` | 本步工具集只留 `admits` 放行的工具，本步消息带 `instruction`；处理器准备调用时、授权之前逐个问 `admits`，拒绝的调用以 `refusal` 的标题、文字和失败代码结束 | `assistant.review_repair`、`assistant.task_recovery` |
+
+这四个钩子由 2026-12 合并的四个接口而来（`ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolRestriction`），助理原来单独注册的 Task 挂起守卫并入挂起检查的 `HoldPoint.TOOL`，阶段的 `propagates` 声明由结局分类取代。各实现的顺序和失败策略不变。[钩子定义](../../backend/agent/extensions/contracts.py) · [分发](../../backend/agent/extensions/tools.py)
 
 `define_tool` 只提供工具体：调度器把校验后的参数经 `staged_tool_call` 交给它。延迟目录和 Light 的包装器把原始参数转交给内层工具时，内层不再记录 `tool.started`、不再限长；内层的参数模型不同时只重新校验。没有调度器的直接调用（测试、工具体自己发起的调用）由 `define_tool` 自己走第 2、4 至 7 步，委托参数经 `ctx._authorize_tool` 授权。[工具框架](../../backend/tool/framework/tool.py) · [流水线回归](../../backend/tests/unit/test_tool_pipeline.py)
 
@@ -62,6 +73,8 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 ## 2026-11-29 的迁移记录
 
 
+> 2026-12 起本节的守卫、准入、包装和工具限制合并为 `ToolHook` 的四个钩子，现行接口见上文「审批和实际执行」，`propagates` 和 `tool_control_exceptions()` 已删除。
+>
 > 2026-11-29 第二次审查之后的改动：工具阶段现在每次调用只跑一次，通用捕获处还会原样抛出结局为 ABORT 或 END_TURN 的异常。细节见 `docs/KERNEL_DSH_COMPARISON_20261128.md` 第 29 节，本文其余部分是当时的记录。2026-12-08 起校验和限长也由调度器负责，现行顺序见上文「审批和实际执行」；下表第 1、4、7 行只描述直接调用。
 
 依据：`docs/KERNEL_DSH_COMPARISON_20261128.md` 第 6、8 节，第 10 节"其余几个内核接口"里的三项（工具流水线的三个阶段和守卫；文件和进程两个执行接口；提问续跑的注册表），第 16 节。接口都在 `agent/extensions.py`（执行空间在 `agent/execution_space.py`），注册都在入口 `main._build_kernel_extensions`，测试用的同一套在 `tests/conftest.py`。

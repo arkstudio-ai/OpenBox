@@ -1,11 +1,15 @@
-"""Classify outcomes and dispatch holds, turn policies and recovery."""
+"""Classify outcomes and dispatch holds, turn hooks and recovery."""
 from __future__ import annotations
 
 from typing import Any, Mapping
 
 from core.log import create_logger
-from .contracts import ChatRoute, HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim
+from .contracts import (
+    ApprovalResolved, ApprovalWaiting, ChatRoute, HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, RunFinished,
+    StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim,
+)
 from .registry import dispatcher, extensions
+from .validation import _defining, _label
 
 log = create_logger("agent.extensions")
 
@@ -39,7 +43,7 @@ def effect_adapters() -> Mapping[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Typed outcomes, Task holds and turn policies: the kernel's call points
+# Typed outcomes, Task holds and turn hooks: the kernel's call points
 # (docs/kernel-refactor/plugin-interfaces.md has the per-site table). The run
 # participants' call points are with the interaction ones below.
 # ---------------------------------------------------------------------------
@@ -56,9 +60,9 @@ def refusal_of(error: BaseException) -> Refusal | None:
         return Refusal(Outcome.FAIL_TURN, error.code, error.message, plugin="kernel")
     if isinstance(error, StepRefused):
         return Refusal(Outcome.FAIL_STEP, error.code, str(error), plugin="kernel")
-    for classifier in extensions().outcome_classifiers:
+    for classifier, classify in _defining(extensions().turn_hooks, "classify"):
         try:
-            refusal = classifier.classify(error)
+            refusal = classify(error)
         except Exception:
             log.exception("Outcome classifier failed classifier=%s error_type=%s",
                           getattr(classifier, "name", type(classifier).__name__), type(error).__name__)
@@ -136,9 +140,9 @@ async def require_unheld(session_id: str, user_id: str, point: HoldPoint, *, abo
 
 @dispatcher("propagate")
 async def choose_agent(session, user_message_id: str) -> str | None:
-    """The first registered agent choice for this turn, or None to keep the turn's own agent."""
-    for choice in extensions().agent_choices:
-        agent = await choice.agent_for_turn(session, user_message_id)
+    """step.pre: the first registered agent choice for this turn, or None to keep the turn's own agent."""
+    for _hook, agent_for_turn in _defining(extensions().turn_hooks, "agent_for_turn"):
+        agent = await agent_for_turn(session, user_message_id)
         if agent is not None:
             return agent
     return None
@@ -153,9 +157,24 @@ async def chat_route(session) -> ChatRoute | None:
 
 @dispatcher("propagate")
 async def follow_through_reminder(reply: StoppedReply) -> str | None:
-    """The first registered follow-through reminder for this stopped reply, or None."""
-    for policy in extensions().follow_throughs:
-        reminder = await policy.reminder(reply)
+    """turn.stopping: the first registered reminder for this stopped reply, or None."""
+    for _hook, remind in _defining(extensions().turn_hooks, "reminder"):
+        reminder = await remind(reply)
         if reminder is not None:
             return reminder
     return None
+
+
+@dispatcher("open")
+async def observe(fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None:
+    """observe: tell every turn hook a fact that is already durable; a failure is logged, never raised.
+
+    A run's end, an approval asked or its wait ended stand whatever a notice
+    does: a notice that cannot be sent must not turn a finished turn into a
+    failed one, nor stop a permission request's wait.
+    """
+    for hook, see in _defining(extensions().turn_hooks, "observe"):
+        try:
+            await see(fact)
+        except Exception:
+            log.exception("Turn hook failed to observe hook=%s fact=%s", _label(hook), type(fact).__name__)

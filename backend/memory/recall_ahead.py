@@ -8,7 +8,7 @@ exchange, scope, run and model); otherwise the early one is dropped and the run
 recalls as before, so the result never differs from recalling in the run.
 
 The kernel calls ``start`` through ``memory.turn_context.MemoryRecall.claimed``
-(``agent.extensions.ContextProvider``); the run's own recall and its adoption
+(``agent.extensions.ContextSource``); the run's own recall and its adoption
 of the early one are in ``memory.turn_context.MemoryRecallRun``.
 """
 import asyncio

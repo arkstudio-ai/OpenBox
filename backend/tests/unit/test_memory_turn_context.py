@@ -1,7 +1,7 @@
 """Per-turn context, isolation and transient outputs as kernel interfaces (memory stages two and three).
 
 docs/kernel-refactor/memory-stage2-3.md. The kernel imports nothing from
-``memory``: recall is a ``ContextProvider`` gathered per step under its stated
+``memory``: recall is a ``ContextSource`` gathered per step under its stated
 failure policy, the read scope is the kernel's own hard gate on history, and
 the isolation and transient-output rules are registered by ``MemoryCleanup``.
 These tests pin the kernel's side of the contracts and the memory rules that
@@ -32,19 +32,26 @@ def _names(items):
     return [item.name for item in items]
 
 
+def _sources(registry, method):
+    """The context sources that define ``method``, in registration order."""
+    return [source.name for source in registry.context_sources if callable(getattr(source, method, None))]
+
+
 def test_the_entry_point_registers_memorys_context_and_obligation_units(kernel_extensions):
     for registry in (main._build_kernel_extensions(None), kernel_extensions):
-        assert _names(registry.context_providers) == ["memory.recall"]
-        assert set(_names(registry.history_projections)) == {"memory.tool_projection", "skill.selected",
-                                                             "light.fixed_template_skill"}
-        assert _names(registry.context_isolations) == ["memory.isolation"]
-        assert _names(registry.transient_outputs) == ["memory.transient_reads"]
+        # Plan mode and the assistant's revision baseline contribute per turn too (重构 3).
+        assert _sources(registry, "open_run") == ["plan_mode", "memory.recall", "assistant.revision_baseline"]
+        assert _sources(registry, "project") == ["skill.selected", "memory.tool_projection",
+                                                 "assistant.plan_review", "light.fixed_template_skill"]
+        assert _sources(registry, "isolated") == ["memory.isolation"]
+        assert _sources(registry, "operation") == ["memory.transient_reads"]
         assert _names(registry.settlement_participants) == ["memory.extraction_receipt"]
     bare = without_memory_feature()
     # The feature's recall and re-read leave with it; the obligations stay.
-    assert bare.context_providers == () and _names(bare.history_projections) == ["skill.selected"]
-    assert _names(bare.context_isolations) == ["memory.isolation"]
-    assert _names(bare.transient_outputs) == ["memory.transient_reads"]
+    assert _sources(bare, "open_run") == ["assistant.revision_baseline"]
+    assert _sources(bare, "project") == ["skill.selected", "assistant.plan_review"]
+    assert _sources(bare, "isolated") == ["memory.isolation"]
+    assert _sources(bare, "operation") == ["memory.transient_reads"]
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +96,7 @@ class Plugin:
 
     def register(self, registry):
         for provider in self.providers:
-            registry.add_context_provider(provider)
+            registry.add_context_source(provider)
 
 
 STEP = ext.ContextStep(turn=None, ctx=None, step=1)
@@ -162,6 +169,19 @@ def test_an_unknown_failure_policy_is_refused_at_registration():
         ext.KernelExtensions().add(Plugin(Provider("odd", failure="ignore", contribute=_returns(None))))
 
 
+@pytest.mark.parametrize("source, missing", [
+    (SimpleNamespace(name="recall", open_run=lambda session_id: None, failure="skip"), "open_run without time_limit"),
+    (SimpleNamespace(name="isolation", isolated=lambda session: True), "isolated without withheld"),
+    (SimpleNamespace(name="reads", operation=lambda tool, part: None, guard=lambda part, *, verified: part),
+     "operation without tool_ids"),
+    (SimpleNamespace(name="reads", tool_ids=frozenset(), operation=lambda tool, part: None), "operation without guard"),
+    (SimpleNamespace(name="projection", project=lambda messages, **_: messages), "project without needs_refresh"),
+])
+def test_a_context_source_registers_what_each_of_its_parts_needs(source, missing):
+    with pytest.raises(ext.IncompleteRegistration, match=missing):
+        ext.KernelExtensions().add_context_source(source)
+
+
 async def test_one_failing_close_never_stops_the_rest():
     _found, runs = await _gather(Provider("broken-close", contribute=_returns(None)),
                                  Provider("b", contribute=_returns(None)))
@@ -220,7 +240,7 @@ def test_memory_reads_are_transient_and_a_failing_declaration_fails_closed():
         name = "test.broken"
 
         def register(self, registry):
-            registry.add_transient_output(Broken())
+            registry.add_context_source(Broken())
     with ext.use(ext.KernelExtensions().add(BrokenPlugin())):
         assert ext.transient_operation("bash", plain) == "unknown"
         assert "ls output" not in strip_memory_text(dict(plain))["output"]

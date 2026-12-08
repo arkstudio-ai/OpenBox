@@ -4,7 +4,8 @@ The kernel used to call ``notifications.events`` itself from question/ and
 permission/ (docs/kernel-refactor/plugin-interfaces.md). These hooks call
 the same functions at the same points, in the same transactions, so the
 notification row locks (``auth.mobile.lock_notification``) are taken where
-they were; only a run's end is told after its transaction committed. Each
+they were; a run's end and a permission request's wait are observed facts
+(``TurnHook.observe``), told after the change they report is durable. Each
 method resolves the function when it is called.
 
 Its background work: the push delivery worker (with the providers it sends
@@ -32,16 +33,29 @@ class QuestionNotices:
         await cancel_event(db, row.user_id, f"question:{row.id}")
 
 
-class RunNotices:
-    """「任务完成」/「任务失败」 once a run's end of the question runtime committed.
+class TurnNotices:
+    """「任务完成」/「任务失败」 once a run's end of the question runtime committed, and a
+    permission request waiting for approval, its notice withdrawn when the wait ends.
 
-    Its own transaction: a notice that fails is logged by the kernel and never
-    turns the finished turn into a failed one.
+    Each in its own transaction: a notice that fails is logged by the kernel and
+    never turns the finished turn into a failed one, nor stops the wait.
     """
 
-    name = "notifications.runs"
+    name = "notifications.turns"
 
-    async def finished(self, ticket, *, failed):
+    async def observe(self, fact):
+        from agent.extensions import ApprovalResolved, ApprovalWaiting, RunFinished
+        if isinstance(fact, RunFinished):
+            await self._run_finished(fact.ticket, failed=fact.failed)
+        elif isinstance(fact, ApprovalWaiting):
+            from notifications.events import permission_waiting
+            await permission_waiting(fact.request, fact.ticket)
+        elif isinstance(fact, ApprovalResolved):
+            from notifications.events import permission_resolved
+            await permission_resolved(fact.request_id, fact.user_id)
+
+    @staticmethod
+    async def _run_finished(ticket, *, failed):
         from db.base import get_db_session
         from db.models.session import Session
         from notifications.events import task_finished
@@ -50,20 +64,6 @@ class RunNotices:
             if session is None or session.is_deleted or session.user_id != ticket.user_id:
                 return
             await task_finished(db, session, ticket, failed=failed)
-
-
-class ApprovalNotices:
-    """A permission request waiting for approval, and its notice withdrawn when the wait ends."""
-
-    name = "notifications.approvals"
-
-    async def waiting(self, request, ticket):
-        from notifications.events import permission_waiting
-        await permission_waiting(request, ticket)
-
-    async def resolved(self, request_id, user_id):
-        from notifications.events import permission_resolved
-        await permission_resolved(request_id, user_id)
 
 
 class NotificationsPlugin:
@@ -75,8 +75,7 @@ class NotificationsPlugin:
 
     def register(self, registry) -> None:
         registry.add_question_interaction(QuestionNotices())
-        registry.add_run_participant(RunNotices())
-        registry.add_approval_interaction(ApprovalNotices())
+        registry.add_turn_hook(TurnNotices())
 
     async def start_background(self, app) -> None:
         from notifications.announcements import InboxJanitor

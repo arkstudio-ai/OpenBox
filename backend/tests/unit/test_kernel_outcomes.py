@@ -1,4 +1,4 @@
-"""The kernel side of typed outcomes, hold checks, run participants and turn policies.
+"""The kernel side of typed outcomes, hold checks, run participants and turn hooks.
 
 Contracts in docs/kernel-refactor/plugin-interfaces.md: registration order,
 first answer wins where an answer is asked for, every participant runs where
@@ -29,8 +29,8 @@ class _Spent(Exception):
 def test_the_first_classifier_that_knows_an_exception_names_its_outcome():
     registry = ext.KernelExtensions()
     first = Refusal(Outcome.END_TURN, "SPENT", "spent", plugin="first")
-    registry.add_outcome_classifier(_Classifier("first", {_Spent: first}))
-    registry.add_outcome_classifier(_Classifier("second", {_Spent: Refusal(Outcome.ABORT, "X", "x"),
+    registry.add_turn_hook(_Classifier("first", {_Spent: first}))
+    registry.add_turn_hook(_Classifier("second", {_Spent: Refusal(Outcome.ABORT, "X", "x"),
                                                            KeyError: Refusal(Outcome.FAIL_STEP, "K", "k")}))
     with ext.use(registry):
         assert ext.refusal_of(_Spent()) is first
@@ -146,14 +146,8 @@ async def test_every_run_participant_runs_in_registration_order():
 
 
 async def test_a_run_participant_defines_only_the_methods_it_needs():
-    """One interface for the driver's reservation hooks and the question runtime's run ends."""
+    """One interface for the driver's reservation hooks, the run read and the stop of a run."""
     log = []
-
-    class _RunEnds:
-        name = "ends"
-
-        async def finished(self, ticket, *, failed):
-            log.append(("finished", failed))
 
     class _Stub(ext.RunParticipant):
         name = "stub"
@@ -162,16 +156,46 @@ async def test_a_run_participant_defines_only_the_methods_it_needs():
             log.append(("released", dict(ending_run)))
 
     registry = ext.KernelExtensions()
-    registry.add_run_participant(_RunEnds())
+    registry.add_run_participant(SimpleNamespace(name="none"))
     registry.add_run_participant(_Stub())
     with ext.use(registry):
         await ext.run_reserved_locked("db", "session", "state", ())
         await ext.run_recovered_locked("db", "session", "state", "record")
         await ext.run_released_locked("db", "session", {"run_id": "r"})
         await ext.run_cancel_requested_locked("db", "session", expected_run_id="r")
-        await ext.run_finished(SimpleNamespace(session_id="s"), failed=True)
         assert await ext.read_run_continuation("db", "s", "r", 1) is None
-    assert log == [("released", {"run_id": "r"}), ("finished", True)]
+    assert log == [("released", {"run_id": "r"})]
+
+
+async def test_every_observer_is_told_a_fact_and_a_failing_one_never_stops_the_rest():
+    """observe: a run's end and an approval's wait are told after they are durable; a notice never fails them."""
+    log = []
+
+    class _Fails:
+        name = "fails"
+
+        async def observe(self, fact):
+            log.append(("fails", type(fact).__name__))
+            raise RuntimeError("push unavailable")
+
+    class _Notices:
+        name = "notices"
+
+        async def observe(self, fact):
+            log.append(("notices", fact))
+
+    registry = ext.KernelExtensions()
+    registry.add_turn_hook(SimpleNamespace(name="chooses", agent_for_turn=_no_agent))
+    registry.add_turn_hook(_Fails())
+    registry.add_turn_hook(_Notices())
+    ticket = SimpleNamespace(session_id="s")
+    with ext.use(registry):
+        await ext.observe(ext.RunFinished(ticket, failed=True))
+        await ext.observe(ext.ApprovalResolved("request", "u"))
+    assert log == [("fails", "RunFinished"), ("notices", ext.RunFinished(ticket, failed=True)),
+                   ("fails", "ApprovalResolved"), ("notices", ext.ApprovalResolved("request", "u"))]
+    with ext.use(ext.KernelExtensions()):
+        await ext.observe(ext.ApprovalWaiting("request", None))
 
 
 async def test_run_continuation_requires_one_unambiguous_lookup(monkeypatch):
@@ -221,11 +245,11 @@ async def test_the_first_agent_choice_and_the_first_reminder_win():
             return self.text
 
     registry = ext.KernelExtensions()
-    registry.add_agent_choice(_Choice("none", None))
-    registry.add_agent_choice(_Choice("plan", "plan"))
-    registry.add_agent_choice(_Choice("build", "build"))
-    registry.add_follow_through(_Reminder("none", None))
-    registry.add_follow_through(_Reminder("first", "Do it now"))
+    registry.add_turn_hook(_Choice("none", None))
+    registry.add_turn_hook(_Choice("plan", "plan"))
+    registry.add_turn_hook(_Choice("build", "build"))
+    registry.add_turn_hook(_Reminder("no_reminder", None))
+    registry.add_turn_hook(_Reminder("first", "Do it now"))
     reply = ext.StoppedReply(ctx=None, session_kind="normal", session_id="s", user_id="u", text="later",
                              message_ids=set())
     with ext.use(registry):
@@ -245,11 +269,10 @@ async def _no_reminder(reply):
 
 
 @pytest.mark.parametrize("method, item", [
-    ("add_outcome_classifier", _Classifier("same", {})),
+    ("add_turn_hook", _Classifier("same", {})),
     ("add_hold_check", _Hold("same", [])),
     ("add_run_participant", SimpleNamespace(name="same")),
-    ("add_agent_choice", SimpleNamespace(name="same", agent_for_turn=_no_agent)),
-    ("add_follow_through", SimpleNamespace(name="same", reminder=_no_reminder)),
+    ("add_turn_hook", SimpleNamespace(name="same", agent_for_turn=_no_agent, reminder=_no_reminder)),
 ])
 def test_names_are_unique_and_the_registry_seals(method, item):
     registry = ext.KernelExtensions()
@@ -263,10 +286,11 @@ def test_names_are_unique_and_the_registry_seals(method, item):
 
 def test_the_assistant_registers_one_of_each_in_the_production_registry(kernel_extensions):
     registry = kernel_extensions
-    assert [item.name for item in registry.outcome_classifiers] == ["assistant"]
     assert [item.name for item in registry.hold_checks] == ["assistant.scheduling"]
-    # One RunParticipant interface: the interaction's report stop and the run notices follow it.
-    assert [item.name for item in registry.run_participants] == [
-        "assistant.control", "assistant.report_stop", "notifications.runs"]
-    assert [item.name for item in registry.agent_choices] == ["assistant.plans"]
-    assert [item.name for item in registry.follow_throughs] == ["assistant.follow_through"]
+    # One RunParticipant interface: the interaction's report stop follows it.
+    assert [item.name for item in registry.run_participants] == ["assistant.control", "assistant.report_stop"]
+    # One TurnHook interface, in registration order; each method has one implementer.
+    from agent.extensions.registry import _entry
+    assert [(item.name, _entry("turn_hooks", item.name, item)[2]) for item in registry.turn_hooks] == [
+        ("assistant", ("classify",)), ("assistant.plans", ("agent_for_turn",)),
+        ("assistant.follow_through", ("reminder",)), ("notifications.turns", ("observe",))]

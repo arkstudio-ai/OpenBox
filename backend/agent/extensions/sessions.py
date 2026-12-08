@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from typing import Any
-from .contracts import PLAIN_SESSION_KIND, SessionKindPolicy, ToolRestriction
+from .contracts import PLAIN_SESSION_KIND, SessionKindPolicy
 from .registry import dispatcher, extensions
 
 
 # ---------------------------------------------------------------------------
-# Session kinds, session creation and tool restrictions: the kernel's lookups.
+# Session kinds and session creation: the kernel's lookups.
 # A policy's exception always reaches the caller unchanged.
 # ---------------------------------------------------------------------------
 
@@ -70,11 +70,6 @@ async def session_created_locked(db, row, *, source_session_id: str | None = Non
     """Every session creation participant, in registration order, inside the caller's transaction."""
     for participant in extensions().session_creations:
         await participant.created_locked(db, row, source_session_id=source_session_id)
-
-
-@dispatcher("propagate")
-def tool_restrictions() -> tuple[ToolRestriction, ...]:
-    return extensions().tool_restrictions
 
 
 @dispatcher("propagate")

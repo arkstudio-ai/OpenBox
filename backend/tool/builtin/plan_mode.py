@@ -1,6 +1,6 @@
 """Plan mode: the switch text of the plan and build agents, and the plan card.
 
-``PlanModePlugin`` registers one context provider. Every turn the plan agent
+``PlanModePlugin`` registers one context source. Every turn the plan agent
 runs carries the plan-mode reminder (the plan file's path and whether it
 exists), and the first build turn after plan mode carries the switch back to
 build. The text rides on the turn's newest user message as a contribution: the
@@ -10,7 +10,7 @@ history. After each plan step the provider's run refreshes the plan card
 
 Which agent a turn runs is the kernel's (``agent.turn_state.resolve_agent_name``
 reads the synthetic message ``plan_enter`` and the plan acceptance write) or,
-for an assistant Task's applied plan review, the assistant's ``AgentChoice``.
+for an assistant Task's applied plan review, the assistant's turn hook (``step.pre``).
 The prompts were ported from opencode's experimental plan agent.
 """
 from __future__ import annotations
@@ -266,7 +266,7 @@ class PlanModeRun:
 
 
 class PlanModeContext:
-    """The plan mode's context provider. A plan file that cannot be prepared ends the turn."""
+    """The plan mode's context source. A plan file that cannot be prepared ends the turn."""
 
     name = "plan_mode"
     failure = CONTEXT_FAILURE_RAISE
@@ -280,4 +280,4 @@ class PlanModePlugin:
     name = "plan_mode"
 
     def register(self, registry) -> None:
-        registry.add_context_provider(PlanModeContext())
+        registry.add_context_source(PlanModeContext())

@@ -1,9 +1,10 @@
-"""define_tool's execution path as registered stages (docs/kernel-refactor/tool-pipeline.md).
+"""define_tool's execution path as registered tool hooks (docs/kernel-refactor/tool-pipeline.md).
 
 Pins the order the kernel used to hard-code: the Task hold, then the turn
-budget check (both via ``assert_dispatch_allowed``), the turn budget admission,
-the body clock, then the body inside the sandbox resource scope and, inside
-that, the assistant turn deadline.
+budget check (both ``tool.before``, via ``assert_dispatch_allowed``), the turn
+budget admission (``tool.admit``), the body clock, then the body inside the
+sandbox resource scope and, inside that, the assistant turn deadline
+(``tool.around``).
 """
 import asyncio
 from types import SimpleNamespace
@@ -30,24 +31,32 @@ def _echo_tool(calls, name="echo"):
     return define_tool(name, description="echo", parameters=Args, execute=body, sandbox_required=False)
 
 
-def test_the_entry_point_registers_the_stages_define_tool_used_to_import():
+def _defining(registry, method):
+    return [hook.name for hook in registry.tool_hooks if callable(getattr(hook, method, None))]
+
+
+def test_the_entry_point_registers_the_hooks_define_tool_used_to_import():
     registry = main._build_kernel_extensions(None)
-    assert [guard.name for guard in registry.tool_guards] == ["assistant.scheduling", "assistant.budget"]
-    assert [admission.name for admission in registry.tool_admissions] == ["assistant.budget"]
-    # Outermost first: the resource fence wraps the turn deadline, which wraps the body.
-    assert [wrapper.name for wrapper in registry.tool_wrappers] == ["sandbox.resource_scope",
-                                                                     "assistant.budget.deadline"]
+    # The Task hold is the hold check's HoldPoint.TOOL, asked before every hook's ``before``.
+    assert [check.name for check in registry.hold_checks] == ["assistant.scheduling"]
+    assert _defining(registry, "before") == ["assistant.budget"]
+    assert _defining(registry, "admit") == ["assistant.budget"]
+    # Registration order; the resource fence (100) wraps the turn deadline (200), which wraps the body.
+    assert [(name, hook.order) for name, hook in ((hook.name, hook) for hook in registry.tool_hooks)
+            if callable(getattr(hook, "around", None))] == [("sandbox.resource_scope", 100),
+                                                            ("assistant.budget", 200)]
+    assert _defining(registry, "restrict") == ["assistant.review_repair", "assistant.task_recovery"]
     with ext.use(registry):
-        assert ext.tool_control_exceptions() == (TaskSchedulingHeld, AssistantBudgetExceeded)
+        assert ext.stops_tool_call(TaskSchedulingHeld(TaskHold("task", "paused", 1)))
+        assert ext.stops_tool_call(AssistantBudgetExceeded("time"))
 
 
 def test_tests_install_the_same_stages_as_the_entry_point(kernel_extensions):
     production = main._build_kernel_extensions(None)
 
     def shape(registry):
-        return ([plugin.name for plugin in registry.plugins], [item.name for item in registry.tool_guards],
-                [item.name for item in registry.tool_admissions], [item.name for item in registry.tool_wrappers],
-                [item.name for item in registry.tool_catalogs], sorted(registry.question_continuations),
+        return ([plugin.name for plugin in registry.plugins], [item.name for item in registry.tool_hooks],
+                [item.name for item in registry.hold_checks], [item.name for item in registry.tool_catalogs], sorted(registry.question_continuations),
                 [item.name for item in registry.answer_interpreters], sorted(registry.card_kinds))
     assert shape(kernel_extensions) == shape(production)
 
@@ -166,30 +175,34 @@ async def test_a_held_task_refuses_before_admission_and_the_body():
 
     class Hold:
         name = "hold"
-        propagates = (TaskSchedulingHeld,)
 
-        async def check(self, ctx):
-            calls.append("hold")
+        async def held_locked(self, db, session, point, *, lock=False, claims=()):
+            return None
+
+        async def require_locked(self, db, session, point, *, lock=False, claims=()):
+            return None
+
+        async def held(self, session_id, user_id, point):
+            return None
+
+        async def require(self, session_id, user_id, point, *, abort=None):
+            calls.append(("hold", point))
             raise TaskSchedulingHeld(TaskHold("task", "paused", 1))
 
     class Later:
         name = "later"
 
-        async def check(self, ctx):
+        async def before(self, call):
             calls.append("later")
-
-    class Admission:
-        name = "admission"
 
         async def admit(self, call):
             calls.append("admit")
 
-    registry.add_tool_guard(Hold())
-    registry.add_tool_guard(Later())
-    registry.add_tool_admission(Admission())
+    registry.add_hold_check(Hold())
+    registry.add_tool_hook(Later())
     with ext.use(registry), pytest.raises(TaskSchedulingHeld):
         await _echo_tool(calls).execute({"text": "x"}, ToolContext(session_id="s"))
-    assert calls == ["hold"]
+    assert calls == [("hold", ext.HoldPoint.TOOL)]
 
 
 async def test_without_plugins_define_tool_runs_only_the_kernel_steps(monkeypatch):
@@ -201,7 +214,6 @@ async def test_without_plugins_define_tool_runs_only_the_kernel_steps(monkeypatc
     calls = []
     with ext.use(ext.KernelExtensions()):
         result = await _echo_tool(calls).execute({"text": "plain"}, ToolContext(session_id="s"))
-        assert ext.tool_control_exceptions() == ()
     assert result.output == "plain" and calls == [("body", "plain", True)]
 
 
@@ -212,7 +224,7 @@ async def test_wrappers_nest_by_order_then_registration():
         def __init__(self, name, order):
             self.name, self.order = name, order
 
-        async def wrap(self, call, proceed):
+        async def around(self, call, proceed):
             events.append(f"enter {self.name}")
             result = await proceed()
             events.append(f"leave {self.name}")
@@ -221,7 +233,7 @@ async def test_wrappers_nest_by_order_then_registration():
     registry = ext.KernelExtensions()
     for wrapper in (Wrapper("inner", 300), Wrapper("outer", 100), Wrapper("middle-a", 200),
                     Wrapper("middle-b", 200)):
-        registry.add_tool_wrapper(wrapper)
+        registry.add_tool_hook(wrapper)
     calls = []
     with ext.use(registry):
         result = await _echo_tool(calls).execute({"text": "v"}, ToolContext(session_id="s"))
@@ -245,30 +257,31 @@ async def test_invalid_arguments_never_reach_a_stage():
     class Guard:
         name = "guard"
 
-        async def check(self, ctx):
+        async def before(self, call):
             calls.append("guard")
 
     registry = ext.KernelExtensions()
-    registry.add_tool_guard(Guard())
+    registry.add_tool_hook(Guard())
     with ext.use(registry):
         result = await _echo_tool(calls).execute({"text": ["not", "text"]}, ToolContext(session_id="s"))
     assert result.metadata["error_code"] == "invalid_arguments" and calls == []
 
 
-def test_stage_names_are_unique_and_registration_is_closed_once_installed():
-    async def check(ctx):
+def test_tool_hook_names_are_unique_and_registration_is_closed_once_installed():
+    async def before(call):
         return None
 
-    async def wrap(call, proceed):
+    async def around(call, proceed):
         return await proceed()
 
     registry = ext.KernelExtensions()
-    guard = SimpleNamespace(name="g", check=check)
-    registry.add_tool_guard(guard)
+    registry.add_tool_hook(SimpleNamespace(name="g", before=before))
     with pytest.raises(ValueError):
-        registry.add_tool_guard(SimpleNamespace(name="g", check=check))
+        registry.add_tool_hook(SimpleNamespace(name="g", around=around, order=1))
+    with pytest.raises(ext.IncompleteRegistration, match="around without order"):
+        registry.add_tool_hook(SimpleNamespace(name="w", around=around))
     with ext.use(registry), pytest.raises(RuntimeError):
-        registry.add_tool_wrapper(SimpleNamespace(name="w", order=1, wrap=wrap))
+        registry.add_tool_hook(SimpleNamespace(name="w", order=1, around=around))
 
 
 async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child_error(state, monkeypatch):
@@ -392,28 +405,27 @@ def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
         tool_registry.register_builtin_tools(load_custom=False)
 
 
-def test_the_guard_does_not_run_inside_the_callers_transaction():
-    """The stages carry no db/session argument: each opens its own transaction, as before."""
+def test_the_tool_hooks_do_not_run_inside_the_callers_transaction():
+    """The hooks carry no db/session argument: each opens its own transaction, as before."""
     import inspect
     from assistant import plugin as assistant_plugin
     from sandbox import plugin as sandbox_plugin
-    for stage, method in ((assistant_plugin.TaskHoldGuard, "check"), (assistant_plugin.TurnBudgetGuard, "check"),
-                          (assistant_plugin.TurnBudgetAdmission, "admit"), (assistant_plugin.TurnDeadline, "wrap"),
-                          (sandbox_plugin.ToolResourceScope, "wrap")):
+    for stage, method in ((assistant_plugin.TurnBudgetTools, "before"), (assistant_plugin.TurnBudgetTools, "admit"),
+                          (assistant_plugin.TurnBudgetTools, "around"), (sandbox_plugin.ToolResourceScope, "around")):
         assert "db" not in inspect.signature(getattr(stage, method)).parameters
         assert asyncio.iscoroutinefunction(getattr(stage, method))
 
 
 # ---------------------------------------------------------------------------
-# Each stage once per call, on every path a call takes
+# Each hook once per call, on every path a call takes
 # ---------------------------------------------------------------------------
 #
-# A call ToolHooks dispatches runs the guards at its two refusal points: when it
-# is prepared (before permission is asked) and right before its admissions (a
-# hold committed meanwhile still refuses the body). The admissions and the wrappers
-# run once. A call nobody dispatches runs each stage once.
-# Guards see only the context (prepared on the caller's, before the call's part
-# id is set on it), so they are counted per run; the others per call.
+# A call ToolHooks dispatches runs tool.before at its two refusal points: when it
+# is prepared (before permission is asked) and right before tool.admit (a hold
+# committed meanwhile still refuses the body). tool.admit and tool.around run
+# once. A call nobody dispatches runs each hook once.
+# tool.before is counted per run (it is prepared on the caller's context, before
+# the call's part id is set on it); the others per call.
 
 DISPATCHED = {"guard": 2, "admission": 1, "wrapper": 1}
 DIRECT = {"guard": 1, "admission": 1, "wrapper": 1}
@@ -421,26 +433,20 @@ DIRECT = {"guard": 1, "admission": 1, "wrapper": 1}
 
 @pytest.fixture
 def counted():
-    """A registry whose three stages record each call they see."""
+    """A registry whose tool hook records each call it sees."""
     from collections import Counter
     seen = {"guard": Counter(), "admission": Counter(), "wrapper": Counter()}
 
-    class Guard:
-        name = "count.guard"
+    class Hook:
+        name, order = "count", 100
 
-        async def check(self, ctx):
+        async def before(self, call):
             seen["guard"]["run"] += 1
-
-    class Admission:
-        name = "count.admission"
 
         async def admit(self, call):
             seen["admission"][call.part_id] += 1
 
-    class Wrapper:
-        name, order = "count.wrapper", 100
-
-        async def wrap(self, call, proceed):
+        async def around(self, call, proceed):
             seen["wrapper"][call.part_id] += 1
             return await proceed()
 
@@ -448,9 +454,7 @@ def counted():
         name = "count"
 
         def register(self, registry):
-            registry.add_tool_guard(Guard())
-            registry.add_tool_admission(Admission())
-            registry.add_tool_wrapper(Wrapper())
+            registry.add_tool_hook(Hook())
 
     with ext.use(ext.KernelExtensions().add(Counting())):
         yield seen

@@ -686,8 +686,8 @@ async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bo
     await publish_status(ticket.session_id, ticket.user_id, status)
     if ended:
         # Only the transaction that cleared the run gets here, so the end is told once.
-        from agent.extensions import run_finished
-        await run_finished(ticket, failed=status == "error")
+        from agent.extensions import RunFinished, observe
+        await observe(RunFinished(ticket, failed=status == "error"))
 
 
 async def invalidate_locked(db, execution: SessionExecution, status: str = "superseded") -> list:
@@ -805,8 +805,8 @@ async def _recover_expired_run(session_id: str, user_id: str) -> None:
         if status == "error" else None
     ))
     if status == "error":
-        from agent.extensions import run_finished
-        await run_finished(expired, failed=True)
+        from agent.extensions import RunFinished, observe
+        await observe(RunFinished(expired, failed=True))
 
 
 async def recover_expired_runs() -> None:

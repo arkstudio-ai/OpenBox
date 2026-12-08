@@ -228,8 +228,11 @@ class ToolPermissionPolicy:
         # current Agent's refinements). Read-like search tools retain their own
         # policy and additionally pass the read policy; neither plane can loosen
         # the other. An "always" reply remains only a user preference for asks,
-        # remembered for the session's project (``ctx.project_id``).
+        # remembered for the session's project (``ctx.project_id``) and the
+        # kind of execution space the call runs in.
+        from agent.execution_space import execution_space_kind
         project_id = (ctx.project_id if ctx is not None else "") or None
+        space_kind = execution_space_kind(ctx)
 
         try:
             for permission_name, patterns in checks:
@@ -245,6 +248,7 @@ class ToolPermissionPolicy:
                     always=self._always_patterns(patterns),
                     user_id=self.user_id,
                     project_id=project_id,
+                    execution_space_kind=space_kind,
                     **({"allow_prompt": False} if check_only else {}),
                 )
         except perm_mod.PermissionApprovalRequiredError:

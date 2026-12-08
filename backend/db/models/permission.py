@@ -13,6 +13,10 @@ class PermissionRule(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id"), nullable=False)
     project_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("projects.id"), nullable=True)
+    # The kind of execution space an "always" grant was given in
+    # (agent.execution_space.execution_space_kind). NULL: stored before grants
+    # carried a kind, honoured in every kind.
+    execution_space_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
     permission: Mapped[str] = mapped_column(String(128), nullable=False)
     pattern: Mapped[str | None] = mapped_column(String(512), nullable=True)
     action: Mapped[str] = mapped_column(String(16), nullable=False)

@@ -143,13 +143,37 @@ async def remove_file(files, path: str) -> None:
 
 
 class ExecutionSpace(Protocol):
-    """Chooses the file system and the process runner of one tool call."""
+    """Chooses the file system and the process runner of one tool call.
+
+    Optional ``kind(ctx) -> str``: what kind of space the call runs in when it
+    has one, for spaces whose calls differ in kind (``execution_space_kind``).
+    """
 
     name: str
 
     def files(self, ctx) -> FileSystem | None: ...
 
     def processes(self, ctx) -> ProcessRunner | None: ...
+
+
+#: The kind of a call that has neither a file system nor a process runner.
+NO_EXECUTION_SPACE = "none"
+
+
+def execution_space_kind(ctx) -> str:
+    """The kind of execution space a call runs in; an "always" approval is remembered for it.
+
+    The registered space names it (its optional ``kind``, else its ``name``).
+    With none registered the call runs in ``ctx.sandbox``, kind "sandbox".
+    """
+    if ctx is None or (files_of(ctx) is None and processes_of(ctx) is None):
+        return NO_EXECUTION_SPACE
+    from agent.extensions import extensions
+    space = extensions().execution_space
+    if space is None:
+        return "sandbox"
+    kind = getattr(space, "kind", None)
+    return kind(ctx) if callable(kind) else space.name
 
 
 def files_of(ctx) -> Any:

@@ -60,7 +60,10 @@ def request_for(event):
         "generation": event.generation, "request_revision": command_digest({
             "id": event.id, "session_id": event.session_id, "actor": event.user_id,
             "run_id": event.run_id, "generation": event.generation, "payload": payload})}
-    return PermissionRequest(id=event.id, **payload["request"], assistant=binding)
+    # An "always" is granted for the Task's project and the kind of execution
+    # space frozen at register; a request frozen before kinds has none.
+    return PermissionRequest(id=event.id, **payload["request"], assistant=binding,
+        project_id=binding["project_id"], execution_space_kind=binding.get("execution_space_kind"))
 
 
 async def scope_for(db, event, *, lock=False):
@@ -145,11 +148,13 @@ async def register(request):
         await require_runnable_locked(db, session)
         request.expires_at = (runtime.now() + timedelta(seconds=REQUEST_TTL_SECONDS)).isoformat()
         body = request.model_dump(exclude={"id", "assistant"})
+        space_kind = request.execution_space_kind
         binding = {"task_id": task.id, "assistant_session_id": task.assistant_session_id,
-            "workspace_id": task.workspace_id, "project_id": task.project_id,
+            "workspace_id": task.workspace_id, "project_id": task.project_id, "execution_space_kind": space_kind,
             "turn_generation": ticket.generation, "options_hash": command_digest({
-                "tool": request.tool, "input": request.input, "patterns": request.patterns,
-                "always": request.always, "always_scope": "user", "metadata": request.metadata})}
+                "tool": request.tool, "input": request.input, "patterns": request.patterns, "always": request.always,
+                "always_scope": {"project_id": task.project_id, "execution_space_kind": space_kind},
+                "metadata": request.metadata})}
         await ensure_surface_seed_locked(db, session)
         event = await append_agent_event_locked(db, session, kind=ASKED,
             payload={"request": body, "binding": binding},
@@ -312,17 +317,21 @@ async def consume(request):
                 or command.receipt.get("action") != action or command.receipt.get("reply_id") != command.idempotency_key):
             raise gone("unverified")
         rules, rule_ids = [], []
+        scope = {"project_id": request.project_id, "execution_space_kind": request.execution_space_kind}
         if action == "always":
-            for pattern in dict.fromkeys(request.always or request.patterns):
+            # The kernel's own grants: what ``always`` names (nothing when
+            # empty), for the request's project and kind of execution space.
+            for pattern in dict.fromkeys(request.always):
                 rule_id = sha256(f"permission-grant:{command.id}:{request.tool}:{pattern}".encode()).hexdigest()
                 rule = await db.get(PermissionRule, rule_id)
                 if rule is None:
                     if command.state == "applied":
                         raise gone("revoked")
-                    rule = PermissionRule(id=rule_id, user_id=request.user_id, project_id=None,
+                    rule = PermissionRule(id=rule_id, user_id=request.user_id, **scope,
                         permission=request.tool, pattern=pattern, action="allow", created_at=runtime.now())
                     db.add(rule)
-                if (rule.user_id != request.user_id or rule.project_id is not None or rule.permission != request.tool
+                if (rule.user_id != request.user_id or rule.project_id != scope["project_id"]
+                        or rule.execution_space_kind != scope["execution_space_kind"] or rule.permission != request.tool
                         or rule.pattern != pattern or rule.action != "allow"):
                     raise gone("unverified")
                 rule_ids.append(rule_id)
@@ -334,7 +343,7 @@ async def consume(request):
             await changed(db, session, event, "applied")
         return {"action": action, "message": message, "user_id": request.user_id,
             "session_id": request.session_id, "request_id": request.id, "reply_id": command.idempotency_key,
-            "command_id": command.id, "granted_rules": rules}
+            "command_id": command.id, **scope, "granted_rules": rules}
 
 
 async def application_failed(request):

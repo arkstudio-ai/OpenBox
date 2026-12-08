@@ -840,3 +840,22 @@ async def test_aborting_a_recovered_batch_keeps_earlier_running_child_for_reconc
     assert results[1].metadata["failure_code"] == "aborted_before_dispatch"
     async with get_db_session() as db:
         assert (await db.get(Part, child.part.id)).data["status"] == "running"
+
+
+@pytest.mark.parametrize("failure", ["path", "io"])
+async def test_a_read_failure_ends_the_call_as_failed(failure):
+    """Defect 14: read reported a bad path or an I/O error as a completed call."""
+    from tool.builtin.read import read_tool
+
+    class Files:
+        async def read_file(self, **_kwargs):
+            raise OSError("volume unavailable")
+
+    hooks = _hooks()
+    path = "bad\x00path" if failure == "path" else "/workspace/notes.txt"
+    result = await hooks.wrap_execute("read", read_tool.execute, {"file_path": path},
+                                      ToolContext(session_id="s1", user_id="u1", sandbox=Files()),
+                                      part_id="read-call", tool_info=read_tool)
+    assert result.title.startswith("Error reading")
+    # Set only when the terminal event is the failed one (ToolDispatchOutcome.for_result).
+    assert result.metadata["failure_code"] == "tool_reported_error"

@@ -74,6 +74,7 @@ async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(
             title=f"Error reading {args.file_path}",
             output=str(exc),
+            metadata={"error": True},
         )
 
     suffix = PurePosixPath(execution_path).suffix.lower()
@@ -88,7 +89,7 @@ async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
             limit=args.limit,
         )
     except Exception as e:
-        return ToolResult(title=f"Error reading {args.file_path}", output=str(e))
+        return ToolResult(title=f"Error reading {args.file_path}", output=str(e), metadata={"error": True})
     if _binary_content(content):
         return _binary_result(args.file_path)
 

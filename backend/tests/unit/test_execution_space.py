@@ -234,11 +234,12 @@ async def test_path_approval_and_queued_body_use_the_same_selected_files(monkeyp
     args = {"path": ".", "pattern": "*.txt"}
     with ext.use(registry):
         first.aliases["/workspace/project"] = "/restricted"
-        denied = await hooks.wrap_execute("glob", glob_tool.execute, args, ctx, part_id="deny")
+        denied = await hooks.wrap_execute("glob", glob_tool.execute, args, ctx, part_id="deny", tool_info=glob_tool)
         assert denied.metadata["blocked"] and first.probes == ["/workspace/project"]
 
         first.aliases.clear()
-        prepared = await hooks.prepare_execute("glob", glob_tool.execute, args, ctx, part_id="allow")
+        prepared = await hooks.prepare_execute("glob", glob_tool.execute, args, ctx, part_id="allow",
+                                                tool=glob_tool)
         assert prepared.blocked_result is None
         space.fs = replacement
         replacement.contents = {"/workspace/project/unapproved.txt": "wrong backend"}

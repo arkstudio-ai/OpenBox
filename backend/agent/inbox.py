@@ -1431,7 +1431,9 @@ def _safe_delivery_failure(
 
     # The execution space refused: a lasting refusal keeps its own code and
     # text; one that waits for the space keeps the actionable cause only,
-    # never the exception's payload or repr.
+    # never the exception's payload or repr. The sandbox's transfer turns a
+    # private runtime refusal into AssetDeliveryError("private_runtime_unavailable")
+    # on every path, so the lasting refusal seen here is the subscription's.
     unavailable = execution_space_refusal(error)
     if unavailable is not None and not unavailable.retryable:
         return {"code": unavailable.code, "message": unavailable.detail,

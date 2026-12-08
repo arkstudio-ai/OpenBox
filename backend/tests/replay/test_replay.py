@@ -10,7 +10,9 @@ Long texts (system prompt, tool list) live in recordings/_shared under a
 content hash, so a prompt edit shows up as a rename with a line diff (-M).
 To see what an agent_tuning switch would change, record with
 OPENBOX_REPLAY_TUNING=<switch>[,<switch>] and discard the result afterwards:
-the ordinary recordings keep switches off. The internal profile is recorded separately.
+the recordings keep the remaining switches off. The switches the former
+"internal" profile turned on (A1-A3, A5, A6, B1, B4, B5) are always on now, so
+one set of recordings covers them.
 """
 import json
 
@@ -26,21 +28,16 @@ def sqlite_only(monkeypatch):
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
 
 
-@pytest.mark.parametrize("profile", ["", "internal"], ids=["default", "internal"])
 @pytest.mark.parametrize("name", harness.case_names())
-async def test_replay(name, profile, state, monkeypatch, tmp_path):
-    if profile and harness.TUNING_FROM_ENV:
-        pytest.skip("custom switch experiment")
+async def test_replay(name, state, monkeypatch, tmp_path):
     case = harness.load_case(name)
-    if profile == "internal":
-        case["config"] = {**case.get("config", {}), "agent_tuning": dict.fromkeys(harness.INTERNAL_TUNING, True)}
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
-    if not profile and not harness.TUNING_FROM_ENV and not case.get("config", {}).get("agent_tuning"):
+    if not harness.TUNING_FROM_ENV:
         _assert_stable_system_message(observed["requests"])
     if harness.UPDATE:
-        harness.write_recording(name, observed, profile=profile)
+        harness.write_recording(name, observed)
         return
-    recorded = harness.read_recording(name, profile=profile)
+    recorded = harness.read_recording(name)
     assert recorded is not None, (
         f"no recording for {name}; record it with OPENBOX_REPLAY_UPDATE=1 (see tests/replay/test_replay.py)")
     diff = harness.differences(recorded, observed)

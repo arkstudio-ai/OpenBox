@@ -213,7 +213,7 @@ async def test_a_changed_plan_closes_the_turn_and_everything_else_is_preserved_f
     error = raised(kind)
     handled = []
 
-    async def opened(_r):
+    async def opened(_r, *_args):
         return True
 
     async def steps(_r):
@@ -388,7 +388,7 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
         saved.append(info.finish)
 
     monkeypatch.setattr(loop, "update_message_info", update)
-    r = loop._Run("session", "user", SimpleNamespace(), None)
+    r = loop._Run("session", "user", SimpleNamespace())
     r.run_fence = None
     reply = loop._StepReply("stop")
     r.follow_through_nudge = (0, "already nudged")
@@ -537,7 +537,7 @@ async def test_a_refused_sandbox_preparation_continues_without_a_sandbox(kind, m
     monkeypatch.setattr("sandbox.entitlement.subscription_sandbox_enabled", lambda: False)
     monkeypatch.setattr("assistant.scheduling.task_hold", not_held)
     user_id, _, session_id, _, lease = await _seed_session(model=config.model, output_format=None)
-    r = loop._Run(session_id, user_id, lease, None)
+    r = loop._Run(session_id, user_id, lease)
     r.abort = lease.abort
     try:
         if kind in CANDIDATE_CAUGHT:

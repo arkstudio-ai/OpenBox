@@ -36,10 +36,11 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
         declared = {name for cls in protocol.__mro__ if cls.__module__ == contracts.__name__
                     for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}
         assert not declared.difference(interface.methods, interface.optional), interface.protocol
-    # 54 / 14 / 12: claiming returns the step's inputs, planning fills one request with its agent,
+    # 40 / 14 / 12: claiming returns the step's inputs, planning fills one request with its agent,
     # tools and prefix, dispatch returns the provider step with its message and step start, and
-    # settlement returns the flow, instead of each setting them on the run (重构 2).
-    assert len(_Run.__slots__) <= 54
+    # settlement returns the flow, instead of each setting them on the run; the run's traces, the
+    # claimed turn input and the carried tool material are one object each (重构 2).
+    assert len(_Run.__slots__) <= 40
     assert len(_StepRequest.__slots__) <= 14
     assert len(_StepInputs.__slots__) <= 6
     assert len(_StepTools.__slots__) <= 12

@@ -15,7 +15,7 @@ Session Driver 为每个回合分配 `run_id` 和 `generation`。Inbox 持久化
 | 工具框架、通用实现和平台插件 | [tool/framework/](../backend/tool/framework/) 定义工具和执行规则，[tool/builtin/](../backend/tool/builtin/) 放通用实现，[tool/platform_loader/](../backend/tool/platform_loader/) 发现、加载及退出旧版平台插件。|
 | 产品规则与供应商 | [Light](../backend/light/) 拥有制作流程；[Assistant](../backend/assistant/) 拥有 Task、审批、预算和交付；[图片](../backend/image/)与[视频](../backend/video/)拥有各自的工具和供应商。图片、发布、热点和自动营销各自注册工具目录，生产装配保持工具顺序。|
 
-每轮由 `_Run` 持有租约、预算、取消信号和跨步历史。每步新建 `_StepRequest` 保存输入、系统提示和历史投影。`_ProviderStep` 持有本步的工具目录、执行绑定、结构化结果和模型尝试。延迟发现与工具回执绑定到创建它们的步骤。进入结算时再创建 `_StepReply`，记录结束原因和后续步骤决定。末次回复的截断状态保留到整轮结算。模型上下文窗口由模型配置与模型族默认值共同决定，压缩和 API 读取同一入口。[回合编排](../backend/agent/loop.py) · [模型窗口](../backend/agent/model/capabilities.py)
+每轮由 `_Run` 持有身份、租约、预算、取消信号和跨步计数，跨步携带的工具材料在 `TurnToolState`，各步领取到的轮次输入在 `_TurnInputs`。步骤状态在阶段之间传值：领取返回本步输入 `_StepInputs`；规划把智能体、工具（权限钩子、工具目录、执行绑定、结构化结果）、系统提示和历史投影填进一个 `_StepRequest`；派发返回 `_ProviderStep`，持有本步的助手消息、模型尝试和结果；结算创建 `_StepReply`，记录结束原因，返回后续步骤决定。延迟发现与工具回执绑定到创建它们的步骤。末次回复的截断状态保留到整轮结算。模型上下文窗口由模型配置与模型族默认值共同决定，压缩和 API 读取同一入口。[回合编排](../backend/agent/loop.py) · [模型窗口](../backend/agent/model/capabilities.py)
 
 连续步骤的输入 token 数重复时，Loop 结合模型实际可见的用户输入和工具回执判断是否停滞。旧步骤缺少可验证的进展记录时，从新完成的步骤重新积累证据。[停滞检测](../backend/agent/context/stall.py)
 

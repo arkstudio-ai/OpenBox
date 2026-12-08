@@ -19,22 +19,21 @@ from assistant import follow_through
 
 def _agent_run(*, kind="normal", agent="build"):
     from tests.unit.test_agent_loop_terminal_steps import _loop_config
-    r = loop._Run("session", "user", SimpleNamespace(run_id="run", generation=1), None)
+    r = loop._Run("session", "user", SimpleNamespace(run_id="run", generation=1))
     r.session = SimpleNamespace(id="session", kind=kind, agent=agent, parent_id=None, title="Named",
                                 memory_policy=None)
     # Set in _start_run (session kind merge): what the session's kind decides.
     from agent.extensions import session_kind
     r.kind_policy = session_kind(r.session)
     r.main_budget = None
-    r.last_user = SimpleNamespace(id="message-1", agent=agent, model=None)
+    r.inputs = loop._TurnInputs(last_user=SimpleNamespace(id="message-1", agent=agent, model=None))
     r.config = _loop_config()
     # Set in _start_run: no chat router keeps the conversation on the product route.
     r.chat_route = None
     r.context_runs = ()
     r.model_id = r.config.model
     r.step = 0
-    r.step_trace_scope = None
-    r.run_trace = None
+    r.trace = loop._RunTrace(None)
     r.run_fence = ("session", "run", 1)
     return r, loop._StepRequest(loop._StepInputs(None, []))
 
@@ -73,7 +72,7 @@ CHECKS = ("unfinished_revision", "unfinished_batch", "unverified_publication", "
 
 
 def _reply_run(*, mode):
-    r = loop._Run("session", "user", SimpleNamespace(), None)
+    r = loop._Run("session", "user", SimpleNamespace())
     reply = loop._StepReply("stop")
     r.follow_through_nudge = None
     provider_step = loop._ProviderStep(result=loop.StepResult(loop.StepOutcome.CONTINUE, text="I will retry it later."))

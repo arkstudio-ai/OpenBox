@@ -287,7 +287,7 @@ async def test_a_held_run_starts_aborted_and_each_step_checks_again(monkeypatch,
     monkeypatch.setattr(scheduling, "task_hold", task_hold)
     user_id, (session_id,) = await _sessions()
     lease = await driver.reserve_run(session_id, user_id)
-    r = loop._Run(session_id, user_id, lease, None)
+    r = loop._Run(session_id, user_id, lease)
     r.abort = asyncio.Event()
     try:
         assert await loop._start_run(r) is True

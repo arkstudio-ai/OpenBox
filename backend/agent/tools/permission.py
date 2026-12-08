@@ -215,8 +215,9 @@ class ToolPermissionPolicy:
         # Evaluate the ordered trusted rules (defaults/config first, then the
         # current Agent's refinements). Read-like search tools retain their own
         # policy and additionally pass the read policy; neither plane can loosen
-        # the other. An "always" reply remains only a user preference for asks.
-        always_patterns = ["*"]
+        # the other. An "always" reply remains only a user preference for asks,
+        # remembered for the session's project (``ctx.project_id``).
+        project_id = (ctx.project_id if ctx is not None else "") or None
 
         try:
             for permission_name, patterns in checks:
@@ -229,8 +230,9 @@ class ToolPermissionPolicy:
                     guard_rules=self.permission_planes.guards,
                     authority_rulesets=self.permission_planes.inherited,
                     authority_guard_rulesets=self.permission_planes.inherited_guards,
-                    always=always_patterns,
+                    always=self._always_patterns(patterns),
                     user_id=self.user_id,
+                    project_id=project_id,
                     **({"allow_prompt": False} if check_only else {}),
                 )
         except perm_mod.PermissionApprovalRequiredError:
@@ -292,6 +294,21 @@ class ToolPermissionPolicy:
                 ("read", targets),
             ]
         return [(tool_id, targets)]
+
+    @staticmethod
+    def _always_patterns(patterns: list[str]) -> list[str]:
+        """What an "always" reply remembers: the whole tool, or a secret path exactly.
+
+        Always on one ``.env`` read must not answer a later ``.ssh`` or
+        credentials ask, so a call that names a secret is remembered by its
+        exact targets. A target containing ``*`` would match other targets as
+        a rule pattern, so it is not remembered at all.
+        """
+        from tool.framework.sensitive_paths import casefold_sensitive_subject
+
+        if not any(casefold_sensitive_subject(pattern) is not None for pattern in patterns):
+            return ["*"]
+        return [pattern for pattern in patterns if "*" not in pattern]
 
     @staticmethod
     def _with_sensitive_casefold(patterns: list[str]) -> list[str]:

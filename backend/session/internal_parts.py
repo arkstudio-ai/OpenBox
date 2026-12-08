@@ -188,6 +188,14 @@ async def begin_session_write(db: AsyncSession) -> None:
         await db.execute(text("BEGIN IMMEDIATE"))
 
 
+class SessionNotFound(LookupError):
+    """The owned session is missing or deleted.
+
+    A ``LookupError`` so existing callers keep catching it; callers that must
+    tell it from a plugin's ``KeyError`` catch this type.
+    """
+
+
 async def lock_owned_session(
     db: AsyncSession,
     session_id: str,
@@ -203,7 +211,7 @@ async def lock_owned_session(
     ).scalar_one_or_none()
     if row is None:
         # Do not distinguish a missing session from another user's session.
-        raise LookupError("session not found")
+        raise SessionNotFound("session not found")
     return row
 
 

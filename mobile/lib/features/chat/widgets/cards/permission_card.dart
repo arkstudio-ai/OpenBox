@@ -125,6 +125,35 @@ class _PermissionCardState extends ConsumerState<PermissionCard> {
     }
   }
 
+  /// What "Always allow" remembers. An assistant Task's grant is account-wide;
+  /// a session's grant holds in its project only: the whole tool (`*`), the
+  /// exact secret paths asked, or nothing when a target is a wildcard.
+  String _alwaysScope(I18nState i18n) {
+    final always = request.always;
+    if (request.assistant != null) {
+      return i18n.t(
+        'chat:permission.alwaysScope',
+        vars: {
+          'tool': request.tool,
+          'patterns': (always.isNotEmpty ? always : request.patterns).join(
+            ', ',
+          ),
+        },
+      );
+    }
+    if (always.isEmpty) return i18n.t('chat:permission.alwaysNotRemembered');
+    if (always.length == 1 && always.first == '*') {
+      return i18n.t(
+        'chat:permission.alwaysScopeProjectAll',
+        vars: {'tool': request.tool},
+      );
+    }
+    return i18n.t(
+      'chat:permission.alwaysScopeProject',
+      vars: {'patterns': always.join(', ')},
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
@@ -173,20 +202,8 @@ class _PermissionCardState extends ConsumerState<PermissionCard> {
             ),
           ),
           const SizedBox(height: 12),
+          Text(_alwaysScope(i18n)),
           if (request.assistant != null) ...[
-            Text(
-              i18n.t(
-                'chat:permission.alwaysScope',
-                vars: {
-                  'tool': request.tool,
-                  'patterns':
-                      (request.always.isNotEmpty
-                              ? request.always
-                              : request.patterns)
-                          .join(', '),
-                },
-              ),
-            ),
             Material(
               color: Colors.transparent,
               child: ExpansionTile(

@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
+
+from core.log import create_logger
 from .contracts import (
     AnswerExtra, AnswerInterpreter, ContinuationHandler, QuestionInteraction, RecordedDecision,
     RunContinuation,
 )
-from .validation import _defining
+from .validation import _defining, _label
 from .registry import extensions, require_installed
+
+log = create_logger("agent.extensions")
 
 
 # ---------------------------------------------------------------------------
@@ -212,9 +216,18 @@ async def run_cancel_requested_locked(db, session, *, expected_run_id: str | Non
     return closed
 
 
-async def run_finished_locked(db, session, ticket, *, failed: bool) -> None:
-    for _item, finished in _defining(extensions().run_participants, "finished_locked"):
-        await finished(db, session, ticket, failed=failed)
+async def run_finished(ticket, *, failed: bool) -> None:
+    """After a run's end committed: each participant's failure is logged, never raised.
+
+    The run's outcome is already durable; a notice that cannot be sent must not
+    turn a finished turn into a failed one.
+    """
+    for item, finished in _defining(extensions().run_participants, "finished"):
+        try:
+            await finished(ticket, failed=failed)
+        except Exception:
+            log.exception("Run participant failed after the run ended participant=%s session=%s",
+                          _label(item), ticket.session_id)
 
 
 async def register_approval(request):

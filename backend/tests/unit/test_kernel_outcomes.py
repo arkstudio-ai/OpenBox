@@ -152,7 +152,7 @@ async def test_a_run_participant_defines_only_the_methods_it_needs():
     class _RunEnds:
         name = "ends"
 
-        async def finished_locked(self, db, session, ticket, *, failed):
+        async def finished(self, ticket, *, failed):
             log.append(("finished", failed))
 
     class _Stub(ext.RunParticipant):
@@ -169,7 +169,7 @@ async def test_a_run_participant_defines_only_the_methods_it_needs():
         await ext.run_recovered_locked("db", "session", "state", "record")
         await ext.run_released_locked("db", "session", {"run_id": "r"})
         await ext.run_cancel_requested_locked("db", "session", expected_run_id="r")
-        await ext.run_finished_locked("db", "session", "ticket", failed=True)
+        await ext.run_finished(SimpleNamespace(session_id="s"), failed=True)
         assert await ext.read_run_continuation("db", "s", "r", 1) is None
     assert log == [("released", {"run_id": "r"}), ("finished", True)]
 

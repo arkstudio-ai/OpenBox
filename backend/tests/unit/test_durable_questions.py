@@ -791,3 +791,24 @@ async def test_a_non_question_tool_part_is_still_rejected(state):
     with pytest.raises(ValueError, match="must be called directly"):
         await q.ask("s1", [q.Question(question="Choose?", options=[q.QuestionOption(label="Yes")])],
                     {"messageID": "m-pb", "callID": "pb"}, "u1")
+
+
+async def test_a_fork_taken_while_a_question_waits_leaves_no_unanswerable_question(state):
+    """The child has no checkpoint for the copied card, so it is closed there; the source still waits."""
+    from session.fork import fork_session
+    from session.session import create_user_message, get_messages
+    await create_user_message("s1", "Ask me", user_id="u1")
+    request_id = await checkpoint()
+    child = await fork_session("s1", user_id="u1")
+    tools = [part.model_dump() for message in await get_messages(child.id, user_id="u1")
+             for part in message.parts if getattr(part, "type", None) == "tool"]
+    assert len(tools) == 1
+    assert tools[0]["status"] == "error"
+    # The label both clients already show for a card that can no longer be answered.
+    assert tools[0]["metadata"]["question_status"] == "cancelled"
+    assert tools[0]["metadata"]["recovery_code"] == "question_not_answered"
+    assert tools[0]["metadata"]["question_id"] == request_id
+    from session.agent_event_log import load_canonical_model_surface
+    await load_canonical_model_surface(child.id, user_id="u1")  # the child still reads for a run
+    assert (await read(Part, "p1")).data["status"] == "waiting_input"
+    assert [item.id for item in await q.list_pending("u1")] == [request_id]

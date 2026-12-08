@@ -72,11 +72,13 @@ def request_data():
 @pytest.fixture(autouse=True)
 def isolated_state(monkeypatch):
     permission_mod._approved.clear()
+    permission_mod._project_approved.clear()
     permission_mod._loaded_users.clear()
     permission_mod._pending.clear()
     monkeypatch.setattr(permission_mod.bus, "publish", lambda *_a, **_k: None)
     yield
     permission_mod._approved.clear()
+    permission_mod._project_approved.clear()
     permission_mod._loaded_users.clear()
     permission_mod._pending.clear()
 
@@ -92,7 +94,7 @@ async def test_remote_worker_always_is_persisted_before_reply_and_syncs_owner_ca
     async def loaded(user_id):
         permission_mod._loaded_users.add(user_id)
 
-    async def persist(user_id, rule, *, raise_on_error=False):
+    async def persist(user_id, rule, *, project_id=None, raise_on_error=False):
         timeline.append(("persist", user_id, rule.pattern, raise_on_error))
         return True
 
@@ -126,6 +128,39 @@ async def test_remote_worker_always_is_persisted_before_reply_and_syncs_owner_ca
     assert permission_mod._approved[data["user_id"]] == [
         Rule(permission="bash", pattern="*", action="allow")
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_remote_always_reply_keeps_the_project_it_was_granted_in(monkeypatch):
+    data = {**request_data(), "project_id": "project-a"}
+    redis = FakeRedis(data)
+    rows = []
+
+    async def loaded(user_id):
+        permission_mod._loaded_users.add(user_id)
+
+    async def persist(user_id, rule, *, project_id=None, raise_on_error=False):
+        rows.append((user_id, project_id, rule.pattern))
+        return True
+
+    monkeypatch.setattr(permission_mod, "_get_redis_client", lambda: redis)
+    monkeypatch.setattr(permission_mod, "load_persisted_rules", loaded)
+    monkeypatch.setattr(permission_mod, "_persist_rule", persist)
+
+    await permission_mod.reply(data["id"], "always", user_id="user-a")
+
+    grant = Rule(permission="bash", pattern="*", action="allow")
+    assert rows == [("user-a", "project-a", "*")]
+    assert permission_mod._approved.get("user-a", []) == []
+    assert permission_mod._project_approved[("user-a", "project-a")] == [grant]
+    response = json.loads(redis.values[f"perm_resp:{data['id']}"])
+    assert response["project_id"] == "project-a"
+
+    # Another warm worker learns the grant from the reply event, for the same project.
+    permission_mod._project_approved.clear()
+    permission_mod._sync_grants_from_bus({"data": {"userId": "user-a", **response}})
+    assert permission_mod._approved.get("user-a", []) == []
+    assert permission_mod._project_approved[("user-a", "project-a")] == [grant]
 
 
 @pytest.mark.asyncio

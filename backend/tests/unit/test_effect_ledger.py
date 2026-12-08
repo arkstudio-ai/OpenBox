@@ -387,6 +387,48 @@ async def test_bounded_restart_scanner_reconciles_only_the_requested_batch():
 
 
 @pytest.mark.asyncio
+async def test_rows_of_a_live_run_do_not_hold_up_the_recovery_scan():
+    """The scan leaves a live run's effects to that run, so they never fill its batch."""
+    adapter = f"live-adapter-{uuid4().hex[:8]}"
+
+    class Reconciler:
+        can_reconcile_without_handle = True
+
+        async def reconcile(self, effect):
+            return effects.ReconcileDecision(state="succeeded", projection={"effect_id": effect.effect_id})
+
+    async def accepted(prefix):
+        _user, project, _session, lease, fence = await _seed(prefix)
+        prepared = await _prepare(fence, project, adapter=adapter)
+        claim = await effects.claim_effect_for_dispatch(prepared.snapshot.effect_id, fence)
+        await effects.mark_effect_submitting(claim)
+        await effects.record_effect_accepted(
+            claim, provider_handle=None, receipt={"query_key": prepared.snapshot.idempotency_key})
+        await _expire_claim(prepared.snapshot.effect_id)
+        return prepared.snapshot.effect_id, lease
+
+    reconciler = Reconciler()
+    effects.register_effect_reconciler(adapter, reconciler)
+    try:
+        live_id, live_lease = await accepted("live-run")
+        ended_id, ended_lease = await accepted("ended-run")
+        await ended_lease.release(session_status="idle")
+        # The live run's row is the oldest outstanding work.
+        async with get_db_session() as db:
+            await db.execute(update(ExternalEffect).where(ExternalEffect.id == live_id)
+                             .values(updated_at=datetime(1999, 1, 1, tzinfo=timezone.utc)))
+            await db.execute(update(ExternalEffect).where(ExternalEffect.id == ended_id)
+                             .values(updated_at=datetime(1999, 1, 2, tzinfo=timezone.utc)))
+        scan = await effects.recover_external_effects_once(limit=1)
+        assert scan.reconciled == 1
+        assert (await effects.get_effect(ended_id)).state == "succeeded"
+        assert (await effects.get_effect(live_id)).state == "accepted"
+        await live_lease.release(session_status="idle")
+    finally:
+        effects.unregister_effect_reconciler(adapter, reconciler)
+
+
+@pytest.mark.asyncio
 async def test_stale_prepared_intent_closes_as_definite_no_send():
     _user, project, _session, lease, fence = await _seed("prepared-recovery")
     prepared = await _prepare(fence, project, adapter="prepared-recovery-adapter")

@@ -2580,12 +2580,24 @@ async def _on_run_error(r: _Run, e: Exception):
 
 
 async def _close_run(r: _Run):
-    """Release everything the run holds, whatever way it ended."""
-    from agent.driver import reset_current_lease
+    """Release everything the run holds, whatever way it ended.
+
+    Finishing the ticket tolerates only the session's deletion; any other
+    failure propagates, after the lease below was released or preserved.
+    """
+    try:
+        await _close_run_ticket(r)
+    finally:
+        await _close_run_lease(r)
+
+
+async def _close_run_ticket(r: _Run) -> None:
+    """Close the run's context, budget, heartbeat and traces, and finish its question ticket."""
+    from agent.extensions import close_context_runs, current_turn_budget
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
+    from session.internal_parts import SessionNotFound
     from session.status import clear_abort
-    from agent.extensions import close_context_runs
     close_context_runs(r.context_runs)
     if r.failed and r.ctx is not None:
         # A rejected candidate must not survive as reusable authority.
@@ -2593,7 +2605,6 @@ async def _close_run(r: _Run):
         r.ctx._assistant_context = None
     if r.main_budget is not None:
         await r.main_budget.close()
-    from agent.extensions import current_turn_budget
     current_turn_budget.reset(r.budget_context)
     suggest = r.suggestion_target is not None and not r.failed and not r.interrupted and not r.abort.is_set()
     try:
@@ -2615,7 +2626,7 @@ async def _close_run(r: _Run):
                                               completed=r.completed,
                                               aborted=r.abort.is_set() and not r.interrupted and not (
                                                   r.main_budget is not None and r.main_budget.error))
-    except LookupError:
+    except SessionNotFound:
         pass  # The owner deleted this session while its run was stopping.
     finally:
         question_runtime.current_run.reset(r.run_context)
@@ -2631,6 +2642,12 @@ async def _close_run(r: _Run):
             if r.step_trace_scope is not None:
                 r.step_trace_scope.__exit__(None, None, None)
             r.trace_scope.__exit__(None, None, None)
+
+
+async def _close_run_lease(r: _Run) -> None:
+    """Release the run's lease, or preserve it for recovery when the release fails."""
+    from agent.driver import reset_current_lease
+    from question import runtime as question_runtime
     try:
         if r.lease_context is not None:
             reset_current_lease(r.lease_context)

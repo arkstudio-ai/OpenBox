@@ -30,6 +30,8 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 
 工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)
 
+确认卡片上的「始终允许」只在会话所属的项目内生效，授权行写入 `permission_rules.project_id`。普通询问记住整个工具；询问的目标含 `.env`、`.ssh` 或 credentials 时只记住这次的确切目标，目标含 `*` 时不记住。卡片按这三种情况说明范围。此前保存的无项目授权仍在所有项目生效。Assistant Task 的审批仍按账号保存，卡片也这样写。授权尚未区分执行空间，那需要新增一列。[授权记录](../../backend/permission/permission.py) · [记住什么](../../backend/agent/tools/permission.py) · [回归](../../backend/tests/unit/test_permission_monotonic.py)
+
 `read_file` 是给模型看的显示投影：带行号，每行截到 2,000 字符，无法解码的字节变成替换字符。`edit`、`multiedit`、`apply_patch` 改用 `read_text` 取得文件原文，改完整体写回，CRLF 文件保持 CRLF。Action Server 的 `/read_text` 拒绝非 UTF-8 和超过 10 MiB 的文件；含 NUL 的文件由工具按二进制拒绝。没有这个路由的旧镜像上，客户端退回显示读取，只要出现被截断的行、行数达到上限或替换字符就拒绝编辑，文件保持不变。[Action Server](../../container/action_server.py) · [精确读取](../../backend/sandbox/client.py) · [编辑回归](../../backend/tests/unit/test_edit_tools_exact_text.py)
 
 `apply_patch` 写入之前先核对全部目标：更新和删除的文件必须存在，更新的文件必须是文本，每个补丁块按上下文行和 `-` 行在文件中定位。没有 `@@` 定位行的补丁块必须恰好匹配一处；带定位行的取该行之后的第一处。任何一项不通过就返回错误，一个文件都不写。同一补丁里对同一路径的后续操作看到前面操作的结果。[补丁回归](../../backend/tests/unit/test_apply_patch.py)

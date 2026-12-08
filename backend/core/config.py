@@ -1018,6 +1018,10 @@ class OpenBoxConfig(BaseModel):
     # start while the first was still thinking — the common case of parking a
     # long task and working on something else was simply blocked.
     max_concurrent_agents: int = 5
+    # Subagents at work at once in one Task tree (a root session and every
+    # child below it). The depth cap alone let one step's parallel ``task``
+    # calls grow to N³ paid children three levels down.
+    max_active_subagents_per_tree: int = 10
     monthly_cost_limit: float = 50.0
     rate_limit_login: str = "5/minute"
     #: Self-service sign-up with a username and password. A single-tenant
@@ -1415,6 +1419,7 @@ def _apply_env_overrides(data: dict) -> dict:
         "max_containers_per_user": "MAX_CONTAINERS_PER_USER",
         "max_sessions_per_user": "MAX_SESSIONS_PER_USER",
         "max_concurrent_agents": "MAX_CONCURRENT_AGENTS",
+        "max_active_subagents_per_tree": "MAX_ACTIVE_SUBAGENTS_PER_TREE",
         "monthly_cost_limit": "MONTHLY_COST_LIMIT",
         "rate_limit_login": "RATE_LIMIT_LOGIN",
         "registration_enabled": "REGISTRATION_ENABLED",
@@ -1443,7 +1448,8 @@ def _apply_env_overrides(data: dict) -> dict:
                 data[field_name] = int(value)
             elif field_name in {"db_pool_size", "db_pool_overflow", "jwt_access_expire_minutes",
                                 "jwt_refresh_expire_days", "max_containers_per_user", "max_sessions_per_user",
-                                "max_concurrent_agents", "browser_chrome_port",
+                                "max_concurrent_agents", "max_active_subagents_per_tree",
+                                "browser_chrome_port",
                                 "oss_user_quota_bytes", "wuying_system_disk_size",
                                 "wuying_period", "pool_target_prewarm",
                                 "pool_auto_purchase_pause_above",

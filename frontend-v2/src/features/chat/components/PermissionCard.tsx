@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next"
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { PermissionRequest } from "@/shared/types/api"
@@ -29,6 +30,22 @@ function useExpired(expiresAt: string | null | undefined): boolean {
   return expired
 }
 
+/**
+ * What "Always allow" remembers. An assistant Task's grant is account-wide; a
+ * session's grant holds in its project only: the whole tool (`*`), the exact
+ * secret paths asked, or nothing when a target is a wildcard.
+ */
+function alwaysScope(request: PermissionRequest, t: TFunction): string | null {
+  const always = request.always
+  if (request.assistant) {
+    return t("permission.alwaysScope", { tool: request.tool, patterns: (always ?? request.patterns ?? []).join(", ") })
+  }
+  if (!always) return null
+  if (!always.length) return t("permission.alwaysNotRemembered")
+  if (always.length === 1 && always[0] === "*") return t("permission.alwaysScopeProjectAll", { tool: request.tool })
+  return t("permission.alwaysScopeProject", { patterns: always.join(", ") })
+}
+
 /** Inline permission prompt: tool + input summary and allow / always / reject. */
 export function PermissionCard({ request }: { request: PermissionRequest }) {
   const { t } = useTranslation("chat")
@@ -38,6 +55,7 @@ export function PermissionCard({ request }: { request: PermissionRequest }) {
   const detail = previewInput(request.input)
   const errorMessage = useApiErrorMessage()
   const binding = request.assistant ? { assistant: request.assistant } : {}
+  const scope = alwaysScope(request, t)
   return (
     <div className="border-hair bg-card flex max-w-165 flex-col gap-3 rounded-xl border p-5">
       <div className="flex flex-col gap-1">
@@ -52,9 +70,7 @@ export function PermissionCard({ request }: { request: PermissionRequest }) {
           <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(request.input, null, 2)}</pre>
         </details>}
         {request.patterns?.length ? <p className="text-xs break-all">{t("permission.targets", { targets: request.patterns.join(", ") })}</p> : null}
-        {request.assistant && <p className="text-xs break-all">{t("permission.alwaysScope", {
-          tool: request.tool, patterns: (request.always ?? request.patterns ?? []).join(", "),
-        })}</p>}
+        {scope && <p className="text-xs break-all">{scope}</p>}
       </div>
       {expired && <p role="status" className="text-n600 text-sm">{t("permission.expired")}</p>}
       {reply.error && <p role="alert" className="text-danger text-sm">{errorMessage(reply.error)}</p>}

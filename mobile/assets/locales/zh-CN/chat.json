@@ -114,6 +114,9 @@
     "deny": "拒绝",
     "targets": "本次目标：{{targets}}",
     "alwaysScope": "始终允许会记住此账号的 {{tool}} 授权，范围：{{patterns}}",
+    "alwaysScopeProjectAll": "始终允许后，仅在当前项目内不再询问 {{tool}} 操作",
+    "alwaysScopeProject": "始终允许只记住这些目标，仅在当前项目内有效：{{patterns}}",
+    "alwaysNotRemembered": "目标含通配符，始终允许只对本次生效，下次仍会询问",
     "details": "查看完整操作参数",
     "expired": "这条授权请求已过期（5 分钟内未处理），助手已按未授权继续，不需要再点。"
   },

@@ -2411,11 +2411,15 @@ def _step_balance(parts: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, An
 #: Recovery codes on a tool part closed by tail repair.
 TOOL_NOT_STARTED = "tool_not_started"
 TOOL_OUTCOME_UNKNOWN = "tool_outcome_unknown"
+QUESTION_NOT_ANSWERED = "question_not_answered"
 RECOVERY_ERRORS = {
     TOOL_NOT_STARTED: "Tool was not started before recovery. It was not executed.",
     TOOL_OUTCOME_UNKNOWN: (
         "Tool outcome is unknown after recovery. Do not retry automatically; "
         "inspect external state or ask the user."
+    ),
+    QUESTION_NOT_ANSWERED: (
+        "The question was not answered in this conversation. Ask again if the answer is still needed."
     ),
 }
 
@@ -2428,6 +2432,7 @@ async def close_open_parts_locked(
     *,
     run_fence: RunFence | None,
     now: datetime,
+    close_questions: bool = False,
 ) -> tuple[int, int]:
     """Close one Assistant Message's open parts; ``(repaired tools, closed steps)``.
 
@@ -2438,6 +2443,10 @@ async def close_open_parts_locked(
     one. Each change appends its part event under ``run_fence``, in part
     order, then the closing step-finishes. Whether the Message itself is
     closed, and its event, is the caller's rule.
+
+    A card waiting for an answer is the question runtime's while its
+    checkpoint can still be answered; only ``close_questions`` (a copy that
+    has no checkpoint, such as a fork) closes it, as a cancelled question.
     """
     starts: list[dict[str, Any]] = []
     finishes = 0
@@ -2451,11 +2460,18 @@ async def close_open_parts_locked(
             finishes += 1
         elif part_type == "tool":
             status = getattr(data.get("status"), "value", data.get("status"))
-            if status not in {"pending", "running"}:
+            if status == "waiting_input" and close_questions:
+                code = QUESTION_NOT_ANSWERED
+            elif status in {"pending", "running"}:
+                code = TOOL_NOT_STARTED if status == "pending" else TOOL_OUTCOME_UNKNOWN
+            else:
                 continue
-            code = TOOL_NOT_STARTED if status == "pending" else TOOL_OUTCOME_UNKNOWN
             metadata = dict(data.get("metadata") or {})
             metadata.update({"recovery_code": code, "recovered_at": now.isoformat()})
+            if code == QUESTION_NOT_ANSWERED:
+                # The clients' existing label for a card that can no longer be answered.
+                metadata["question_status"] = "cancelled"
+                data["title"] = "Question cancelled"
             data.update({"status": "error", "error": RECOVERY_ERRORS[code], "metadata": metadata})
             part_row.data = data
             await append_part_event_locked(

@@ -37,9 +37,11 @@ Light 为海报、视频等制作会话选择工作流，将按钮动作、工�
 
 普通聊天的同步和异步入口共用持久 Inbox。客户端重用同一投递标识时，服务端先比较原始请求摘要，再决定是否抢占当前代际。同一请求沿用原回执；不同请求复用标识返回 409。连续受理的普通输入依发送顺序交给后续回合。用户停止生成时，尚未领取的输入全部取消，用户在输入框发出的那些随停止响应退回，两端放回输入框。已领取的输入不取消：停止先撤销运行再等它退出，被撤销的运行不能再写入，由停止接着保留的维护代际把它按 `aborted` 结算，并把未完成的回复和悬空的工具卡片收成中止。维护代际没有拿到或结算失败时，孤儿扫描在领取过期后做同样的收尾。见[停止时把排队消息退回输入框](plans/stop-returns-queued-input.md) · [停止后的收尾](../backend/agent/recovery.py)。
 
+`task` 派生子 Agent 时在锁住父会话的事务里检查深度（最多三层）和整棵树上正在执行的子 Agent 数（`max_active_subagents_per_tree`，环境变量 `MAX_ACTIVE_SUBAGENTS_PER_TREE`，默认 10）。超过上限的调用得到工具错误，不创建会话。同一步并行的调用依次通过父会话行锁；树上不同父级同时派生时，超出的数目不多于同时派生的父级数。[子 Agent 受理](../backend/agent/subagent_runtime.py)
+
 输入触发的任务关联、审核基线、审批和结果写入使用调用方已有的数据库事务。失败回滚后，重试沿用原输入和运行标识。恢复钩子分三个阶段，依次在回收过期 Driver 前、唤醒 Inbox 前、对账外部副作用前执行。[Inbox 事务事件](../backend/agent/extensions/inbox.py) · [Assistant 恢复](../backend/assistant/recovery_hooks.py) · [恢复服务](../backend/agent/recovery_service.py)
 
-Fork 和压缩保留相关事件范围与未完成交互。持有旧 generation 的执行者不能再写入结果。已发往远端的图片请求按稳定操作标识检查账本，结果未知进入人工核对。视频转存重试复用已支付任务的结果。[会话事件](../backend/session/agent_event_log.py) · [副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
+Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：Fork 出的会话没有原会话的提问检查点，复制过去的等待卡片在子会话里标为已取消，原会话照旧等待回答。持有旧 generation 的执行者不能再写入结果。已发往远端的图片请求按稳定操作标识检查账本，结果未知进入人工核对（[列出待核对的记录](DEPLOY.md#七列出待人工核对的外部副作用)）。视频转存重试复用已支付任务的结果。[会话事件](../backend/session/agent_event_log.py) · [副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
 
 ## 验证与迁移记录
 

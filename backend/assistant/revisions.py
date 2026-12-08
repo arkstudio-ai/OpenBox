@@ -137,7 +137,7 @@ async def prepare_locked(db, main, binding, command, now):
     if (row.status != "pending" or row.generation != execution.generation or row.detached
             or question_version(row) != binding["version"]
             or row.expires_at and runtime.utc(row.expires_at) <= runtime.now()
-            or execution.run_id or execution.resume_pending
+            or execution.resume_pending
             or driver and (driver.phase != "idle" or driver.run_id)):
         raise AssistantError(409, "ASSISTANT_REVISION_CHANGED",
                              "The pending plan changed; read its current state before submitting a revision")

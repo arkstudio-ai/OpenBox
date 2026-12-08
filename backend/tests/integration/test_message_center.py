@@ -16,6 +16,7 @@ from notifications import announcements, events
 from notifications.runtime import PushWorker
 from question import question, runtime
 from tests.integration.test_mobile_push_api import setup, login, bind, make_due_in_background  # noqa: F401
+from tests.support import runs
 from tests.integration.test_mobile_notification_events import task, ask_question, messages  # noqa: F401
 
 
@@ -33,8 +34,8 @@ async def register(setup):
 async def test_business_event_lands_in_inbox_and_push_points_back(setup, task):
     web, _, _, _, user, fake = setup
     session, _, _ = task
-    ticket = await runtime.start_run(session.id, user)
-    await runtime.finish_run(ticket, completed=True)
+    ticket = await runs.start_run(session.id, user)
+    await runs.finish_run(ticket, completed=True)
     listing = (await web.get("/api/inbox")).json()
     assert listing["unread"] == {"total": 1, "session": 1, "system": 0, "notice": 0}
     item = listing["items"][0]
@@ -68,8 +69,8 @@ async def test_inbox_updated_event_fires_after_commit(setup, task):
     seen = []
     unsubscribe = bus.subscribe(INBOX_UPDATED, lambda event: seen.append(event))
     try:
-        ticket = await runtime.start_run(session.id, user)
-        await runtime.finish_run(ticket, completed=True)
+        ticket = await runs.start_run(session.id, user)
+        await runs.finish_run(ticket, completed=True)
         await asyncio.sleep(0)
     finally:
         unsubscribe()

@@ -54,10 +54,9 @@ async def file_switch(session, owner, *, picked=False):
             await vmc.ask_switch(ctx, get_config(), CURRENT, WANTED, picked=picked)
         message.finish = "waiting_input"
         await update_message_info(message, user_id=owner, run_fence=fence)
-        await runtime.finish_run(ticket)
     finally:
         runtime.current_run.reset(token)
-        await lease.release(session_status="waiting_input")
+        await lease.release(session_status="waiting_input", ending=runtime.RunEnd(ticket))
     return suspended.value.request_id, ctx
 
 

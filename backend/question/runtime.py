@@ -6,7 +6,6 @@ new side effects (steps, requests, tools, spawns) need the live lease itself.
 """
 from __future__ import annotations
 
-import asyncio
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -15,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import event as sa_event, exists, or_, select, update
+from sqlalchemy import and_, case, event as sa_event, exists, select, update
 from sqlalchemy.orm import Session as SyncSession
 
 from bus import bus
@@ -26,7 +25,6 @@ from session.internal_parts import begin_session_write, lock_owned_session, sess
 
 log = create_logger("question.runtime")
 
-LEASE_SECONDS = 60
 #: A request may reuse this context's own lease check for this long. The loop
 #: checks the lease immediately before it hands a step's request to an adapter.
 VERIFIED_REUSE_SECONDS = 2.0
@@ -127,26 +125,35 @@ def is_revoked(run_id: str) -> bool:
     return run_id in _revoked
 
 
-def write_verdict(execution, ticket) -> str | None:
-    """The write rule: a run's detached writers may outlive the run, never its turn."""
-    if execution is None:
+def write_verdict(turn: int | None, serving_run_id: str | None, ticket) -> str | None:
+    """The write rule: a run's detached writers may outlive the run, never its turn.
+
+    ``turn`` is the session's current ``session_executions.generation`` (None
+    when that row is gone); ``serving_run_id`` the run its Driver row serves
+    a turn with (``agent.driver.DriverHold.serving_run_id``), None between runs.
+    """
+    if turn is None:
         return "deleted"
-    if execution.generation != ticket.generation:
+    if turn != ticket.generation:
         return "superseded"
-    if execution.run_id is not None and execution.run_id != ticket.run_id:
+    if serving_run_id is not None and serving_run_id != ticket.run_id:
         return "replaced"
     return None
 
 
-def start_verdict(execution, ticket, moment: datetime) -> str | None:
-    """The start rule: a new side effect needs the run's live lease."""
-    if execution is None:
+def start_verdict(turn: int | None, hold, ticket) -> str | None:
+    """The start rule: a new side effect needs the run's live Driver lease, serving its turn.
+
+    ``hold`` is the session's ``agent.driver.DriverHold``, or None when its
+    Driver row is idle.
+    """
+    if turn is None:
         return "deleted"
-    if execution.generation != ticket.generation:
+    if turn != ticket.generation:
         return "superseded"
-    if execution.run_id != ticket.run_id:
-        return "replaced" if execution.run_id else "lease_lost"
-    if not execution.lease_until or utc(execution.lease_until) <= moment:
+    if hold is None or hold.run_id != ticket.run_id:
+        return "replaced" if hold is not None and hold.serving_run_id else "lease_lost"
+    if not hold.live or hold.turn_epoch != ticket.generation:
         return "lease_lost"
     return None
 
@@ -162,20 +169,38 @@ def bound_ticket(session_id: str) -> RunTicket | AuxiliaryTicket | None:
     return None
 
 
-def _write_reason(execution, ticket) -> str | None:
+#: ``serving_run_id`` not read yet (``assert_current_locked``).
+_UNREAD = object()
+
+
+async def _write_reason(db, turn: int | None, ticket, serving_run_id=_UNREAD) -> str | None:
     if isinstance(ticket, AuxiliaryTicket):
-        if execution is None:
+        if turn is None:
             return "deleted"
-        return None if execution.generation == ticket.generation else "superseded"
-    return _revoked.get(ticket.run_id) or write_verdict(execution, ticket)
+        return None if turn == ticket.generation else "superseded"
+    reason = _revoked.get(ticket.run_id)
+    if reason is not None or turn != ticket.generation:
+        return reason or write_verdict(turn, None, ticket)
+    if serving_run_id is _UNREAD:
+        from agent.driver import driver_hold_locked
+        hold = await driver_hold_locked(db, ticket.session_id)
+        serving_run_id = hold.serving_run_id if hold is not None else None
+    return write_verdict(turn, serving_run_id, ticket)
 
 
-def assert_current_locked(execution, session_id: str) -> None:
-    """Check the observed execution generation (0 SQL). Writers hold the session lock through commit."""
+async def assert_current_locked(db, execution, session_id: str, *, serving_run_id=_UNREAD) -> None:
+    """Apply the write rule for the run (or its title and suggestions work) bound to this session.
+
+    The caller holds the Session lock through commit. ``execution`` is the
+    locked execution row, or anything with its ``generation``; a run's own
+    writes also read which run the Driver row serves, unless the caller
+    already knows it (``serving_run_id``). Auxiliary work reads nothing.
+    """
     ticket = bound_ticket(session_id)
     if ticket is None:
         return
-    reason = _write_reason(execution, ticket)
+    reason = await _write_reason(db, execution.generation if execution is not None else None,
+                                 ticket, serving_run_id)
     if reason is not None:
         raise RunRevoked(ticket, reason, "write")
 
@@ -192,38 +217,49 @@ def assert_not_revoked(boundary: str, ticket: RunTicket | None = None) -> None:
 
 def write_fence(ticket: RunTicket | AuxiliaryTicket):
     """The write rule as a predicate, for writes that do not lock the session row."""
-    conditions = [
+    condition = exists().where(
         SessionExecution.session_id == ticket.session_id,
         SessionExecution.user_id == ticket.user_id,
         SessionExecution.generation == ticket.generation,
-    ]
+    )
     if isinstance(ticket, RunTicket):
-        conditions.append(or_(SessionExecution.run_id.is_(None), SessionExecution.run_id == ticket.run_id))
-    return exists().where(*conditions)
+        from db.models.agent_driver import AgentDriverState
+        condition = and_(condition, ~exists().where(
+            AgentDriverState.session_id == ticket.session_id,
+            AgentDriverState.phase != "idle",
+            AgentDriverState.turn_epoch.is_not(None),
+            AgentDriverState.run_id != ticket.run_id,
+        ))
+    return condition
 
 
 async def write_refusal(db, ticket: RunTicket | AuxiliaryTicket) -> str | None:
     """Why a predicate-fenced write matched nothing, or None when the fence holds."""
-    return _write_reason(await db.get(SessionExecution, ticket.session_id), ticket)
+    execution = await db.get(SessionExecution, ticket.session_id)
+    return await _write_reason(db, execution.generation if execution is not None else None, ticket)
 
 
-def _start_conditions(ticket: RunTicket, moment: datetime) -> tuple:
-    return (
+async def _start_refusal(db, ticket: RunTicket) -> str | None:
+    """The start rule's verdict from one read of the turn and the Driver row holding it."""
+    from agent.driver import DriverHold, _database_now, _live_lease
+    from db.models.agent_driver import AgentDriverState
+    row = (await db.execute(select(
+        SessionExecution.generation, AgentDriverState.run_id, AgentDriverState.generation,
+        AgentDriverState.phase, AgentDriverState.turn_epoch,
+        case((_live_lease(_database_now(db)), True), else_=False),
+    ).select_from(SessionExecution).outerjoin(AgentDriverState, and_(
+        AgentDriverState.session_id == SessionExecution.session_id,
+        AgentDriverState.user_id == SessionExecution.user_id,
+        AgentDriverState.phase != "idle",
+    )).where(
         SessionExecution.session_id == ticket.session_id,
         SessionExecution.user_id == ticket.user_id,
-        SessionExecution.run_id == ticket.run_id,
-        SessionExecution.generation == ticket.generation,
-        SessionExecution.lease_until > moment,
-    )
-
-
-def start_fence(ticket: RunTicket, moment: datetime):
-    """The start rule as a predicate, for a statement that checks the Driver lease too.
-
-    When that statement matches nothing, :func:`assert_current` says which
-    rule refused; when it matches, :func:`assert_observed_run` completes it.
-    """
-    return exists().where(*_start_conditions(ticket, moment))
+    ))).one_or_none()
+    if row is None:
+        return start_verdict(None, None, ticket)
+    turn, run_id, generation, phase, turn_epoch, live = row
+    hold = None if phase is None else DriverHold(run_id, generation, phase, turn_epoch, None, False, bool(live))
+    return start_verdict(turn, hold, ticket)
 
 
 async def _check_run(ticket: RunTicket, boundary: str, *, progress: bool) -> None:
@@ -235,23 +271,42 @@ async def _check_run(ticket: RunTicket, boundary: str, *, progress: bool) -> Non
             and verified[0] == ticket.run_id
             and time.monotonic() - verified[1] <= VERIFIED_REUSE_SECONDS):
         return
-    moment = now()
+    from agent.driver import LeaseLostError, current_lease
+    lease = current_lease()
+    if lease is not None and lease.run_id == ticket.run_id and lease.session_id == ticket.session_id:
+        # The run's own lease checks itself and the run's turn in one statement.
+        try:
+            await lease.assert_current(question_ticket=ticket, progress=progress, boundary=boundary)
+        except LeaseLostError:
+            raise RunRevoked(ticket, "lease_lost", boundary) from None
+        return
+    await check_start(ticket, boundary, progress=progress)
+
+
+async def check_start(ticket: RunTicket, boundary: str, *, progress: bool = False) -> None:
+    """The start rule for ``ticket`` from the database alone, with one statement.
+
+    For a context that does not hold the run's lease, and for the lease's own
+    check when the session's Driver row is gone. ``progress`` marks the
+    Driver row in the same statement, as the lease's boundary does.
+    """
     async with get_db_session() as db:
-        conditions = _start_conditions(ticket, moment)
         if progress:
-            result = await db.execute(update(SessionExecution).where(*conditions)
-                .values(run_progress=True).execution_options(synchronize_session=False))
-            matched = result.rowcount == 1
+            from agent.driver import _database_now, _live_lease
+            from db.models.agent_driver import AgentDriverState
+            result = await db.execute(update(AgentDriverState).where(
+                AgentDriverState.session_id == ticket.session_id,
+                AgentDriverState.user_id == ticket.user_id,
+                AgentDriverState.run_id == ticket.run_id,
+                AgentDriverState.turn_epoch == ticket.generation,
+                _live_lease(_database_now(db)),
+                exists().where(SessionExecution.session_id == ticket.session_id,
+                               SessionExecution.user_id == ticket.user_id,
+                               SessionExecution.generation == ticket.generation),
+            ).values(run_progress=True).execution_options(synchronize_session=False))
+            reason = None if result.rowcount == 1 else await _start_refusal(db, ticket) or "lease_lost"
         else:
-            # The dispatch follows this transaction, so a no-op UPDATE gives
-            # no stronger fence than a fresh read. Avoid writing a new row
-            # version and waiting for a commit on every tool boundary.
-            matched = await db.scalar(select(SessionExecution.session_id).where(*conditions)) is not None
-        if matched:
-            reason = None
-        else:
-            execution = await db.get(SessionExecution, ticket.session_id)
-            reason = start_verdict(execution, ticket, moment) or "lease_lost"
+            reason = await _start_refusal(db, ticket)
     if reason is not None:
         raise RunRevoked(ticket, reason, boundary)
     _verified.set((ticket.run_id, time.monotonic()))
@@ -267,24 +322,34 @@ async def _check_auxiliary(ticket: AuxiliaryTicket, boundary: str) -> None:
         raise RunRevoked(ticket, "deleted" if generation is None else "superseded", boundary)
 
 
-def assert_observed_run(ticket: RunTicket, boundary: str) -> None:
-    """Complete a boundary whose statement just matched :func:`start_fence` with the Driver fence.
+def assert_observed_run(ticket: RunTicket, boundary: str, turn: int | None, *, held: bool) -> None:
+    """Judge the turn a boundary's one Driver statement just read with the run's lease.
 
-    This is not a reusable receipt: only the statement of the current
-    boundary may call it. A revocation in this process while that statement
-    ran still refuses.
+    ``turn`` is the session's current generation (None: its execution row is
+    gone) and ``held`` whether that statement found the whole fence, the
+    lease and the run's turn, intact (``agent.driver.RunLease.assert_current``).
+    A deleted or superseded turn, or a revocation in this process while the
+    statement ran, refuses here; a lost lease is the caller's to raise. This
+    is not a reusable receipt: only the statement of the current boundary
+    may call it.
     """
     reason = _revoked.get(ticket.run_id)
+    if reason is None and turn != ticket.generation:
+        reason = write_verdict(turn, None, ticket)
     if reason is not None:
         raise RunRevoked(ticket, reason, boundary)
-    _verified.set((ticket.run_id, time.monotonic()))
+    if held:
+        _verified.set((ticket.run_id, time.monotonic()))
 
 
 async def assert_current(boundary: str, *, progress: bool = False) -> None:
     """Refuse a new side effect from a revoked run with at most one statement.
 
-    A run ticket needs its live lease; ``progress`` also marks the run as past
-    its first side effect. An auxiliary ticket needs only its turn.
+    A run ticket needs its live lease serving its turn, which the run's lease
+    bound in this context checks in one statement
+    (``agent.driver.RunLease.assert_current``); a lost lease is refused as
+    ``lease_lost``. ``progress`` also marks the run as past its first side
+    effect. An auxiliary ticket needs only its turn.
     """
     ticket = current_run.get()
     if ticket is not None:
@@ -365,7 +430,7 @@ async def get_run_trace(ticket: RunTicket):
         return context
 
 
-async def _record_run_started(db, session, execution, ticket, *, resumed: bool):
+async def _record_run_started(db, session, execution, ticket, *, origin: str):
     from agent.recording import activity_identity as activity_context, current, markers, record
     inherited = current()
     saved = execution.trace_context
@@ -378,6 +443,7 @@ async def _record_run_started(db, session, execution, ticket, *, resumed: bool):
     if context is None:
         return
     old_run = context.run_id
+    resumed = origin == "question"
     context = context.derive(run_id=ticket.run_id, generation=ticket.generation,
                              step_id=None, request_id=None, call_id=None)
     if not context.turn_id:
@@ -392,7 +458,7 @@ async def _record_run_started(db, session, execution, ticket, *, resumed: bool):
     # stored one, and a pause flag this start resumed is left to the next session write.
     execution.trace_context = {**markers(execution.trace_context), **context.to_dict()}
     await record("run.started", {
-        "origin": execution.run_origin, "generation": ticket.generation,
+        "origin": origin, "generation": ticket.generation,
         "resume_of_run_id": old_run if resumed else None,
         "resume_reason": "question" if resumed else None,
         "timing_source": "producer_monotonic",
@@ -443,7 +509,7 @@ async def transaction(session_id: str, user_id: str, *, fence: bool = True):
             session = await lock_for_write(db, session_id, user_id, fence=fence)
             execution = await execution_locked(db, session_id, user_id)
             if fence:
-                assert_current_locked(execution, session_id)
+                await assert_current_locked(db, execution, session_id)
             yield db, session, execution
 
 
@@ -483,14 +549,6 @@ async def execution_locked(db, session_id: str, user_id: str) -> SessionExecutio
         await db.flush()
     hold_for_transaction(db, execution)
     return execution
-
-
-def is_live(execution: SessionExecution) -> bool:
-    return bool(execution.run_id and execution.lease_until and utc(execution.lease_until) > now())
-
-
-def owns(execution: SessionExecution, ticket: RunTicket) -> bool:
-    return start_verdict(execution, ticket, now()) is None
 
 
 async def publish_status(
@@ -548,14 +606,18 @@ async def admission_blocked_locked(db, session_id: str, *, execution: SessionExe
     return await pending_question_locked(db, execution) is not None
 
 
-async def start_run(session_id: str, user_id: str, *, expected_generation: int | None = None,
-                    driver_lease=None) -> RunTicket | None:
-    # The driver owns execution admission. The question generation still names
-    # the user's turn, which may span several runs while waiting for answers.
-    if driver_lease is not None:
-        if driver_lease.session_id != session_id or driver_lease.user_id != user_id:
-            raise ValueError("Driver lease does not belong to this execution")
-        await driver_lease.assert_current()
+async def start_run(session_id: str, user_id: str, *, driver_lease,
+                    expected_generation: int | None = None) -> RunTicket | None:
+    """Admit ``driver_lease``'s run to the session's current turn, or return None.
+
+    The Driver owns execution admission: its lease is the run's only lease,
+    and a live one already refused any second run of the session
+    (``agent.driver.reserve_run``). The question generation still names the
+    user's turn, which may span several runs while waiting for answers.
+    """
+    if driver_lease.session_id != session_id or driver_lease.user_id != user_id:
+        raise ValueError("Driver lease does not belong to this execution")
+    await driver_lease.assert_current()
     async with transaction(session_id, user_id, fence=False) as (db, session, execution):
         # A reconnect or duplicate prompt delivery is not an answer. Only a
         # committed replacement message advances the generation past an ask.
@@ -566,8 +628,6 @@ async def start_run(session_id: str, user_id: str, *, expected_generation: int |
         if expected_generation is not None:
             if execution.generation != expected_generation or not execution.resume_pending:
                 return None
-        if is_live(execution) and execution.run_generation == execution.generation:
-            return None
         if expected_generation is not None:
             # Answers are accepted even at capacity. Only activation consumes
             # a slot, with a user-row lock serializing continuation workers.
@@ -584,73 +644,26 @@ async def start_run(session_id: str, user_id: str, *, expected_generation: int |
                 session.status = "queued"
                 execution.next_attempt_at = now() + timedelta(seconds=5)
                 return None
-        ticket = RunTicket(session_id, user_id, execution.generation,
-                           driver_lease.run_id if driver_lease is not None else uuid4().hex)
+        ticket = RunTicket(session_id, user_id, execution.generation, driver_lease.run_id)
         origin = "question" if expected_generation is not None else "prompt"
-        if driver_lease is not None:
-            # The Driver row learns the turn with the admission that names it;
-            # the execution row keeps its copies until nothing reads them
-            # (docs/plans/run-single-lease.md).
-            await driver_lease.bind_turn_locked(db, turn_epoch=ticket.generation, origin=origin)
+        # The Driver row learns the turn with the admission that names it. The
+        # execution row's copies below are only written for processes of the
+        # previous release that still read them; the lease's renewals keep
+        # them current (docs/plans/run-single-lease.md, 新旧版本混用).
+        expiry = await driver_lease.bind_turn_locked(db, turn_epoch=ticket.generation, origin=origin)
         execution.run_id = ticket.run_id
         execution.run_generation = ticket.generation
         execution.run_origin = origin
         execution.run_progress = False
-        execution.lease_until = now() + timedelta(seconds=LEASE_SECONDS)
+        execution.lease_until = expiry
         execution.resume_pending = False
         execution.resume_error = None
         execution.next_attempt_at = None
         execution.updated_at = now()
         session.status = "busy"
-        await _record_run_started(db, session, execution, ticket,
-                                  resumed=expected_generation is not None)
+        await _record_run_started(db, session, execution, ticket, origin=origin)
     await publish_status(session_id, user_id, "busy")
     return ticket
-
-
-async def still_current(ticket: RunTicket | None = None, *, progress: bool = False) -> bool:
-    ticket = ticket or current_run.get()
-    if ticket is None:
-        return True
-    try:
-        await _check_run(ticket, "check", progress=progress)
-    except RunRevoked:
-        return False
-    return True
-
-
-async def _extend_lease(ticket: RunTicket) -> str | None:
-    moment = now()
-    async with get_db_session() as db:
-        result = await db.execute(update(SessionExecution).where(
-            SessionExecution.session_id == ticket.session_id,
-            SessionExecution.user_id == ticket.user_id,
-            SessionExecution.run_id == ticket.run_id,
-            SessionExecution.generation == ticket.generation,
-            SessionExecution.lease_until > moment,
-        ).values(lease_until=moment + timedelta(seconds=LEASE_SECONDS))
-            .execution_options(synchronize_session=False))
-        if result.rowcount == 1:
-            return None
-        execution = await db.get(SessionExecution, ticket.session_id)
-        return start_verdict(execution, ticket, moment) or "lease_lost"
-
-
-async def heartbeat(ticket: RunTicket, abort: asyncio.Event) -> None:
-    while True:
-        await asyncio.sleep(LEASE_SECONDS / 3)
-        reason = _revoked.get(ticket.run_id)
-        if reason is None:
-            try:
-                reason = await _extend_lease(ticket)
-            except Exception:
-                # Lost ownership cannot safely keep authorizing external effects.
-                abort.set()
-                return
-        if reason is not None:
-            revoke(ticket.run_id, reason)
-            abort.set()
-            return
 
 
 async def waiting_status(db, execution: SessionExecution, fallback: str = "idle") -> str:
@@ -668,44 +681,81 @@ async def resting_status(session_id: str, user_id: str) -> str:
         return await waiting_status(db, execution)
 
 
-async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bool = False,
-                     completed: bool = False, aborted: bool = False) -> None:
-    async with transaction(ticket.session_id, ticket.user_id, fence=False) as (db, session, execution):
-        if not owns(execution, ticket):
-            # Invalidation or recovery ends this run, often in another process.
-            _trace_run_started.pop(ticket.run_id, None)
-            return
-        if interrupted and execution.run_origin == "question" and not execution.run_progress:
-            # Shutdown between claiming an answer and making any progress is
-            # safe to redeliver. Once work has started, never replay blindly.
-            execution.resume_pending = True
-        elif interrupted and execution.run_progress:
-            failed = True
-            execution.resume_error = "Execution interrupted. Your answers are saved; send a message to continue."
-        execution.run_id = None
-        execution.lease_until = None
-        status = await waiting_status(db, execution, "error" if failed else "idle")
-        session.status = status
-        execution.updated_at = now()
-        ended = status == "error" or (status == "idle" and completed and not interrupted)
-        # An abort signal (user stop, shutdown, revocation) is not a completion.
-        trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
-                        "waiting" if status in ("waiting_input", "queued") else "completed")
-        await _record_run_terminal(db, execution, ticket, status=trace_status,
-                                   reason="interrupted" if interrupted else "aborted" if aborted else None)
-        if completed and not interrupted and not aborted and status == "idle" and execution.trace_context:
-            from agent.recording import parse_identity, record
-            context = parse_identity(execution.trace_context)
-            # A regenerated reply or an accepted plan completes the same turn again.
-            if (context is not None and context.session_id == ticket.session_id and session.kind != "cron"
-                    and _claim_once(db, _finished_turns, str(context.turn_id))):
-                await record("turn.finished", {"status": "completed"}, context=context, db=db,
-                             event_id=f"turn_finish:{context.turn_id}")
-    await publish_status(ticket.session_id, ticket.user_id, status)
-    if ended:
-        # Only the transaction that cleared the run gets here, so the end is told once.
-        from agent.extensions import RunFinished, observe
-        await observe(RunFinished(ticket, failed=status == "error"))
+#: What a turn keeps when its run stopped after a side effect it may not replay.
+INTERRUPTED_ERROR = "Execution interrupted. Your answers are saved; send a message to continue."
+
+
+@dataclass(frozen=True, slots=True)
+class RunEnd:
+    """How a run ended, for the release of its Driver lease to settle (``agent.driver.RunLease.release``).
+
+    ``interrupted`` is a shutdown or cancellation, ``aborted`` a stop or a
+    revocation; neither is a completion.
+    """
+
+    ticket: RunTicket
+    failed: bool = False
+    interrupted: bool = False
+    completed: bool = False
+    aborted: bool = False
+
+
+async def settle_run_locked(db, session, ending: RunEnd, *, turn_epoch: int | None, origin: str | None,
+                            progress: bool) -> tuple[str, bool] | None:
+    """Settle the turn ``ending``'s run served, in the transaction that ends its Driver lease.
+
+    The caller holds the Session and the run's Driver row, read before this
+    transaction ends it: ``turn_epoch``, ``origin`` and ``progress`` are that
+    row's facts. An answer an interrupted run never acted on is redelivered;
+    once the run made progress, the turn keeps the answers and an error.
+    Returns the status the caller sets on the session and whether the run's end is told
+    (:func:`run_ended`, after commit), or None when the run serves no turn
+    any more: its session is deleted, or a newer turn superseded it and that
+    invalidation recorded the end.
+    """
+    ticket = ending.ticket
+    if turn_epoch != ticket.generation or session.is_deleted:
+        _trace_run_started.pop(ticket.run_id, None)
+        return None
+    execution = await execution_locked(db, ticket.session_id, ticket.user_id)
+    if execution.generation != ticket.generation:
+        _trace_run_started.pop(ticket.run_id, None)
+        return None
+    failed = ending.failed
+    if ending.interrupted and origin == "question" and not progress:
+        # Shutdown between claiming an answer and making any progress is
+        # safe to redeliver. Once work has started, never replay blindly.
+        execution.resume_pending = True
+    elif ending.interrupted and progress:
+        failed = True
+        execution.resume_error = INTERRUPTED_ERROR
+    # The copies processes of the previous release read (run-single-lease.md, 新旧版本混用).
+    execution.run_id = None
+    execution.lease_until = None
+    # Set before the read below flushes the row, so the row is written once.
+    execution.updated_at = now()
+    status = await waiting_status(db, execution, "error" if failed else "idle")
+    interrupted, aborted, completed = ending.interrupted, ending.aborted, ending.completed
+    # An abort signal (user stop, shutdown, revocation) is not a completion.
+    trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
+                    "waiting" if status in ("waiting_input", "queued") else "completed")
+    await _record_run_terminal(db, execution, ticket, status=trace_status,
+                               reason="interrupted" if interrupted else "aborted" if aborted else None)
+    if completed and not interrupted and not aborted and status == "idle" and execution.trace_context:
+        from agent.recording import parse_identity, record
+        context = parse_identity(execution.trace_context)
+        # A regenerated reply or an accepted plan completes the same turn again.
+        if (context is not None and context.session_id == ticket.session_id and session.kind != "cron"
+                and _claim_once(db, _finished_turns, str(context.turn_id))):
+            await record("turn.finished", {"status": "completed"}, context=context, db=db,
+                         event_id=f"turn_finish:{context.turn_id}")
+    return status, status == "error" or (status == "idle" and completed and not interrupted)
+
+
+async def run_ended(ticket: RunTicket, *, failed: bool) -> None:
+    """Tell the turn hooks a run's end once its settlement committed (``agent.extensions.RunFinished``)."""
+    from agent.extensions import RunFinished, observe
+    await observe(RunFinished(ticket, failed=failed))
 
 
 async def invalidate_locked(db, execution: SessionExecution, status: str = "superseded") -> list:
@@ -744,21 +794,24 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
                 **part.data, "status": "error", "error": status,
                 "title": "Question superseded" if status == "superseded" else "Question cancelled",
                 "metadata": {**(part.data.get("metadata") or {}), "question_status": status}}))
-    if execution.run_id:
-        superseded = RunTicket(execution.session_id, execution.user_id,
-                               execution.run_generation, execution.run_id)
-        # A lease left from an older turn already had its terminal fact when
+    from agent.driver import driver_hold_locked
+    hold = await driver_hold_locked(db, execution.session_id)
+    if hold is not None and hold.serving_run_id is not None:
+        superseded = RunTicket(execution.session_id, execution.user_id, hold.turn_epoch, hold.run_id)
+        # A run left from an older turn already had its terminal fact when
         # that turn was superseded; recording it again could conflict.
-        if execution.run_generation == execution.generation:
+        if hold.turn_epoch == execution.generation:
             await _record_run_terminal(db, execution, superseded, status="cancelled", reason=status,
                                        event_type="run.interrupted")
         else:
             _trace_run_started.pop(superseded.run_id, None)
-        # The superseded run no longer holds the row: recovery never mistakes it
-        # for a crashed run, and its late finish cannot claim the session.
-        execution.run_id = None
-        execution.lease_until = None
+        # The run itself learns at its next boundary that its turn moved on,
+        # and from the revocation below in this process.
         after_commit(db, lambda: revoke(superseded.run_id, status))
+    # The execution row's copies are cleared for processes of the previous
+    # release, which read a run there (docs/plans/run-single-lease.md).
+    execution.run_id = None
+    execution.lease_until = None
     execution.generation += 1
     execution.resume_pending = False
     execution.resume_error = None
@@ -776,13 +829,16 @@ def publish_invalidated(rows: list) -> None:
 
 
 async def cancel_session(session_id: str, user_id: str, *, expected_run_id: str | None = None) -> None:
+    from agent.driver import driver_hold_locked
     async with transaction(session_id, user_id, fence=False) as (db, session, execution):
-        if expected_run_id is not None and execution.run_id != expected_run_id:
+        hold = await driver_hold_locked(db, session_id)
+        serving_run_id = hold.serving_run_id if hold is not None else None
+        if expected_run_id is not None and serving_run_id != expected_run_id:
             return
         if expected_run_id is not None:
             from agent.extensions import run_cancel_requested_locked
             await run_cancel_requested_locked(db, session, expected_run_id=expected_run_id)
-        if execution.run_id and execution.trace_context:
+        if serving_run_id and execution.trace_context:
             from agent.recording import parse_identity, record
             context = parse_identity(execution.trace_context)
             if context is not None:
@@ -793,52 +849,59 @@ async def cancel_session(session_id: str, user_id: str, *, expected_run_id: str 
     await publish_status(session_id, user_id, "idle")
 
 
-async def _recover_expired_run(session_id: str, user_id: str) -> None:
-    status = None
-    async with transaction(session_id, user_id, fence=False) as (db, session, execution):
-        if not execution.run_id or is_live(execution):
-            return
-        expired = RunTicket(session_id, user_id, execution.run_generation, execution.run_id)
-        if expired.generation != execution.generation:
-            # A lease left behind by a superseded turn: its terminal fact and the
-            # session's status belong to that invalidation. Only release the row.
-            execution.run_id = None
-            execution.lease_until = None
-            _trace_run_started.pop(expired.run_id, None)
-            after_commit(db, lambda: revoke(expired.run_id, "superseded"))
-            return
-        if execution.run_origin == "question" and not execution.run_progress:
-            execution.resume_pending = True
-        status = await waiting_status(db, execution, "error")
-        await _record_run_terminal(db, execution, expired, status="unknown",
-                                   reason="lease_expired", event_type="run.interrupted")
-        execution.run_id = None
-        execution.lease_until = None
-        session.status = status
-        if status == "error":
-            execution.resume_error = "Execution interrupted. Your answers are saved; send a message to continue."
-        resume_error = execution.resume_error
-        after_commit(db, lambda: revoke(expired.run_id, "lease_lost"))
-    await publish_status(session_id, user_id, status, error=(
-        {"code": "EXECUTION_INTERRUPTED", "message": resume_error}
-        if status == "error" else None
-    ))
+@dataclass(frozen=True, slots=True)
+class RecoveredTurn:
+    """The turn a dead run served, as its recovery settled it (:func:`recover_turn_locked`)."""
+
+    ticket: RunTicket
+    status: str
+
+
+async def recover_turn_locked(db, recovered) -> RecoveredTurn | None:
+    """Settle the turn of a run whose Driver lease expired, inside its recovery's repair.
+
+    ``recovered`` is the expired Driver record (``agent.driver.RecoveredDriver``)
+    with its run's facts; the caller (``agent.recovery.repair_interrupted_session``)
+    holds the Session under the maintenance generation that took the record
+    over, and releases the session with the returned status. An answer the
+    run never acted on is redelivered (``resume_pending``); otherwise the run
+    is recorded interrupted and, unless a card waits, the turn ends in error.
+    Returns None when the record served no current turn: a maintenance
+    generation, a run that settled its own turn when it preserved its lease,
+    or a turn superseded since, whose invalidation recorded the end. Only the
+    transcript is repaired then.
+    """
+    if recovered.turn_epoch is None or not recovered.run_id:
+        return None
+    execution = await execution_locked(db, recovered.session_id, recovered.user_id)
+    expired = RunTicket(recovered.session_id, recovered.user_id, recovered.turn_epoch, recovered.run_id)
+    if execution.generation != recovered.turn_epoch:
+        _trace_run_started.pop(expired.run_id, None)
+        return None
+    if recovered.run_origin == "question" and not recovered.run_progress:
+        # Never blindly replay an uncertain side effect: only an answer the
+        # run had not acted on goes out again.
+        execution.resume_pending = True
+    status = await waiting_status(db, execution, "error")
+    await _record_run_terminal(db, execution, expired, status="unknown",
+                               reason="lease_expired", event_type="run.interrupted")
+    # The copies processes of the previous release read (run-single-lease.md, 新旧版本混用).
+    execution.run_id = None
+    execution.lease_until = None
     if status == "error":
-        from agent.extensions import RunFinished, observe
-        await observe(RunFinished(expired, failed=True))
+        execution.resume_error = INTERRUPTED_ERROR
+    execution.updated_at = now()
+    after_commit(db, lambda: revoke(expired.run_id, "lease_lost"))
+    return RecoveredTurn(expired, status)
 
 
-async def recover_expired_runs() -> None:
-    """Recover pre-start delivery; never blindly replay an uncertain side effect."""
-    async with get_db_session() as db:
-        candidates = (await db.execute(select(SessionExecution.session_id, SessionExecution.user_id).where(
-            SessionExecution.run_id.is_not(None), SessionExecution.lease_until < now(),
-        ))).all()
-    for session_id, user_id in candidates:
-        try:
-            await _recover_expired_run(session_id, user_id)
-        except LookupError:
-            continue
-        except Exception:
-            # One unrecoverable row must not stall recovery for every other session.
-            log.exception("Execution lease recovery failed for %s", session_id)
+async def recovered_turn_ended(turn: RecoveredTurn, generation: int) -> None:
+    """After the recovery's release committed ``turn.status``: an error turn's error frame and the run's end."""
+    if turn.status != "error":
+        return
+    ticket = turn.ticket
+    bus.publish("session.error", {
+        "userId": ticket.user_id, "sessionId": ticket.session_id, "status": "error", "generation": generation,
+        "error": {"code": "EXECUTION_INTERRUPTED", "message": INTERRUPTED_ERROR},
+    })
+    await run_ended(ticket, failed=True)

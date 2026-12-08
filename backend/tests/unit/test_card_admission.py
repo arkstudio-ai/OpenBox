@@ -86,11 +86,10 @@ async def waiting_task(*, takeover_card=False):
                     "options": [{"label": "Blue"}, {"label": "Green"}]}]), ctx)
         message.finish = "waiting_input"
         await update_message_info(message, user_id=owner, run_fence=fence)
-        await runtime.finish_run(ticket)
         await inbox.settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
     finally:
         runtime.current_run.reset(token)
-        await lease.release(session_status="waiting_input")
+        await lease.release(session_status="waiting_input", ending=runtime.RunEnd(ticket))
     return args, created["execution_session_id"], suspended.value.request_id
 
 
@@ -155,9 +154,8 @@ async def run_claimed(lease, batch, text="Done."):
         message.finish = "stop"
         await update_message_info(message, user_id=lease.user_id, run_fence=fence)
         await inbox.settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
-        await runtime.finish_run(ticket, completed=True)
     finally:
-        await lease.release(session_status="idle")
+        await lease.release(session_status="idle", ending=runtime.RunEnd(ticket, completed=True))
 
 
 async def stranded(monkeypatch, session_id, owner, *, release=True):
@@ -245,9 +243,8 @@ async def test_answered_card_resumes_first_then_queued_followups_run_in_order():
         answer.finish = "stop"
         await update_message_info(answer, user_id=owner, run_fence=fence)
         await inbox.settle_claimed_inbox_items(lease, result_message_id=answer.id, outcome="succeeded")
-        await runtime.finish_run(ticket, completed=True)
     finally:
-        await lease.release(session_status="idle")
+        await lease.release(session_status="idle", ending=runtime.RunEnd(ticket, completed=True))
     order = []
     for _ in range(2):
         lease, batch = await inbox._reserve_and_claim(session_id, owner)

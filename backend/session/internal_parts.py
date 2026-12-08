@@ -49,31 +49,6 @@ FaultInjector = Callable[[str], None]
 RunFence = tuple[str, str, int]
 
 
-async def _assert_run_fence(
-    db: AsyncSession,
-    run_fence: RunFence | None,
-    *,
-    session_id: str,
-    user_id: str,
-) -> None:
-    if run_fence is None:
-        return
-    fence_session_id, run_id, generation = run_fence
-    if fence_session_id != session_id:
-        from agent.driver import LeaseLostError
-
-        raise LeaseLostError("provider transcript fence targets another session")
-    from agent.driver import assert_run_fence_locked
-
-    await assert_run_fence_locked(
-        db,
-        session_id=session_id,
-        user_id=user_id,
-        run_id=run_id,
-        generation=generation,
-    )
-
-
 class ProviderCapabilityBinding(BaseModel):
     """Every provider dimension that controls opaque transcript replay."""
 
@@ -226,7 +201,7 @@ async def lock_fenced(db: AsyncSession, session_id: str, user_id: str) -> Sessio
     session_row = await runtime.lock_for_write(db, session_id, user_id)
     if runtime.bound_ticket(session_id) is not None:
         execution = await runtime.execution_locked(db, session_id, user_id)
-        runtime.assert_current_locked(execution, session_id)
+        await runtime.assert_current_locked(db, execution, session_id)
     return session_row
 
 
@@ -532,7 +507,8 @@ async def save_internal_part(
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
             await begin_session_write(db)
-            await _assert_run_fence(
+            from agent.driver import assert_run_fence_locked
+            await assert_run_fence_locked(
                 db,
                 run_fence,
                 session_id=session_id,
@@ -749,7 +725,8 @@ async def commit_tool_reveals(
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
             await begin_session_write(db)
-            await _assert_run_fence(
+            from agent.driver import assert_run_fence_locked
+            await assert_run_fence_locked(
                 db,
                 run_fence,
                 session_id=session_id,
@@ -1060,6 +1037,7 @@ async def _read_reveal_projection(
     digests: Mapping[str, str], availability: str, source_turn_id: str | None, now: datetime,
 ) -> frozenset[str] | None:
     """Return a read-only frontier, or None when the authoritative ledger needs reconciliation."""
+    from db.models.agent_driver import AgentDriverState
     from db.models.question import SessionExecution
     from question import runtime
 
@@ -1070,11 +1048,18 @@ async def _read_reveal_projection(
         if ticket.user_id != user_id:
             raise LookupError("session not found")
         # execution_locked initializes an absent legacy execution at generation zero.
+        # The write rule's turn, and the run the Driver row serves it with
+        # (agent.driver.DriverHold.serving_run_id), in the same read.
         query = query.add_columns(
-            func.coalesce(SessionExecution.generation, 0).label("generation"), SessionExecution.run_id,
+            func.coalesce(SessionExecution.generation, 0).label("generation"),
+            AgentDriverState.run_id.label("serving_run_id"),
         ).outerjoin(
             SessionExecution,
             (SessionExecution.session_id == Session.id) & (SessionExecution.user_id == Session.user_id),
+        ).outerjoin(
+            AgentDriverState,
+            (AgentDriverState.session_id == Session.id) & (AgentDriverState.phase != "idle")
+            & AgentDriverState.turn_epoch.is_not(None),
         )
     async with get_db_session(read_only=True) as db:
         if availability != "unavailable" and (source_turn_id or availability == "available"):
@@ -1085,7 +1070,7 @@ async def _read_reveal_projection(
                 raise runtime.RunRevoked(ticket, "deleted", "write")
             raise LookupError("session not found")
         if ticket is not None:
-            runtime.assert_current_locked(row, session_id)
+            await runtime.assert_current_locked(db, row, session_id, serving_run_id=row.serving_run_id)
         if availability == "unavailable":
             return frozenset()
         state = _normalize_state(row.tool_exposure_state)

@@ -94,14 +94,7 @@ async def fence_image_write(db, ctx: ToolContext | None) -> None:
         return
     from agent.driver import assert_run_fence_locked
 
-    session_id, run_id, generation = run_fence
-    await assert_run_fence_locked(
-        db,
-        session_id=session_id,
-        user_id=ctx.user_id,
-        run_id=run_id,
-        generation=generation,
-    )
+    await assert_run_fence_locked(db, run_fence, user_id=ctx.user_id)
 
 
 async def set_reserved_image_status(

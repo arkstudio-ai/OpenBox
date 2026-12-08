@@ -2245,7 +2245,6 @@ async def _settle_unstarted_claims(item) -> int:
     generation is reserved. Settling is a state change of claimed rows, so a
     repeat finds nothing; it also repairs claims stranded before this existed.
     """
-    from db.models.question import SessionExecution
     from session.event_append import prepare_agent_event_write
 
     fence = (item.session_id, item.run_id, item.generation)
@@ -2259,9 +2258,6 @@ async def _settle_unstarted_claims(item) -> int:
         driver = await db.scalar(select(AgentDriverState).where(
             AgentDriverState.session_id == item.session_id).with_for_update())
         if driver is not None and (driver.phase != "idle" or driver.run_id is not None):
-            return 0
-        execution = await db.get(SessionExecution, item.session_id)
-        if execution is not None and execution.run_id is not None:
             return 0
         now = await _database_utcnow(db)
         rows = list((await db.scalars(select(AgentInboxItem).where(

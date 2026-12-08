@@ -521,9 +521,9 @@ async def deliver_superseded(job, *, legacy_workers_stopped=False) -> bool:
     from assistant.blocking import blocked_by_locked
     from core.ui_language import ui_language_for
     from db.base import get_db_session
+    from db.models.agent_driver import AgentDriverState
     from db.models.agent_inbox import AgentInboxItem
     from db.models.file_asset import FileAsset
-    from db.models.question import SessionExecution
     from db.models.video_job import VideoJob
     from light import remake_case
     from models.message import TextPart
@@ -544,11 +544,12 @@ async def deliver_superseded(job, *, legacy_workers_stopped=False) -> bool:
             return False
         if session.is_deleted:
             return False
-        execution = await db.get(SessionExecution, session.id)
+        # A run in progress (or awaiting recovery) holds the Driver row.
+        driver = await db.get(AgentDriverState, session.id)
         waiting = await db.scalar(select(AgentInboxItem.id).where(
             AgentInboxItem.session_id == session.id, AgentInboxItem.user_id == job.user_id,
             AgentInboxItem.state.in_(("accepted", "claimed"))).limit(1))
-        if (execution is not None and execution.run_id is not None) or waiting or await blocked_by_locked(db, session):
+        if (driver is not None and driver.phase != "idle") or waiting or await blocked_by_locked(db, session):
             return False
         stored = await db.scalar(select(VideoJob).where(VideoJob.id == job.id, VideoJob.user_id == job.user_id,
             VideoJob.session_id == session.id, VideoJob.status == "completed",

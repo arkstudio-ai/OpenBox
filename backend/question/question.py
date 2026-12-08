@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from agent import extensions as ext
+from agent.driver import driver_hold_locked, driver_live_locked
 from bus import bus
 from core.identifier import generate_id
 from db.base import get_db_session
@@ -257,7 +258,10 @@ async def ask(
     async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
         if session.parent_id and session.kind != "cron":
             raise ValueError("Return this clarification to the parent agent; subagents cannot ask the user directly")
-        if ticket and (ticket.session_id != session_id or ticket.user_id != user_id or not runtime.owns(execution, ticket)):
+        # Read once: the Session lock keeps who holds the Driver row until commit.
+        hold = await driver_hold_locked(db, session_id)
+        if ticket and (ticket.session_id != session_id or ticket.user_id != user_id
+                       or runtime.start_verdict(execution.generation, hold, ticket) is not None):
             raise QuestionGone("superseded")
         if not part_id or not message_id:
             raise ValueError("A durable question requires a persisted tool call to receive its answer")
@@ -320,7 +324,7 @@ async def ask(
                 if trace:
                     from agent.recording import record
                     await record("part.committed", {"part": part.data}, db=db, context=trace)
-            if not runtime.is_live(execution):
+            if hold is None or not hold.live:
                 session.status = "waiting_input"
             request = _request(row)
             await ext.question_waiting_locked(db, session, row)
@@ -500,7 +504,7 @@ async def resolve_locked(db, session, execution, row, *, answers, attachments=No
     execution.next_attempt_at = None
     execution.updated_at = runtime.now()
     await db.flush()
-    if not runtime.is_live(execution):
+    if not await driver_live_locked(db, execution.session_id):
         session.status = await runtime.waiting_status(db, execution)
     return True
 

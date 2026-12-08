@@ -53,13 +53,12 @@ async def pending(*, expires_at=None, settle_inbox=False):
                     user_id=lease.user_id, workspace_id=args["workspace_id"], message_id=message.id, part_id=part.id))
         message.finish = "waiting_input"
         await update_message_info(message, user_id=lease.user_id, run_fence=fence)
-        await runtime.finish_run(ticket)
         if settle_inbox:
             from agent.inbox import settle_claimed_inbox_items
             await settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
     finally:
         runtime.current_run.reset(token)
-        await lease.release(session_status="waiting_input")
+        await lease.release(session_status="waiting_input", ending=runtime.RunEnd(ticket))
     scope = {key: args[key] for key in ("user_id", "workspace_id", "main_id")}
     request = await q.get_request(suspended.value.request_id, lease.user_id)
     binding = {"reply_id": "reply-1", "expected_request_revision": request.assistant["request_revision"],

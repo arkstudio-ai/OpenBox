@@ -20,6 +20,7 @@ from db.models.user import User
 from db.models.workspace import Workspace
 from models.message import MessageWithParts, SuggestionsPart, TextPart
 from question import runtime
+from tests.support import runs
 from tests.unit.event_log_parity import verify_agent_event_parity
 
 PAYLOAD = {"items": [
@@ -208,10 +209,10 @@ async def test_concurrent_results_cannot_duplicate_cached_part(chat):
 
 async def test_generation_waits_for_run_lease_to_be_released(chat):
     mid = await completed(chat)
-    ticket = await runtime.start_run(chat[1], chat[0])
+    ticket = await runs.start_run(chat[1], chat[0])
     await suggestions.generate_suggestions(ticket, mid, "openai/chat-picked")
     assert not chat[4]
-    await runtime.finish_run(ticket)
+    await runs.finish_run(ticket)
     await suggestions.generate_suggestions(ticket, mid, "openai/chat-picked")
     assert len(await saved(chat)) == 1
 

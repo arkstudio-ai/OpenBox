@@ -101,9 +101,9 @@ async def fresh(db, event, task):
             or driver.generation != event.generation or driver.phase not in {"running", "reserved"}
             or driver.abort_requested_at is not None or not driver.lease_expires_at
             or runtime.utc(driver.lease_expires_at) <= runtime.now()
-            or execution is None or execution.run_id != event.run_id
+            or execution is None or driver.turn_epoch != execution.generation
             or execution.generation != event.payload["binding"]["turn_generation"]
-            or not runtime.is_live(execution) or task.desired_state != "running"):
+            or task.desired_state != "running"):
         raise gone("superseded")
     part = await db.get(Part, event.part_id)
     if (part is None or part.user_id != event.user_id or part.session_id != event.session_id
@@ -142,8 +142,7 @@ async def register(request):
         driver = await db.get(AgentDriverState, request.session_id)
         if driver is None or driver.run_id != ticket.run_id:
             raise gone("superseded")
-        await assert_run_fence_locked(db, session_id=session.id, user_id=request.user_id,
-            run_id=driver.run_id, generation=driver.generation)
+        await assert_run_fence_locked(db, (session.id, driver.run_id, driver.generation), user_id=request.user_id)
         from assistant.scheduling import require_runnable_locked
         await require_runnable_locked(db, session)
         request.expires_at = (runtime.now() + timedelta(seconds=REQUEST_TTL_SECONDS)).isoformat()

@@ -580,10 +580,13 @@ class SandboxClient:
         # command, so the run fence is skipped. Tenant and resource checks below
         # still apply.
         if not stops_command(request):
-            await assert_current("tool")
             lease = current_lease()
-            if lease is not None:
-                await lease.assert_current()
+            if lease is None:
+                await assert_current("tool")
+            else:
+                # One statement: the lease and, for its run's tools, the
+                # run's turn (agent.driver.RunLease.assert_tool_current).
+                await lease.assert_tool_current()
                 if request.url.path != "/desktop/lease/release":
                     from assistant.scheduling import require_runnable
                     await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)

@@ -1,20 +1,30 @@
-"""A run finishes its question ticket exactly once, on the normal and the error path."""
+"""A run settles its turn exactly once, on the normal and the error path.
+
+The settlement is part of the transaction that ends the run's Driver lease
+(``agent.driver.RunLease.release``, ``preserve_for_recovery``); when that
+transaction fails, the lease is kept for recovery, which settles the turn.
+"""
 import pytest
 
 from tests.unit.test_durable_questions import state  # noqa: F401  (migration-backed database)
 from tests.unit.test_kernel_turn_sql_budget import _harness, _text_provider, no_network  # noqa: F401
 
 
+def _flags(ending) -> dict:
+    return {"failed": ending.failed, "interrupted": ending.interrupted, "completed": ending.completed,
+            "aborted": ending.aborted}
+
+
 @pytest.fixture
 def finishes(monkeypatch):
     from question import runtime
     calls = []
-    finish = runtime.finish_run
+    settle = runtime.settle_run_locked
 
-    async def counted(ticket, **flags):
-        calls.append(flags)
-        return await finish(ticket, **flags)
-    monkeypatch.setattr(runtime, "finish_run", counted)
+    async def counted(db, session, ending, **facts):
+        calls.append(_flags(ending))
+        return await settle(db, session, ending, **facts)
+    monkeypatch.setattr(runtime, "settle_run_locked", counted)
     return calls
 
 
@@ -32,7 +42,7 @@ async def test_a_settled_run_is_not_finished_again_when_it_closes(state, no_netw
     from tests.unit.test_durable_questions import read
     harness = await _turn(monkeypatch)
     assert await harness.loop.run_loop("s1", user_id="u1") is not None
-    assert finishes == [{"failed": False, "completed": True, "aborted": False}]
+    assert finishes == [{"failed": False, "interrupted": False, "completed": True, "aborted": False}]
     assert (await read(SessionExecution, "s1")).run_id is None
 
 
@@ -69,12 +79,17 @@ async def test_a_run_end_observer_lookup_error_does_not_leave_the_run_unfinished
 
 
 @pytest.mark.parametrize("error", [KeyError, RuntimeError])
-async def test_closing_a_run_releases_its_lease_whatever_finishing_the_ticket_raised(state, no_network,
-                                                                                      monkeypatch, error):
-    """Only the session's deletion is tolerated; any other failure propagates after the lease is released."""
+async def test_a_release_whose_settlement_fails_leaves_the_turn_to_recovery(state, no_network, monkeypatch, error):
+    """The settlement rolls back with its release: the lease is kept as a recovery marker with the run's facts.
+
+    The run does not raise; recovery settles the turn from the marker
+    (``question.runtime.recover_turn_locked``) and frees the session.
+    """
     from db.models.agent_driver import AgentDriverState
+    from db.models.question import SessionExecution
     from db.models.session import Session
     from question import runtime
+    from tests.support import runs
     from tests.unit.test_durable_questions import read
     harness = await _turn(monkeypatch)
 
@@ -84,15 +99,22 @@ async def test_closing_a_run_releases_its_lease_whatever_finishing_the_ticket_ra
     async def preserve_failed(*args, **kwargs):
         raise RuntimeError("database unavailable")
 
-    async def finish_failed(ticket, **flags):
-        raise error("finish failed")
+    async def settle_failed(*args, **kwargs):
+        raise error("settlement failed")
     monkeypatch.setattr(harness.loop, "_post_loop_cleanup", cleanup_failed)
     monkeypatch.setattr(harness.loop, "_preserve_failed_run", preserve_failed)
-    monkeypatch.setattr(runtime, "finish_run", finish_failed)
-    with pytest.raises(error, match="finish failed"):
-        await harness.loop.run_loop("s1", user_id="u1")
+    monkeypatch.setattr(runtime, "settle_run_locked", settle_failed)
+    assert await harness.loop.run_loop("s1", user_id="u1") is None
+    driver = await read(AgentDriverState, "s1")
+    turn = (await read(SessionExecution, "s1")).generation
+    assert driver.phase != "idle" and driver.turn_epoch == turn
+    assert (await read(Session, "s1")).status == "error"
+
+    await runs.recover_expired()
     driver = await read(AgentDriverState, "s1")
     assert driver.run_id is None and driver.phase == "idle"
+    execution = await read(SessionExecution, "s1")
+    assert execution.run_id is None and execution.resume_error == runtime.INTERRUPTED_ERROR
     assert (await read(Session, "s1")).status == "error"
 
 

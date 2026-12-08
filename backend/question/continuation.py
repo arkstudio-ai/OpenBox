@@ -28,6 +28,7 @@ from db.models.message import Message
 from db.models.part import Part
 from db.models.question import QuestionCheckpoint, SessionExecution
 from agent import extensions as ext
+from agent.driver import driver_live_locked, live_driver
 from agent.extensions import AnsweredQuestion, answer_interpreters, question_continuation
 from question import runtime
 
@@ -190,7 +191,7 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
     """Apply accepted decisions exactly once; return the generation to resume."""
     events = []
     async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
-        if not execution.resume_pending or runtime.is_live(execution):
+        if not execution.resume_pending or await driver_live_locked(db, session_id):
             return None
         if await ext.hold_locked(db, session, ext.HoldPoint.ANSWER_APPLY, lock=True) is not None:
             # Saving an answer never bypasses a product's hold (a paused Task).
@@ -322,7 +323,7 @@ async def expire_questions() -> None:
                             **part.data, "status": "error", "error": "Question expired; no approval was granted.",
                             "metadata": {**(part.data.get("metadata") or {}), "question_status": "expired"}}))
                 await db.flush()
-                if not runtime.is_live(execution):
+                if not await driver_live_locked(db, session_id):
                     session.status = await runtime.waiting_status(db, execution)
                 status = session.status
             runtime.publish_invalidated(due)
@@ -355,10 +356,10 @@ class QuestionContinuationWorker:
         self.runs.clear()
 
     async def tick(self):
-        # Recovery, expiry and resume are independent: one failing phase must
-        # not stall the others for every session.
-        for phase, sweep in (("lease recovery", runtime.recover_expired_runs),
-                             ("question expiry", expire_questions),
+        # Expiry and resume are independent: one failing phase must not stall
+        # the other for every session. A dead run's turn is settled by its
+        # Driver recovery (agent.recovery.repair_interrupted_session).
+        for phase, sweep in (("question expiry", expire_questions),
                              ("question resume", self._resume_answered)):
             try:
                 await sweep()
@@ -370,8 +371,9 @@ class QuestionContinuationWorker:
         async with get_db_session() as db:
             candidates = (await db.execute(select(SessionExecution.session_id, SessionExecution.user_id, SessionExecution.generation).where(
                 SessionExecution.resume_pending == True,  # noqa: E712
-                or_(SessionExecution.lease_until.is_(None), SessionExecution.lease_until <= runtime.now()),
                 or_(SessionExecution.next_attempt_at.is_(None), SessionExecution.next_attempt_at <= runtime.now()),
+                # A live run keeps the session; its own end settles the answer.
+                ~live_driver(SessionExecution.session_id),
             ).order_by(SessionExecution.updated_at).limit(100))).all()
         for session_id, user_id, candidate_generation in candidates:
             if session_id in self.runs:
@@ -397,7 +399,7 @@ class QuestionContinuationWorker:
         except ValueError as exc:
             log.exception("Question continuation failed for %s", session_id)
             async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
-                if execution.generation != candidate_generation or runtime.is_live(execution):
+                if execution.generation != candidate_generation or await driver_live_locked(db, session_id):
                     return
                 execution.resume_pending = False
                 execution.resume_error = str(exc)

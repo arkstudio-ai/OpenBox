@@ -6,6 +6,7 @@ push. Call transactional helpers from the transaction that commits the result.
 from sqlalchemy import select, update
 
 from auth.mobile import lock_mutation, lock_notification, now, utc
+from db.models.agent_driver import AgentDriverState
 from db.models.push import PushDelivery, PushDevice, PushMessage
 from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
@@ -73,7 +74,7 @@ async def task_finished(db, session, ticket, *, failed=False):
         # The video tool's inline wait budget lets the model end its run while
         # the film is still rendering upstream; video.job_recovery wakes the
         # session with a followup turn once the job settles, and that turn's
-        # own finish_run sends 「任务完成」 after the film is attached. A Light
+        # own run end sends 「任务完成」 after the film is attached. A Light
         # cut likewise attaches itself later with its own footage_edit_ready /
         # first_video_ready. Sending it here would reach the owner minutes
         # before the film does.
@@ -145,8 +146,10 @@ async def permission_waiting(request, ticket):
     async with get_db_session() as db:
         session = await db.get(Session, request.session_id)
         execution = await db.get(SessionExecution, request.session_id)
+        driver = await db.get(AgentDriverState, request.session_id)
         if (not session or session.parent_id or session.kind == "cron" or not execution
-                or execution.run_id != ticket.run_id or execution.generation != ticket.generation):
+                or execution.generation != ticket.generation or not _serving(driver, execution)
+                or driver.run_id != ticket.run_id):
             return
         await emit(db, user_id=request.user_id, workspace_id=session.workspace_id, session_id=session.id,
             kind="approval_required", event_key=f"permission:{request.id}", name=session.title,
@@ -209,11 +212,12 @@ async def auth_blocked(db, account, *, session_id=None, user_id=None):
     if session_id and user_id:
         session = await db.get(Session, session_id)
         execution = await db.get(SessionExecution, session_id)
+        driver = await db.get(AgentDriverState, session_id)
         if (session and session.user_id == user_id and session.workspace_id == account.workspace_id
-                and not session.parent_id and session.kind != "cron" and execution and execution.run_id
-                and execution.lease_until and utc(execution.lease_until) > now()):
+                and not session.parent_id and session.kind != "cron" and execution
+                and _serving(driver, execution)):
             await emit(db, user_id=user_id, workspace_id=account.workspace_id, session_id=session_id,
-                kind="platform_auth_expired", event_key=f"auth:{account.id}:{execution.run_id}",
+                kind="platform_auth_expired", event_key=f"auth:{account.id}:{driver.run_id}",
                 name=account.platform, action_id=account.id,
                 guard={"kind": "auth", "id": account.id, "generation": execution.generation})
     jobs = (await db.scalars(select(PublishJob).where(PublishJob.platform_account_id == account.id,
@@ -223,6 +227,13 @@ async def auth_blocked(db, account, *, session_id=None, user_id=None):
             kind="platform_auth_expired", event_key=f"auth:{account.id}:publish:{job.id}",
             name=account.platform, action_id=account.id,
             guard={"kind": "auth", "id": account.id, "publishId": job.id})
+
+
+def _serving(driver, execution) -> bool:
+    """A run holds the session's live Driver lease (agent.driver._is_live, on this clock) for its current turn."""
+    return bool(driver is not None and driver.phase != "idle" and driver.run_id
+                and driver.lease_expires_at and utc(driver.lease_expires_at) > now()
+                and driver.turn_epoch == execution.generation)
 
 
 async def guard_valid(db, message):
@@ -265,11 +276,11 @@ async def guard_valid(db, message):
         execution = await db.get(SessionExecution, session_id)
         if not execution or execution.generation != guard["generation"]:
             return False
+        driver = await db.get(AgentDriverState, session_id)
         if kind == "permission":
-            return bool(execution.run_id == guard["runId"] and execution.lease_until
-                        and utc(execution.lease_until) > now())
+            return bool(_serving(driver, execution) and driver.run_id == guard["runId"])
         session = await db.get(Session, session_id)
-        return bool(not execution.run_id and not execution.resume_pending and session
+        return bool((driver is None or driver.phase == "idle") and not execution.resume_pending and session
                     and session.status == ("error" if guard["failed"] else "idle"))
     if kind == "cron":
         from db.models.cron import CronJob, CronRun

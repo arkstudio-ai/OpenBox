@@ -18,6 +18,7 @@ from db.models.question import SessionExecution
 from db.models.session import Session
 from models.message import ToolPartData, ToolStatus
 from question import runtime
+from tests.support import runs
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from tests.unit.test_run_fencing_api import (  # noqa: F401
     acting_as,
@@ -140,7 +141,8 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
     monkeypatch.setattr("core.config.get_config", lambda: config)
     from session.session import create_assistant_message, create_user_message, save_part, update_part_data
     from tool import task
-    monkeypatch.setattr(runtime, "LEASE_SECONDS", 0.6)
+    # The parent's lease monitor renews, and so notices that its turn moved, five times a second.
+    monkeypatch.setattr("agent.driver.HEARTBEAT_SECONDS", 0.2)
     child_streaming = endless_provider(monkeypatch, loop_harness.processor)
     prompt = await create_user_message("s1", "Delegate the research", user_id="u1")
     from agent import driver
@@ -149,7 +151,7 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
     lease = await driver.reserve_run("s1", "u1", trigger_message_id=prompt.id)
     parent = await runtime.start_run("s1", "u1", driver_lease=lease)
     lease_token = driver.bind_current_lease(lease)
-    parent_abort = asyncio.Event()
+    parent_abort = lease.abort
     with acting_as(parent):
         assistant = await create_assistant_message("s1", prompt.id, user_id="u1")
         card = ToolPartData(tool="task", status=ToolStatus.RUNNING, input={}, call_id="delegate",
@@ -162,7 +164,6 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
             tool_ids=("task",), permission_rules=[Rule(permission="*", pattern="*", action="allow")],
             guard_rules=(),
         ).to_json()
-        heartbeat = asyncio.create_task(runtime.heartbeat(parent, parent_abort))
         delegation = asyncio.create_task(task.execute(
             task.TaskArgs(description="Research", prompt="Look it up", subagent_type="explore"), ctx))
     try:
@@ -176,15 +177,15 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
         await supersede_elsewhere("s1")
         revoked_at = time.monotonic()
         await asyncio.wait_for(asyncio.shield(delegation), timeout=15)
-        # Bound: one parent heartbeat (a third of the lease) plus the child's unwinding.
+        # Bound: one renewal of the parent's lease plus the child's unwinding.
         assert time.monotonic() - revoked_at < 5
+        # Read before the release below, which clears the run's abort signal.
+        assert parent_abort.is_set() and runtime.is_revoked(parent.run_id)
     finally:
-        heartbeat.cancel()
         delegation.cancel()
-        await asyncio.gather(heartbeat, delegation, return_exceptions=True)
+        await asyncio.gather(delegation, return_exceptions=True)
         driver.reset_current_lease(lease_token)
         await lease.release()
-    assert parent_abort.is_set() and runtime.is_revoked(parent.run_id)
     assert (await read(SessionExecution, child_id)).run_id is None
 
     # The superseded parent can no longer write its own tool card.
@@ -201,7 +202,7 @@ async def test_parent_superseded_elsewhere_spawns_no_subagent(state, monkeypatch
     async def run_child(ctx, child_id):
         spawned.append(child_id)
     monkeypatch.setattr(task, "_run_child", run_child)
-    parent = await runtime.start_run("s1", "u1")
+    parent = await runs.start_run("s1", "u1")
     await supersede_elsewhere("s1")
     ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1")
     with acting_as(parent), pytest.raises(runtime.RunRevoked):
@@ -251,7 +252,7 @@ async def _injected_rows(run_id: str) -> list:
 async def test_revoked_run_flush_consumes_no_cron_result(state, recording):
     from cron.injector import flush_pending_cron_results
     run_id = await _cron_result("The dashboard is green")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     await supersede_elsewhere("s1")
     with acting_as(ticket):
         with pytest.raises(runtime.RunRevoked):

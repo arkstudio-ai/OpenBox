@@ -62,13 +62,20 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # (重构 6). Raised 2026-12-09 by one statement per run, no commit: start_run
 # writes the turn the run serves onto the Driver row in its admission
 # transaction (docs/plans/run-single-lease.md, step 1); the progress marks
-# replaced the Driver checks they follow and cost nothing. Step 4 of that
-# plan removes more than this.
+# replaced the Driver checks they follow and cost nothing. Raised 2026-12-09
+# by one statement per run, no commit: finish_run takes the run's turn off its
+# Driver row before the release (step 2, readers judge runs by that row).
+# Lowered 2026-12-09 by step 4 of that plan, by 7 statements and 5 commits on
+# a text turn and 9 and 7 on a tool turn: the release settles the turn in its
+# own transaction (finish_run's transaction, its status read, and the
+# finalizer's session read are gone), each step and model request checks the
+# lease and the turn in one statement instead of two, and the request boundary
+# no longer marks progress on the execution row as well.
 BUDGET = {
-    ("baseline", "text"): (190, 51),
-    ("baseline", "tool"): (299, 88),
-    ("production", "text"): (229, 59),
-    ("production", "tool"): (339, 97),
+    ("baseline", "text"): (184, 46),
+    ("baseline", "tool"): (291, 81),
+    ("production", "text"): (223, 54),
+    ("production", "tool"): (331, 90),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

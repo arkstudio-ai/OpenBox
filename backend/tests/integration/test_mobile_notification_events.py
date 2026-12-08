@@ -20,6 +20,7 @@ from notifications import events
 from notifications.runtime import PushWorker
 from question import question, runtime
 from tests.integration.test_mobile_push_api import setup, login, bind, make_due_in_background  # noqa: F401
+from tests.support import runs
 
 
 @pytest.fixture
@@ -63,6 +64,8 @@ async def ask_question(session, user):
 @pytest.mark.parametrize("outcome", ["completed", "failed", "idle", "cancelled", "waiting", "child", "cron"])
 async def test_only_explicit_top_level_terminal_results_notify(task, outcome):
     session, user, fake = task
+    # Started first: the parent link below would hold a new reservation for its Task.
+    ticket = await runs.start_run(session.id, user)
     if outcome in {"child", "cron"}:
         async with get_db_session() as db:
             saved = await db.get(Session, session.id)
@@ -70,7 +73,6 @@ async def test_only_explicit_top_level_terminal_results_notify(task, outcome):
                 saved.parent_id = session.id
             else:
                 saved.kind = "cron"
-    ticket = await runtime.start_run(session.id, user)
     if outcome == "cancelled":
         await runtime.cancel_session(session.id, user)
     if outcome == "waiting":
@@ -80,8 +82,8 @@ async def test_only_explicit_top_level_terminal_results_notify(task, outcome):
                 await ask_question(session, user)
         finally:
             runtime.current_run.reset(context)
-    await runtime.finish_run(ticket, completed=outcome != "idle", failed=outcome == "failed")
-    await runtime.finish_run(ticket, completed=True)  # Duplicate finalization.
+    await runs.finish_run(ticket, completed=outcome != "idle", failed=outcome == "failed")
+    await runs.finish_run(ticket, completed=True)  # Duplicate finalization.
     await make_due_in_background(user)
     await PushWorker(fake).tick()
     expected = {"completed": "task_completed", "failed": "task_failed", "waiting": "input_required"}.get(outcome)
@@ -106,8 +108,8 @@ async def test_question_resolution_cancels_waiting_notification_in_same_transact
 
 async def test_new_turn_invalidates_an_unsent_completion(task):
     session, user, fake = task
-    ticket = await runtime.start_run(session.id, user)
-    await runtime.finish_run(ticket, completed=True)
+    ticket = await runs.start_run(session.id, user)
+    await runs.finish_run(ticket, completed=True)
     async with runtime.transaction(session.id, user) as (db, _, execution):
         await runtime.invalidate_locked(db, execution)
     await make_due_in_background(user)
@@ -119,7 +121,7 @@ async def test_permission_ask_and_reply_notify_only_while_actually_blocked(task,
     from permission import permission
     session, user, fake = task
     monkeypatch.setattr(permission, "_get_redis_client", lambda: None)
-    ticket = await runtime.start_run(session.id, user)
+    ticket = await runs.start_run(session.id, user)
     context = runtime.current_run.set(ticket)
     waiter = asyncio.create_task(permission.ask(session.id, "edit", ["secret.txt"], user_id=user))
     runtime.current_run.reset(context)
@@ -138,7 +140,7 @@ async def test_permission_ask_and_reply_notify_only_while_actually_blocked(task,
     finally:
         waiter.cancel()
         await asyncio.gather(waiter, return_exceptions=True)
-        await runtime.finish_run(ticket)
+        await runs.finish_run(ticket)
 
 
 async def create_cron(session, user, *, schedule=None, notify=True, status="ok", summary="有新结果"):
@@ -207,7 +209,7 @@ async def test_publish_submission_and_expiry_are_quiet_confirmed_result_notifies
 async def test_auth_maintenance_is_quiet_but_an_affected_active_task_notifies(task):
     from db.models.platform_account import PlatformAccount
     session, user, fake = task
-    ticket = await runtime.start_run(session.id, user)
+    ticket = await runs.start_run(session.id, user)
     async with get_db_session() as db:
         account = PlatformAccount(id=uuid4().hex, workspace_id=session.workspace_id, bound_by_user_id=user,
             platform="douyin", auth_kind="oauth", external_id="platform-user", scopes="", status="expired",
@@ -227,7 +229,7 @@ async def test_auth_maintenance_is_quiet_but_an_affected_active_task_notifies(ta
     await make_due_in_background(user)
     await PushWorker(fake).tick()
     assert fake.sent == []
-    await runtime.finish_run(ticket)
+    await runs.finish_run(ticket)
 
 
 async def test_business_transaction_rollback_does_not_leave_an_outbox_entry(task):

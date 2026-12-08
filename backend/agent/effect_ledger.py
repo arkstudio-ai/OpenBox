@@ -551,13 +551,7 @@ async def _append_evidence(
 async def _assert_agent_fence_locked(db, fence: EffectRunFence) -> None:
     from agent.driver import assert_run_fence_locked
 
-    await assert_run_fence_locked(
-        db,
-        session_id=fence.session_id,
-        user_id=fence.tenant_id,
-        run_id=fence.run_id,
-        generation=fence.generation,
-    )
+    await assert_run_fence_locked(db, (fence.session_id, fence.run_id, fence.generation), user_id=fence.tenant_id)
 
 
 def _claim_matches(claim: EffectClaim):

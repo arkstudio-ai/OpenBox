@@ -21,6 +21,7 @@ from db.models.session import Session
 from db.models.video_job import VideoJob
 from models.message import TextPart, ToolPartData, ToolStatus
 from question import runtime
+from tests.support import runs
 from session.internal_parts import (
     PROVIDER_TRANSCRIPT_KIND,
     TOOL_REVEAL_KIND,
@@ -50,7 +51,7 @@ BINDING = ProviderCapabilityBinding(provider="openai", endpoint="https://api.exa
 async def _owned_turn():
     """A live run that already wrote its assistant message and a capability_search result."""
     prompt = await create_user_message("s1", "Find the right tool", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     with acting_as(ticket):
         assistant = await create_assistant_message("s1", prompt.id, user_id="u1")
         search = ToolPartData(tool="capability_search", status=ToolStatus.COMPLETED, input={"query": "read"},
@@ -124,7 +125,7 @@ async def test_revoked_run_cannot_commit_chat_session_or_provider_state(state, r
         await create_user_message("s1", "New requirements", user_id="u1")
     else:
         await expire_lease()
-        await runtime.recover_expired_runs()
+        await runs.recover_expired()
     action, probe = _write(kind, assistant, search, "after-revocation")
     with acting_as(ticket), pytest.raises(runtime.RunRevoked) as refused:
         await action()
@@ -157,11 +158,11 @@ async def test_detached_video_finalization_attaches_after_finish_but_not_after_s
     from tool import video_production
     from tool.tool import ToolContext
     prompt = await create_user_message("s1", "Make a clip", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     with acting_as(ticket):
         assistant = await create_assistant_message("s1", prompt.id, user_id="u1")
     ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1", message_id=assistant.id)
-    await runtime.finish_run(ticket, completed=True)
+    await runs.finish_run(ticket, completed=True)
 
     # The finalization task inherited the run's identity and outlives the run.
     finished = await _finished_video("after-finish")
@@ -177,14 +178,14 @@ async def test_detached_video_finalization_attaches_after_finish_but_not_after_s
 
     # The refused attach leaves no claim behind: the run that owns the new turn
     # can still put the finished video into its own reply.
-    current = await runtime.start_run("s1", "u1")
+    current = await runs.start_run("s1", "u1")
     with acting_as(current):
         reply = await create_assistant_message("s1", retry.id, user_id="u1")
         owner_ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1", message_id=reply.id)
         assert await video_production._attach_completed(await read(VideoJob, late.id), owner_ctx)
     assert await _attached(late.output_asset_id)
     assert (await read(VideoJob, late.id)).attached_message_id == reply.id
-    await runtime.finish_run(current, completed=True)
+    await runs.finish_run(current, completed=True)
 
 
 async def test_standalone_await_and_concurrent_attach_share_one_final_card_per_user_turn(state, monkeypatch):

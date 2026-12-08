@@ -1002,10 +1002,8 @@ async def test_fenced_sqlite_write_blocks_takeover_until_commit(
         async with isolated_db() as db:
             await driver.assert_run_fence_locked(
                 db,
-                session_id=session_id,
+                (session_id, first.run_id, first.generation),
                 user_id=user_id,
-                run_id=first.run_id,
-                generation=first.generation,
             )
             fence_entered.set()
             await allow_commit.wait()
@@ -1083,10 +1081,8 @@ async def test_fence_uses_session_then_driver_lock_order():
 
     await driver.assert_run_fence_locked(
         FakeDB(),
-        session_id="session",
+        ("session", "run", 1),
         user_id="user",
-        run_id="run",
-        generation=1,
     )
 
     assert "sessions" in statements[0]

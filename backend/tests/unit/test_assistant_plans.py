@@ -71,10 +71,9 @@ async def pending(*, content=PLAN):
         message.finish = "waiting_input"
         await update_message_info(message, user_id=lease.user_id, run_fence=fence)
         await inbox.settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
-        await runtime.finish_run(ticket)
     finally:
         runtime.current_run.reset(token)
-        await lease.release(session_status="waiting_input")
+        await lease.release(session_status="waiting_input", ending=runtime.RunEnd(ticket))
     request = await q.get_request(suspended.value.request_id, lease.user_id)
     binding = {"reply_id": "plan-reply", "expected_request_revision": request.assistant["request_revision"],
         "options_hash": request.assistant["options_hash"], "source_ref": {"kind": "card"}}
@@ -393,5 +392,5 @@ async def test_physical_snapshot_settles_before_question_suspends(gateway, resou
             assert await db.scalar(select(QuestionCheckpoint.id).where(QuestionCheckpoint.part_id == ctx.part_id))
         assert len(sent) == 1 and sent[0].url.path == "/execute"
     finally:
-        await runtime.finish_run(ticket)
+        await lease.release(ending=runtime.RunEnd(ticket))
         runtime.current_run.reset(token)

@@ -60,9 +60,13 @@ async def record_job_in_tx(db, job, *, submitted=False, session_id: str | None =
         digest = hashlib.sha256(repr(sorted(data.items(), key=lambda item: item[0])).encode()).hexdigest()[:24]
     await record(kind, data, context=context, db=db, event_id=f"job:{job.id}:{digest}")
     if not submitted and job.status in _TERMINAL and context.run_id:
+        from db.models.agent_driver import AgentDriverState
         from db.models.question import SessionExecution
+        # The run that dispatched the job no longer serves its session's turn.
+        driver = await db.get(AgentDriverState, source_session)
         execution = await db.get(SessionExecution, source_session)
-        if execution is None or execution.run_id != context.run_id:
+        if (driver is None or execution is None or driver.run_id != context.run_id
+                or driver.turn_epoch != execution.generation):
             await record("operation.late_result", {
                 "job_id": job.id, "original_run_id": context.run_id,
                 "status": data["status"], "result": data.get("result"),

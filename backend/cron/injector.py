@@ -316,14 +316,13 @@ async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, 
             raise ValueError("Cron callback owner changed")
         if run is not None and run.injected:
             return
-        from agent.driver import current_run_fence
+        from agent.driver import assert_run_fence_locked, current_run_fence
         from session import transcript_writer
-        from session.internal_parts import _assert_run_fence
         fence = current_run_fence()
         # runtime.transaction already owns the Session write transaction.
         # Validate a flushing Agent's fence without starting another one.
-        await _assert_run_fence(db, fence if fence and fence[0] == session_id else None,
-                                session_id=session_id, user_id=user_id)
+        await assert_run_fence_locked(db, fence if fence and fence[0] == session_id else None,
+                                      session_id=session_id, user_id=user_id)
         # A callback is its own completed synthetic exchange, independent of
         # the human turn whose finally block may be flushing it (no run fence).
         # Its facts follow input.injected below; it is announced after commit.

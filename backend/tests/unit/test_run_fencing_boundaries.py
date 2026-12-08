@@ -12,6 +12,7 @@ from pydantic import BaseModel
 import db.base as database
 from db.models.session import Session
 from question import runtime
+from tests.support import runs
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from tests.unit.test_run_fencing_api import (  # noqa: F401
     acting_as,
@@ -82,21 +83,22 @@ async def test_revoked_run_starts_no_provider_request_meter_or_paid_submit(state
         "complete": lambda: complete("test/model", ctx, [], billing_kind="bash_judge"),
         "capture_service_dispatch": lambda: _paid_submit(submitted),
     }
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     with acting_as(ticket):
         for request in requests.values():
             await request()
-    await runtime.finish_run(ticket)
+    await runs.finish_run(ticket)
     reached = (list(provider.meters), list(provider.streams), list(submitted))
     assert reached == (["chat", "bash_judge"], ["chat", "bash_judge"], [True])
 
     for name, request in requests.items():
-        ticket = await runtime.start_run("s1", "u1")
+        ticket = await runs.start_run("s1", "u1")
         assert ticket is not None, name
         await supersede_elsewhere()
         with acting_as(ticket), pytest.raises(runtime.RunRevoked) as refused:
             await request()
         assert refused.value.reason == "superseded", name
+        await runs.lease_of(ticket).release()  # The superseded run stops.
     assert (provider.meters, provider.streams, submitted) == reached
 
 
@@ -106,8 +108,8 @@ async def test_title_and_suggestions_may_follow_the_finished_run_but_never_a_new
     async with database.get_db_session() as db:
         (await db.get(Session, "s1")).title = ""
     prompt = await create_user_message("s1", "Plan a launch video", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
-    await runtime.finish_run(ticket, completed=True)
+    ticket = await runs.start_run("s1", "u1")
+    await runs.finish_run(ticket, completed=True)
     user_message = next(message for message in await get_messages("s1", user_id="u1")
                         if message.id == prompt.id)
     suggestions_ctx = ToolContext(session_id="s1", user_id="u1", message_id=prompt.id)
@@ -162,7 +164,7 @@ async def test_revoked_run_executes_no_tool_batch_child_or_defined_tool(state, t
     def batched(label):
         return batch.execute(batch.BatchArgs(invocations=[batch.Invocation(tool="effect",
                                                                            parameters={"label": label})]), batch_ctx)
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     with acting_as(ticket):
         await tools.hooks.wrap_execute("effect", tools.defined.execute, {"label": "owned"}, tools.ctx,
                                        part_id="owned", tool_info=tools.defined)
@@ -182,7 +184,7 @@ async def test_revoked_run_executes_no_tool_batch_child_or_defined_tool(state, t
 
 
 async def test_tool_output_stops_publishing_once_the_run_is_revoked(state, tools):
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
 
     async def streaming(args, ctx):
         await ctx.update_output("before revocation")

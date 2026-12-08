@@ -212,8 +212,7 @@ async def lock_context(db, context):
     # acquire the main Session from an execution-held continuation transaction.
     from agent.driver import assert_run_fence_locked
     ctx = context.ctx
-    await assert_run_fence_locked(db, session_id=ctx.session_id, user_id=ctx.user_id,
-        run_id=ctx.run_id, generation=ctx.run_generation)
+    await assert_run_fence_locked(db, (ctx.session_id, ctx.run_id, ctx.run_generation), user_id=ctx.user_id)
 
 
 async def source_for(db, task, kind, request_id, source_ref, context, expected):

@@ -309,27 +309,21 @@ async def prepare_agent_event_write(
     """
     await begin_session_write(db)
     if run_fence is not None:
-        fence_session_id, run_id, generation = run_fence
-        if fence_session_id != session_id:
-            from agent.driver import LeaseLostError
-
-            raise LeaseLostError("Agent event fence targets another session")
-        from agent.driver import _assert_owned_driver_fence_locked
+        from agent.driver import assert_run_fence_locked
         from question import runtime
 
         # Load and lock the row once. Lock order remains Session -> Driver;
         # execution revocation is checked afterwards while both locks hold.
         session_row = await runtime.lock_for_write(db, session_id, user_id)
-        await _assert_owned_driver_fence_locked(
-            db,
-            session_id=session_id,
-            user_id=user_id,
-            run_id=run_id,
-            generation=generation,
-        )
-        if runtime.bound_ticket(session_id) is not None:
+        await assert_run_fence_locked(db, run_fence, session_id=session_id, user_id=user_id,
+                                      session_locked=True)
+        ticket = runtime.bound_ticket(session_id)
+        if ticket is not None:
             execution = await runtime.execution_locked(db, session_id, user_id)
-            runtime.assert_current_locked(execution, session_id)
+            # The exact fence above found the fence's run holding the Driver row:
+            # the write rule needs no second read of it for that run's writes.
+            await runtime.assert_current_locked(
+                db, execution, session_id, **({"serving_run_id": ticket.run_id} if ticket.run_id == run_fence[1] else {}))
         return session_row
     from session.internal_parts import lock_fenced
     return await lock_fenced(db, session_id, user_id)

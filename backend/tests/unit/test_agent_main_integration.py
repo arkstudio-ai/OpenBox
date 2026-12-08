@@ -17,7 +17,7 @@ async def test_driver_and_question_runtime_share_run_identity(state):
         assert ticket.run_id == lease.run_id
         assert (await read(Session, "s1")).workspace_id == "w1"
         assert (await read(SessionExecution, "s1")).run_id == lease.run_id
-        await runtime.finish_run(ticket, completed=True)
+        assert await lease.release(ending=runtime.RunEnd(ticket, completed=True))
     finally:
         await lease.release()
 
@@ -67,8 +67,7 @@ async def test_question_answer_updates_canonical_history_with_driver_generation(
             request_id = await checkpoint(part_id="p-generation")
         finally:
             runtime.current_run.reset(token)
-        await runtime.finish_run(ticket)
-        await lease.release()
+        await lease.release(ending=runtime.RunEnd(ticket))
         await question.reply(request_id, [["Yes"]], "u1")
         statuses = [data for event, data in state if event == "session.status"]
         assert statuses[-1]["status"] == "queued"
@@ -80,8 +79,7 @@ async def test_question_answer_updates_canonical_history_with_driver_generation(
         assert part.status == "completed"
         assert part.metadata["answers"] == [["Yes"]]
     finally:
-        await runtime.finish_run(ticket)
-        await lease.release()
+        await lease.release(ending=runtime.RunEnd(ticket))
 
 
 def test_existing_provider_configuration_supports_basic_subagents():

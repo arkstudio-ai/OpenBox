@@ -58,8 +58,7 @@ async def call(monkeypatch):
     value = SimpleNamespace(lease=lease, ticket=ticket, ctx=ctx, part=part, created=created,
         scope={key: args[key] for key in ("user_id", "workspace_id", "main_id")})
     yield value
-    await runtime.finish_run(ticket)
-    await lease.release(session_status="idle")
+    await lease.release(session_status="idle", ending=runtime.RunEnd(ticket))
 
 
 async def register(call):

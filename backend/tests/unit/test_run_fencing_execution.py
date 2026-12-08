@@ -23,6 +23,7 @@ from db.models.session import Session
 from db.models.video_job import VideoJob
 from question import question as q
 from question import runtime
+from tests.support import runs
 from question.continuation import QuestionContinuationWorker, apply_answers, expire_questions
 from session.session import create_assistant_message, create_user_message, delete_messages_from, delete_session
 from tests.unit.test_durable_questions import checkpoint, read, state  # noqa: F401
@@ -89,10 +90,10 @@ def resumed_runs(monkeypatch) -> list:
     started = []
 
     async def run(session_id, user_id, expected_generation):
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
         started.append(session_id)
         if ticket:
-            await runtime.finish_run(ticket)
+            await runs.finish_run(ticket)
     monkeypatch.setattr("agent.loop.run_loop", run)
     return started
 
@@ -126,7 +127,7 @@ async def test_stop_then_lease_expiry_keeps_the_session_usable_and_every_sweep_r
     assert await abort_session_turn("s1", "u1", reason="user_stop")
     await unwinding
     # The stopped run unwinds late; its finish no longer owns the session.
-    await runtime.finish_run(ticket, completed=True)
+    await runs.finish_run(ticket, completed=True)
     expiring = await ask_in("s3", expires_at=runtime.now() - PAST)
     answered = await ask_in("s4")
     await q.reply(answered, [["Yes"]], "u1")
@@ -141,11 +142,11 @@ async def test_stop_then_lease_expiry_keeps_the_session_usable_and_every_sweep_r
 
     # The session stays usable: prompt, regenerate, a second stop and delete.
     retry = await create_user_message("s1", "Try again", user_id="u1")
-    rerun = await runtime.start_run("s1", "u1")
+    rerun = await runs.start_run("s1", "u1")
     assert rerun is not None
     with acting_as(rerun):
         reply = await create_assistant_message("s1", retry.id, user_id="u1")
-    await runtime.finish_run(rerun, completed=True)
+    await runs.finish_run(rerun, completed=True)
     assert await delete_messages_from("s1", reply.id, user_id="u1") == retry.id
     await abort_session_turn("s1", "u1", reason="user_stop", was_active=False)
     await abort_session_turn("s1", "u1", reason="user_stop", was_active=False)
@@ -237,10 +238,10 @@ async def _apply(operation: str, session_id: str, ticket) -> None:
     elif operation == "invalidate":
         await create_user_message(session_id, "Replacement", user_id="u1")
     elif operation == "finish":
-        await runtime.finish_run(ticket, completed=True)
+        await runs.finish_run(ticket, completed=True)
     elif operation == "recover":
         await expire_lease(session_id)
-        await runtime.recover_expired_runs()
+        await runs.recover_expired()
     else:
         assert await delete_session(session_id, "u1")
 
@@ -260,7 +261,7 @@ async def test_every_ordering_records_exactly_one_terminal_fact_per_run(state, r
         session_id = f"order-{index}"
         await add_session(session_id)
         await create_user_message(session_id, "Work", user_id="u1")
-        ticket = await runtime.start_run(session_id, "u1")
+        ticket = await runs.start_run(session_id, "u1")
         deleted = False
         for operation in order:
             try:
@@ -311,11 +312,17 @@ async def test_run_start_times_are_bounded_and_taken_by_terminal_paths_that_reco
     assert "run-5" not in starts and len(starts) == runtime._RUN_STARTS_LIMIT - 1
 
 
-async def test_poisoned_lease_is_released_quietly_by_recovery_and_by_new_input(state, emitted, monkeypatch):
+async def test_a_poisoned_mirror_is_ignored_by_recovery_and_cleared_quietly_by_new_input(state, emitted, monkeypatch):
+    """The execution row's run copies are written only for processes of the previous release.
+
+    A leftover copy without a live Driver row is no run: recovery leaves the
+    session alone, and new input clears it without a second terminal fact.
+    """
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
     await create_user_message("s1", "Work", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     await runtime.cancel_session("s1", "u1")
+    await runs.lease_of(ticket).release()  # The cancelled run stops and lets go of its lease.
     assert len(_terminal_facts(emitted, ticket.run_id)) == 1
 
     async def poison(lease_until):
@@ -327,9 +334,10 @@ async def test_poisoned_lease_is_released_quietly_by_recovery_and_by_new_input(s
                 run_id=ticket.run_id, run_generation=ticket.generation, lease_until=lease_until))
 
     await poison(runtime.now() - PAST)
-    await runtime.recover_expired_runs()
+    await runs.recover_expired()
     execution = await read(SessionExecution, "s1")
-    assert execution.run_id is None and execution.resume_error is None
+    # Nothing of this release reads the copy; the next start or new input overwrites it.
+    assert execution.run_id == ticket.run_id and execution.resume_error is None
     assert (await read(Session, "s1")).status == "idle"
     assert not published(state, "session.error")
     assert len(_terminal_facts(emitted, ticket.run_id)) == 1
@@ -338,7 +346,7 @@ async def test_poisoned_lease_is_released_quietly_by_recovery_and_by_new_input(s
     await create_user_message("s1", "Next request", user_id="u1")
     assert (await read(SessionExecution, "s1")).run_id is None
     assert len(_terminal_facts(emitted, ticket.run_id)) == 1
-    assert await runtime.start_run("s1", "u1") is not None
+    assert await runs.start_run("s1", "u1") is not None
 
 
 def _terminal_facts(events: list[dict], run_id: str) -> list[dict]:
@@ -347,8 +355,8 @@ def _terminal_facts(events: list[dict], run_id: str) -> list[dict]:
 
 async def test_recovery_isolates_a_failing_candidate(state, monkeypatch):
     await add_session("s3")
-    failing = await runtime.start_run("s1", "u1")
-    healthy = await runtime.start_run("s3", "u1")
+    failing = await runs.start_run("s1", "u1")
+    healthy = await runs.start_run("s3", "u1")
     await expire_lease("s1")
     await expire_lease("s3")
     real = runtime.waiting_status
@@ -358,7 +366,7 @@ async def test_recovery_isolates_a_failing_candidate(state, monkeypatch):
             raise RuntimeError("injected recovery failure")
         return await real(db, execution, fallback)
     monkeypatch.setattr(runtime, "waiting_status", broken)
-    await runtime.recover_expired_runs()
+    await runs.recover_expired()
     assert (await read(SessionExecution, "s1")).run_id == failing.run_id
     assert (await read(SessionExecution, "s3")).run_id is None
     assert (await read(Session, "s3")).status == "error"
@@ -381,21 +389,21 @@ async def test_question_expiry_isolates_each_session(state, monkeypatch):
     assert (await read(QuestionCheckpoint, healthy)).status == "expired"
 
 
-@pytest.mark.parametrize("failing_phase", ["lease recovery", "question expiry"])
+@pytest.mark.parametrize("failing_phase", ["question expiry", "question resume"])
 async def test_tick_phases_run_even_when_another_phase_fails(state, monkeypatch, failing_phase):
     expiring = await ask_in("s3", expires_at=runtime.now() - PAST)
     answered = await ask_in("s4")
     await q.reply(answered, [["Yes"]], "u1")
     started = resumed_runs(monkeypatch)
 
-    async def broken():
+    async def broken(*_worker):
         raise RuntimeError(f"injected {failing_phase} failure")
-    if failing_phase == "lease recovery":
-        monkeypatch.setattr(runtime, "recover_expired_runs", broken)
-    else:
+    if failing_phase == "question expiry":
         monkeypatch.setattr("question.continuation.expire_questions", broken)
+    else:
+        monkeypatch.setattr(QuestionContinuationWorker, "_resume_answered", broken)
     await sweep()
-    assert started == ["s4"]
+    assert started == ([] if failing_phase == "question resume" else ["s4"])
     expected = "pending" if failing_phase == "question expiry" else "expired"
     assert (await read(QuestionCheckpoint, expiring)).status == expected
 
@@ -406,10 +414,10 @@ async def test_two_completed_runs_in_one_turn_finish_cleanly_with_one_turn_finis
         state, emitted, monkeypatch, second_run, restarted):
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
     prompt = await create_user_message("s1", "Write a plan", user_id="u1")
-    first = await runtime.start_run("s1", "u1")
+    first = await runs.start_run("s1", "u1")
     with acting_as(first):
         reply = await create_assistant_message("s1", prompt.id, user_id="u1")
-    await runtime.finish_run(first, completed=True)
+    await runs.finish_run(first, completed=True)
     if restarted:
         # A deploy between the two runs: this process remembers no earlier fact
         # of the turn, while the worker already holds turn_finish for it.
@@ -420,8 +428,8 @@ async def test_two_completed_runs_in_one_turn_finish_cleanly_with_one_turn_finis
     else:
         await create_user_message("s1", "The plan has been approved. Execute the plan",
                                   synthetic=True, user_id="u1")
-    second = await runtime.start_run("s1", "u1")
-    await runtime.finish_run(second, completed=True)
+    second = await runs.start_run("s1", "u1")
+    await runs.finish_run(second, completed=True)
 
     assert (await read(SessionExecution, "s1")).run_id is None
     assert (await read(Session, "s1")).status == "idle"
@@ -490,15 +498,15 @@ async def test_transitions_emit_only_committed_facts_and_ignore_emitter_failures
     assert await apply_answers("s1", "u1") == 0
     assert (await read(Part, "p1")).data["status"] == "completed"
     # start and finish
-    resumed = await runtime.start_run("s1", "u1", expected_generation=0)
-    await runtime.finish_run(resumed, completed=True)
+    resumed = await runs.start_run("s1", "u1", expected_generation=0)
+    await runs.finish_run(resumed, completed=True)
     assert (await read(Session, "s1")).status == "idle"
     # recover, then cancel
-    await runtime.start_run("s1", "u1")
+    await runs.start_run("s1", "u1")
     await expire_lease()
-    await runtime.recover_expired_runs()
+    await runs.recover_expired()
     assert (await read(Session, "s1")).status == "error"
-    await runtime.start_run("s1", "u1")
+    await runs.start_run("s1", "u1")
     await runtime.cancel_session("s1", "u1")
     execution = await read(SessionExecution, "s1")
     assert execution.run_id is None and execution.generation == 1
@@ -534,7 +542,7 @@ async def test_superseded_run_gets_no_auth_prompt_and_its_late_job_result_is_fla
     monkeypatch.setattr(events, "emit", emit)
     account = SimpleNamespace(id=uuid4().hex, workspace_id="w1", platform="douyin")
     await create_user_message("s1", "Publish the clip", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     submitted = await runtime.get_run_trace(ticket)
     job_id = uuid4().hex
     async with database.get_db_session() as db:

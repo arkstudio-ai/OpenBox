@@ -23,6 +23,7 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
 from question import question as q
 from question import runtime
+from tests.support import runs
 from question.continuation import QuestionContinuationWorker, apply_answers, expire_questions
 from tests.unit.test_durable_questions import checkpoint, read, state  # noqa: F401
 
@@ -218,10 +219,10 @@ async def test_response_lost_after_commit_retries_without_duplicate_continuation
     started = []
 
     async def run_once(session_id, user_id, expected_generation):
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
         if ticket:
             started.append(ticket.run_id)
-            await runtime.finish_run(ticket)
+            await runs.finish_run(ticket)
 
     monkeypatch.setattr("agent.loop.run_loop", run_once)
     worker = QuestionContinuationWorker()
@@ -243,9 +244,9 @@ async def test_lost_ui_events_do_not_lose_checkpoint_or_resume_intent(state, mon
     assert (await read(SessionExecution, "s1")).resume_pending
     assert await apply_answers("s1", "u1") == 0
     assert (await read(QuestionCheckpoint, request_id)).applied
-    ticket = await runtime.start_run("s1", "u1", expected_generation=0)
+    ticket = await runs.start_run("s1", "u1", expected_generation=0)
     assert ticket is not None
-    await runtime.finish_run(ticket)
+    await runs.finish_run(ticket)
 
 
 async def test_permanent_continuation_error_preserves_answer_and_rolls_back_approval(state):
@@ -282,10 +283,10 @@ async def test_unknown_continuation_kind_waits_for_a_process_that_knows_it(state
     started = []
 
     async def run_once(session_id, user_id, expected_generation):
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
         if ticket:
             started.append(ticket.run_id)
-            await runtime.finish_run(ticket)
+            await runs.finish_run(ticket)
 
     monkeypatch.setattr("agent.loop.run_loop", run_once)
     logger = logging.getLogger("openbox.question.continuation")
@@ -331,10 +332,10 @@ async def test_transient_continuation_error_recovers_after_backoff(state, monkey
     started = []
 
     async def run_once(session_id, user_id, expected_generation):
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
         if ticket:
             started.append(ticket.run_id)
-            await runtime.finish_run(ticket)
+            await runs.finish_run(ticket)
 
     async def unavailable(*args):
         raise ConnectionError("injected database outage")
@@ -360,22 +361,22 @@ async def test_transient_continuation_error_recovers_after_backoff(state, monkey
         await worker.stop()
 
 
-async def test_heartbeat_failure_aborts_execution(state, monkeypatch):
-    ticket = await runtime.start_run("s1", "u1")
-    abort = asyncio.Event()
+async def test_lease_renewal_failure_aborts_execution(state, monkeypatch):
+    from agent import driver
+    monkeypatch.setattr(driver, "HEARTBEAT_SECONDS", .01)
+    ticket = await runs.start_run("s1", "u1", monitor=True)
+    lease = runs.lease_of(ticket)
 
     @asynccontextmanager
-    async def unavailable(*args):
-        raise ConnectionError("injected heartbeat database outage")
+    async def unavailable(*args, **kwargs):
+        raise ConnectionError("injected lease renewal database outage")
         yield  # pragma: no cover
 
     with monkeypatch.context() as patch:
-        patch.setattr(runtime, "LEASE_SECONDS", .003)
-        patch.setattr(runtime, "transaction", unavailable)
-        # The lease is extended with one conditional statement, not a locking transaction.
-        patch.setattr(runtime, "get_db_session", unavailable)
-        await asyncio.wait_for(runtime.heartbeat(ticket, abort), timeout=1)
-    assert abort.is_set()
+        # The monitor renews in a quota-serialized transaction of its own.
+        patch.setattr(driver, "_agent_quota_transaction", unavailable)
+        await asyncio.wait_for(lease.abort.wait(), timeout=2)
+    await lease.stop_monitor()
 
 
 async def test_long_wait_does_not_expire_or_start_work_without_an_explicit_ttl(state, monkeypatch):

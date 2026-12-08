@@ -1,0 +1,4405 @@
+{
+ "default": {
+  "anthropic/claude-sonnet-4-20250514": {
+   "default": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "num_retries": 0,
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "thinking": {
+      "budget_tokens": 10000,
+      "type": "enabled"
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "max_tokens": 18000,
+     "messages": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "num_retries": 0,
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "thinking": {
+      "budget_tokens": 10000,
+      "type": "enabled"
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=high": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "num_retries": 0,
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "thinking": {
+      "budget_tokens": 16000,
+      "type": "enabled"
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "num_retries": 0,
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "thinking": {
+      "budget_tokens": 1024,
+      "type": "enabled"
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=max": {
+    "body": {
+     "max_tokens": 40000,
+     "messages": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "num_retries": 0,
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "thinking": {
+      "budget_tokens": 32000,
+      "type": "enabled"
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "num_retries": 0,
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "thinking": {
+      "budget_tokens": 10000,
+      "type": "enabled"
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "cache_control": {
+        "type": "ephemeral"
+       },
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "anthropic/claude-sonnet-4-20250514",
+     "num_retries": 0,
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "thinking": {
+      "budget_tokens": 10000,
+      "type": "enabled"
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/gemini-3.8-flash-tiered": {
+   "default": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash-tiered",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash-tiered",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash-tiered",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/gemini-4-carbon-high": {
+   "default": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-carbon-high",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-carbon-high",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=high": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-carbon-high",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-carbon-high",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/gemini-4-neon-xhigh": {
+   "default": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-neon-xhigh",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-neon-xhigh",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=xhigh": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-neon-xhigh",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-4-neon-xhigh",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/qwen3.8-flash": {
+   "default": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=none": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "none"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=xhigh": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/qwen3.8-max": {
+   "default": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=none": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "none"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=xhigh": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  }
+ },
+ "example": {
+  "openai/deepseek-v4-flash": {
+   "default": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=high": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "low",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=max": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "max",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=off": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "type": "disabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/deepseek-v4-pro": {
+   "default": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-pro",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-pro",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=high": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-pro",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "low",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-pro",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=max": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "max",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-pro",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=off": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "type": "disabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-pro",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "high",
+      "thinking": {
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/deepseek-v4-pro",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/gemini-3.8-flash": {
+   "default": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "budget_tokens": 16000,
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "budget_tokens": 16000,
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 24000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=high": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "budget_tokens": 24576,
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32576,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "budget_tokens": 4096,
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "budget_tokens": 16000,
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "thinking": {
+       "budget_tokens": 16000,
+       "type": "enabled"
+      }
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gemini-3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/gpt-6.2-sol": {
+   "default": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/qwen3.8-flash": {
+   "default": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=none": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "none"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=xhigh": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/qwen3.8-max": {
+   "default": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=none": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "none"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=xhigh": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "api_base": "<set>",
+     "api_key": "<set>",
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  }
+ },
+ "product_chat": {
+  "openai/gpt-6.2-sol": {
+   "default": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/gpt-6.2-sol",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/qwen3.8-flash": {
+   "default": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=none": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "none"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=xhigh": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-flash",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  },
+  "openai/qwen3.8-max": {
+   "default": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "max_output_tokens=8192": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 8192,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=low": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "low"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=medium": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "medium"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=none": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "none"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=60, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "variant=xhigh": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   },
+   "visual_inspection": {
+    "body": {
+     "extra_body": {
+      "reasoning_effort": "xhigh"
+     },
+     "max_tokens": 32000,
+     "messages": [
+      {
+       "content": "System",
+       "role": "system"
+      },
+      {
+       "content": "hi",
+       "role": "user"
+      }
+     ],
+     "model": "openai/qwen3.8-max",
+     "num_retries": 0,
+     "prompt_cache_key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+     "stream": true,
+     "stream_options": {
+      "include_usage": true
+     },
+     "timeout": "Timeout(connect=10.0, read=90, write=30.0, pool=10.0)",
+     "tools": [
+      {
+       "function": {
+        "description": "Read a file",
+        "name": "read",
+        "parameters": {
+         "properties": {
+          "path": {
+           "description": "file to read",
+           "type": "string"
+          }
+         },
+         "required": [
+          "path"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "function"
+      }
+     ]
+    },
+    "channel": "litellm"
+   }
+  }
+ }
+}

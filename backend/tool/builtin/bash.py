@@ -253,6 +253,21 @@ Reply with one word only: wait, kill, or success"""
         return "kill"
 
 
+async def _stop(processes, pid: int) -> str:
+    """Kill an idle command; "" once done, else a note saying it may still be running."""
+    try:
+        await processes.kill_command(pid)
+        return ""
+    except Exception as exc:
+        from agent.driver import LeaseLostError
+        from question.runtime import RunRevoked
+        if isinstance(exc, (LeaseLostError, RunRevoked)):
+            raise
+        log.warning(f"Failed to kill process {pid}: {type(exc).__name__}: {exc}")
+        return (f"\n[Could not stop the idle process ({type(exc).__name__}); it may still be running "
+                f"until the {MAX_TIMEOUT}s limit]\n")
+
+
 async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
     """Execute a shell command in the sandbox with real-time output streaming."""
     blocked = _check_protected_command(args.command)
@@ -331,14 +346,14 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                     notice, decision = chunk.notice, chunk.decision
                     if chunk.forced:
                         log.info(f"Force killing idle process (pid={notice.pid}): {args.command[:80]}")
-                        await processes.kill_command(notice.pid)
-                        collected_output += f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n"
+                        collected_output += await _stop(processes, notice.pid) or (
+                            f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n")
                         await ctx.update_output(collected_output)
                     elif decision in ("kill", "success"):
                         log.info(f"LLM idle judgment: {decision}")
-                        await processes.kill_command(notice.pid)
                         suffix = "completed successfully" if decision == "success" else "killed (idle)"
-                        collected_output += f"\n[Process {suffix} after {notice.total_seconds}s]\n"
+                        collected_output += await _stop(processes, notice.pid) or (
+                            f"\n[Process {suffix} after {notice.total_seconds}s]\n")
                         await ctx.update_output(collected_output)
                     else:
                         log.info(f"LLM idle judgment: {decision}")

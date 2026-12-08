@@ -33,7 +33,7 @@ from .registry import (
 from .tools import (
     STOPS_TOOL_CALL, admit_pack_tools, admit_tool_call, catalog_tools, check_before_call,
     check_tool_guards, claim_staged_call, pack_tools, plugin_state,
-    run_tool_call, set_plugin_state, staged_tool_call, stops_tool_call, tool_control_exceptions,
+    run_tool_call, set_plugin_state, spending_tools, staged_tool_call, stops_tool_call, tool_control_exceptions,
 )
 from .context import (
     claim_context, close_context_runs, context_isolated, context_read_scope, gather_context,

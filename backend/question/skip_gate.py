@@ -9,13 +9,12 @@ their assistant relaying one): that is the only thing that can change what they 
 """
 from sqlalchemy import select
 
+from agent import extensions as ext
 from db.models.message import Message
 from db.models.part import Part
 from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 
-#: Canonical media generation actions that spend.
-SPENDING = {"image_gen": {"generate"}, "video_generate": {"submit"}, "video_compose": {"submit", "replace_music"}}
 WORDS = {"human", "assistant_delegation"}
 FAILURE_CODE = "question_skipped"
 MESSAGE = ("Not executed: the user skipped your last card (or let it expire) and has said nothing since, so nothing "
@@ -24,13 +23,12 @@ MESSAGE = ("Not executed: the user skipped your last card (or let it expire) and
 
 
 def spends(tool_id: str, args) -> bool:
-    if tool_id not in SPENDING:
+    """Whether this canonical call spends, as its product registered (``KernelExtensions.add_spending_tool``)."""
+    spending = ext.spending_tools().get(tool_id)
+    if spending is None or not isinstance(args, dict):
         return False
-    actions = SPENDING[tool_id]
-    if not isinstance(args, dict):
-        return False
-    action = args.get("action", "generate" if tool_id == "image_gen" else None)
-    return action in actions
+    actions, default_action = spending
+    return args.get("action", default_action) in actions
 
 
 async def refusal(tool_id, args, session_id, user_id):

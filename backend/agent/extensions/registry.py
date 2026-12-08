@@ -105,7 +105,7 @@ _EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "t
 #: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
 _SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
                     "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None,
-                    "question_tools": None}
+                    "question_tools": None, "spending_tools": None}
 #: Slots that hold names (a frozenset of strings), each name one registration.
 _NAME_SLOTS = frozenset({"reaction_reasons", "evidence_kinds", "question_tools"})
 
@@ -181,6 +181,8 @@ class KernelExtensions:
     evidence_kinds: frozenset[str] = frozenset()
     #: Tools whose own call may file an ordinary question (it resumes as ``question``).
     question_tools: frozenset[str] = frozenset()
+    #: ``(actions, the action a call that names none means)`` by tool: the calls that spend credits.
+    spending_tools: Mapping[str, tuple[frozenset[str], str | None]] = field(default_factory=dict)
     plugins: tuple[Plugin, ...] = ()
     #: Plugins added with ``required=True``: the product cannot run without them.
     required_plugins: frozenset[str] = frozenset()
@@ -366,6 +368,23 @@ class KernelExtensions:
         if taken:
             raise ValueError(f"question tools already registered: {', '.join(sorted(taken))}")
         self.question_tools = self.question_tools | tools
+
+    def add_spending_tool(self, tool: str, actions, *, default_action: str | None = None) -> None:
+        """Calls of ``tool`` whose ``action`` is one of ``actions`` spend credits.
+
+        ``default_action`` is what a call that names no action does. A skipped
+        or expired card stands against these calls until the person says
+        something new (question/skip_gate.py).
+        """
+        self._open()
+        actions = frozenset(actions)
+        if (not isinstance(tool, str) or not tool or not actions
+                or not all(isinstance(action, str) and action for action in actions)
+                or default_action is not None and not isinstance(default_action, str)):
+            raise IncompleteRegistration(f"spending tool {tool!r} must name its paying actions")
+        if tool in self.spending_tools:
+            raise ValueError(f"spending tool already registered: {tool}")
+        self.spending_tools = {**self.spending_tools, tool: (actions, default_action)}
 
     def add_answer_interpreter(self, interpreter: AnswerInterpreter) -> None:
         self._open()

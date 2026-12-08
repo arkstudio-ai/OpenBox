@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import Outcome, ToolCall, ToolWrapper
@@ -35,6 +35,12 @@ def catalog_tools() -> list:
     for tools in before.values():
         ordered.extend(tools)
     return ordered
+
+
+@dispatcher("propagate")
+def spending_tools() -> Mapping[str, tuple[frozenset[str], str | None]]:
+    """The calls that spend credits: ``(actions, the action a call that names none means)`` by tool."""
+    return extensions().spending_tools
 
 
 @dispatcher("propagate")

@@ -146,6 +146,8 @@
       }
     },
     "usage": {
+      "meters": { "video": "Video credits", "gpt": "GPT" },
+      "usdEquivalent": "USD equivalent",
       "title": "Usage, last {{days}} days",
       "empty": "No usage in the last {{days}} days.",
       "since": "Since {{time}}",

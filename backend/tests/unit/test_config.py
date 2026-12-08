@@ -200,8 +200,8 @@ def test_the_test_session_finds_no_config_file_and_no_inline_config(monkeypatch)
 
 def test_discovery_stays_off_even_where_a_private_file_exists(tmp_path, monkeypatch):
     (tmp_path / "xdg" / "openbox").mkdir(parents=True)
-    (tmp_path / "xdg" / "openbox" / "openbox.json").write_text('{"suggestion_model": "openai/private"}')
-    (tmp_path / "openbox.json").write_text('{"suggestion_model": "openai/private"}')
+    (tmp_path / "xdg" / "openbox" / "openbox.json").write_text('{"mcp_filter_model": "openai/private"}')
+    (tmp_path / "openbox.json").write_text('{"mcp_filter_model": "openai/private"}')
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.chdir(tmp_path)
     assert _find_config_files() == []
@@ -228,8 +228,8 @@ def test_dotenv_files_are_not_loaded_into_the_test_process():
 
 def test_a_test_can_opt_in_to_file_based_config(config_files):
     import core.config
-    config_files.global_file.write_text('{"suggestion_model": "openai/global", "instructions": ["G.md"]}')
-    config_files.project_file.write_text('{"suggestion_model": "openai/project"}')
+    config_files.global_file.write_text('{"mcp_filter_model": "openai/global", "instructions": ["G.md"]}')
+    config_files.project_file.write_text('{"mcp_filter_model": "openai/project"}')
     assert _find_config_files() == [config_files.global_file, config_files.project_file]
     config = core.config.get_config()
-    assert (config.suggestion_model, config.instructions) == ("openai/project", ["G.md"])
+    assert (config.mcp_filter_model, config.instructions) == ("openai/project", ["G.md"])

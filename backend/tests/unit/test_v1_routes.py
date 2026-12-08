@@ -114,9 +114,17 @@ async def test_create_and_get_session(default_config):
                               user_id=uid, session_id=row.id, session_title="t", model_id="m", kind="chat",
                               tokens={}, total_tokens=0, credits=Decimal("1"), status="unpriced",
                               pricing={}, created_at=datetime.now(timezone.utc)))
+            # Charged after the video credit conversion: 300 credits are one CNY.
+            db.add(UsageEvent(id=ascending("usage"), idempotency_key=uuid4().hex, workspace_id=wid,
+                              user_id=uid, session_id=row.id, session_title="t", model_id="m", kind="video",
+                              tokens={}, total_tokens=0, credits=Decimal("600"), credits_per_cny=Decimal("300"),
+                              status="charged", pricing={}, created_at=datetime.now(timezone.utc)))
         fetched = await http.get(f"/sessions/{body['id']}")
         assert fetched.status_code == 200
-        assert fetched.json()["credits_used"] == "12.5"
+        assert Decimal(fetched.json()["credits_used"]) == Decimal("14.5")
+        listed = await http.get("/sessions")
+        assert [Decimal(item["credits_used"]) for item in listed.json()["data"]
+                if item["id"] == body["id"]] == [Decimal("14.5")]
 
         default = await http.post("/sessions", json={})
         assert default.json()["quality"] == "medium"

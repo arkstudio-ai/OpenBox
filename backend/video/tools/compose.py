@@ -15,11 +15,12 @@ with bounded in-turn waits and ``polling_paused`` when a job outlives the turn,
 from __future__ import annotations
 
 from video import jobs as video_jobs
-from video.tools.receipts import job_lines
+from video.tools.receipts import job_lines, tool_job_lines
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from secrets import token_hex
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -28,7 +29,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
-from video import compose_receipts, ims_client, transfer
+from video import compose_receipts, ims_client
 from video.ims_compiler import CompiledJob, TimelineCompileError, compile_ims
 from video.music_catalog import MusicSelection
 from video.timeline import Overlay, Shot, Timeline
@@ -41,16 +42,25 @@ _TERMINAL = {"completed", "failed", "cancelled"}
 _VIDEO_MIMES = {"video/mp4", "video/quicktime", "video/webm", "video/x-m4v"}
 _MAX_INLINE_WAITS = 13          # same in-turn budget as video_generate
 _DEFERRED_RECHECK_SECONDS = 60
+#: Retries a person may ask for after automatic preview delivery stopped.
+_WATERMARK_MAX_ATTEMPTS = 5
+_WATERMARK_BACKOFF = (15, 30, 60, 120)
+_WATERMARK_MANUAL_RETRIES = 2
+_WATERMARK_TRANSIENT_FAILURE = "DELIVERY_WATERMARK_FAILED"
+_WATERMARK_INVALID_MEDIA = "DELIVERY_WATERMARK_INVALID_MEDIA"
 
 
 class VideoComposeArgs(BaseModel):
-    action: Literal["schema", "validate", "submit", "replace_music", "status", "await_ready", "wait", "cancel"]
+    action: Literal["schema", "validate", "submit", "replace_music", "status", "await_ready", "wait", "retry_delivery", "cancel"]
     #: An OpenBox timeline (action="schema" returns the exact format). Shots
     #: reference assets you own by asset_id; oss:// and OSS https URLs are
     #: accepted only when they point at your own objects.
     timeline: dict[str, Any] | None = None
     music: MusicSelection | None = None
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180)
+    template_stage: Literal["master", "final"] | None = Field(default=None, description=(
+        "For a fixed template, selects the master or final export. The server sets the task key, shots and edit cuts."
+    ))
     #: Name for the finished file; sanitised, ``.mp4`` enforced.
     filename: str | None = Field(default=None, max_length=200)
     job_id: str | None = Field(default=None, max_length=96)
@@ -71,12 +81,12 @@ class VideoComposeArgs(BaseModel):
                 raise ValueError("replace_music reuses the original cuts; send only the new music")
             return self
         if self.action in ("validate", "submit"):
-            if self.timeline is None:
+            if self.timeline is None and not self.template_stage:
                 raise ValueError(f"{self.action} requires timeline")
-            if self.action == "submit" and not self.idempotency_key:
+            if self.action == "submit" and not (self.idempotency_key or self.template_stage):
                 raise ValueError("submit requires idempotency_key to prevent duplicate billing")
             return self
-        if not self.job_id and self.action != "await_ready":
+        if not self.job_id and not (self.action == "await_ready" and self.template_stage):
             raise ValueError(f"{self.action} requires job_id")
         return self
 
@@ -322,6 +332,51 @@ def _oss_or_refuse():
         ) from exc
 
 
+async def _fixed_template_timeline(raw: dict, ctx: ToolContext) -> Timeline:
+    from light.fixed_template import shot_jobs
+    from light.media_video_spec import ratio
+
+    template = _fixed_template(ctx)
+    jobs = await shot_jobs(ctx, template)
+    pending = [f"cut-{n}" for n in template.generation_slots
+               if n not in jobs or jobs[n][1].status != "completed" or not jobs[n][1].output_asset_id]
+    if pending:
+        raise ComposeRefusal("Wait for the confirmed template slots before assembling: " + ", ".join(pending))
+    hints = {shot.get("asset"): shot for shot in raw.get("shots", []) if isinstance(shot, dict)
+             and isinstance(shot.get("asset"), str)} if isinstance(raw.get("shots"), list) else {}
+    workflow = template.workflow or {}
+    cuts = workflow.get("steps", {}).get(workflow.get("root"), {}).get("shots", [])
+    shots = []
+    for index, (start, end) in enumerate(template.spans):
+        following = template.spans[index + 1][0] if index + 1 < len(template.spans) else end
+        overlap = round(max(0, end - following), 4)
+        end = max(end, following)
+        if index + 1 in jobs:
+            asset = jobs[index + 1][1].output_asset_id
+            allowed = {"in_sec", "speed", "fit", "volume", "move", "filter", "backdrop"}
+            hint = {k: v for k, v in hints.get(asset, {}).items() if k in allowed}
+            speed = hint.get("speed", 1)
+            if not isinstance(speed, (int, float)):
+                raise ComposeRefusal(f"The source speed for cut-{index + 1} must be a number.")
+        else:
+            asset = template.spec.get("original_asset_id")
+            if not asset:
+                raise ComposeRefusal("The selected template's original video is unavailable.")
+            hint, speed = {"in_sec": start}, 1
+        shot = {"asset": asset, "duration_sec": round((end - start) * speed, 4), **hint}
+        if overlap:
+            saved = cuts[index].get("transition_out") if len(cuts) == len(template.spans) else None
+            shot["transition_out"] = {"type": (saved or {}).get("type", "fade"), "seconds": overlap}
+        shots.append(shot)
+    canvas = raw.get("canvas")
+    aspect = template.spec.get("aspect_ratio")
+    if aspect and (not isinstance(canvas, dict) or ratio(canvas.get("width"), canvas.get("height")) != aspect):
+        width, height = map(int, aspect.split(":"))
+        scale = max(1, 1280 // max(width, height))
+        canvas = {"width": width * scale, "height": height * scale}
+    return _parse_timeline({**raw, "shots": shots, **({"canvas": canvas} if canvas is not None else {})})
+
+
 async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, inherited_music=None):
     timeline, details = await _scored_timeline(args, ctx, oss, inherited_music=inherited_music)
     from agent.extensions import plugin_state
@@ -401,8 +456,13 @@ async def _scored_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, inh
         from light.production_narration import compose_plan
 
         confirmed = await compose_plan(ctx, args.idempotency_key, oss.host)
-        timeline = confirmed or _parse_timeline(args.timeline or {})
-        if confirmed and args.music:
+        if confirmed:
+            timeline = confirmed
+        elif _fixed_template(ctx):
+            timeline = await _fixed_template_timeline(args.timeline or {}, ctx)
+        else:
+            timeline = _parse_timeline(args.timeline or {})
+        if (confirmed or _fixed_template(ctx)) and args.music:
             args = args.model_copy(update={"music": args.music.model_copy(update={"cut_after": []})})
 
     if inherited_music is not None:
@@ -539,7 +599,8 @@ async def _execute_validate(args: VideoComposeArgs, ctx: ToolContext) -> ToolRes
         _require_target_duration(timeline, ctx)
         compiled = _compile(timeline, output_url=f"https://{oss.host}/assets/{ctx.user_id}/validate/preview.mp4")
     except Exception as exc:
-        return ToolResult(title="Timeline rejected", output=_public(exc), metadata={"valid": False, "error": True})
+        return ToolResult.failure("Timeline rejected", _public(exc), "composition_validation_failed",
+                                  valid=False, validation_failed=True)
     lines = ["valid=true", f"duration_sec={compiled.duration_sec}", f"shots={len(timeline.shots)}",
              f"captions={len(timeline.captions)}", f"texts={len(timeline.texts)}",
              f"output={timeline.canvas.width}x{timeline.canvas.height}"]
@@ -593,8 +654,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     key = args.idempotency_key or ""
     final_key = plugin_state(ctx, "video.guided_final_key")
     if final_key and key != final_key:
-        return ToolResult(title="Composition refused", output=f"Use {final_key} for this guided cut.",
-                          metadata={"error": True})
+        return ToolResult.failure("Composition refused", f"Use {final_key} for this guided cut.", "composition_refused")
     base, separator, _ = key.partition(":final:")
     legacy_key = base + ":final" if separator and base.startswith(f"light:{ctx.session_id}:") else None
     intent = args.model_dump(mode="json", include={"action", "timeline", "music", "job_id"})
@@ -616,7 +676,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         timeline, music_data = await _prepare_timeline(args, ctx, oss, inherited_music=inherited_music)
         _require_target_duration(timeline, ctx)
     except Exception as exc:
-        return ToolResult(title="Composition refused", output=_public(exc), metadata={"error": True})
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused")
 
     # The output key is only known once the asset row exists, and the compiled
     # request (hence its hash and token) includes that key. So reserve first
@@ -627,7 +687,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     style = music_data.get("music_style")
     hash_input = resolved
     if style:
-        hash_input = {"timeline": args.timeline, "music_style": style, "track_id": args.music.track_id if args.music else None}
+        edit = music_data.get("edit_timeline", resolved) if _fixed_template(ctx) else args.timeline
+        hash_input = {"timeline": edit, "music_style": style, "track_id": args.music.track_id if args.music else None}
     elif "edit_parent_id" in music_data:
         hash_input = {"edit_parent_id": music_data["edit_parent_id"], "timeline": resolved}
     request_hash = video_jobs.content_hash(hash_input)
@@ -719,7 +780,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             request_hash=request_hash, admit_new=admit,
         )
     except Exception as exc:
-        return ToolResult(title="Composition refused", output=_public(exc), metadata={"error": True})
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused")
     if not created and compose_receipts.expired(job):
         reclaimed = await compose_receipts.transition(job, status="dispatching", asset_status="pending",
             attempt=job.attempt + 1, request_data=request_data, result_data={}, completed_at=None, error=None)
@@ -741,7 +802,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             provider_compiled = _compile(render_timeline, output_url=f"https://{oss.host}/{output_key}")
     except Exception as exc:
         await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(), asset_status="failed")
-        return ToolResult(title="Composition refused", output=_public(exc), metadata={"error": True})
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused")
 
     try:
         from autopilot import ledger as _autopilot
@@ -796,7 +857,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         raise
     except Exception as exc:
         await compose_receipts.transition(job, status="failed", error=_public(exc), completed_at=_now(), asset_status="failed")
-        return ToolResult(title="Composition refused", output=_public(exc), metadata={"job_id": job.id, "budget_stop": True, "error": True})
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused", job_id=job.id, budget_stop=True)
     async def dispatch_and_record():
         dispatched = False
         provider_job_id = None
@@ -823,7 +884,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             await compose_receipts.transition(job, conditions=(VideoJob.provider_task_id.is_(None),),
                 status="failed", error=_public(exc), completed_at=_now(),
                 asset_status="pending" if outcome == "ambiguous" else "failed",
-                result_data={"submit_error": {"submission_outcome": outcome}, **candidate})
+                result_data={"submit_error": {"submission_outcome": outcome}, **candidate,
+                             "failure_code": "composition_submit_failed"})
             failed = await video_jobs.owned_job(job.id, ctx, KIND)
             return await _status_result(failed, asset, ctx, is_wait=False, args=args, title="Composition submit failed")
 
@@ -850,18 +912,27 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
 
     job = await video_jobs.owned_job(args.job_id or "", ctx, KIND)
     if not job:
-        return ToolResult(title="Composition job not found", output="No owned composition job has that job_id.", metadata={"error": True})
+        return ToolResult.failure("Composition job not found", "No owned composition job has that job_id.", "composition_job_not_found")
     asset = await video_jobs.job_asset(job)
 
     if video_jobs.submission_unknown(job):
         return await _status_result(job, asset, ctx, is_wait=False, args=args)
+
+    if args.action == "retry_delivery":
+        job = await retry_watermark_delivery(job.id, user_id=ctx.user_id, workspace_id=ctx.workspace_id)
+        if job is None:
+            return ToolResult(title="Delivery retry unavailable",
+                              output="This delivery cannot be retried. Contact support or retrieve the original after payment.")
+        return ToolResult(title="Delivery retry queued",
+                          output="Delivery has started in the background. The conversation will be notified when it finishes.",
+                          metadata={"job_id": job.id, "status": job.status})
 
     if args.action == "cancel" and job.status == "dispatching":
         return ToolResult(title="Composition dispatch in progress", output=f"Keep job_id={job.id} until dispatch settles.",
                           metadata={"job_id": job.id, "status": job.status, "do_not_resubmit": True})
     if args.action == "cancel":
         if job.status in _TERMINAL:
-            return ToolResult(title="Composition already finished", output="\n".join(job_lines(job, asset)),
+            return ToolResult(title="Composition already finished", output="\n".join(await tool_job_lines(job, ctx, asset)),
                               metadata={"job_id": job.id, "status": job.status})
         # IMS has no cancel for producing jobs; the render may still complete
         # and land in OSS, but the job is closed and the asset stays hidden.
@@ -869,7 +940,7 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
             error="cancelled locally; IMS cannot cancel a running composition", asset_status="failed",
             result_data={**(job.result_data or {}), "ims_settlement_pending": bool(job.provider_task_id)})
         if cancelled:
-            return ToolResult(title="Composition cancelled", output="\n".join(job_lines(cancelled)))
+            return ToolResult(title="Composition cancelled", output="\n".join(await tool_job_lines(cancelled, ctx)))
         job = await video_jobs.owned_job(job.id, ctx, KIND)
         return await _status_result(job, await video_jobs.job_asset(job), ctx, is_wait=False, args=args)
 
@@ -898,9 +969,6 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
         await asyncio.sleep(min(interval, remaining))
     asset = await video_jobs.job_asset(job)
     return await _status_result(job, asset, ctx, is_wait=is_wait, args=args)
-
-
-_PREVIEW_TIMEOUT_SECONDS = 600
 
 
 async def _load_compose(job_id):
@@ -936,68 +1004,261 @@ async def _settle_ims(job, asset, *, completed: bool, duration_sec: float | None
 
 
 async def _publish_protected_preview(job, asset):
-    """Publish a paid result without polling or dispatching another IMS job."""
-    from datetime import timedelta
+    """Publish a paid result without polling or dispatching another IMS job.
 
-    from assets.watermark import publish_video
+    An attempt is claimed only once an encoder is free, so waiting in the
+    queue costs nothing. A claim whose worker died counts as one failed
+    attempt; a cancelled worker gives its attempt back.
+    """
+    from assets.watermark import InvalidWatermarkMedia, publish_video, requires_delivery_watermark
     from core.config import get_config
     from core.oss import get_oss
+    from db.base import get_db_session
     from db.models.video_job import VideoJob
 
-    result = job.result_data
-    recovery = {"transfer": result.get("preview_transfer")}
+    result = job.result_data or {}
+    state = _preview_state(result)
     now = _now()
-    if transfer.retry_delay(recovery, now):
+    if asset is None or asset.is_deleted or not asset.watermark:
+        return await _stop_preview(job, asset, state, now, code=_WATERMARK_TRANSIENT_FAILURE,
+                                   error="The composition output is no longer available for delivery.")
+    if watermark_delay(result, now):
         return job
-    if transfer.exhausted(recovery, now) or asset is None or asset.is_deleted:
-        changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
-            status="failed", asset_status="failed", completed_at=now, error=transfer.LIMIT_MESSAGE,
-            result_data={**result, "completion_delivery_pending": video_ready.managed(job),
-                         "preview_transfer": {**transfer.state(recovery), "stopped": True}})
-        if changed:
-            await _notify_footage(changed, "failed")
-        return changed or await _load_compose(job.id)
+    if state.get("claim") or state.get("attempts", 0) >= _WATERMARK_MAX_ATTEMPTS:
+        # The lease of a worker that never reported has expired: that attempt failed.
+        return await _record_preview_failure(job, asset, state, now)
 
-    # Record the attempt and its lease before I/O, so concurrent polls and
-    # restarted workers cannot produce an unlimited number of previews.
-    attempt = transfer.begin(recovery, now)
-    attempt["next_retry_at"] = (now + timedelta(seconds=_PREVIEW_TIMEOUT_SECONDS + 60)).isoformat()
-    claimed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
-        result_data={**result, "preview_transfer": attempt})
-    if claimed is None:
-        return await _load_compose(job.id)
+    duration = result.get("duration_sec") or (job.request_data or {}).get("duration_sec") or 0
+    processing_seconds = min(1800, max(360, 180 + 2 * duration))
+    claim = token_hex(12)
+    current, attempt = job, None
 
-    async def publish():
-        watermark = asset.watermark
-        oss = get_oss()
-        head = await oss.head(watermark["preview_key"])
-        if head and int(head.get("size") or 0) > 0:
-            return int(head["size"])
-        return await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes)
+    async def begin():
+        nonlocal current, attempt
+        fresh = await _load_compose(job.id)
+        at = _now()
+        held = _preview_state((fresh.result_data or {}) if fresh else {})
+        if (fresh is None or fresh.status != "in_progress" or watermark_delay(fresh.result_data or {}, at)
+                or held.get("claim") or held.get("attempts", 0) >= _WATERMARK_MAX_ATTEMPTS):
+            current = fresh or current
+            return False
+        claimed = {"attempts": held.get("attempts", 0) + 1, "claim": claim,
+                   "first_attempt_at": held.get("first_attempt_at") or at.isoformat(), "last_attempt_at": at.isoformat(),
+                   "next_retry_at": (at + timedelta(seconds=processing_seconds + 30)).isoformat()}
+        changed = await compose_receipts.transition(fresh, conditions=(VideoJob.updated_at == fresh.updated_at,),
+            result_data={**fresh.result_data, "preview_transfer": claimed})
+        current = changed or await _load_compose(job.id)
+        attempt = claimed if changed else None
+        return changed is not None
 
+    watermark = asset.watermark
+    oss = get_oss()
+    # A workspace that has paid since submission, or an API session, gets the clean original.
+    async with get_db_session() as db:
+        needs_mark = await requires_delivery_watermark(db, asset.workspace_id, job.session_id)
     try:
-        size = await asyncio.wait_for(publish(), timeout=_PREVIEW_TIMEOUT_SECONDS)
-    except Exception as exc:
-        now = _now()
-        failure = transfer.failed(attempt, exc, now)
-        stopped = failure["stopped"]
-        log.warning("compose %s: preview attempt %s failed (%s)", job.id, attempt["attempts"], type(exc).__name__)
-        changed = await compose_receipts.transition(claimed, conditions=(VideoJob.updated_at == claimed.updated_at,),
-            status="failed" if stopped else "in_progress", asset_status="failed" if stopped else None,
-            completed_at=now if stopped else None, error=transfer.LIMIT_MESSAGE if stopped else None,
-            result_data={**claimed.result_data, "preview_transfer": failure,
-                         "completion_delivery_pending": stopped and video_ready.managed(job)})
-        if changed and stopped:
-            await _notify_footage(changed, "failed")
-        return changed or await _load_compose(job.id)
+        try:
+            published = await oss.head(watermark["preview_key"]) if needs_mark else None
+            if published and int(published.get("size") or 0) > 0:
+                # An earlier attempt uploaded the preview but stopped before recording it.
+                size = int(published["size"]) if await begin() else None
+            elif needs_mark:
+                size = await publish_video(oss, watermark, get_config().video_generation.max_provider_output_bytes,
+                                           processing_seconds=processing_seconds, begin=begin)
+            elif await begin():
+                async with asyncio.timeout(processing_seconds):
+                    copied = await oss.copy(watermark["original_key"], watermark["preview_key"])
+                if not copied or not copied.get("size"):
+                    raise RuntimeError("Composition output was not copied")
+                size = int(copied["size"])
+            else:
+                return current
+        except Exception as exc:
+            if attempt is None:
+                log.warning("compose %s: preview not claimed (%s)", job.id, type(exc).__name__)
+                return current
+            log.warning("compose %s: preview attempt %s failed (%s)", job.id, attempt["attempts"], type(exc).__name__)
+            # A missing font is a fault of the deployment, repaired by the next
+            # image: it stays retryable. Only the media itself is final.
+            invalid = isinstance(exc, InvalidWatermarkMedia)
+            return await _record_preview_failure(current, asset, attempt, _now(),
+                                                 invalid=str(exc) if invalid else None)
+        if attempt is None or size is None:
+            return current
+        return await _finish_preview(current, attempt, size, needs_mark=needs_mark, oss=oss)
+    except asyncio.CancelledError:
+        if attempt is not None:
+            await asyncio.shield(_release_preview_claim(job.id, claim))
+        raise
 
-    changed = await compose_receipts.transition(claimed, conditions=(VideoJob.updated_at == claimed.updated_at,),
-        status="completed", completed_at=_now(), asset_status="ready", size=size,
-        result_data={**claimed.result_data, "preview_transfer": {**attempt, "next_retry_at": None},
-                     "completion_delivery_pending": video_ready.managed(job)})
-    if changed:
-        await _notify_footage(changed, "completed")
+
+def _preview_state(result: dict) -> dict:
+    value = result.get("preview_transfer")
+    return dict(value) if isinstance(value, dict) else {}
+
+
+async def _record_preview_failure(job, asset, attempt: dict, at: datetime, *, invalid: str | None = None):
+    from db.models.video_job import VideoJob
+
+    state = {key: value for key, value in attempt.items() if key != "claim"}
+    count = state.get("attempts", 0)
+    if invalid is not None or count >= _WATERMARK_MAX_ATTEMPTS:
+        return await _stop_preview(job, asset, state, at,
+            code=_WATERMARK_INVALID_MEDIA if invalid is not None else _WATERMARK_TRANSIENT_FAILURE,
+            error=invalid or f"Delivery watermark failed after {_WATERMARK_MAX_ATTEMPTS} attempts")
+    state["next_retry_at"] = (at + timedelta(seconds=_WATERMARK_BACKOFF[max(count, 1) - 1])).isoformat()
+    changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+        result_data={**job.result_data, "preview_transfer": state})
     return changed or await _load_compose(job.id)
+
+
+async def _stop_preview(job, asset, state: dict, at: datetime, *, code: str, error: str):
+    """Close a delivery the automatic attempts could not finish; the render is kept for recovery."""
+    from db.models.video_job import VideoJob
+
+    state = {key: value for key, value in state.items() if key != "claim"}
+    changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+        status="failed", asset_status="failed", completed_at=at, error=error,
+        asset_watermark=_delivery_failed(asset),
+        result_data={**(job.result_data or {}), "failure_code": code,
+                     "completion_delivery_pending": video_ready.managed(job),
+                     "preview_transfer": {**state, "next_retry_at": None, "stopped": True}})
+    if changed:
+        await _notify_footage(changed, "failed")
+    return changed or await _load_compose(job.id)
+
+
+async def _release_preview_claim(job_id: str, claim: str) -> None:
+    from db.models.video_job import VideoJob
+
+    job = await _load_compose(job_id)
+    state = _preview_state((job.result_data or {}) if job else {})
+    if job is None or job.status != "in_progress" or state.get("claim") != claim:
+        return
+    state.pop("claim")
+    state.update(attempts=max(0, state.get("attempts", 1) - 1), next_retry_at=_now().isoformat())
+    await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+                                      result_data={**job.result_data, "preview_transfer": state})
+
+
+async def _finish_preview(job, attempt: dict, size: int, *, needs_mark: bool, oss):
+    from db.models.video_job import VideoJob
+
+    asset = await video_jobs.job_asset(job)
+    if asset is None or asset.is_deleted or not asset.watermark:
+        return job
+    watermark = asset.watermark
+    state = {key: value for key, value in attempt.items() if key != "claim"}
+    changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+        status="completed", completed_at=_now(), asset_status="ready", size=size,
+        asset_watermark={k: v for k, v in watermark.items() if k != "delivery_failed"} if needs_mark else None,
+        result_data={**job.result_data, "preview_transfer": {**state, "next_retry_at": None},
+                     "completion_delivery_pending": video_ready.managed(job)})
+    if changed is None:
+        return await _load_compose(job.id)
+    if not needs_mark:
+        await _delete_original(oss, job.id, watermark["original_key"])
+    await _notify_footage(changed, "completed")
+    return changed
+
+
+def _delivery_failed(asset):
+    """The asset's watermark link, marked so payment can still publish the original (``recover_paid_delivery``)."""
+    if asset is None or not asset.watermark:
+        return compose_receipts._KEEP
+    return {**asset.watermark, "delivery_failed": True}
+
+
+def _can_retry_watermark(data: dict) -> bool:
+    return (data.get("failure_code") == _WATERMARK_TRANSIENT_FAILURE
+            and data.get("watermark_manual_retries", 0) < _WATERMARK_MANUAL_RETRIES)
+
+
+def watermark_delay(data: dict, at: datetime) -> float:
+    """Seconds until the preview delivery may run again: a worker's lease, then its back-off (0: now)."""
+    due = _preview_state(data).get("next_retry_at")
+    return max(0.0, (datetime.fromisoformat(due) - at).total_seconds()) if due else 0.0
+
+
+async def retry_watermark_delivery(job_id: str, *, user_id: str, workspace_id: str):
+    """Queue another preview delivery batch for the existing render, without waiting."""
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from video.compose_recovery import watch
+
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        asset = await db.get(FileAsset, job.output_asset_id) if job and job.output_asset_id else None
+    if (not job or job.kind != KIND or job.user_id != user_id or job.status != "failed"
+            or not _can_retry_watermark(job.result_data or {})
+            or not asset or asset.is_deleted or not asset.watermark or asset.workspace_id != workspace_id):
+        return None
+    data = {key: value for key, value in (job.result_data or {}).items()
+            if key not in ("failure_code", "completion_delivery_pending", "preview_transfer")}
+    retries = data.get("watermark_manual_retries", 0) + 1
+    data.update(watermark_manual_retries=retries, delivery_wake_key=f"vjob:{job.id}:watermark:{retries}")
+    # The asset stays failed, and payment can still publish the original, until this batch delivers.
+    changed = await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,),
+        status="in_progress", completed_at=None, error=None, result_data=data)
+    if changed is None:
+        return None
+    watch(changed.id, immediate=True)
+    return changed
+
+
+async def _delete_original(oss, job_id: str, original: str) -> None:
+    try:
+        if not await oss.delete(original):
+            log.warning("compose %s: original cleanup was declined", job_id)
+    except Exception as exc:
+        log.warning("compose %s: original cleanup failed (%s)", job_id, type(exc).__name__)
+
+
+async def recover_paid_delivery(job_id: str, *, user_id: str, workspace_id: str, oss):
+    """Publish a failed delivery's private original to the paid user's asset."""
+    from assets.watermark import copy_original_for_removal, has_paid, is_watermarked
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from trajectory.artifacts import capture_asset_in_tx
+    from trajectory.jobs import record_job_in_tx
+
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id, with_for_update=True)
+        if not job or job.kind != KIND or job.user_id != user_id:
+            return None
+        asset = await db.get(FileAsset, job.output_asset_id, with_for_update=True)
+        if (not asset or asset.is_deleted or asset.user_id != user_id or asset.workspace_id != workspace_id
+                or not await has_paid(db, workspace_id)):
+            return None
+        if asset.status == "ready":
+            if is_watermarked(asset):
+                asset.oss_key, asset.size = await copy_original_for_removal(oss, asset)
+            return job
+        data = dict(job.result_data or {})
+        # ``watermark_rendered`` marks renders that main's delivery worker recorded
+        # before v2; drop it once no such failed delivery is left to recover.
+        if (job.status not in {"failed", "in_progress"} or asset.status != "failed"
+                or not (asset.watermark or {}).get("delivery_failed")
+                or not (data.get("protected_provider_completed") or data.get("watermark_rendered"))):
+            return None
+        original = asset.watermark["original_key"]
+        asset.oss_key, asset.size = await copy_original_for_removal(oss, asset)
+        asset.status, asset.watermark = "ready", None
+        data.pop("failure_code", None)
+        data.update(preview_transfer={**(data.get("preview_transfer") or {}), "next_retry_at": None, "stopped": False},
+                    completion_delivery_pending=video_ready.managed(job),
+                    delivery_wake_key=f"vjob:{job.id}:paid-watermark")
+        job.status, job.error, job.completed_at = "completed", None, _now()
+        job.result_data, job.updated_at = data, _now()
+        trace = await record_job_in_tx(db, job)
+        await capture_asset_in_tx(db, trace, asset)
+    await _delete_original(oss, job.id, original)
+    await _notify_footage(job, "completed")
+    # The composition is charged once it is delivered.
+    job = await _load_compose(job.id)
+    return await _settle_ims(job, asset, completed=True, duration_sec=data.get("duration_sec"))
 
 
 async def poll_compose_job(job):
@@ -1012,9 +1273,7 @@ async def poll_compose_job(job):
     if job.status != "in_progress" and not result.get("ims_settlement_pending"):
         return job
     if result.get("protected_provider_completed"):
-        asset = await video_jobs.job_asset(job)
-        job = await _settle_ims(job, asset, completed=True, duration_sec=result["duration_sec"])
-        return await _publish_protected_preview(job, asset) if job.status == "in_progress" else job
+        return await _deliver_protected(job, await video_jobs.job_asset(job))
 
     from trajectory.capture import service_scope
     from video.job_recovery import _recovery_context
@@ -1043,8 +1302,7 @@ async def poll_compose_job(job):
                 result_data={**result, "protected_provider_completed": True})
             if changed is None:
                 return await _load_compose(job.id)
-            job = await _settle_ims(changed, asset, completed=True, duration_sec=state.duration_sec)
-            return await _publish_protected_preview(job, asset) if job.status == "in_progress" else job
+            return await _deliver_protected(changed, asset)
         size = None
         if completed and asset:
             try:
@@ -1063,6 +1321,15 @@ async def poll_compose_job(job):
         job = changed
 
     return await _settle_ims(job, asset, completed=completed, duration_sec=state.duration_sec)
+
+
+async def _deliver_protected(job, asset):
+    """Publish the protected preview, then charge: only a delivered (or cancelled) render is billed."""
+    if job.status == "in_progress":
+        job = await _publish_protected_preview(job, asset)
+    if job is None or job.status not in {"completed", "cancelled"}:
+        return job
+    return await _settle_ims(job, asset, completed=True, duration_sec=(job.result_data or {}).get("duration_sec"))
 
 
 async def _notify_footage(job, status: str) -> None:
@@ -1099,6 +1366,11 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
     attached = False
     if job.status == "failed":
         await video_ready.acknowledge_failure(job)
+        data = job.result_data or {}
+        if _can_retry_watermark(data):
+            extra = [*(extra or []), 'Use action="retry_delivery" to retry watermark delivery for this job.']
+        elif str(data.get("failure_code", "")).startswith("DELIVERY_WATERMARK_"):
+            extra = [*(extra or []), "Contact support or retrieve the rendered original from resources after payment."]
     if job.status == "completed":
         attached = await video_jobs.attach_completed(job, ctx)
         job = await video_jobs.owned_job(job.id, ctx, KIND) or job
@@ -1109,7 +1381,7 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
     from core.config import get_config
 
     interval = round(float(get_config().video_compose.poll_interval_seconds))
-    lines = job_lines(job, asset, retry_after=interval)
+    lines = await tool_job_lines(job, ctx, asset, retry_after=interval)
     duration = (job.request_data or {}).get("duration_sec")
     if duration is not None:
         lines.append(f"duration_sec={duration}")
@@ -1119,12 +1391,6 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
     if workspace_path:
         lines.append(f"workspace_path={workspace_path}")
     if job.status == "completed":
-        credits = (job.result_data or {}).get("credits")
-        if credits is not None:
-            from billing.media import billing_status_lines
-
-            lines.append(f"credits={credits}")
-            lines += billing_status_lines()
         lines.append("handoff_instruction=deliver with the attached final-video card; to show it again later call video_generate action=attach with asset_id; never write a link")
     lines.extend(extra or [])
     version = video_jobs.job_snapshot_version(job)
@@ -1164,6 +1430,9 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
         lines.append("Keep this job ID. Do not submit another paid render for this result.")
     if polling_paused:
         metadata.update({"polling_paused": True, "next_check_after_seconds": _DEFERRED_RECHECK_SECONDS, "do_not_resubmit": True})
+    if job.status in {"failed", "cancelled"}:
+        code = (job.result_data or {}).get("failure_code") or "composition_failed"
+        return ToolResult.failure(title, "\n".join(lines), code, **metadata)
     return ToolResult(title=title, output="\n".join(lines), metadata=metadata)
 
 
@@ -1205,11 +1474,39 @@ def _public(exc: Exception) -> str:
     return _public_error(exc)
 
 
+def _fixed_template(ctx):
+    """The confirmed fixed template of this render (``light.workflow.ProductionTurn``), else None."""
+    from agent.extensions import plugin_state
+
+    return plugin_state(ctx, "video.fixed_template")
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
 async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:
+    template = _fixed_template(ctx)
+    stage_actions = {"validate", "submit", "await_ready"}
+    if args.template_stage and (not template or args.action not in stage_actions):
+        return ToolResult.failure("Template edit unavailable", "Open the current fixed-template render.", "invalid_template_stage")
+    if template and args.action in stage_actions:
+        await ctx.assert_run_current()
+        stage = args.template_stage or ("master" if args.idempotency_key == template.compose_key("master") else "final")
+        key = template.compose_key(stage)
+        args = args.model_copy(update={"idempotency_key": key})
+        if args.action in {"submit", "await_ready"}:
+            existing = await video_jobs.existing_job_for_key(ctx, KIND, key)
+            if existing and existing.session_id != ctx.session_id:
+                return ToolResult.failure("Composition key unavailable", "Resume this export in its original conversation.",
+                                          "composition_key_conflict")
+            if args.action == "await_ready":
+                if existing is None:
+                    return ToolResult.failure("Template composition not submitted", "Submit this export before waiting.",
+                                              "missing_template_composition")
+                args = args.model_copy(update={"job_id": existing.id})
+            elif existing:
+                return await _status_result(existing, await video_jobs.job_asset(existing), ctx, is_wait=False, args=args)
     if args.action == "schema":
         return await _execute_schema()
     if args.action == "validate":
@@ -1245,7 +1542,9 @@ async def _interrupted_compose_receipt(args, ctx, _part_id):
 VIDEO_COMPOSE_DESCRIPTION = """Compose a finished MP4 from shots you already own — transitions, styled captions, animated banners — rendered on Aliyun IMS. validate is free; submit requires idempotency_key. \
 schema gives full timeline fields and examples. To edit a saved cut send only the requested changes: timeline={shot_trims?:[{shot,in_sec?,duration_sec?,volume?}], \
 caption_times?:[{caption,from_sec,to_sec}],remove_music?:bool}; numbers start at 1 on the current finished cut. \
-replace_music takes music.track_id. job_id selects an earlier cut. After submission await_ready() waits for this run’s cut."""
+replace_music takes music.track_id. job_id selects an earlier cut. After submission await_ready() waits for this run’s cut. \
+For a confirmed fixed template, pass template_stage (final or master); omit the key, shot list and wait job ID. \
+Use retry_delivery(job_id) after a watermark failure to reuse the render."""
 
 video_compose_tool = define_tool(
     "video_compose",

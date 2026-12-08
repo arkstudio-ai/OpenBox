@@ -146,6 +146,8 @@
       }
     },
     "usage": {
+      "meters": { "video": "视频积分", "gpt": "GPT" },
+      "usdEquivalent": "美元等值",
       "title": "近 {{days}} 天用量",
       "empty": "近 {{days}} 天没有用量记录。",
       "since": "统计自 {{time}}",

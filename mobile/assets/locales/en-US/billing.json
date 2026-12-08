@@ -91,7 +91,6 @@
     }
   },
   "usage": {
-    "totalTokens": "Total tokens",
     "empty": "No model usage yet",
     "balance": "Workspace video credits",
     "points": "{{value}} credits",

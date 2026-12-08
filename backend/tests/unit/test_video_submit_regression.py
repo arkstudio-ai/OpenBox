@@ -460,15 +460,18 @@ async def test_a_rate_limit_that_clears_on_the_retry_submits_one_task(monkeypatc
     assert job.provider_task_id == "task-after-wait"
 
 
-@pytest.mark.parametrize("recovers", [True, False])
-async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypatch, recovers):
+@pytest.mark.parametrize("recovers,legacy", [(True, False), (False, False), (False, True)])
+async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypatch, recovers, legacy):
+    from datetime import datetime, timezone
     calls = []
     request_id = "req_01a22f7d-63a6-7b34-a8a5-7448240c0bdc"
+    # Provider task IDs bind to one receipt per route, and cases share the database.
+    task_id = "job-after-wait-" + uuid4().hex
 
     def handler(request):
         calls.append(request)
-        if recovers and len(calls) == 2:
-            return httpx.Response(202, json={"task_id": "job-after-wait"})
+        if len(calls) == (2 if recovers else 3):
+            return httpx.Response(202, json={"task_id": task_id})
         return httpx.Response(503, json={"request_id": request_id, "error": {
             "code": "request_failed", "message": "内容安全检查暂不可用，请稍后重试。",
         }})
@@ -485,18 +488,57 @@ async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypat
     monkeypatch.setattr(providers, "JUSUANHUB_SAFETY_RETRY_SECONDS", 0.01)
     ctx = await new_context()
     args = {**SHOT, "model": model, "resolution": "768p", "idempotency_key": "same-shot"}
+    if legacy:
+        # Stored by an older build whose resolver appended a spoken label to native dialogue.
+        args.update(prompt="(S1) says <d>[Chinese] 好。</d>", spoken_line="好。")
+        current = vp.resolve_spoken_line
+        monkeypatch.setattr(vp, "resolve_spoken_line", lambda prompt, **kw: (prompt + "\n口播台词：好。", "好。"))
     result = await vp.execute_generate(vp.VideoGenerateArgs(**args), ctx)
+    if legacy:
+        monkeypatch.setattr(vp, "resolve_spoken_line", current)
     job = await vp._owned_job(result.metadata["job_id"], ctx, "segment")
 
     assert len(calls) == 2 and calls[0].content == calls[1].content
     assert calls[0].headers["Idempotency-Key"] == calls[1].headers["Idempotency-Key"] == job.id
     if recovers:
-        assert job.provider_task_id == "job-after-wait"
-    else:
-        assert not job.provider_task_id
-        assert result.metadata["submission_outcome"] == "rejected"
-        assert result.metadata["provider_request_id"] == request_id
-        assert "未受理、未扣费" in result.output
+        assert job.provider_task_id == task_id
+        return
+    assert not job.provider_task_id
+    assert result.metadata["submission_outcome"] == "rejected"
+    assert result.metadata["provider_request_id"] == request_id
+    assert "未受理、未扣费" in result.output
+    retry_args = vp.VideoGenerateArgs(action="retry_rejected", job_id=job.id)
+    denied = await vp.execute_generate(retry_args, ctx)
+    assert denied.title == "Video retry unavailable" and len(calls) == 2
+
+    # The App's Retry on the same render lists the refused shot for the next run.
+    from db.base import get_db_session
+    from db.models.session import Session
+    async with get_db_session() as db:
+        now = datetime.now(timezone.utc)
+        db.add(Session(id=ctx.session_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                       project_id=ctx.project_id, status="idle", light_entry="video", model=config.model,
+                       light_production={"run": {"retry_rejected_jobs": [job.id]}},
+                       created_at=now, updated_at=now))
+    new_run = replace(ctx, run_id="explicit-retry", guided_video_render=True)
+    resumed = await vp.execute_generate(retry_args, new_run)
+    if legacy:
+        # A corrected prompt is a different payload: a new key, never the refused one.
+        new_id = resumed.metadata["job_id"]
+        assert new_id != job.id and calls[2].headers["Idempotency-Key"] == new_id
+        assert json.loads(calls[2].content)["content"][0]["text"] == args["prompt"]
+        assert (await vp.execute_generate(retry_args, new_run)).metadata["job_id"] == new_id
+        assert len(calls) == 3
+        return
+    assert resumed.metadata["job_id"] == job.id and len(calls) == 3
+    assert calls[0].content == calls[2].content
+    assert calls[2].headers["Idempotency-Key"] == job.id
+    recovered = await vp._owned_job(job.id, ctx, "segment")
+    assert recovered.provider_task_id == task_id
+    assert recovered.request_data["submit_run_id"] == "explicit-retry"
+    # Once reopened it is no longer a refusal, so a second Retry call cannot replay it.
+    again = await vp.execute_generate(retry_args, new_run)
+    assert again.title == "Video retry unavailable" and len(calls) == 3
 
 
 def test_jusuanhub_only_retries_an_explicit_safety_outage_without_a_task():

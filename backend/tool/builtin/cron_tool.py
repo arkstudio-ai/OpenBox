@@ -99,13 +99,20 @@ async def execute(args: CronToolArgs, ctx: ToolContext) -> ToolResult:
         # future-time checks all live in the service layer now — the REST API
         # and this tool share one rulebook and one set of error messages.
         try:
+            from autopilot.template import is_marketing_template, parse_template
+            from billing.denomination import tool_credit_ratio
+
+            template = args.template
+            if is_marketing_template(template):
+                divisor = await tool_credit_ratio(ctx.session_id)
+                template = parse_template(template, credit_divisor=divisor).public()
             create = CronJobCreate(
                 project_id=project_id or "",
                 session_id=notify_session,
                 name=args.name,
                 schedule=schedule,
                 task_prompt=args.task,
-                template=args.template,
+                template=template,
             )
             from cron.confirmation import request_creation
             await request_creation(ctx, create)

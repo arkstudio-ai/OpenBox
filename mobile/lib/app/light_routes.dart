@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../features/app_update/android_update_widgets.dart';
 import '../features/chat/api/assistant_api.dart';
 import '../features/chat/assistant_screen.dart';
 import '../features/chat/state/assistant_overview.dart';
@@ -164,10 +165,13 @@ class _LightShellHost extends ConsumerWidget {
                   ?.unreadCount ??
               0;
     final inboxUnread = ref.watch(inboxUnreadProvider).valueOrNull?.total ?? 0;
-    return LightShell(
-      shell: shell,
-      inboxUnread: inboxUnread,
-      assistantUnread: assistantUnread,
+    return AndroidUpdatePrompt(
+      enabled: shell.currentIndex == 0,
+      child: LightShell(
+        shell: shell,
+        inboxUnread: inboxUnread,
+        assistantUnread: assistantUnread,
+      ),
     );
   }
 }

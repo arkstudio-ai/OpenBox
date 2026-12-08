@@ -45,7 +45,7 @@ async def checkout_reservation(
         raise BillingError("RESELLER_COUPON_USED", "Coupon has already been used")
     reservation = await db.scalar(select(PaymentOrder).where(
         PaymentOrder.reseller_coupon_id == coupon.id,
-        PaymentOrder.cancellation_reason.is_distinct_from(CONFIRMED_COUPON_CLOSE),
+        PaymentOrder.status.in_(("pending", "paid")),
     ).order_by(PaymentOrder.created_at.desc()).limit(1))
     if reservation is not None and reservation.status == "paid":
         raise BillingError("RESELLER_COUPON_USED", "Coupon has already been used")

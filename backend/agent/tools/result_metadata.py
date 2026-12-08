@@ -36,7 +36,8 @@ PERSISTED_TOOL_METADATA_KEYS = frozenset({
     "assistant_memory",
     # Validation tools use these to stop an unchanged retry immediately while
     # still replaying the original, structured result in full to the model.
-    "validation_failed", "retry_requires_changed_args", "failure_code", "error_code",
+    # ``preserve_output`` replays any other error result in full the same way.
+    "validation_failed", "preserve_output", "retry_requires_changed_args", "failure_code", "error_code",
     "action_completed", "execution_complete", "observation_complete", "resource_outcome", "http_status", "final_url", "static_body_empty",
     "do_not_retry", "outcome_unknown", "manual_review", "operation_key", "interrupted_batch",
     "job_id", "provider_task_id", "pending",

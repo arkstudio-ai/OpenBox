@@ -5,13 +5,15 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import select
 
-from api.resellers import router
+from api.resellers import invitation_router, router
 from auth.middleware import get_current_user
 from billing.service import now
 from db.base import get_db_session
+from db.models.audit_log import AuditLog
 from db.models.billing import PaymentOrder
-from db.models.reseller import Reseller, ResellerMember
+from db.models.reseller import Reseller, ResellerMember, ResellerSalesInvitation
 from tests.unit.test_admin_resellers import account
 from tests.unit.test_reseller_attribution import new_reseller, seed_customer
 from tests.unit.test_reseller_checkout import offer
@@ -45,6 +47,7 @@ async def portal_fixture():
             commission.sales_member_id = member_id
     app = FastAPI()
     app.include_router(router)
+    app.include_router(invitation_router)
     auth = {"user_id": first, "role": "user"}
     app.dependency_overrides[get_current_user] = lambda: auth
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.invalid") as client:
@@ -101,9 +104,102 @@ async def test_reseller_routes_do_not_expose_other_members_or_private_data(porta
     assert (await client.get(path + "/commissions", params={"sales_member_id": fixture.foreign_id})).status_code == 404
     await get("/statements")
     for result in permitted:
-        assert not _data_keys(result) & {"messages", "content", "asset_url", "material_url", "checkout_url",
-                                         "asset_id", "session_id", "resource_url", "gpt_limit"}
-        assert "secret.invalid" not in str(result)
+        _assert_public_reseller_data(result)
+
+
+def _assert_public_reseller_data(result):
+    assert not _data_keys(result) & {"messages", "content", "asset_url", "material_url", "checkout_url",
+                                     "asset_id", "session_id", "resource_url", "gpt_limit"}
+    assert "secret.invalid" not in str(result) and "private test" not in str(result)
+
+
+async def test_read_only_customer_list_batches_quota_without_locking_rows(portal_fixture):
+    from sqlalchemy import event
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import Session
+
+    statements = []
+
+    def observe(execution):
+        statements.append(str(execution.statement.compile(dialect=postgresql.dialect())))
+
+    portal_fixture.auth["user_id"] = portal_fixture.manager
+    event.listen(Session, "do_orm_execute", observe)
+    try:
+        result = await portal_fixture.client.get("/api/reseller/customers")
+    finally:
+        event.remove(Session, "do_orm_execute", observe)
+    assert result.status_code == 200
+    assert len(result.json()["items"]) == 2
+    assert all("FOR UPDATE" not in statement for statement in statements)
+    assert sum("FROM usage_events" in statement for statement in statements) == 1
+
+
+async def test_every_reseller_route_preserves_the_private_data_boundary(portal_fixture):
+    import csv
+    import io
+    from fastapi.routing import APIRoute
+    from sqlalchemy import select
+    from db.models.reseller import ResellerCommission, ResellerStatement, ResellerStatementLine
+
+    fixture = portal_fixture
+    at = now()
+    month = at.date().replace(day=1)
+    async with get_db_session() as db:
+        order = await db.scalar(select(ResellerCommission).where(
+            ResellerCommission.reseller_id == fixture.reseller,
+            ResellerCommission.sales_member_id == fixture.first_id,
+        ))
+        statement = ResellerStatement(id="privacy-statement", reseller_id=fixture.reseller, month=month,
+                                      total_fen=order.amount_fen, generated_at=at)
+        db.add(statement)
+        await db.flush()
+        db.add(ResellerStatementLine(order_id=order.order_id, kind="commission", statement_id=statement.id,
+                                    amount_fen=order.amount_fen, occurred_at=at))
+    candidate = await account()
+    outsider = await account()
+    recipient = await account()
+    fixture.auth["user_id"] = fixture.manager
+    invited = await fixture.client.post("/api/reseller/members", json={"user": recipient["id"], "max_discount_bps": 500})
+    revocable = await fixture.client.post("/api/reseller/members", json={"user": "revocable-fixture", "max_discount_bps": 500})
+    assert invited.status_code == revocable.status_code == 201
+    parameters = dict(workspace_id=fixture.buyers[0]["default_workspace_id"], coupon_id=fixture.coupons[0]["id"],
+                      member_id=fixture.first_id, month=month.strftime("%Y-%m"),
+                      invitation_id=revocable.json()["invitation_id"])
+    bodies = {
+        ("POST", "/members"): {"user": candidate["id"], "max_discount_bps": 500},
+        ("POST", "/invitations/{invitation_id}/revoke"): {},
+        ("PATCH", "/members/{member_id}"): {"max_discount_bps": 900},
+        ("POST", "/referral"): {},
+        ("POST", "/customer-reports"): {"phone_number": "+12025550123"},
+        ("POST", "/customers/transfer"): {"from_sales_member_id": fixture.first_id, "to_sales_member_id": fixture.second_id},
+        ("POST", "/coupons"): {"scope": "subscription", "discount_bps": 500,
+                               "expires_at": (at + timedelta(days=2)).isoformat()},
+    }
+    routes = [route for route in (*router.routes, *invitation_router.routes) if isinstance(route, APIRoute)]
+    for route in routes:
+        for method in route.methods:
+            if route.path.startswith("/api/reseller-invitations/"):
+                buyer_path = route.path.format(invitation_id=invited.json()["invitation_id"])
+                args = {}
+                fixture.auth["user_id"] = recipient["id"]
+            else:
+                suffix = route.path.removeprefix("/api/reseller")
+                buyer_path = route.path.format(**parameters)
+                args = {"json": bodies[method, suffix]} if method in ("POST", "PATCH") else {}
+                fixture.auth["user_id"] = fixture.first if suffix in ("/referral", "/customer-reports") else fixture.manager
+            response = await fixture.client.request(method, buyer_path, **args)
+            assert response.is_success, (method, buyer_path, response.text)
+            if response.headers["content-type"].startswith("text/csv"):
+                rows = list(csv.DictReader(io.StringIO(response.text.lstrip("\ufeff"))))
+                assert rows
+                _assert_public_reseller_data(rows)
+            else:
+                _assert_public_reseller_data(response.json())
+            fixture.auth["user_id"] = outsider["id"]
+            denied = await fixture.client.request(method, buyer_path, **args)
+            assert denied.status_code in {403, 404}, (method, buyer_path, denied.status_code)
+            _assert_public_reseller_data(denied.json())
 
 
 async def test_member_caps_and_inactive_reseller_deny_every_entry(portal_fixture):
@@ -114,7 +210,22 @@ async def test_member_caps_and_inactive_reseller_deny_every_entry(portal_fixture
     fixture.auth["user_id"] = fixture.manager
     added = await client.post(base + "/members", json={"user": new_sales["username"], "max_discount_bps": 800})
     assert added.status_code == 201, added.text
-    await client.patch(base + f"/members/{added.json()['id']}", json={"max_discount_bps": 600})
+    invite = f"/api/reseller-invitations/{added.json()['invitation_id']}"
+    assert (await client.get(invite)).status_code == 404
+    assert (await client.post(invite + "/accept")).status_code == 404
+    assert len((await client.get(base + "/members")).json()["items"]) == 2
+    fixture.auth["user_id"] = new_sales["id"]
+    for path in ("/me", "/customers", "/members", "/commissions", "/statements/2026-11/export"):
+        assert (await client.get(base + path)).status_code == 403
+    assert (await client.post(base + "/referral")).status_code == 403
+    assert (await client.get(invite)).json()["accepted"] is False
+    assert (await client.post(invite + "/accept")).json() == {"status": "accepted"}
+    assert (await client.post(invite + "/accept")).status_code == 404
+    accepted = (await client.get(base + "/me")).json()
+    assert accepted["role"] == "sales" and accepted["max_discount_bps"] == 800
+    fixture.auth["user_id"] = fixture.manager
+    response = await client.patch(base + f"/members/{accepted['member_id']}", json={"max_discount_bps": 600})
+    assert response.status_code == 200
     fixture.auth["user_id"] = new_sales["id"]
     assert (await client.get(base + "/me")).json()["max_discount_bps"] == 600
     body = {"scope": "subscription", "plan_id": "pro", "discount_bps": 601,
@@ -154,3 +265,79 @@ async def test_member_caps_and_inactive_reseller_deny_every_entry(portal_fixture
         ):
             denied = await client.request(method, base + url, **kwargs)
             assert denied.status_code == 403, (url, denied.text)
+
+
+async def test_invite_response_does_not_disclose_nonexistent_or_other_reseller_accounts(portal_fixture):
+    fixture = portal_fixture
+    fixture.auth["user_id"] = fixture.manager
+    replies = [await fixture.client.post("/api/reseller/members", json={"user": target, "max_discount_bps": 600})
+               for target in ("unregistered-fixture-account", fixture.foreign_sales)]
+    assert [reply.status_code for reply in replies] == [201, 201]
+    probes = []
+    for reply in replies:
+        result = reply.json()
+        assert set(result) == {"status", "invitation_id"} and result["status"] == "pending"
+        assert len(result["invitation_id"]) == 48
+        probes.append(await fixture.client.get(f"/api/reseller-invitations/{result['invitation_id']}"))
+    assert [reply.status_code for reply in probes] == [404, 404]
+    assert probes[0].json() == probes[1].json() == {"detail": {"code": "RESELLER_INVITATION_UNAVAILABLE"}}
+    listing = (await fixture.client.get("/api/reseller/invitations")).json()["items"]
+    assert {item["target"] for item in listing} == {"unregistered-fixture-account", fixture.foreign_sales}
+    assert all(set(item) == {"id", "target", "max_discount_bps", "expires_at"} for item in listing)
+
+
+async def test_sales_invitations_can_be_recovered_replaced_and_revoked(portal_fixture, monkeypatch):
+    fixture = portal_fixture
+    fixture.auth["user_id"] = fixture.manager
+    client = fixture.client
+    monkeypatch.setattr("api.resellers.MAX_PENDING_SALES_INVITATIONS", 2)
+    target = await account()
+    body = {"user": target["username"], "max_discount_bps": 800}
+    first = (await client.post("/api/reseller/members", json=body)).json()["invitation_id"]
+    neutral = (await client.post("/api/reseller/members", json={**body, "user": "unmatched-fixture"})).json()["invitation_id"]
+    blocked = await client.post("/api/reseller/members", json={**body, "user": "over-limit-fixture"})
+    assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "RESELLER_INVITATION_LIMIT"
+    second = (await client.post("/api/reseller/members", json=body)).json()["invitation_id"]
+    recovered = (await client.get("/api/reseller/invitations")).json()["items"]
+    assert {row["id"] for row in recovered} == {neutral, second}
+    fixture.auth["user_id"] = target["id"]
+    assert (await client.post(f"/api/reseller-invitations/{first}/accept")).status_code == 404
+    assert (await client.get(f"/api/reseller-invitations/{second}")).status_code == 200
+    fixture.auth["user_id"] = fixture.foreign_admin
+    revoke = f"/api/reseller/invitations/{second}/revoke"
+    assert (await client.post(revoke)).status_code == 404
+    fixture.auth["user_id"] = fixture.manager
+    assert (await client.post(revoke)).json() == {"status": "revoked"}
+    assert [row["id"] for row in (await client.get("/api/reseller/invitations")).json()["items"]] == [neutral]
+    fixture.auth["user_id"] = target["id"]
+    assert (await client.post(f"/api/reseller-invitations/{second}/accept")).status_code == 404
+    async with get_db_session() as db:
+        audit = await db.scalar(select(AuditLog).where(AuditLog.action == "reseller.member.invite", AuditLog.resource_id == second))
+        assert audit.details["target"] == target["username"]
+
+
+async def test_disabled_sales_cannot_accept_another_invitation(portal_fixture):
+    fixture = portal_fixture
+    client = fixture.client
+    target = await account()
+    fixture.auth["user_id"] = fixture.manager
+    first = (await client.post("/api/reseller/members", json={"user": target["username"], "max_discount_bps": 900})).json()["invitation_id"]
+    second = (await client.post("/api/reseller/members", json={"user": target["id"], "max_discount_bps": 600})).json()["invitation_id"]
+    fixture.auth["user_id"] = target["id"]
+    assert (await client.post(f"/api/reseller-invitations/{first}/accept")).status_code == 404
+    assert (await client.post(f"/api/reseller-invitations/{second}/accept")).json() == {"status": "accepted"}
+    member_id = (await client.get("/api/reseller/me")).json()["member_id"]
+    fixture.auth["user_id"] = fixture.manager
+    assert (await client.patch(f"/api/reseller/members/{member_id}", json={"status": "disabled"})).status_code == 200
+    assert (await client.get("/api/reseller/invitations")).json() == {"items": []}
+    async with get_db_session() as db:
+        stale = await db.get(ResellerSalesInvitation, first)
+        assert stale.revoked_at is not None
+        # A legacy invitation that escaped revocation must still be refused.
+        stale.revoked_at, stale.target_user_id = None, target["id"]
+    fixture.auth["user_id"] = target["id"]
+    assert (await client.post(f"/api/reseller-invitations/{first}/accept")).status_code == 404
+    assert (await client.get("/api/reseller/me")).status_code == 403
+    async with get_db_session() as db:
+        row = await db.get(ResellerMember, member_id)
+        assert (row.status, row.max_discount_bps) == ("disabled", 600)

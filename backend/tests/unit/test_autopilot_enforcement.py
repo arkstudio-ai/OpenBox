@@ -10,7 +10,7 @@ from autopilot import ledger, tiers
 from autopilot.template import AutopilotTemplate
 
 
-def _run(session, cap="30", tier="medium"):
+def _run(session, cap="9000", tier="medium"):
     return ledger.start(session_id=session, workspace_id="w", user_id="u",
                         template=AutopilotTemplate(credits_cap_per_run=cap, model_tier=tier))
 
@@ -40,12 +40,13 @@ def test_lock_and_guard(video_gateway_config):
         ledger.check_lock(sid, model_id="wan3.0-video", resolution="1080p")
     with pytest.raises(ledger.LockViolation, match="锁定了模型"):
         ledger.check_lock(sid, model_id="MiniMax-H3", resolution="720p")
+    assert run.cap == 9000
     assert "reserved 2700" in ledger.guard_paid_step(sid, kind="generation", credits="2700")
     ledger.guard_paid_step(sid, kind="generation", credits="5400")
     with pytest.raises(ledger.BudgetStop, match="预算上限 9000"):
         ledger.guard_paid_step(sid, kind="compose", credits="1050")
     with pytest.raises(ledger.BudgetStop):
-        ledger.guard_paid_step(sid, kind="analysis", credits="0.15")
+        ledger.guard_paid_step(sid, kind="generation", credits="45")
 
 
 def test_lock_follows_registry_resolution(video_gateway_config):
@@ -70,7 +71,7 @@ async def test_hot_trends_only_reserves_video_budget_for_partner_contracts(monke
     from datetime import datetime, timezone
 
     sid = "s_" + uuid.uuid4().hex[:6]
-    ctx = ToolContext(user_id="u", workspace_id="w_" + uuid.uuid4().hex[:6], session_id=sid)
+    ctx = ToolContext(user_id="u_" + uuid.uuid4().hex[:6], workspace_id="w_" + uuid.uuid4().hex[:6], session_id=sid)
     if partner:
         async with get_db_session() as db:
             now = datetime.now(timezone.utc)
@@ -83,7 +84,9 @@ async def test_hot_trends_only_reserves_video_budget_for_partner_contracts(monke
     monkeypatch.setattr(service, "run_page", desktop)
     monkeypatch.setattr(media, "settle_hot_trends", AsyncMock(return_value=None))
     monkeypatch.setattr(service, "day_key", lambda when=None: sid)
-    run = _run(sid, cap="10", tier="low")
+    # The run is bound to the caller's workspace and user.
+    run = ledger.start(session_id=sid, workspace_id=ctx.workspace_id, user_id=ctx.user_id,
+                       template=AutopilotTemplate(credits_cap_per_run="3000", model_tier="low"))
     ledger.guard_paid_step(sid, kind="generation", credits=run.cap)
     result = await execute(HotTrendsArgs(source="douhot"), ctx)
     if partner:
@@ -92,6 +95,69 @@ async def test_hot_trends_only_reserves_video_budget_for_partner_contracts(monke
     else:
         desktop.assert_awaited_once()
         assert run.stopped_reason is None and run.reserved == run.cap
+
+
+async def test_hot_trends_live_collection_uses_gpt_without_reserving_video_credits(monkeypatch):
+    from tests.unit.test_hot_trends import DOUHOT_VIDEO
+    import trends.service as ts
+    from trends.tool import HotTrendsArgs, execute
+    from tool.framework.tool import ToolContext
+
+    async def site_status(workspace_id, site_key):
+        return "bound"
+
+    calls = []
+
+    async def run_page(*a, **k):
+        calls.append(k)
+        return {"value": DOUHOT_VIDEO}
+
+    async def settle(**kwargs):
+        assert kwargs["session_id"] == sid
+
+    monkeypatch.setattr(ts, "site_status", site_status)
+    monkeypatch.setattr(ts, "run_page", run_page)
+    monkeypatch.setattr("billing.media.settle_hot_trends", settle)
+    fixed = "2026-09-10-" + uuid.uuid4().hex[:6]
+    monkeypatch.setattr(ts, "day_key", lambda when=None: fixed)
+    ts._locks.clear()
+    sid = "s_" + uuid.uuid4().hex[:6]
+    run = _run(sid, cap="3000", tier="low")
+    ledger.guard_paid_step(sid, kind="generation", credits=run.cap)
+    ctx = ToolContext(user_id="u", workspace_id="w_" + uuid.uuid4().hex[:6], session_id=sid, message_id="m", part_id="p")
+    r = await execute(HotTrendsArgs(source="douhot"), ctx)
+    assert calls and not r.metadata.get("refused"), r.output
+    assert run.reserved == run.cap and len(run.reservations) == 1
+
+
+@pytest.mark.parametrize("partner", [False, True])
+async def test_reference_budget_and_reservations_use_the_same_units(video_gateway_config, partner):
+    from db.base import get_db_session
+    from db.models.session import Session
+    from session.session import create_session
+    from autopilot.run_tool import AutopilotRunArgs, execute
+    from tool.framework.tool import ToolContext
+
+    # A fresh owner: create_session adds a default project, and the shared
+    # test database already holds one for "u".
+    user = "u_" + uuid.uuid4().hex[:6]
+    session = await create_session(user_id=user, title="Autopilot budget")
+    if partner:
+        async with get_db_session() as db:
+            (await db.get(Session, session.id)).api_key_id = "test-key"
+    ctx = ToolContext(user_id=user, workspace_id=session.workspace_id, session_id=session.id, message_id="m", part_id="p")
+    card = await execute(AutopilotRunArgs(action="tiers"), ctx)
+    published = next(row for row in card.metadata["tiers"] if row["tier"] == "medium")
+    cap = published["minimum_credits"]
+    template = {"credits_cap_per_run": cap}
+    result = await execute(AutopilotRunArgs(action="start", template=template), ctx)
+    run = ledger.get(session.id)
+    assert result.metadata["run"]["cap"] == cap
+    assert run.cap == Decimal(cap) * (300 if partner else 1)
+    held = await execute(AutopilotRunArgs(action="reserve", kind="generation", credits=cap), ctx)
+    assert held.metadata["allowed"] and held.metadata["run"]["reserved"] == cap
+    with pytest.raises(ledger.BudgetStop, match=f"预算上限 {cap}"):
+        ledger.guard_paid_step(session.id, kind="compose", credits=1)
 
 
 def test_executor_flags_aborted_runs():
@@ -110,7 +176,7 @@ async def test_cron_tool_defaults_to_shanghai(monkeypatch):
     from core.device_locale import DeviceLocale
     from tool import cron_tool
     from tool.cron_tool import CronToolArgs
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     args = CronToolArgs(action="add", name="n", schedule="0 9 * * *", task="t")
     assert args.timezone is None
@@ -146,7 +212,7 @@ async def test_desktop_publish_strips_duplicate_topics_from_intro(monkeypatch):
 
     monkeypatch.setattr(svc, "precheck", fake_precheck)
     spec = svc.PublishSpec(asset_id="a", title="t", intro="首次装修避坑 #装修 #避坑指南 千万别跟风。 #装修", topics=["装修", "避坑指南"])
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     ctx = ToolContext(user_id="u", workspace_id="w", session_id="s", message_id="m", part_id="p")
     with pytest.raises(svc.PublishRefusal):
         await svc.publish(svc.Caller(workspace_id="w", user_id="u"), spec, ctx=ctx)

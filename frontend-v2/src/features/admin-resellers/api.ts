@@ -38,6 +38,7 @@ export interface RefundQuote {
   used_ratios: Record<"video" | "gpt" | "days", string>
   limiting_factor: "video" | "gpt" | "days"
   status: "quote" | "pending" | "refunded"
+  request_id?: string
   reclaimed_video_credits?: string | null
 }
 

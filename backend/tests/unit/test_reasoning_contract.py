@@ -328,12 +328,20 @@ async def test_image_channel_uses_server_route_with_stored_runninghub_preference
     target.assert_called_once_with()
 
 
-async def test_v1_message_uses_fixed_model_for_existing_session(client, wire, monkeypatch):
+@pytest.mark.parametrize("stored_variant", [None, "low", "fixed_route"])
+async def test_v1_uses_deployment_model_and_tariff(client, wire, monkeypatch, stored_variant):
     from api.v1.ids import internal_id
+    from core.config import load_config
     from sqlalchemy import select
     from tests.unit.test_v1_routes import client as partner_client, key_identity
 
-    monkeypatch.setenv("BILLING_MODE", "off")
+    monkeypatch.setenv("OPENBOX_MODEL", "openai/qwen3.8-max")
+    monkeypatch.setenv("OPENBOX_PRODUCT_CHAT_TIERS", "false")
+    monkeypatch.setenv("BILLING_MODE", "shadow")
+    cfg = load_config()
+    cfg.tool_exposure.mode = "legacy_eager"
+    monkeypatch.setattr("core.config.get_config", lambda: cfg)
+
     async with partner_client(key_identity("u1", "w1")) as partner:
         created = await partner.post("/sessions", json={"title": "Partner regression"})
         assert created.status_code == 201, created.text
@@ -341,14 +349,25 @@ async def test_v1_message_uses_fixed_model_for_existing_session(client, wire, mo
         session_id = internal_id(external_id, "session")
         async with get_db_session() as db:
             row = await db.get(Session, session_id)
-            row.model, row.variant = OLD_CHOICES["model"], "xhigh"
+            assert (row.model, row.variant) == ("openai/qwen3.8-max", None)
+            if stored_variant == "fixed_route":
+                row.model, row.variant = FIXED
+            else:
+                row.variant = stored_variant
         sent = await partner.post(f"/sessions/{external_id}/messages",
                                   json={"text": "Reply.", "client_message_id": "v1-choice"})
         assert sent.status_code == 202, sent.text
         async with get_db_session() as db:
             item_id = await db.scalar(select(AgentInboxItem.id).where(AgentInboxItem.session_id == session_id))
         await run_accepted(session_id, item_id)
-    assert_effort(wire)
+        usage = await partner.get("/usage", params={"session_id": external_id, "kind": "chat"})
+        assert usage.status_code == 200, usage.text
+        assert {(event["model"], event["model_tier"]) for event in usage.json()["items"]} == {
+            ("openai/qwen3.8-max", "high"),
+        }
+    assert {(request["model"], request["reasoning_effort"]) for request in wire} == {
+        ("qwen3.8-max", "low" if stored_variant == "low" else "xhigh"),
+    }
 
 
 async def test_scheduled_summary_ignores_job_model(state, wire):

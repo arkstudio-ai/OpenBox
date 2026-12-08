@@ -271,28 +271,36 @@ async def _collect(caller: Caller, source: HotSource, brd, window: int, category
                    limit: int, size: int) -> TrendResult:
     from autopilot import ledger as _autopilot
     from billing.denomination import video_ratio
-    from billing.gpt_quota import quota_for_workspace
+    from billing.gpt_quota import require_gpt_start
     from billing.media import quote_hot_trends, settle_hot_trends
-    from billing.service import billing_mode
+    from billing.partner import spends_partner_credits
+    from billing.service import billing_mode, precheck_balance
     from db.models.session import Session
 
-    partner = False
+    partner = direct = False
     mode = billing_mode()
-    if mode != "off":
+    run = _autopilot.get(caller.session_id or "", workspace_id=caller.workspace_id, user_id=caller.user_id)
+    if mode != "off" or run:
         async with get_db_session() as db:
             session = await db.get(Session, caller.session_id) if caller.session_id else None
-            partner = bool(session and session.api_key_id)
+            if session is not None and session.workspace_id == caller.workspace_id:
+                partner = await spends_partner_credits(db, session)
+                direct = bool(session.api_key_id)
             if mode == "enforce" and not partner:
-                quota = await quota_for_workspace(db, caller.workspace_id, _now())
-                await quota.require_available(caller.user_id)
+                await require_gpt_start(db, caller.session_id, caller.workspace_id, caller.user_id, _now())
+    if partner and not direct:
+        await precheck_balance(caller.workspace_id)
 
-    if partner:
-        try:
-            estimate = (quote_hot_trends(source.key).credits or 0) * video_ratio()
-            _autopilot.guard_paid_step(caller.session_id, kind="hot_trends", credits=estimate,
+    try:
+        _autopilot.require_running(caller.session_id, workspace_id=caller.workspace_id, user_id=caller.user_id)
+        if partner and run:
+            price = quote_hot_trends(source.key)
+            if price.credits is None:
+                raise TrendsRefusal(f"{source.label} 缺少可用于预算预留的采集报价。")
+            _autopilot.guard_paid_step(caller.session_id, kind="hot_trends", credits=price.credits * video_ratio(),
                                        note=f"{source.key} {brd.key} live")
-        except _autopilot.BudgetStop as exc:
-            raise TrendsRefusal(str(exc)) from exc
+    except _autopilot.BudgetStop as exc:
+        raise TrendsRefusal(str(exc)) from exc
     plan = source.plan(source, brd, window, category, size)
     now = _now()
     items: list[HotItem] = []
@@ -389,6 +397,12 @@ async def resolve_media(caller: Caller, ref: str) -> dict:
         if link is not None and _aware(link.expires_at) > now:
             return {"video_id": vid, "media_url": link.media_url, "page_url": link.page_url, "cached": True,
                     "expires_at": _aware(link.expires_at).isoformat(), "source": link.source}
+    from autopilot import ledger
+
+    try:
+        ledger.require_running(caller.session_id, workspace_id=caller.workspace_id, user_id=caller.user_id)
+    except ledger.BudgetStop as exc:
+        raise TrendsRefusal(str(exc)) from exc
     plan = resolve_plan(vid)
     try:
         data = await run_page(caller, url=plan.url, expression=plan.expression, wait_resource=None,

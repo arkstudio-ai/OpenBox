@@ -61,6 +61,12 @@ class InboxNavigator {
       case 'admin_skills':
         unawaited(router.push('${Paths.admin}/skills'));
         return InboxOpen.opened;
+      case 'admin_media_templates':
+        if (_read(authProvider).user?.role != 'admin') {
+          return InboxOpen.unavailable;
+        }
+        unawaited(router.push(Paths.adminMediaTemplates));
+        return InboxOpen.opened;
       case 'admin_trajectory_turn':
         return _openTrajectoryTurn(link);
       case 'session':

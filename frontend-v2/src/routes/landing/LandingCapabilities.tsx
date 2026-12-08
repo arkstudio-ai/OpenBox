@@ -1,26 +1,27 @@
+import { BookOpen, FolderOpen, Mic, Monitor } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { LandingSection } from "./LandingSection"
 
-interface Item {
-  title: string
-  body: string
-}
+const icons = [Monitor, BookOpen, FolderOpen, Mic]
 
 export function LandingCapabilities() {
   const { t } = useTranslation("landing")
-  const items = t("capabilities.items", { returnObjects: true }) as unknown as Item[]
+  const items = t("capabilities.items", { returnObjects: true }) as { title: string; body: string }[]
   return (
-    <LandingSection id="capabilities" eyebrow={t("capabilities.eyebrow")} title={t("capabilities.title")}>
-      <div className="mt-8 grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-4">
-        {items.map((f, i) => (
-          <div key={f.title} className="flex flex-col gap-2.5 rounded-xl border border-hair bg-card px-5.5 pt-5.5 pb-6">
-            <span className="self-start rounded-md bg-n200 px-2 py-0.5 font-mono text-2xs text-n600">
-              {String(i + 1).padStart(2, "0")}
-            </span>
-            <h3 className="text-lg">{f.title}</h3>
-            <p className="text-pretty text-sm leading-relaxed text-n700">{f.body}</p>
-          </div>
-        ))}
+    <LandingSection title={t("capabilities.title")}>
+      <div className="landing-capabilities">
+        {items.map(({ title, body }, index) => {
+          const Icon = icons[index]
+          return (
+            <article key={title} className="landing-card">
+              <span className="landing-icon">
+                <Icon size={18} aria-hidden />
+              </span>
+              <h3>{title}</h3>
+              <p>{body}</p>
+            </article>
+          )
+        })}
       </div>
     </LandingSection>
   )

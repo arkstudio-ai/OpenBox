@@ -130,7 +130,15 @@ class UsageMeter:
             workspace_id = session.workspace_id  # never an HTTP workspace header
             partner_pricing = None
             is_partner = bool(getattr(session, "api_key_id", None))
+            partner_descendant = False
             meter = meter_for_usage(kind, partner=is_partner)
+            if meter == GPT:
+                from billing.partner import spends_partner_credits
+
+                # Task and scheduled sessions under /v1 keep spending credits
+                # at platform prices, as they did before the GPT allowance.
+                if await spends_partner_credits(db, session):
+                    meter, partner_descendant = VIDEO, True
             if is_partner:
                 from billing import partner as partner_mod
                 tariff, _revision = await partner_mod.tariff_for_workspace(workspace_id)
@@ -141,7 +149,7 @@ class UsageMeter:
             if meter == VIDEO:
                 from billing.subscriptions import ensure_period_allowance
                 account = await lock_balance(db, workspace_id)
-                await ensure_period_allowance(db, account, started, legacy_partner_weekly=is_partner)
+                await ensure_period_allowance(db, account, started, legacy_partner_weekly=is_partner or partner_descendant)
             preview = quote(model_id, {"input": 0, "output": 0}, at=started, rates=rates, meter=meter)
             if partner_pricing is not None:
                 from billing.partner import quote_llm
@@ -151,13 +159,13 @@ class UsageMeter:
                 if preview.credits is None:
                     raise BillingError("MODEL_UNPRICED", "This model has no verified credit price")
                 if meter == GPT:
-                    from billing.gpt_quota import quota_for_workspace
+                    from billing.gpt_quota import require_gpt_start
                     # Refunding and GPT admission serialize the entitlement
                     # check and insertion of its pending usage receipt.
                     await lock_balance(db, workspace_id)
                     started = now()
-                    quota = await quota_for_workspace(db, workspace_id, started, admission=True)
-                    await quota.require_available(user_id or session.user_id)
+                    await require_gpt_start(db, session_id, workspace_id, user_id or session.user_id, started,
+                                            message_id=message_id)
                 else:
                     await require_spendable_balance(db, account)
             event_id = generate_id("usage")

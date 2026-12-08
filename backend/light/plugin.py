@@ -3,7 +3,7 @@ from light.persona import ProductPersona
 
 
 class LightPromptPlugin:
-    """Registers the Light persona, example picker and guided production tools."""
+    """Registers the Light persona, example picker, guided production tools and render history."""
 
     name = "light.prompt"
 
@@ -15,3 +15,5 @@ class LightPromptPlugin:
         registry.add_card_kind(media_template_card)
         registry.add_tool_catalog(LightToolCatalog())
         registry.add_prompt_section(ProductPersona())
+        from light.fixed_template import SingleClipSkillProjection
+        registry.add_history_projection(SingleClipSkillProjection())

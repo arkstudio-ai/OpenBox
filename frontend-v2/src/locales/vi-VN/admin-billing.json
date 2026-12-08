@@ -146,6 +146,8 @@
       }
     },
     "usage": {
+      "meters": { "video": "Tín dụng video", "gpt": "GPT" },
+      "usdEquivalent": "tương đương USD",
       "title": "Mức sử dụng trong {{days}} ngày qua",
       "empty": "Chưa phát sinh mức sử dụng trong {{days}} ngày qua.",
       "since": "Từ {{time}}",

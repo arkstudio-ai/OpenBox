@@ -127,6 +127,7 @@ async def ensure_engine(config: Any) -> AsyncEngine:
         await connection.run_sync(_upgrade_desktop_billing_columns)
         await connection.run_sync(_upgrade_desktop_billing_meters)
         await connection.run_sync(_upgrade_desktop_video_denomination)
+        await connection.run_sync(_upgrade_desktop_autopilot_budgets)
         await connection.run_sync(_upgrade_desktop_skill_store_columns)
         await connection.run_sync(_upgrade_desktop_trajectory_columns)
         await connection.run_sync(_retire_desktop_trajectory_tables)
@@ -153,6 +154,7 @@ def _upgrade_desktop_assistant_columns(connection) -> None:
         "media_template_editions": {"video_spec": "TEXT", "source_workflow": "TEXT"},
         "image_charge_reservations": {"credits_per_cny": "NUMERIC(16,0) NOT NULL DEFAULT 1"},
         "billing_refunds": {"provider_confirmed_at": "DATETIME"},
+        "messages": {"gpt_quota_admitted_at": "DATETIME"},
         "question_checkpoints": {"detached": "BOOLEAN NOT NULL DEFAULT 0"},
         "file_assets": {"description": "TEXT NOT NULL DEFAULT ''", "description_updated_at": "DATETIME",
                         "description_state": "VARCHAR(16) NOT NULL DEFAULT 'none'",
@@ -452,6 +454,16 @@ def _upgrade_desktop_video_denomination(connection) -> None:
         migration.upgrade()
 
 
+def _upgrade_desktop_autopilot_budgets(connection) -> None:
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = import_module("db.migrations.versions.rf07a1b2c3d4_autopilot_budget_units")
+    with Operations.context(MigrationContext.configure(connection)):
+        migration.upgrade()
+
+
 #: Message-centre additions to ``notifications`` (migration a1c2e3b4d5f6).
 #: Desktop SQLite keeps ``workspace_id NOT NULL`` from its original
 #: create_all; account-level notices there fall back to the seeded workspace.
@@ -742,8 +754,9 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
     "media_templates": frozenset({"id", "owner_id", "workspace_id", "entry_id"}),
     "media_template_editions": frozenset({"id", "template_id", "source_asset_id", "status", "scene", "video_spec", "source_workflow"}),
     "media_template_trials": frozenset({"session_id", "edition_id", "output_asset_id", "snapshot"}),
+    "media_template_admin_trials": frozenset({"session_id", "edition_id", "output_asset_id", "confirmed_at"}),
     "media_template_submissions": frozenset({"edition_id", "trial_session_id"}),
-    "media_template_reviews": frozenset({"id", "edition_id", "trial_session_id", "reviewer_id"}),
+    "media_template_reviews": frozenset({"id", "edition_id", "trial_session_id", "admin_trial_session_id", "reviewer_id"}),
     "media_template_imports": frozenset({"id", "example_id", "video_edition_id"}),
     "file_assets": frozenset({"id", "description", "description_updated_at", "description_state",
                              "description_attempts", "description_lease_until", "watermark"}),

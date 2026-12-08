@@ -105,6 +105,8 @@ catalogs = "products"
                  "InboxAttachmentError", "InboxAttachmentDeliveryPending"]
 # The run generation bound to the current task (sandbox calls fence on it).
 "agent.driver" = ["current_lease"]
+# The step a routed conversation's run will resolve for a message (early recall).
+"agent.loop" = ["routed_step"]
 # A model's provider options (API base and key) for calls made outside the agent loop.
 "agent.model.llm" = ["provider_kwargs"]
 # Writing to a session row from a product transaction: open the write, lock the row

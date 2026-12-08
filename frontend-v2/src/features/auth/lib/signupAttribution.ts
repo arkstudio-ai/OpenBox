@@ -3,12 +3,16 @@ export interface SignupAttribution {
   reseller_referral?: string
 }
 
-export function readSignupAttribution(search: string): SignupAttribution {
+export function readSignupAttribution(search: string, from?: string): SignupAttribution {
   const query = new URLSearchParams(search)
-  const coupon = query.get("coupon_code")?.trim()
+  const returnPath = safeReturnPath(from)
+  const returnQuery = returnPath ? new URL(returnPath, "https://return-path.invalid").searchParams : null
+  const coupon = (returnQuery && checkoutCoupon(returnQuery)) || checkoutCoupon(query)
   const referral = query.get("reseller_referral")?.trim()
   return {
-    ...(coupon && coupon.length <= 64 ? { coupon_code: coupon } : {}),
+    ...(coupon ? { coupon_code: coupon } : {}),
     ...(referral && referral.length <= 2048 ? { reseller_referral: referral } : {}),
   }
 }
+import { checkoutCoupon } from "@/shared/lib/checkoutCoupon"
+import { safeReturnPath } from "@/shared/router/returnPath"

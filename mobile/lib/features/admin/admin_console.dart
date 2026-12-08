@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../shared/appearance/tokens.dart';
 import '../../shared/appearance/type_scale.dart';
 import '../../shared/i18n/i18n.dart';
+import '../../shared/router/paths.dart';
 import 'billing/billing_page.dart';
 import 'fleet/fleet_page.dart';
 import 'messages/messages_page.dart';
@@ -46,6 +48,13 @@ class _AdminConsoleState extends ConsumerState<AdminConsole> {
         backgroundColor: t.bg,
         appBar: AppBar(
           leading: BackButton(onPressed: widget.onExit),
+          actions: [
+            TextButton(
+              key: const ValueKey('admin-media-template-review'),
+              onPressed: () => context.push(Paths.adminMediaTemplates),
+              child: Text(i.t('admin:mediaTemplates.entry')),
+            ),
+          ],
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

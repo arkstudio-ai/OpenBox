@@ -32,6 +32,7 @@ class Message(Base):
     # Why a "down" was given (assistant/style.py REACTION_REASONS); None when none was picked.
     reaction_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
     structured: Mapped[dict | None] = mapped_column(JSONType, nullable=True)  # StructuredOutput payload
+    gpt_quota_admitted_at: Mapped[datetime | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(nullable=False)
 
     __table_args__ = (

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../shared/api/api_error.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
@@ -265,6 +266,11 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
     final confirmedQuotes = subscriptionQuotes.map(
       (plan, quote) => MapEntry(plan, _usableQuote(quote)),
     );
+    final planError = plans.error;
+    final planFailure = planError == null ? null : apiErrorOf(planError);
+    final updateRequired =
+        planFailure?.status == 426 &&
+        planFailure?.code == 'BILLING_CLIENT_UPGRADE_REQUIRED';
     final hasError =
         balance.hasError ||
         plans.hasError ||
@@ -289,8 +295,12 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
             if (hasError) ...[
               const SizedBox(height: 12),
               BillingErrorBar(
-                label: i18n.t('billing:usage.loadError'),
-                onRetry: () => invalidateBilling(ref),
+                label: i18n.t(
+                  updateRequired
+                      ? 'app_update:purchaseRequired'
+                      : 'billing:usage.loadError',
+                ),
+                onRetry: updateRequired ? null : () => invalidateBilling(ref),
               ),
             ],
             if ((plans.isLoading || subscription.isLoading) &&
@@ -713,7 +723,7 @@ class _PlanCard extends StatelessWidget {
               vars: {
                 'credits': formatCredits(
                   plan.id == 'free'
-                      ? plan.signupGiftCredits ?? '6600'
+                      ? plan.signupGiftCredits ?? '0'
                       : plan.credits,
                 ),
               },
@@ -734,7 +744,9 @@ class _PlanCard extends StatelessWidget {
             if (plan.id == 'free')
               i18n.t(
                 'billing:plans.completion',
-                vars: {'credits': formatCredits('4800')},
+                vars: {
+                  'credits': formatCredits(plan.completionVideoCredits ?? '0'),
+                },
               )
             else
               i18n.t('billing:plans.cloudDesktop'),

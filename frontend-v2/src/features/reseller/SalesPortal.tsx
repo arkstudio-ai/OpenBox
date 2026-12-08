@@ -1,20 +1,88 @@
-import { useState } from "react"
+import QRCode from "qrcode"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router"
-import { useResellerPage, type ResellerCoupon, type ResellerProfile } from "@/shared/api/reseller"
+import {
+  useResellerCommand,
+  useResellerPage,
+  type ResellerCoupon,
+  type ResellerProfile,
+} from "@/shared/api/reseller"
 import { formatDateTime } from "@/shared/lib/format"
 import { paths } from "@/shared/router/paths"
 import { CouponCreator } from "./CouponCreator"
-import { actionClass, inputClass, PageState, secondaryClass } from "./PortalUI"
+import { actionClass, CommandError, inputClass, PageState, secondaryClass } from "./PortalUI"
 
 const expiryTime = (date: string | null) => (date ? Date.parse(date) : Number.POSITIVE_INFINITY)
 const sevenDays = 7 * 86_400_000
 
+function QrCode({ url, label }: { url: string; label: string }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    if (ref.current)
+      void QRCode.toCanvas(ref.current, url, { width: 200, margin: 1, errorCorrectionLevel: "M" })
+  }, [url])
+  return <canvas ref={ref} role="img" aria-label={label} className="rounded-lg bg-white" />
+}
+
+function CopyableLink({
+  url,
+  label,
+  qrLabel,
+  copyLabel,
+  copied,
+  manual,
+}: {
+  url: string
+  label: string
+  qrLabel: string
+  copyLabel: string
+  copied: string
+  manual: string
+}) {
+  const [copyState, setCopyState] = useState<"copied" | "manual">()
+  return (
+    <>
+      <div className="grid justify-items-start gap-1">
+        <QrCode url={url} label={qrLabel} />
+        <p className="text-n700 text-sm">{qrLabel}</p>
+      </div>
+      <label className="text-n700 grid min-w-0 gap-1 text-sm">
+        {label}
+        <input
+          className={inputClass + " w-full"}
+          value={url}
+          readOnly
+          onFocus={(event) => event.target.select()}
+        />
+      </label>
+      <button
+        className={secondaryClass + " justify-self-start"}
+        onClick={() => {
+          if (!navigator.clipboard) {
+            setCopyState("manual")
+            return
+          }
+          void navigator.clipboard.writeText(url).then(
+            () => setCopyState("copied"),
+            () => setCopyState("manual"),
+          )
+        }}
+      >
+        {copyLabel}
+      </button>
+      {copyState && (
+        <p role="status" className="text-n700 text-sm">
+          {copyState === "copied" ? copied : manual}
+        </p>
+      )}
+    </>
+  )
+}
+
 function CheckoutLink({ coupon }: { coupon: ResellerCoupon }) {
   const { t } = useTranslation("reseller")
   const [path, setPath] = useState("")
-  const [copyState, setCopyState] = useState<"copied" | "manual">()
-  const url = path ? new URL(path, window.location.origin).href : ""
 
   return (
     <section className="border-hair bg-card grid min-w-0 gap-3 rounded-2xl border p-4">
@@ -23,40 +91,17 @@ function CheckoutLink({ coupon }: { coupon: ResellerCoupon }) {
       </p>
       {path ? (
         <>
-          <label className="text-n700 grid min-w-0 gap-1 text-sm">
-            {t("paymentLink")}
-            <input
-              className={inputClass + " w-full"}
-              value={url}
-              readOnly
-              onFocus={(event) => event.target.select()}
-            />
-          </label>
-          <div className="flex flex-wrap gap-2">
-            <Link className={actionClass} to={path}>
-              {t("openPayment")}
-            </Link>
-            <button
-              className={secondaryClass}
-              onClick={() => {
-                if (!navigator.clipboard) {
-                  setCopyState("manual")
-                  return
-                }
-                void navigator.clipboard.writeText(url).then(
-                  () => setCopyState("copied"),
-                  () => setCopyState("manual"),
-                )
-              }}
-            >
-              {t("copyPayment")}
-            </button>
-          </div>
-          {copyState && (
-            <p role="status" className="text-n700 text-sm">
-              {t(copyState)}
-            </p>
-          )}
+          <CopyableLink
+            url={new URL(path, window.location.origin).href}
+            label={t("paymentLink")}
+            qrLabel={t("paymentQr")}
+            copyLabel={t("copyPayment")}
+            copied={t("copied")}
+            manual={t("manual")}
+          />
+          <Link className={secondaryClass + " justify-self-start"} to={path}>
+            {t("openPayment")}
+          </Link>
         </>
       ) : (
         <button
@@ -74,6 +119,52 @@ function CheckoutLink({ coupon }: { coupon: ResellerCoupon }) {
           {t("generatePayment")}
         </button>
       )}
+    </section>
+  )
+}
+
+interface Referral {
+  path: string
+  expires_at: string
+}
+
+/** A sign-up link that assigns the new customer to this salesperson. */
+function ReferralLink() {
+  const { t } = useTranslation("reseller")
+  const command = useResellerCommand<Referral>()
+  const link = command.data && new URL(command.data.path, window.location.origin)
+  const valid = link && link.origin === window.location.origin && link.pathname === paths.register
+
+  return (
+    <section className="grid min-w-0 gap-3" aria-label={t("referralTitle")}>
+      <h2 className="text-ink text-base font-semibold">{t("referralTitle")}</h2>
+      <div className="border-hair bg-card grid min-w-0 gap-3 rounded-2xl border p-4">
+        <p className="text-n700 text-sm">{t("referralBody")}</p>
+        {valid && command.data ? (
+          <>
+            <CopyableLink
+              url={link.href}
+              label={t("referralLink")}
+              qrLabel={t("referralQr")}
+              copyLabel={t("copyPayment")}
+              copied={t("referralCopied")}
+              manual={t("referralManual")}
+            />
+            <p className="text-n600 text-xs">
+              {t("referralExpiry", { date: formatDateTime(command.data.expires_at) })}
+            </p>
+          </>
+        ) : (
+          <button
+            className={actionClass + " justify-self-start"}
+            disabled={command.isPending}
+            onClick={() => command.mutate({ path: "referral", body: {} })}
+          >
+            {t("generateReferral")}
+          </button>
+        )}
+        <CommandError error={command.error} />
+      </div>
     </section>
   )
 }
@@ -98,6 +189,7 @@ export function SalesPortal({ profile }: { profile: ResellerProfile }) {
           <CouponCreator profile={profile} onIssued={setCoupon} />
           {coupon && <CheckoutLink key={coupon.id} coupon={coupon} />}
         </section>
+        <ReferralLink />
         <section className="grid min-w-0 gap-3" aria-label={t("tabs.customers")}>
           <h2 className="text-ink text-base font-semibold">{t("tabs.customers")}</h2>
           <PageState

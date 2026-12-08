@@ -12,8 +12,8 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     from agent.processor import _Step
 
     interfaces = validation._INTERFACES
-    assert len(interfaces) <= 37
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 178
+    assert len(interfaces) <= 38
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 179
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

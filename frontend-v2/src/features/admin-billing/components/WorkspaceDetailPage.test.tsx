@@ -98,7 +98,7 @@ function detail(overrides: Partial<WorkspaceBillingDetail> = {}): WorkspaceBilli
     usage: {
       since: "2026-08-09T00:00:00Z",
       days: 30,
-      items: [{ status: "charged", events: 12, total_tokens: 3456, credits: "0.25" }],
+      items: [{ meter: "video", status: "charged", events: 12, total_tokens: 3456, credits: "0.25" }],
     },
     ...overrides,
   }

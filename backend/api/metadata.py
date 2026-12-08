@@ -135,7 +135,7 @@ def _chat_models(config, *, context_limit, supports_vision) -> list[dict]:
         "id": model_id,
         "name": (declared and declared.name) or name,
         "provider": (declared and declared.provider) or provider,
-        "max_tokens": request_output_tokens(model_id),
+        "max_tokens": request_output_tokens(model_id, variant),
         "context_limit": context_limit(model_id),
         "vision": supports_vision(model_id),
         "variants": [variant],

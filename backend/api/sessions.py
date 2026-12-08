@@ -994,6 +994,9 @@ async def regenerate_message(
         )
         if not last_user:
             raise HTTPException(404, "Nothing to regenerate: no prompt precedes that message")
+        from billing.gpt_quota import forget_turn_admission
+
+        await forget_turn_admission(session_id, user_id, last_user)
     except BaseException as exc:
         await lease.release(session_status="idle")
         if isinstance(exc, session_mod.RegenerateConflictError):

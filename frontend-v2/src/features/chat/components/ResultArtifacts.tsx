@@ -1,6 +1,5 @@
-import { useContext, useId, useState, type ReactNode } from "react"
+import { useContext, useState, type ReactNode } from "react"
 import {
-  ChevronDown,
   CheckCircle2,
   ChevronRight,
   CircleAlert,
@@ -87,12 +86,10 @@ function ArtifactCard({
   group,
   hero = false,
   tile = false,
-  segmentNumber,
 }: {
   group: ArtifactGroup
   hero?: boolean
   tile?: boolean
-  segmentNumber?: number
 }) {
   const { t } = useTranslation("chat")
   const { t: templateText } = useTranslation("skills")
@@ -137,7 +134,7 @@ function ArtifactCard({
           )}
         </span>
         <h3 className="text-ink min-w-0 flex-1 truncate text-sm font-medium">
-          {segmentNumber != null ? <span>{t("artifacts.segment", { number: group.ordinal ?? segmentNumber })}</span> : <GroupTitle group={group} />}
+          <GroupTitle group={group} />
         </h3>
         {group.revision && group.revision > 1 ? (
           <span className="text-n600 bg-n200 text-2xs rounded-full px-2 py-0.5">
@@ -338,45 +335,6 @@ export function ProductionResults({ productions }: { productions: VideoProductio
   )
 }
 
-function SegmentCollection({ groups, collapsible }: { groups: ArtifactGroup[]; collapsible: boolean }) {
-  const { t } = useTranslation("chat")
-  const [expanded, setExpanded] = useState(false)
-  const panelId = useId()
-  const open = !collapsible || expanded
-  const title = t("artifacts.segmentCollection", { count: groups.length })
-  return (
-    <section className="min-w-0">
-      {collapsible ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={panelId}
-          onClick={() => setExpanded((value) => !value)}
-          className="text-n600 hover:text-ink focus-visible:ring-n400 flex min-h-11 w-full items-center gap-2 rounded-lg text-start text-xs font-medium focus-visible:ring-2"
-        >
-          <ChevronDown
-            aria-hidden
-            className={cn("size-4 shrink-0 transition-transform", !open && "-rotate-90")}
-          />
-          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{title}</span>
-          <span className="shrink-0">{t(open ? "toolDetail.collapse" : "toolDetail.expand")}</span>
-        </button>
-      ) : (
-        <div className="text-n600 mb-2 text-xs font-medium">{title}</div>
-      )}
-      <div id={panelId} hidden={!open}>
-        {open ? (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {groups.map((group, index) => (
-              <ArtifactCard key={group.id} group={group} segmentNumber={index + 1} />
-            ))}
-          </div>
-        ) : null}
-      </div>
-    </section>
-  )
-}
-
 export function ResultArtifacts({
   groups,
   verification,
@@ -384,37 +342,16 @@ export function ResultArtifacts({
   groups: ArtifactGroup[]
   verification: ArtifactGroup | null
 }) {
-  // Only an attached, displayable final video folds its materials. Final prose,
-  // another kind of deliverable, and a pending/failed render are not a final video.
-  const finalVideoAssets = groups
-    .filter(isFinalVideoArtifact)
-    .flatMap((group) =>
-      group.parts.filter((part) => isGalleryMedia(part) && isVideoPart(part)).map((part) => part.asset_id!),
-    )
-    .sort()
-  const finalIds = new Set(finalVideoAssets)
-  const segments = groups.filter((group) => group.artifactKind === "video_segment" && (
-    group.ordinal != null || group.metadata.segment_id || group.metadata.production_id ||
-    !group.parts.length || group.parts.some((part) => !part.asset_id || !finalIds.has(part.asset_id))
-  ))
   if (groups.length === 0 && !verification) return null
   // Keep action cards such as publishing QR codes visible in the conversation.
-  const ordinary = groups.filter((group) => group.artifactKind !== "video_segment")
-  const collectable = ordinary.filter((group) => group.artifactKind !== "qr_code")
+  const collectable = groups.filter((group) => group.artifactKind !== "qr_code")
   const parts = collectable.flatMap((group) => group.parts)
   const images = parts.filter((part) => part.mime_type?.startsWith("image/") && isGalleryMedia(part))
   const collect = images.length > 1 || parts.length > 3
   return (
     <div className="mt-3 flex flex-col gap-3">
-      {segments.length > 0 ? (
-        <SegmentCollection
-          key={JSON.stringify(finalVideoAssets)}
-          groups={segments}
-          collapsible={finalVideoAssets.length > 0}
-        />
-      ) : null}
       {collect ? <ResultCollection groups={collectable} count={parts.length} /> : null}
-      {(collect ? ordinary.filter((group) => group.artifactKind === "qr_code") : ordinary).map((group) => (
+      {(collect ? groups.filter((group) => group.artifactKind === "qr_code") : groups).map((group) => (
         <ArtifactCard key={group.id} group={group} hero={group.role === "final"} />
       ))}
       {verification ? <VerificationCard group={verification} /> : null}

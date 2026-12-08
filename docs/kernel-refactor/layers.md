@@ -48,6 +48,7 @@
 | `question.runtime` | `RunRevoked`、`assert_current`、`after_commit` |
 | `agent.inbox` | `accept_inbox_item`、`accept_inbox_item_locked`、`InboxError`、`InboxIdempotencyConflict`、`InboxAttachmentError`、`InboxAttachmentDeliveryPending` |
 | `agent.driver` | `current_lease` |
+| `agent.loop` | `routed_step` |
 | `agent.model.llm` | `provider_kwargs` |
 | `session.internal_parts` | `begin_session_write`、`lock_fenced` |
 

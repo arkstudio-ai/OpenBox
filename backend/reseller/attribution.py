@@ -31,17 +31,22 @@ def active_reseller(reseller: Reseller | None, at: datetime) -> bool:
                 and utc(reseller.contract_starts_at) <= at < utc(reseller.contract_ends_at))
 
 
-async def require_member(db: AsyncSession, user_id: str, at: datetime, *, role: str | None = None):
-    member = await db.scalar(select(ResellerMember).where(
+async def require_member(db: AsyncSession, user_id: str, at: datetime, *, role: str | None = None,
+                         lock: bool = False):
+    result = (await db.execute(select(ResellerMember, Reseller).join(
+        Reseller, Reseller.id == ResellerMember.reseller_id,
+    ).where(
         ResellerMember.user_id == user_id, ResellerMember.status == "active",
-    ))
-    if member is None or role is not None and member.role != role:
+    ))).one_or_none()
+    if result is None:
         raise AttributionError("RESELLER_ACCESS_DENIED", 403)
-    # Contract, attribution and member commands serialize on this tenant row.
-    reseller = await db.get(Reseller, member.reseller_id, with_for_update=True, populate_existing=True)
+    member, reseller = result
+    if lock:
+        # Contract, attribution and member commands serialize on this tenant row.
+        reseller = await db.get(Reseller, member.reseller_id, with_for_update=True, populate_existing=True)
+        await db.refresh(member)
     if not active_reseller(reseller, at):
         raise AttributionError("RESELLER_ACCESS_DENIED", 403)
-    await db.refresh(member)
     if member.status != "active" or role is not None and member.role != role:
         raise AttributionError("RESELLER_ACCESS_DENIED", 403)
     return member, reseller

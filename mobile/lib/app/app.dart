@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../features/app_update/android_update.dart';
 import '../features/chat/cards/card_popup_host.dart';
 import '../features/chat/widgets/composer/resource_slot.dart';
 import '../features/voice/widgets/voice_call_host.dart';
@@ -33,6 +36,12 @@ class _BossipAppState extends ConsumerState<BossipApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _checkAndroidUpdate();
+      }
+    });
   }
 
   @override
@@ -51,6 +60,13 @@ class _BossipAppState extends ConsumerState<BossipApp>
     if (state == AppLifecycleState.resumed) {
       ref.read(i18nProvider.notifier).refreshSystemLanguage();
       ref.invalidate(deviceTimezoneProvider);
+      _checkAndroidUpdate();
+    }
+  }
+
+  void _checkAndroidUpdate() {
+    if (hasAndroidUpdates) {
+      unawaited(ref.read(androidUpdateProvider.notifier).check());
     }
   }
 

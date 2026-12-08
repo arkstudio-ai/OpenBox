@@ -14,8 +14,9 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from autopilot import ledger
-from autopilot.template import AutopilotTemplate
+from autopilot.template import parse_template
 from autopilot.tiers import describe_tiers
+from billing.denomination import ONE, tool_credit_ratio
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 
@@ -60,35 +61,46 @@ def _need_run(ctx: ToolContext) -> ledger.RunLedger | None:
 
 
 async def execute(args: AutopilotRunArgs, ctx: ToolContext) -> ToolResult:
+    divisor = await tool_credit_ratio(ctx.session_id) if args.action in {"tiers", "validate_template", "start"} else ONE
     if args.action == "tiers":
         from core.config import get_config
 
         hidden = set(get_config().video_generation.hidden_models)
         tiers = [tier for tier in describe_tiers() if tier["model_id"] not in hidden]
-        lines = [f"- {t['tier']}（{t['label']}）：{t['model_id']} @ {t['resolution']}，每 {t['reference_seconds']} 秒约 {t['reference_credits'] or '价格未定'} 积分 — {t['pitch']}" for t in tiers]
+        for item in tiers:
+            for field in ("reference_credits", "minimum_credits"):
+                if item[field] is not None:
+                    item[field] = format((Decimal(item[field]) / divisor).normalize(), "f")
+        lines = [f"- {t['tier']}（{t['label']}）：{t['model_id']} @ {t['resolution']}，每 {t['reference_seconds']} 秒约 "
+                 f"{t['reference_credits'] or '价格未定'} 积分，含转写和合成至少 {t['minimum_credits']} 积分 — {t['pitch']}" for t in tiers]
         return ToolResult(title="Model tiers", output="\n".join(lines), metadata={"tiers": tiers})
     if args.action == "validate_template":
         try:
-            tpl = AutopilotTemplate.model_validate(args.template)
+            tpl = parse_template(args.template, credit_divisor=divisor)
         except Exception as exc:
             return ToolResult(title="Template invalid", output=str(exc)[:1200], metadata={"valid": False})
-        return ToolResult(title="Template valid", output="valid=true\n" + json.dumps(tpl.public(), ensure_ascii=False),
-                          metadata={"valid": True, "template": tpl.public()})
+        public = tpl.public(divisor)
+        return ToolResult(title="Template valid", output="valid=true\n" + json.dumps(public, ensure_ascii=False),
+                          metadata={"valid": True, "template": public})
     if args.action == "start":
         try:
-            run = ledger.start(session_id=ctx.session_id or "", workspace_id=ctx.workspace_id, user_id=ctx.user_id, template=args.template)
+            run = ledger.start(session_id=ctx.session_id or "", workspace_id=ctx.workspace_id, user_id=ctx.user_id,
+                               template=args.template, credit_divisor=divisor)
         except Exception as exc:
             return ToolResult(title="Template invalid", output=str(exc)[:1200], metadata={"valid": False})
         p = ledger.plan(run)
-        lines = [f"run_id={run.run_id}", f"cap={run.cap} remaining={run.remaining}",
+        lines = [f"run_id={run.run_id}", f"cap={run.display_credits(run.cap)} remaining={run.display_credits(run.remaining)}",
                  f"model={p['model_id']} resolution={p['resolution']} ratio=9:16 (tier {p['tier']}, fixed by the template — never switch; video_generate refuses anything else)"
                  + (f"\nresolution_note={p['resolution_note']}" if p.get("resolution_note") else ""),
                  f"videos_planned={p['videos_planned']} (requested {p['videos_requested']}, ≥{p['min_credits_per_video']} credits each)",
                  f"publish_mode={p['publish_mode']} visibility={p['visibility']} hot_source={p['hot_source']} categories={p['categories'] or '*'}",
                  f"content_forms={p['content_forms']} topics_blocklist={p['topics_blocklist']}",
                  f"tolerances={p['tolerances']}",
-                 "Paid tools (video_generate, video_compose, video_analyze, hot_trends live fetch) reserve their own estimate against this cap automatically; "
-                 "a refusal that says 预算上限 means stop new paid work. Use action=reserve only for costs no tool reserves (e.g. publish)."]
+                 "Generation, composition and transcription (including QC) reserve against this cap automatically. "
+                 "Visual analysis and live trends count against GPT quota in consumer sessions. "
+                 "A /v1 run, including a schedule, reserves video-credit estimates for these operations. "
+                 "A refusal that says 预算上限 means the run is stopped. New analysis, transcription, and hot trends "
+                 "calls are refused. Use action=reserve only for costs no tool reserves (e.g. publish)."]
         return ToolResult(title="Autopilot run started", output="\n".join(lines), metadata={"run": run.public(), "plan": p})
     run = _need_run(ctx)
     if run is None:
@@ -96,7 +108,7 @@ async def execute(args: AutopilotRunArgs, ctx: ToolContext) -> ToolResult:
                           metadata={"error": "no_run"})
     if args.action == "reserve":
         try:
-            amount = Decimal(str(args.credits))
+            amount = Decimal(str(args.credits)) * run.credit_divisor
         except InvalidOperation:
             return ToolResult(title="Bad estimate", output=f"credits {args.credits!r} is not a number")
         ok, msg = ledger.reserve(run, kind=args.kind or "other", credits=amount, note=args.note)
@@ -132,10 +144,10 @@ async def execute(args: AutopilotRunArgs, ctx: ToolContext) -> ToolResult:
 
 AUTOPILOT_RUN_DESCRIPTION = """Bookkeeping for a marketing-autopilot run (the skill decides; this tool keeps money and tolerances honest).
 - tiers: the three model tiers with reference prices (for the selection card).
-- validate_template: check a template JSON before creating the cron job.
+- validate_template: check a template JSON before creating the cron job. Use the credit amounts shown by tiers directly.
 - start: begin this session's run from the template → model/resolution to use, how many videos the cap affords, tolerances.
-- reserve: before EVERY paid submit (video_generate, video_compose, video_analyze, hot_trends live fetch, publish), \
-pass the estimate; allowed=false means the cap is reached: stop new paid work, publish what is finished, report.
+- reserve: pass the estimate only for video-credit costs the tool does not reserve itself. \
+Allowed=false means the cap is reached: stop new paid work, publish what is finished, report.
 - record: log candidates (kind=candidate with data {title, topics, form} → blocked_topic / form_allowed), analyses, outcomes.
 - judge_shot: accept | regenerate | drop for a take under the template tolerances (counts attempts per shot).
 - report: the run report (markdown) with spend read from this session's billing rows; pass items (one per video)."""

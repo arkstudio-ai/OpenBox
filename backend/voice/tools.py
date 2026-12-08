@@ -291,7 +291,8 @@ async def room_leave(scope: CallScope, arguments: dict) -> dict:
 async def credits(scope: CallScope, arguments: dict) -> dict:
     """What ``status.credits`` reads: the workspace balance and the user's own use this month."""
     from assistant.tools.status import credits as read_credits
-    value = await read_credits(user_id=scope.user_id, workspace_id=scope.workspace_id, main_id=scope.main_session_id)
+    value = await read_credits(user_id=scope.user_id, workspace_id=scope.workspace_id, main_id=scope.main_session_id,
+                               include_entitlement_details=False)
     month = value.get("this_month") or {}
     return {"status": "ok", "balance": value.get("workspace_balance"),
             "used_this_month": month.get("my_charged_credits"), "since": month.get("since")}

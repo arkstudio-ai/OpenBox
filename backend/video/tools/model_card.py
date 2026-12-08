@@ -62,7 +62,7 @@ def session_choice(config, model: str, resolution: str) -> VideoChoice:
     return default_choice(config)
 
 
-def describe(config, choice: VideoChoice) -> dict[str, Any]:
+def describe(config, choice: VideoChoice, *, credit_divisor=1) -> dict[str, Any]:
     """Display fields for one option: tier name, description, price per second."""
     from billing.media import quote_generation
     from core.model_tiers import VIDEO_QUALITY_LABELS, video_label, video_quality
@@ -74,7 +74,8 @@ def describe(config, choice: VideoChoice) -> dict[str, Any]:
         try:
             quote = quote_generation(choice.model, choice.resolution, 1.0)
             if quote.credits is not None:
-                per_second, currency = format(quote.credits.normalize(), "f"), quote.snapshot.get("currency", "")
+                per_second = format((quote.credits / credit_divisor).normalize(), "f")
+                currency = quote.snapshot.get("currency", "")
         except Exception:  # a missing rate only hides the price
             pass
     product_video = product_presets(config) is not None
@@ -167,7 +168,11 @@ async def ask_switch(ctx, config, current: VideoChoice, requested: VideoChoice, 
 
 
 async def _file(ctx, config, current: VideoChoice, requested: VideoChoice, *, picked: bool) -> None:
-    now, wanted = describe(config, current), describe(config, requested)
+    from billing.denomination import tool_credit_ratio
+
+    divisor = await tool_credit_ratio(ctx.session_id)
+    now = describe(config, current, credit_divisor=divisor)
+    wanted = describe(config, requested, credit_divisor=divisor)
     source = "你在输入框选的" if picked else "这个对话默认的"
     question = (f"要把这个对话的视频模型从「{_name(now)}」换成「{_name(wanted)}」吗？"
                 f"\n现在用的是{source}「{_name(now)}」{('（' + _price(now) + '）') if _price(now) else ''}；"

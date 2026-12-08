@@ -191,6 +191,39 @@ def _safe_json(response) -> dict | str | None:
         return (getattr(response, "text", "") or "")[:200] or None
 
 
+#: How /read_file presents a file (container/action_server.py): lines numbered
+#: "<n>\t", each clipped to 2,000 characters plus the marker, at most the
+#: requested number of lines, bytes decoded with errors="replace".
+_DISPLAY_READ_LINES = 100_000
+_DISPLAY_LINE_CHARS = 2000
+_DISPLAY_CLIP_MARKER = "... (truncated)"
+
+
+def _exact_text_from_display(display: str, path: str) -> str:
+    """The file's text from an older server's display read, refused where the display altered it.
+
+    Line endings cannot be checked: that server already turned CRLF into LF.
+    """
+    lines = display.split("\n")
+    if len(lines) >= _DISPLAY_READ_LINES:
+        raise ValueError(f"{path} has {_DISPLAY_READ_LINES:,} or more lines and this desktop can only return "
+                         "part of it, so it cannot be edited safely. Change it with a command instead.")
+    text = []
+    for number, line in enumerate(lines, 1):
+        _, tab, content = line.partition("\t")
+        content = content if tab else line
+        if len(content) == _DISPLAY_LINE_CHARS + len(_DISPLAY_CLIP_MARKER) and content.endswith(_DISPLAY_CLIP_MARKER):
+            raise ValueError(f"Line {number} of {path} is longer than 2,000 characters and this desktop can only "
+                             "return it clipped, so the file cannot be edited safely. Change it with a command "
+                             "instead.")
+        text.append(content)
+    text = "\n".join(text)
+    if "�" in text:
+        raise ValueError(f"{path} is not UTF-8 text (or contains U+FFFD) and this desktop returns replacement "
+                         "characters for it, so it cannot be edited safely. Change it with a command instead.")
+    return text
+
+
 _REFUSED_BEFORE_SEND = "_openbox_refused_before_send"
 
 
@@ -839,6 +872,35 @@ print(json.dumps(out))
                 return None
             resp.raise_for_status()
             return resp.json()["content"]
+
+    async def read_text(self, path: str) -> str:
+        """The file's exact text (``/read_text``), for tools that write it back.
+
+        A missing file, a refusal (not a regular file, too large, not UTF-8)
+        and the 404 or 405 of an Action Server built before ``/read_text`` are
+        received answers: like ``read_file_if_exists`` they are raised after
+        the request, so they do not latch the call's resource operation as
+        uncertain. On such an older server the display read stands in, and
+        :func:`_exact_text_from_display` refuses it wherever it is not the
+        file's exact text.
+        """
+        async with self._client() as client:
+            resp = await client.post("/read_text", json={"path": path})
+            if resp.status_code == 200:
+                return resp.json()["content"]
+            if resp.status_code not in (400, 404, 405, 413, 415):
+                resp.raise_for_status()
+            body = _safe_json(resp)
+            detail = body.get("detail") if isinstance(body, dict) else None
+            detail = detail if isinstance(detail, str) else ""
+        if resp.status_code in (400, 413, 415):
+            raise ValueError(detail or f"Cannot read {path} as text")
+        if resp.status_code == 404 and detail.startswith("File not found: "):
+            raise FileNotFoundError(detail)
+        display = await self.read_file_if_exists(path, offset=0, limit=_DISPLAY_READ_LINES)
+        if display is None:
+            raise FileNotFoundError(f"File not found: {path}")
+        return _exact_text_from_display(display, path)
 
     async def write_file(self, path: str, content: str) -> None:
         """Write content to a file in the sandbox."""

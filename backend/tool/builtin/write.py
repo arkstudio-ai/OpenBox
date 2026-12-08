@@ -33,11 +33,11 @@ async def execute(args: WriteArgs, ctx: ToolContext) -> ToolResult:
     before = None
     if captures_files(ctx):
         try:
-            from tool.builtin.edit import _strip_line_numbers
-            # A new file has no previous version. Its 404 must not count as a
-            # failed request, or the write below is refused as uncertain.
-            previous = await files.read_file_if_exists(execution_path, offset=0, limit=100000)
-            before = _strip_line_numbers(previous) if previous is not None else None
+            from tool.builtin.edit import recorded_text
+            # A new file has no previous version. read_text answers its 404
+            # without counting it as a failed request, or the write below would
+            # be refused as uncertain.
+            before = await recorded_text(files, execution_path)
         except Exception:
             # An unobservable previous version stays explicitly unavailable.
             pass
@@ -67,9 +67,9 @@ async def execute(args: WriteArgs, ctx: ToolContext) -> ToolResult:
         pass
 
     if formatter and captures_files(ctx):
-        from tool.builtin.edit import _strip_line_numbers
-        after = _strip_line_numbers(await files.read_file(execution_path, offset=0, limit=100000))
-        if after != args.content:
+        from tool.builtin.edit import recorded_text
+        after = await recorded_text(files, execution_path)
+        if after is not None and after != args.content:
             await record_file_change(ctx, args.file_path, operation="format", before=args.content, after=after)
 
     # F5: LSP diagnostics (best-effort)
@@ -97,7 +97,7 @@ Writes a file to the local filesystem.
 
 Usage:
 - This tool will overwrite the existing file if there is one at the provided path.
-- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.
+- If this is an existing file, read it with the Read tool first. If the file changed since your last read, it is still overwritten and the result warns you to re-read it.
 - ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
 - NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the user.
 - Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked."""

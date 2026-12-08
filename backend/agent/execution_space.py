@@ -76,6 +76,13 @@ class FileSystem(Protocol):
     async def read_file_if_exists(self, path: str, offset: int = 0, limit: int = 2000) -> str | None:
         """Like ``read_file``; None when the path does not exist."""
 
+    async def read_text(self, path: str) -> str:
+        """The whole file as stored, for a tool that writes it back: no numbering, clipping or U+FFFD.
+
+        Raises FileNotFoundError for a missing path and ValueError when the
+        exact text cannot be returned (not a regular file, not UTF-8, too large).
+        """
+
     async def write_file(self, path: str, content: str) -> None: ...
 
     async def modification_time(self, path: str, *, workdir: str = "/workspace") -> float | None:

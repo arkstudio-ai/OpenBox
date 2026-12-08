@@ -113,6 +113,11 @@ class MemoryFiles:
     async def read_file(self, path, offset=0, limit=2000):
         return "1\t" + self.contents[path]
 
+    async def read_text(self, path):
+        if path not in self.contents:
+            raise FileNotFoundError(path)
+        return self.contents[path]
+
     async def write_file(self, path, content):
         self.contents[path] = content
         self.clock += 1
@@ -146,10 +151,11 @@ class TestSpace:
         return self.runner
 
 
-async def test_real_tools_read_check_mtime_and_modify_the_selected_fs():
+async def test_real_tools_read_check_mtime_and_modify_the_selected_fs(monkeypatch):
+    from collections import OrderedDict
     from tool.apply_patch import apply_patch_tool
     from tool.edit import edit_tool
-    from tool.filetime import remove_tracker
+    from tool.framework import filetime
     from tool.glob_tool import glob_tool
     from tool.grep import grep_tool
     from tool.multiedit import multiedit_tool
@@ -162,23 +168,21 @@ async def test_real_tools_read_check_mtime_and_modify_the_selected_fs():
     ctx = ToolContext(session_id="file-space", workdir="/workspace/project",
                       sandbox=object(), sandbox_error={"detail": "desktop unavailable"})
     args = {"file_path": "a.txt"}
-    try:
-        with ext.use(registry):
-            assert (await read_tool.execute(args, ctx)).output == "1\told"
-            fs.clock += 1  # A change in this file system, independent of the desktop.
-            result = await write_tool.execute({**args, "content": "one"}, ctx)
-            assert "modified since last read" in result.output
-            assert "Replaced 1" in (await edit_tool.execute({**args, "old_string": "one", "new_string": "two"}, ctx)).output
-            assert "Edit 1: OK" in (await multiedit_tool.execute(
-                {**args, "edits": [{"old_string": "two", "new_string": "three"}]}, ctx)).output
-            assert (await glob_tool.execute({"pattern": "*.txt", "path": "."}, ctx)).output == "/workspace/project/a.txt"
-            assert (await grep_tool.execute({"pattern": "three", "path": "."}, ctx)).output == "/workspace/project/a.txt"
-            patch = ("*** Begin Patch\n*** Update File: a.txt\n-three\n+four\n"
-                     "*** Add File: other.txt\n+new\n*** Delete File: a.txt\n*** End Patch")
-            result = await apply_patch_tool.execute({"patch": patch}, ctx)
-            assert result.metadata["failed_files"] == 0 and fs.contents == {"/workspace/project/other.txt": "new"}
-    finally:
-        remove_tracker(ctx.session_id)
+    monkeypatch.setattr(filetime, "_trackers", OrderedDict())
+    with ext.use(registry):
+        assert (await read_tool.execute(args, ctx)).output == "1\told"
+        fs.clock += 1  # A change in this file system, independent of the desktop.
+        result = await write_tool.execute({**args, "content": "one"}, ctx)
+        assert "modified since last read" in result.output
+        assert "Replaced 1" in (await edit_tool.execute({**args, "old_string": "one", "new_string": "two"}, ctx)).output
+        assert "Edit 1: OK" in (await multiedit_tool.execute(
+            {**args, "edits": [{"old_string": "two", "new_string": "three"}]}, ctx)).output
+        assert (await glob_tool.execute({"pattern": "*.txt", "path": "."}, ctx)).output == "/workspace/project/a.txt"
+        assert (await grep_tool.execute({"pattern": "three", "path": "."}, ctx)).output == "/workspace/project/a.txt"
+        patch = ("*** Begin Patch\n*** Update File: a.txt\n-three\n+four\n"
+                 "*** Add File: other.txt\n+new\n*** Delete File: a.txt\n*** End Patch")
+        result = await apply_patch_tool.execute({"patch": patch}, ctx)
+        assert result.metadata["failed_files"] == 0 and fs.contents == {"/workspace/project/other.txt": "new"}
 
 
 async def test_path_approval_and_queued_body_use_the_same_selected_files(monkeypatch):

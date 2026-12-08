@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish a ZIP containing the release-signed APK and advance the public manifest.
+# Publish the release-signed APK and advance the public manifest.
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
@@ -26,7 +26,6 @@ test "$package_name" = com.bossip.bipmobile
 sha256="$(shasum -a 256 "$apk" | cut -d ' ' -f1)"
 bytes="$(wc -c <"$apk" | tr -d '[:space:]')"
 filename="BossIP-$version-$build.apk"
-archive_name="${filename%.apk}.zip"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 manifest="$scratch/latest.json"
@@ -71,25 +70,17 @@ PY
   *) echo "Cannot verify the current release manifest (HTTP $status)" >&2; exit 1 ;;
 esac
 
-# Keep archives immutable. Verify the downloaded APK even when reusing an existing archive.
-if ! curl -fsSI --max-time 15 "$public_url/$archive_name" >/dev/null; then
-  python3 - "$apk" "$filename" "$scratch/$archive_name" <<'PY'
-import sys
-from zipfile import ZipFile
-
-apk, filename, archive = sys.argv[1:]
-with ZipFile(archive, "w") as package:
-    package.write(apk, filename)
-PY
-  aliyun ossutil api put-object --bucket "$bucket" --region "$region" --key "android/$archive_name" \
-    --body "file://$scratch/$archive_name" --object-acl public-read --forbid-overwrite \
-    --content-type application/zip \
-    --content-disposition "attachment; filename=\"$archive_name\"" \
+# Keep versioned packages immutable. Verify the signed APK through the public endpoint.
+if ! curl -fsSI --max-time 15 "$public_url/$filename" >/dev/null; then
+  aliyun ossutil api put-object --bucket "$bucket" --region "$region" --key "android/$filename" \
+    --body "file://$apk" --object-acl public-read --forbid-overwrite \
+    --content-type application/vnd.android.package-archive \
+    --content-disposition "attachment; filename=\"$filename\"" \
     --cache-control 'public, max-age=31536000, immutable'
 fi
 
-curl -fsS --retry 2 --max-time 240 "$public_url/$archive_name" -o "$scratch/verified.zip"
-downloaded_sha="$(unzip -p "$scratch/verified.zip" "$filename" | shasum -a 256 | cut -d ' ' -f1)"
+curl -fsS --retry 2 --max-time 240 "$public_url/$filename" -o "$scratch/verified.apk"
+downloaded_sha="$(shasum -a 256 "$scratch/verified.apk" | cut -d ' ' -f1)"
 test "$downloaded_sha" = "$sha256"
 
 # Advance the public pointer only after the anonymous download has passed the hash check.
@@ -97,4 +88,4 @@ aliyun ossutil api put-object --bucket "$bucket" --region "$region" --key androi
   --body "file://$manifest" --object-acl public-read --content-type application/json \
   --cache-control 'no-cache, must-revalidate'
 curl -fsS --max-time 15 "$public_url/latest.json" | cmp - "$manifest"
-printf 'Verified public ZIP: %s/%s\nAPK SHA-256: %s\n' "$public_url" "$archive_name" "$sha256"
+printf 'Verified public APK: %s/%s\nAPK SHA-256: %s\n' "$public_url" "$filename" "$sha256"

@@ -70,7 +70,11 @@ export function LandingDownload() {
               <p>{t("download.wechat")}</p>
             </div>
           </div>
-          <p className="landing-install-note">{t("download.install")}</p>
+          {metadata && (
+            <p className="landing-install-note">
+              {t(metadata.format === "apk" ? "download.install" : "download.installArchive")}
+            </p>
+          )}
           {metadata && (
             <details className="landing-checksum">
               <summary>{t("download.checksum")}</summary>

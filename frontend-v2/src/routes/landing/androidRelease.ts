@@ -6,11 +6,12 @@ type AndroidRelease = {
   bytes: number
   publishedAt: string
   sha256: string
+  format: "apk" | "zip"
 }
 
 export function parseAndroidRelease(value: unknown): AndroidRelease {
   if (!value || typeof value !== "object") throw new Error("Invalid Android release metadata")
-  const { version, build, bytes, publishedAt, sha256 } = value as Partial<AndroidRelease>
+  const { version, build, bytes, publishedAt, sha256, format = "zip" } = value as Partial<AndroidRelease>
   if (
     typeof version !== "string" ||
     !/^\d+\.\d+\.\d+$/.test(version) ||
@@ -24,9 +25,10 @@ export function parseAndroidRelease(value: unknown): AndroidRelease {
     !/^\d{4}-\d{2}-\d{2}$/.test(publishedAt) ||
     !Number.isFinite(Date.parse(publishedAt)) ||
     typeof sha256 !== "string" ||
-    !/^[0-9a-f]{64}$/.test(sha256)
+    !/^[0-9a-f]{64}$/.test(sha256) ||
+    (format !== "apk" && format !== "zip")
   ) {
     throw new Error("Invalid Android release metadata")
   }
-  return { version, build, bytes, publishedAt, sha256 }
+  return { version, build, bytes, publishedAt, sha256, format }
 }

@@ -16,7 +16,7 @@ export default function GetAppRoute() {
   const { t } = useTranslation("landing")
   const account = useAuthStore((s) => s.user?.username)
   const signedIn = useAuthStore((s) => s.isAuthenticated)
-  const { release, href } = useAndroidRelease()
+  const { release, href, metadata } = useAndroidRelease()
   const apple = onApplePhone()
 
   return (
@@ -39,7 +39,9 @@ export default function GetAppRoute() {
               <Download size={18} aria-hidden />
               {t("download.button")}
             </a>
-            <p className="text-n600 text-xs">{t("download.install")}</p>
+            <p className="text-n600 text-xs">
+              {t(metadata?.format === "apk" ? "download.install" : "download.installArchive")}
+            </p>
           </>
         ) : release.isError ? (
           <div role="status" className="flex flex-col gap-2 text-sm">

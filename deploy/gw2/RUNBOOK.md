@@ -73,9 +73,10 @@ After activation, open an existing session URL in a browser and verify that the 
 
 The homepage and QR code open `https://ai.bossipai.com.cn/#download`. The site
 reads `/api/downloads/android/latest.json` through the Shanghai VPC endpoint. The
-download route redirects to a versioned ZIP on the public endpoint of the dedicated
-`bossip-app-releases-sh` OSS bucket. Older `.apk` links redirect to the same ZIP.
-The ZIP contains the original signed APK, which users extract before installing.
+download route redirects to the versioned, signed APK on the public endpoint of
+the dedicated `bossip-app-releases-sh` OSS bucket. Releases starting with 1.2.20
+publish the original APK with `format: "apk"` in the manifest. Historical links
+continue to resolve to their original OSS objects.
 The bucket stays private by default, with public-read ACLs on the release objects only.
 It has no expiry rule for these objects.
 
@@ -87,8 +88,8 @@ deploy/gw2/scripts/publish-android-apk.sh /path/to/BossIP-release.apk YYYY-MM-DD
 ```
 
 The script checks the certificate, package, and build number, then downloads the
-public archive over HTTPS and verifies the extracted APK's SHA-256 before advancing
-the manifest. The versioned download paths and the QR code stay valid across releases.
+public APK over HTTPS and verifies its SHA-256 before advancing the manifest.
+The versioned download paths and the QR code stay valid across releases.
 
 ## 1. Topology
 

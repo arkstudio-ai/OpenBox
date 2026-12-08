@@ -9,11 +9,12 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import i18n from "@/shared/i18n"
 
 const release = {
-  version: "1.2.13",
-  build: 127,
+  version: "1.2.20",
+  build: 147,
   bytes: 80_000_000,
   publishedAt: "2026-12-01",
   sha256: "a".repeat(64),
+  format: "apk",
 }
 
 function show(location: string) {
@@ -59,10 +60,25 @@ afterEach(() => {
 it("offers the Android package, the plans and the web version", async () => {
   show("/get-app")
   const download = await screen.findByRole("link", { name: /下载安卓安装包/ })
-  expect(download.getAttribute("href")).toBe("/api/downloads/android/BossIP-1.2.13-127.zip")
+  expect(download.getAttribute("href")).toBe("/api/downloads/android/BossIP-1.2.20-147.apk")
+  expect(screen.getByText(/下载后打开 APK 安装/)).toBeTruthy()
   expect(screen.getByRole("link", { name: "开通套餐" }).getAttribute("href")).toBe("/app/billing/purchase")
   expect(screen.getByRole("link", { name: "先用网页版" }).getAttribute("href")).toBe("/app")
   expect(screen.queryByRole("note")).toBeNull()
+})
+
+it("still serves legacy releases with archive installation instructions", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ...release, version: "1.2.19", build: 146, format: undefined }),
+    }),
+  )
+  show("/get-app")
+  const download = await screen.findByRole("link", { name: /下载安卓安装包/ })
+  expect(download.getAttribute("href")).toBe("/api/downloads/android/BossIP-1.2.19-146.zip")
+  expect(screen.getByText(/下载后先解压 ZIP/)).toBeTruthy()
 })
 
 it("tells a WeChat visitor to switch to the browser and an iPhone visitor to use the web", async () => {

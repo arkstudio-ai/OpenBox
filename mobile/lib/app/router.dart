@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../features/app_update/android_update.dart';
 import '../features/app_update/android_update_widgets.dart';
 import '../features/auth/login_page.dart';
 import '../features/auth/register_page.dart';
@@ -12,7 +13,10 @@ import '../features/chat/api/assistant_api.dart';
 import '../features/chat/assistant_screen.dart';
 import '../features/chat/chat_screen.dart';
 import '../features/chat/empty_chat_screen.dart';
+import '../features/chat/state/assistant_controller.dart';
+import '../features/chat/state/chat_session_controller.dart';
 import '../features/chat/state/config_providers.dart';
+import '../features/chat/state/stream_store.dart';
 import '../features/chat/widgets/assistant_tasks.dart';
 import '../features/chat/widgets/assistant_tour.dart';
 import '../features/chat/widgets/composer/composer.dart' show ComposerDraft;
@@ -45,6 +49,7 @@ import '../shared/api/auth_store.dart';
 import '../shared/api/first_video_entry.dart';
 import '../shared/api/ui_mode_store.dart';
 import '../shared/i18n/i18n.dart';
+import '../shared/models/session.dart';
 import '../shared/router/paths.dart';
 import 'admin_route.dart';
 import 'assistant_session_entry.dart';
@@ -155,7 +160,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: Paths.intro,
-        builder: (context, state) => const IntroBannerPage(),
+        builder: (context, state) =>
+            const AndroidUpdatePrompt(child: IntroBannerPage()),
       ),
       GoRoute(
         path: Paths.landing,
@@ -164,11 +170,13 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: Paths.login,
-        builder: (context, state) => const LoginPage(),
+        builder: (context, state) =>
+            const AndroidUpdatePrompt(child: LoginPage()),
       ),
       GoRoute(
         path: Paths.register,
-        builder: (context, state) => const RegisterPage(),
+        builder: (context, state) =>
+            const AndroidUpdatePrompt(child: RegisterPage()),
       ),
       GoRoute(
         path: '/invite/:token',
@@ -230,12 +238,14 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/app/s/:sessionId',
         builder: (context, state) {
           final sessionId = state.pathParameters['sessionId']!;
+          final fromProduction =
+              state.uri.queryParameters['from'] == 'production';
           return WorkspaceShell(
             sessionId: sessionId,
-            returnToProduction:
-                state.uri.queryParameters['from'] == 'production',
+            returnToProduction: fromProduction,
             child: _ChatRoute(
               sessionId: sessionId,
+              fromProduction: fromProduction,
               templateAsset: state.uri.queryParameters['templateAsset'],
               templateEdition: state.uri.queryParameters['reviseTemplate'],
             ),
@@ -359,11 +369,13 @@ ComposerResourceSlot composerResourceSlot(WidgetRef ref) =>
 class _ChatRoute extends ConsumerWidget {
   const _ChatRoute({
     required this.sessionId,
+    required this.fromProduction,
     this.templateAsset,
     this.templateEdition,
   });
 
   final String sessionId;
+  final bool fromProduction;
   final String? templateAsset, templateEdition;
 
   @override
@@ -384,10 +396,41 @@ class _ChatRoute extends ConsumerWidget {
       sessionId: sessionId,
       builder: (_) => RememberChatLocation(
         location: Paths.chat(sessionId),
-        child: ChatScreen(
-          sessionId: sessionId,
-          resources: composerResourceSlot(ref),
-          draft: prompt == null ? null : ComposerDraft(prompt, prompt.hashCode),
+        child: Consumer(
+          builder: (context, ref, child) {
+            if (!hasAndroidUpdates || fromProduction || prompt != null) {
+              return child!;
+            }
+            final session = ref.watch(
+              chatSessionProvider(sessionId).select(
+                (s) => s.session == null
+                    ? null
+                    : (
+                        status: s.session!.status,
+                        lightEntry: s.session!.lightEntry,
+                      ),
+              ),
+            );
+            final status =
+                ref.watch(
+                  chatStreamProvider.select((s) => s.statusOf(sessionId)),
+                ) ??
+                session?.status;
+            return AndroidUpdatePrompt(
+              enabled:
+                  session != null &&
+                  session.lightEntry == null &&
+                  status == SessionStatus.idle,
+              child: child!,
+            );
+          },
+          child: ChatScreen(
+            sessionId: sessionId,
+            resources: composerResourceSlot(ref),
+            draft: prompt == null
+                ? null
+                : ComposerDraft(prompt, prompt.hashCode),
+          ),
         ),
       ),
     );
@@ -404,6 +447,19 @@ class _AssistantRoute extends ConsumerWidget {
     final scope = ref.watch(assistantScopeProvider);
     final voiceEnabled =
         ref.watch(appConfigProvider).valueOrNull?.voiceEnabled ?? false;
+    final canShowUpdate =
+        hasAndroidUpdates &&
+        scope != null &&
+        taskId == null &&
+        resultId == null &&
+        intro == null &&
+        ref.watch(
+          assistantControllerProvider(scope).select(
+            (state) =>
+                !state.sending &&
+                state.snapshot?.session?.status == SessionStatus.idle,
+          ),
+        );
     return WorkspaceShell(
       title: assistantLabel(ref),
       actions: [
@@ -424,13 +480,16 @@ class _AssistantRoute extends ConsumerWidget {
           ? const Center(child: CircularProgressIndicator())
           : RememberChatLocation(
               location: Paths.assistant,
-              child: AssistantScreen(
-                key: ValueKey(scope),
-                scope: scope,
-                taskId: taskId,
-                resultId: resultId,
-                intro: intro,
-                resources: composerResourceSlot(ref),
+              child: AndroidUpdatePrompt(
+                enabled: canShowUpdate,
+                child: AssistantScreen(
+                  key: ValueKey(scope),
+                  scope: scope,
+                  taskId: taskId,
+                  resultId: resultId,
+                  intro: intro,
+                  resources: composerResourceSlot(ref),
+                ),
               ),
             ),
     );

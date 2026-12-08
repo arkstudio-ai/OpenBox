@@ -17,6 +17,6 @@ export function useAndroidRelease() {
   return {
     release,
     metadata,
-    href: metadata && `${androidDistribution}/BossIP-${metadata.version}-${metadata.build}.zip`,
+    href: metadata && `${androidDistribution}/BossIP-${metadata.version}-${metadata.build}.${metadata.format}`,
   }
 }

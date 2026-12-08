@@ -51,7 +51,7 @@ async def terminal_locked(db, task, workspace_id):
     if driver is None or driver.generation < task["generation"] or driver.phase != "idle" or driver.run_id is not None:
         return False
     execution = await db.get(SessionExecution, session.id)
-    if execution and (execution.resume_pending or execution.run_id is not None):
+    if execution and execution.resume_pending:
         return False
     if await db.scalar(select(QuestionCheckpoint.id).where(QuestionCheckpoint.session_id == session.id,
                                                         QuestionCheckpoint.status == "pending").limit(1)):

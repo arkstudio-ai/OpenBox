@@ -9,6 +9,7 @@ from agent import driver
 from db.base import get_db_session
 from db.models.agent_driver import AgentDriverState
 from tests.unit.test_agent_driver import _seed
+from tests.support import runs
 from tests.unit.test_durable_questions import state  # noqa: F401
 
 
@@ -86,7 +87,7 @@ async def test_nonprogress_checks_do_not_write_and_stale_turn_still_fails(state)
     from question import runtime
     from db.models.question import SessionExecution
     import db.base as database
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     statements = []
     def capture(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
@@ -128,10 +129,11 @@ async def test_combined_tool_boundary_keeps_both_fences_fresh(state, change):
         assert len(statements) == 1 and statements[0].lstrip().upper().startswith("SELECT")
         if change is None:
             return
-        values = {
-            "generation": {"generation": ticket.generation + 1},
-            "run": {"run_id": "replacement"}, "owner": {"user_id": "u2"},
-            "expired": {"lease_until": datetime.now(timezone.utc) - timedelta(seconds=1)},
+        # The turn lives on the execution row, the lease on the Driver row.
+        turn = {"generation": {"generation": ticket.generation + 1}, "owner": {"user_id": "u2"}}
+        lease_row = {
+            "driver": {"owner_id": "replacement-process"}, "run": {"run_id": "replacement"},
+            "expired": {"lease_expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)},
         }
         if change == "revoked":
             runtime.revoke(ticket.run_id, "superseded")
@@ -139,13 +141,13 @@ async def test_combined_tool_boundary_keeps_both_fences_fresh(state, change):
             async with get_db_session() as db:
                 if change == "deleted":
                     await db.execute(delete(SessionExecution).where(SessionExecution.session_id == session_id))
-                elif change == "driver":
+                elif change in lease_row:
                     await db.execute(update(AgentDriverState).where(AgentDriverState.session_id == session_id)
-                        .values(owner_id="replacement-process"))
+                        .values(**lease_row[change]))
                 else:
                     await db.execute(update(SessionExecution).where(SessionExecution.session_id == session_id)
-                        .values(**values[change]))
-        with pytest.raises(driver.LeaseLostError if change == "driver" else runtime.RunRevoked):
+                        .values(**turn[change]))
+        with pytest.raises(driver.LeaseLostError if change in lease_row else runtime.RunRevoked):
             await ctx.assert_run_current()
     finally:
         if event.contains(database._engine.sync_engine, "before_cursor_execute", capture):

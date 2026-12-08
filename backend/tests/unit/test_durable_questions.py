@@ -18,6 +18,7 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
 from question import question as q
 from question import runtime
+from tests.support import runs
 from question.continuation import apply_answers, expire_questions, QuestionContinuationWorker
 from tests.support.step_binding import step_binding
 
@@ -155,12 +156,12 @@ async def test_waiting_releases_execution_and_quota(state, monkeypatch):
     from unittest.mock import AsyncMock
     terminal = AsyncMock(wraps=runtime._record_run_terminal)
     monkeypatch.setattr(runtime, "_record_run_terminal", terminal)
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     token = runtime.current_run.set(ticket)
     try:
         await checkpoint()
         assert (await read(Session, "s1")).status == "busy"
-        await runtime.finish_run(ticket)
+        await runs.finish_run(ticket)
     finally:
         runtime.current_run.reset(token)
     assert (await read(Session, "s1")).status == "waiting_input"
@@ -174,9 +175,9 @@ async def test_user_stop_records_one_cancellation_even_when_the_old_worker_finis
     from unittest.mock import AsyncMock
     terminal = AsyncMock(wraps=runtime._record_run_terminal)
     monkeypatch.setattr(runtime, "_record_run_terminal", terminal)
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     await runtime.cancel_session("s1", "u1", expected_run_id=ticket.run_id)
-    await runtime.finish_run(ticket, completed=True)
+    await runs.finish_run(ticket, completed=True)
     assert (await read(Session, "s1")).status == "idle"
     assert terminal.await_count == 1 and terminal.await_args.kwargs["status"] == "cancelled"
 
@@ -198,9 +199,9 @@ async def test_answer_is_durable_idempotent_and_completed_tool_not_replayed(stat
     before = len([e for e in state if e[0] == "part.updated"])
     await apply_answers("s1", "u1")
     assert len([e for e in state if e[0] == "part.updated"]) == before
-    ticket = await runtime.start_run("s1", "u1", expected_generation=generation)
+    ticket = await runs.start_run("s1", "u1", expected_generation=generation)
     assert ticket
-    assert await runtime.start_run("s1", "u1", expected_generation=generation) is None
+    assert await runs.start_run("s1", "u1", expected_generation=generation) is None
 
 
 async def test_parallel_questions_resume_only_after_all_answers(state):
@@ -214,11 +215,11 @@ async def test_parallel_questions_resume_only_after_all_answers(state):
 
 
 async def test_answer_while_run_finishes_does_not_launch_concurrently(state):
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     request_id = await checkpoint()
     await q.reply(request_id, [["Yes"]], "u1")
     assert await apply_answers("s1", "u1") is None
-    await runtime.finish_run(ticket)
+    await runs.finish_run(ticket)
     assert (await read(Session, "s1")).status == "queued"
     assert await apply_answers("s1", "u1") == 0
 
@@ -249,23 +250,27 @@ async def test_cancelled_and_old_generation_cannot_resume(state):
     await q.reply(request_id, [["Yes"]], "u1")
     await runtime.cancel_session("s1", "u1")
     assert not (await read(SessionExecution, "s1")).resume_pending
-    assert await runtime.start_run("s1", "u1", expected_generation=0) is None
+    assert await runs.start_run("s1", "u1", expected_generation=0) is None
     with pytest.raises(q.QuestionGone):
         await q.reply(request_id, [["Yes"]], "u1")
 
 
 async def test_old_run_cannot_create_questions_or_clear_new_run(state):
-    first = await runtime.start_run("s1", "u1")
+    from db.models.agent_driver import AgentDriverState
+    first = await runs.start_run("s1", "u1")
     from session.session import create_user_message
     await create_user_message("s1", "New input", user_id="u1")
-    second = await runtime.start_run("s1", "u1")
+    await runs.lease_of(first).release()  # The superseded run stops; the new input starts the next.
+    second = await runs.start_run("s1", "u1")
     token = runtime.current_run.set(first)
     try:
         with pytest.raises(q.QuestionGone):
             await q.ask("s1", [q.Question(question="old")], user_id="u1")
-        await runtime.finish_run(first)
+        await runs.finish_run(first)
     finally:
         runtime.current_run.reset(token)
+    driver = await read(AgentDriverState, "s1")
+    assert (driver.run_id, driver.turn_epoch) == (second.run_id, second.generation)
     assert (await read(SessionExecution, "s1")).run_id == second.run_id
 
 
@@ -314,8 +319,8 @@ async def test_new_worker_recovers_committed_answer(state, monkeypatch):
     started = []
     async def fake_run(session_id, user_id, expected_generation):
         started.append((session_id, user_id, expected_generation))
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
-        await runtime.finish_run(ticket)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
+        await runs.finish_run(ticket)
     monkeypatch.setattr("agent.loop.run_loop", fake_run)
     worker = QuestionContinuationWorker()
     await worker.tick()
@@ -329,17 +334,15 @@ async def test_expired_pre_start_claim_redelivers_but_progress_is_not_replayed(s
     request_id = await checkpoint()
     await q.reply(request_id, [["Yes"]], "u1")
     await apply_answers("s1", "u1")
-    first = await runtime.start_run("s1", "u1", expected_generation=0)
-    async with runtime.transaction("s1", "u1") as (_, _, execution):
-        execution.lease_until = runtime.now() - timedelta(seconds=1)
-    await runtime.recover_expired_runs()
+    first = await runs.start_run("s1", "u1", expected_generation=0)
+    await runs.expire_lease()
+    await runs.recover_expired()
     assert (await read(SessionExecution, "s1")).resume_pending
-    second = await runtime.start_run("s1", "u1", expected_generation=0)
+    second = await runs.start_run("s1", "u1", expected_generation=0)
     assert first.run_id != second.run_id
-    await runtime.still_current(second, progress=True)
-    async with runtime.transaction("s1", "u1") as (_, _, execution):
-        execution.lease_until = runtime.now() - timedelta(seconds=1)
-    await runtime.recover_expired_runs()
+    await runs.make_progress(second)
+    await runs.expire_lease()
+    await runs.recover_expired()
     assert not (await read(SessionExecution, "s1")).resume_pending
     assert (await read(Session, "s1")).status == "error"
 
@@ -486,7 +489,7 @@ async def test_real_tool_processor_suspends_and_resumes_from_saved_result(state,
     effect_tool = define_tool("effect", description="test only", parameters=EffectArgs,
         execute=effect, sandbox_required=False, parallel_safe=False)
     user = await create_user_message("s1", "Ask me before proceeding", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     token = runtime.current_run.set(ticket)
     async def stream(**kwargs):
         yield {"type": "tool_call", "tool": "effect", "call_id": "before", "invalid": False, "args": {"label": "before"}}
@@ -506,7 +509,7 @@ async def test_real_tool_processor_suspends_and_resumes_from_saved_result(state,
             hooks=ToolHooks("s1", "u1", config_rules=[Rule(permission="*", pattern="*", action="allow")]),
             assistant_info=assistant, abort=asyncio.Event(), doom_loop_history=[], binding=step_binding(tools))
         assert result.finish_reason == "waiting_input"
-        await runtime.finish_run(ticket)
+        await runs.finish_run(ticket)
     finally:
         runtime.current_run.reset(token)
     pending = await q.list_pending("u1")
@@ -523,7 +526,7 @@ async def test_real_tool_processor_suspends_and_resumes_from_saved_result(state,
 
 async def test_waiting_question_is_not_restarted_by_a_bare_run_request(state):
     await checkpoint()
-    assert await runtime.start_run("s1", "u1") is None
+    assert await runs.start_run("s1", "u1") is None
 
 
 async def test_replacement_and_answer_race_cannot_revive_old_generation(state):
@@ -546,11 +549,11 @@ async def test_two_workers_claim_one_resume_and_quota_keeps_answer_queued(state,
     request_id = await checkpoint()
     await q.reply(request_id, [["Yes"]], "u1")
     await apply_answers("s1", "u1")
-    assert await runtime.start_run("s1", "u1", expected_generation=0) is None
+    assert await runs.start_run("s1", "u1", expected_generation=0) is None
     assert (await read(SessionExecution, "s1")).resume_pending
     async with database.get_db_session() as db:
         (await db.get(Session, "busy-session")).status = "idle"
-    claims = await asyncio.gather(*(runtime.start_run("s1", "u1", expected_generation=0) for _ in range(2)))
+    claims = await asyncio.gather(*(runs.start_run("s1", "u1", expected_generation=0) for _ in range(2)))
     assert sum(ticket is not None for ticket in claims) == 1
 
 
@@ -558,12 +561,12 @@ async def test_shutdown_redelivers_only_claims_that_made_no_progress(state):
     request_id = await checkpoint()
     await q.reply(request_id, [["Yes"]], "u1")
     await apply_answers("s1", "u1")
-    first = await runtime.start_run("s1", "u1", expected_generation=0)
-    await runtime.finish_run(first, interrupted=True)
+    first = await runs.start_run("s1", "u1", expected_generation=0)
+    await runs.finish_run(first, interrupted=True)
     assert (await read(SessionExecution, "s1")).resume_pending
-    second = await runtime.start_run("s1", "u1", expected_generation=0)
-    await runtime.still_current(second, progress=True)
-    await runtime.finish_run(second, interrupted=True)
+    second = await runs.start_run("s1", "u1", expected_generation=0)
+    await runs.make_progress(second)
+    await runs.finish_run(second, interrupted=True)
     assert not (await read(SessionExecution, "s1")).resume_pending
     assert (await read(Session, "s1")).status == "error"
 
@@ -584,9 +587,8 @@ async def test_transient_worker_failure_preserves_delivery_intent(state, monkeyp
 
 
 async def test_expired_lease_cannot_authorize_more_work(state):
-    ticket = await runtime.start_run("s1", "u1")
-    async with runtime.transaction("s1", "u1") as (_, _, execution):
-        execution.lease_until = runtime.now() - timedelta(seconds=1)
+    ticket = await runs.start_run("s1", "u1")
+    await runs.expire_lease()
     assert not await runtime.still_current(ticket, progress=True)
 
 

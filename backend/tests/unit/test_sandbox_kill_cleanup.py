@@ -8,6 +8,7 @@ import pytest
 
 from agent.resource_fence import ResourceFence
 from question import runtime
+from tests.support import runs
 from sandbox import resource_operation
 from sandbox.client import SandboxClient, refused_before_send
 from tests.unit.test_bash_idle_judgment import idle, start_command, until
@@ -30,7 +31,7 @@ async def test_kill_reaches_the_sandbox_after_the_run_is_revoked(state, monkeypa
         return httpx.Response(200, json={"ok": True, "entries": []})
 
     client = _sandbox(respond)
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     await supersede_elsewhere()
     try:
         with acting_as(ticket):

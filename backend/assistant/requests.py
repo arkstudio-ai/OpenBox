@@ -62,7 +62,8 @@ async def bind_question(db, session, execution, row):
         from assistant.plans import validate_review
         await validate_review(db, row, pending=True)
     driver = await db.get(AgentDriverState, session.id)
-    if (driver is None or not driver.run_id or driver.run_id != execution.run_id
+    # The asking run holds the Driver row for the current turn.
+    if (driver is None or not driver.run_id or driver.phase == "idle" or driver.turn_epoch != execution.generation
             or driver.user_id != row.user_id or driver.generation < 1):
         raise AssistantError(409, "ASSISTANT_REQUEST_RUN_REQUIRED", "A current execution run must ask the question")
     binding = {"kind": "question", "task_id": task.id, "assistant_session_id": task.assistant_session_id,

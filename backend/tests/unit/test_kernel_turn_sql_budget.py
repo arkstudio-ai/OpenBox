@@ -63,12 +63,15 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # writes the turn the run serves onto the Driver row in its admission
 # transaction (docs/plans/run-single-lease.md, step 1); the progress marks
 # replaced the Driver checks they follow and cost nothing. Step 4 of that
-# plan removes more than this.
+# plan removes more than this. Raised 2026-12-09 by one statement per run, no
+# commit: finish_run takes the run's turn off its Driver row before the
+# release (step 2, readers judge runs by that row); step 4 folds it into the
+# release.
 BUDGET = {
-    ("baseline", "text"): (190, 51),
-    ("baseline", "tool"): (299, 88),
-    ("production", "text"): (229, 59),
-    ("production", "tool"): (339, 97),
+    ("baseline", "text"): (191, 51),
+    ("baseline", "tool"): (300, 88),
+    ("production", "text"): (230, 59),
+    ("production", "tool"): (340, 97),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

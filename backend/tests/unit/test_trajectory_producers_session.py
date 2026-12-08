@@ -18,6 +18,7 @@ from db.models.question import SessionExecution
 from db.models.session import Session
 from models.message import FilePart
 from question import runtime
+from tests.support import runs
 from session.session import (create_assistant_message, create_user_message, delete_failed_turn,
                              delete_messages_from, delete_session, record_projection_in_tx, save_part,
                              update_message_info)
@@ -112,9 +113,9 @@ async def test_a_run_start_resumes_a_paused_session_once_and_epochs_never_repeat
         monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
         # A run can start before any session write (a resumed question): its
         # start resumes and keeps the markers; the next session write clears the flag.
-        ticket = await runtime.start_run("s1", "u1")
+        ticket = await runs.start_run("s1", "u1")
         assert ticket is not None
-        await runtime.finish_run(ticket, completed=True)
+        await runs.finish_run(ticket, completed=True)
         await create_user_message("s1", f"On {cycle}", user_id="u1")
 
     assert [control["state"] for control in recording_spool.controls("recording.state")] == [
@@ -132,9 +133,9 @@ async def test_a_run_started_under_a_bound_identity_resumes_the_paused_period_fi
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
     # A cron run or a subagent binds its identity before its run starts.
     with bind(TraceContext("u1", "s1", turn_id="bound-turn")):
-        ticket = await runtime.start_run("s1", "u1")
+        ticket = await runs.start_run("s1", "u1")
     assert ticket is not None
-    await runtime.finish_run(ticket, completed=True)
+    await runs.finish_run(ticket, completed=True)
 
     order = [line["control"]["state"] if line["k"] == "control" else line["event"]["type"]
              for line in recording_spool.lines()
@@ -159,9 +160,9 @@ async def test_a_run_start_that_is_the_first_recorded_activity_opens_period_zero
         db.add(Message(id="m-prior", session_id="s1", user_id="u1", role="user", created_at=runtime.now()))
 
     # No session write came first (a queued or resumed run): the run start itself opens the period.
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     assert ticket is not None
-    await runtime.finish_run(ticket, completed=True)
+    await runs.finish_run(ticket, completed=True)
     await create_user_message("s1", "Next", user_id="u1")
 
     events = recording_spool.events()
@@ -415,15 +416,15 @@ async def test_every_recording_state_carries_an_epoch_that_grows_with_each_trans
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
     await create_user_message("s1", "On", user_id="u1")
     # A run start keeps the stored epoch, so epochs stay small counters.
-    ticket = await runtime.start_run("s1", "u1")
-    await runtime.finish_run(ticket, completed=True)
+    ticket = await runs.start_run("s1", "u1")
+    await runs.finish_run(ticket, completed=True)
     assert (await read(SessionExecution, "s1")).trace_context["recording_epoch"] == 2
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "false")
     await create_user_message("s1", "Off again", user_id="u1")
     next_period = (await read(SessionExecution, "s1")).trace_context["recording_epoch"]
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
-    ticket = await runtime.start_run("s1", "u1")
-    await runtime.finish_run(ticket, completed=True)
+    ticket = await runs.start_run("s1", "u1")
+    await runs.finish_run(ticket, completed=True)
 
     controls = recording_spool.controls("recording.state")
     assert [(control["state"], control["epoch"]) for control in controls] == [
@@ -463,8 +464,8 @@ async def test_a_pause_reported_without_the_lock_after_a_run_start_names_the_epo
         state, recording_spool, monkeypatch):
     from session.fork import fork_session
     await create_user_message("s1", "First", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
-    await runtime.finish_run(ticket, completed=True)
+    ticket = await runs.start_run("s1", "u1")
+    await runs.finish_run(ticket, completed=True)
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "false")
     await fork_session("s1", user_id="u1")
     await create_user_message("s1", "Off", user_id="u1")

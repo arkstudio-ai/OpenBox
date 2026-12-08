@@ -37,7 +37,7 @@ async def cancel_suspended_locked(db, session):
         return
     execution = await db.scalar(select(SessionExecution).where(
         SessionExecution.session_id == session.id).with_for_update())
-    if execution is None or execution.user_id != session.user_id or execution.run_id:
+    if execution is None or execution.user_id != session.user_id:
         return
     questions = list((await db.scalars(select(QuestionCheckpoint).where(
         QuestionCheckpoint.session_id == session.id, QuestionCheckpoint.user_id == session.user_id,

@@ -21,6 +21,7 @@ from db.models.cron import CronJob, CronRun
 from db.models.file_asset import FileAsset
 from db.models.video_job import VideoJob
 from question import runtime
+from tests.support import runs
 from session.session import create_user_message
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from tests.unit.test_run_fencing_api import acting_as, supersede_elsewhere
@@ -259,7 +260,7 @@ async def test_image_and_vision_requests_refuse_a_revoked_run_before_the_provide
     target = SimpleNamespace(api_key="key", timeout_seconds=5, base_url=None, model="image", provider="fixture")
     arguments = SimpleNamespace(prompt="a poster", n=1, output_compression=None, background=None)
 
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     await supersede_elsewhere()
     with acting_as(ticket):
         with pytest.raises(runtime.RunRevoked) as image_refused:
@@ -338,7 +339,7 @@ async def test_asset_uses_without_the_session_lock_record_nothing_until_a_locked
 async def test_job_facts_wait_for_the_job_commit_and_flag_a_late_result(state, recording_spool):
     from trajectory.jobs import CONTEXT_KEY, record_job_in_tx
     await create_user_message("s1", "Make a clip", user_id="u1")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     submitted = await runtime.get_run_trace(ticket)
     job_id = uuid4().hex
     async with database.get_db_session() as db:
@@ -360,7 +361,7 @@ async def test_job_facts_wait_for_the_job_commit_and_flag_a_late_result(state, r
             raise RuntimeError("the job update failed")
     assert recording_spool.events("job.progress") == []
 
-    await runtime.finish_run(ticket, completed=True)
+    await runs.finish_run(ticket, completed=True)
     async with database.get_db_session() as db:
         job = await db.get(VideoJob, job_id)
         job.status = "completed"

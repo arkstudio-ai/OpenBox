@@ -608,8 +608,6 @@ async def delete_session(
             from question import runtime
             execution = await runtime.execution_locked(db, session_id, user_id)
             invalidated_questions = await runtime.invalidate_locked(db, execution, "cancelled")
-            execution.run_id = None
-            execution.lease_until = None
             await clear_internal_session_locked(db, row)
             row.is_deleted = True
             row.deleted_at = now

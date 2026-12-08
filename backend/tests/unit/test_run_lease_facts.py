@@ -1,9 +1,10 @@
-"""The Driver row carries the facts of the run it leases (docs/plans/run-single-lease.md, step 1).
+"""The Driver row carries the facts of the run it leases (docs/plans/run-single-lease.md).
 
-``turn_epoch``, ``run_origin`` and ``run_progress`` are written alongside the
-execution row's copies; nothing reads them yet. Uses the migration-backed
-durable question schema, so OBX_QUESTION_TEST_DATABASE_URL runs the same
-statements on PostgreSQL.
+``turn_epoch``, ``run_origin`` and ``run_progress`` are written with the run
+(step 1) and are what readers judge a run by (step 2); the execution row's
+copies are still written for processes of the previous release. Uses the
+migration-backed durable question schema, so OBX_QUESTION_TEST_DATABASE_URL
+runs the same statements on PostgreSQL.
 """
 import importlib
 import os
@@ -411,3 +412,42 @@ async def test_a_run_that_dies_waiting_on_its_question_rests_where_the_last_reco
         await recover()
     assert (await read(Session, "s1")).status == rests_at
     assert (await read(QuestionCheckpoint, request_id)).status == "pending"
+
+
+async def test_the_resume_sweep_skips_an_answered_session_while_its_driver_row_is_live(state, monkeypatch):
+    """验收「重启后回答提问」: the candidate query reads liveness from the Driver row, not the execution row."""
+    import asyncio
+    from agent.driver import reserve_run
+    from question import question as q
+    from question.continuation import QuestionContinuationWorker
+    from tests.unit.test_durable_questions import checkpoint
+
+    request_id = await checkpoint()
+    await q.reply(request_id, [["Yes"]], "u1")
+    # Another holder of the session (a repair, a Stop settlement, a run of another worker).
+    holder = await reserve_run("s1", "u1")
+    await holder.stop_monitor()
+    candidates, started = [], []
+    resume_candidate = QuestionContinuationWorker._resume_candidate
+
+    async def observed(self, session_id, *args):
+        candidates.append(session_id)
+        return await resume_candidate(self, session_id, *args)
+
+    async def run_loop(session_id, user_id, expected_generation):
+        started.append((session_id, expected_generation))
+    monkeypatch.setattr(QuestionContinuationWorker, "_resume_candidate", observed)
+    monkeypatch.setattr("agent.loop.run_loop", run_loop)
+    worker = QuestionContinuationWorker()
+    try:
+        await worker.tick()
+        await asyncio.gather(*worker.runs.values())
+        assert candidates == [] and started == []
+        assert (await read(SessionExecution, "s1")).resume_pending
+
+        await holder.release()
+        await worker.tick()
+        await asyncio.gather(*worker.runs.values())
+        assert candidates == ["s1"] and started == [("s1", 0)]
+    finally:
+        await worker.stop()

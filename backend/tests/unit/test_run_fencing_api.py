@@ -7,7 +7,6 @@ test_run_fencing modules.
 """
 import asyncio
 from contextlib import contextmanager
-from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -19,6 +18,7 @@ import db.base as database
 from db.models.question import SessionExecution
 from db.models.session import Session
 from question import runtime
+from tests.support import runs
 from session import status
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from trajectory.types import TrajectoryError
@@ -95,9 +95,7 @@ async def supersede_elsewhere(session_id: str = "s1") -> None:
 
 
 async def expire_lease(session_id: str = "s1") -> None:
-    async with database.get_db_session() as db:
-        await db.execute(update(SessionExecution).where(SessionExecution.session_id == session_id).values(
-            lease_until=runtime.now() - timedelta(seconds=1)))
+    await runs.expire_lease(session_id)
 
 
 async def add_session(session_id: str, *, user_id: str = "u1", **fields) -> None:
@@ -150,23 +148,24 @@ def test_run_revoked_is_not_an_ordinary_error_and_revokes_its_run():
 
 
 def test_write_rule_outlives_the_run_while_the_start_rule_needs_the_live_lease():
+    from agent.driver import DriverHold
     ticket = runtime.RunTicket("s1", "u1", 3, "run")
-    moment = runtime.now()
-    live = SimpleNamespace(generation=3, run_id="run", lease_until=moment + timedelta(seconds=30))
-    finished = SimpleNamespace(generation=3, run_id=None, lease_until=None)
-    replaced = SimpleNamespace(generation=3, run_id="other", lease_until=live.lease_until)
-    superseded = SimpleNamespace(generation=4, run_id=None, lease_until=None)
-    expired = SimpleNamespace(generation=3, run_id="run", lease_until=moment - timedelta(seconds=1))
-    rows = (live, finished, replaced, superseded, expired)
-    assert [runtime.write_verdict(row, ticket) for row in rows] == [
-        None, None, "replaced", "superseded", None]
-    assert [runtime.start_verdict(row, ticket, moment) for row in rows] == [
-        None, "lease_lost", "replaced", "superseded", "lease_lost"]
-    assert runtime.write_verdict(None, ticket) == runtime.start_verdict(None, ticket, moment) == "deleted"
+    live = DriverHold("run", 7, "running", 3, "prompt", False, True)
+    replaced = DriverHold("other", 8, "running", 3, "prompt", False, True)
+    expired = DriverHold("run", 7, "running", 3, "prompt", False, False)
+    maintenance = DriverHold("repair", 9, "finalizing", None, None, False, True)
+    # (session generation, the session's Driver hold): live, finished, replaced,
+    # superseded, expired, and under a maintenance generation.
+    cases = ((3, live), (3, None), (3, replaced), (4, None), (3, expired), (3, maintenance))
+    assert [runtime.write_verdict(turn, hold and hold.serving_run_id, ticket) for turn, hold in cases] == [
+        None, None, "replaced", "superseded", None, None]
+    assert [runtime.start_verdict(turn, hold, ticket) for turn, hold in cases] == [
+        None, "lease_lost", "replaced", "superseded", "lease_lost", "lease_lost"]
+    assert runtime.write_verdict(None, None, ticket) == runtime.start_verdict(None, None, ticket) == "deleted"
 
 
 async def test_lease_check_is_one_statement_and_classifies_refusals(state, statements):
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     statements.clear()
     with acting_as(ticket):
         await runtime.assert_current("tool", progress=True)
@@ -184,8 +183,8 @@ async def test_lease_check_is_one_statement_and_classifies_refusals(state, state
         await runtime.assert_current("tool", progress=True)
     assert statements == []  # An in-process revocation is refused for free.
 
-    await runtime.recover_expired_runs()
-    second = await runtime.start_run("s1", "u1")
+    await runs.recover_expired()
+    second = await runs.start_run("s1", "u1")
     await supersede_elsewhere()
     with acting_as(second), pytest.raises(runtime.RunRevoked) as refused:
         await runtime.assert_current("spawn")
@@ -234,7 +233,7 @@ async def test_driver_poll_observes_committed_abort_without_writing(state, state
 
 async def test_transaction_applies_the_write_rule_to_the_bound_session_only(state):
     from session.session import create_user_message
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     with acting_as(ticket):
         async with runtime.transaction("s1", "u1") as (_, session, _):
             session.title = "written while owned"
@@ -244,9 +243,6 @@ async def test_transaction_applies_the_write_rule_to_the_bound_session_only(stat
             async with runtime.transaction("s1", "u1") as (_, session, _):
                 session.title = "late write"
         assert (refused.value.reason, refused.value.boundary) == ("superseded", "write")
-        # Runtime transitions decide ownership themselves.
-        async with runtime.transaction("s1", "u1", fence=False) as (_, _, execution):
-            assert not runtime.owns(execution, ticket)
         # Another session is not fenced by this run's ticket.
         async with runtime.transaction("s2", "u2") as (_, other, _):
             other.title = "unrelated write"
@@ -256,8 +252,8 @@ async def test_transaction_applies_the_write_rule_to_the_bound_session_only(stat
 
 async def test_auxiliary_ticket_may_outlive_its_run_but_never_its_turn(state):
     from session.session import create_user_message
-    ticket = await runtime.start_run("s1", "u1")
-    await runtime.finish_run(ticket, completed=True)
+    ticket = await runs.start_run("s1", "u1")
+    await runs.finish_run(ticket, completed=True)
 
     async def identities():
         await runtime.assert_current("request")
@@ -267,9 +263,9 @@ async def test_auxiliary_ticket_may_outlive_its_run_but_never_its_turn(state):
         assert runtime.current_run.get() == ticket
     assert run is None and (auxiliary.run_id, auxiliary.purpose) == (ticket.run_id, "title")
     # A later run of the same turn does not end the auxiliary work.
-    later = await runtime.start_run("s1", "u1")
+    later = await runs.start_run("s1", "u1")
     await runtime.run_auxiliary(ticket, "suggestions", runtime.assert_current("request"))
-    await runtime.finish_run(later)
+    await runs.finish_run(later)
 
     await create_user_message("s1", "A new turn", user_id="u1")
     with pytest.raises(runtime.RunRevoked) as refused:
@@ -280,7 +276,7 @@ async def test_auxiliary_ticket_may_outlive_its_run_but_never_its_turn(state):
 async def test_session_fields_are_fenced_but_token_counters_are_not(state):
     from models.message import TokenUsage
     from session.session import update_session, update_session_tokens
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     with acting_as(ticket):
         await update_session("s1", user_id="u1", agent="plan")
     await supersede_elsewhere()
@@ -326,7 +322,7 @@ async def test_revoke_signals_only_that_run_and_arms_nothing_for_later_runs(stat
 
 async def test_heartbeat_extends_the_lease_and_stops_a_run_superseded_elsewhere(state, monkeypatch):
     monkeypatch.setattr(runtime, "LEASE_SECONDS", 3)
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     granted = runtime.utc((await read(SessionExecution, "s1")).lease_until)
     abort = asyncio.Event()
     extended = asyncio.Event()

@@ -21,6 +21,7 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
 from question import question as q
 from question import runtime
+from tests.support import runs
 from question.continuation import QuestionContinuationWorker, apply_answers, expire_questions
 from tests.unit.test_durable_questions import checkpoint, read, state  # noqa: F401
 
@@ -216,10 +217,10 @@ async def test_response_lost_after_commit_retries_without_duplicate_continuation
     started = []
 
     async def run_once(session_id, user_id, expected_generation):
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
         if ticket:
             started.append(ticket.run_id)
-            await runtime.finish_run(ticket)
+            await runs.finish_run(ticket)
 
     monkeypatch.setattr("agent.loop.run_loop", run_once)
     worker = QuestionContinuationWorker()
@@ -241,9 +242,9 @@ async def test_lost_ui_events_do_not_lose_checkpoint_or_resume_intent(state, mon
     assert (await read(SessionExecution, "s1")).resume_pending
     assert await apply_answers("s1", "u1") == 0
     assert (await read(QuestionCheckpoint, request_id)).applied
-    ticket = await runtime.start_run("s1", "u1", expected_generation=0)
+    ticket = await runs.start_run("s1", "u1", expected_generation=0)
     assert ticket is not None
-    await runtime.finish_run(ticket)
+    await runs.finish_run(ticket)
 
 
 async def test_permanent_continuation_error_preserves_answer_and_rolls_back_approval(state):
@@ -274,10 +275,10 @@ async def test_transient_continuation_error_recovers_after_backoff(state, monkey
     started = []
 
     async def run_once(session_id, user_id, expected_generation):
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
         if ticket:
             started.append(ticket.run_id)
-            await runtime.finish_run(ticket)
+            await runs.finish_run(ticket)
 
     async def unavailable(*args):
         raise ConnectionError("injected database outage")
@@ -304,7 +305,7 @@ async def test_transient_continuation_error_recovers_after_backoff(state, monkey
 
 
 async def test_heartbeat_failure_aborts_execution(state, monkeypatch):
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     abort = asyncio.Event()
 
     @asynccontextmanager

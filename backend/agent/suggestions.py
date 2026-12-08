@@ -78,9 +78,13 @@ class SuggestionResult(BaseModel):
 
 
 async def _current(db, session, execution, ticket: RunTicket, message_id: str, pending_id: str | None = None) -> bool:
-    if (execution.generation != ticket.generation or execution.run_id or execution.resume_pending
+    if (execution.generation != ticket.generation or execution.resume_pending
             or session.status != "idle" or session.kind != "normal" or session.parent_id):
         return False
+    from db.models.agent_driver import AgentDriverState
+    driver = await db.get(AgentDriverState, ticket.session_id)
+    if driver is not None and driver.phase != "idle" and driver.run_id != ticket.run_id:
+        return False  # Another run (or its recovery) holds the session.
     latest = await db.scalar(select(Message).where(
         Message.session_id == ticket.session_id, Message.user_id == ticket.user_id,
     ).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))

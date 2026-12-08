@@ -327,9 +327,13 @@ async def prepare_agent_event_write(
             run_id=run_id,
             generation=generation,
         )
-        if runtime.bound_ticket(session_id) is not None:
+        ticket = runtime.bound_ticket(session_id)
+        if ticket is not None:
             execution = await runtime.execution_locked(db, session_id, user_id)
-            runtime.assert_current_locked(execution, session_id)
+            # The exact fence above found ``run_id`` holding the Driver row:
+            # the write rule needs no second read of it for that run's writes.
+            await runtime.assert_current_locked(
+                db, execution, session_id, **({"serving_run_id": run_id} if ticket.run_id == run_id else {}))
         return session_row
     from session.internal_parts import lock_fenced
     return await lock_fenced(db, session_id, user_id)

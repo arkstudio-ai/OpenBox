@@ -1,6 +1,6 @@
 # 一个运行只有一个租约
 
-- 状态：实施中（步骤 1 已实现，见[交付](#交付与文档去向)）
+- 状态：实施中（步骤 1、2 已实现，见[交付](#交付与文档去向)）
 - 负责模块：Agent Driver（`backend/agent/driver.py`）、提问运行时（`backend/question/runtime.py`）、主循环（`backend/agent/loop.py`）、恢复（`backend/agent/recovery.py`、`backend/question/continuation.py`）
 - 基于：`v2@67c07576` · 关联：[v2 审查修复](v2-review-fixes.md#二回合编排与停止)的重构 1 第二步，[实施顺序](v2-review-fixes.md#实施顺序)第 6 批。第一步（缺陷 1，`settle_stopped_generation`）已经由 PR #316 合入。PR #320 把 `_close_run` 拆成 `_close_run_ticket` 和 `_close_run_lease`。[持久审批](durable-approvals.md)跨重启等待时依赖本稿的单一租约。
 
@@ -271,6 +271,14 @@ gw2 现在是单实例停机切换，切换前要求活跃执行租约为 0（[�
   - `start_run` 在准入事务里调用 `RunLease.bind_turn_locked`，按精确租约条件写 `turn_epoch`、`run_origin` 并清 `run_progress`，匹配 0 行抛 `LeaseLostError`，整个准入回滚。准入前原有的 `driver_lease.assert_current()` 保留，所以每回合多 1 条语句：SQL 预算从 189/298/228/338 调到 190/299/229/339，提交数不变。
   - 两个进展边界把紧挨着的那次 Driver 检查改成同条件的 `UPDATE ... SET run_progress = true`，语句数不变：模型请求是 `RunLease.assert_current(progress=True)`，工具派发是 `ToolContext.assert_run_current(progress=True)` 走的联合语句。联合语句把执行行的启动规则从外连接改成 `EXISTS`（`question.runtime.start_fence`），读和写用同一组条件；不匹配时照旧用 `runtime.assert_current("tool")` 区分撤销原因。监视协程不在时，续期顺带标记。三种预约和 `release` 把三列清空；`preserve_for_recovery` 与过期回收保留它们。
   - 验证：`tests/unit/test_run_lease_facts.py`（迁移往返与回填、就绪表、桌面加列、开始、两个边界经真实 `run_loop`、单语句、维护预约、释放）和验收一节列出的围栏测试，SQLite 与 PostgreSQL 16（`OBX_QUESTION_TEST_DATABASE_URL`）各跑一遍；PostgreSQL 16 上 `alembic upgrade heads`、降到 `mr6d2b9e4a17`、带一条活运行和一条维护代际再升级，回填只命中活运行。「带待答提问的运行崩溃后」的用例记录了现状：先跑 Driver 恢复停在 `waiting_input`，先跑提问恢复停在 `error`；步骤 4 之后两种顺序都应是 `waiting_input`，届时改这个用例的期望。
+- 步骤 2（读取方改读 Driver），基于重构 2 的分支 `refactor/5r-step-phase-values@5c19c0fc`（含 `v2@86988ffe`），未发布：
+  - `agent.driver` 新增 `DriverHold`、`driver_hold_locked`、`driver_live_locked` 和多会话语句用的 `live_driver`，条件与 `_is_live` 相同。写入规则和启动规则改读 Driver：`write_verdict(turn, serving_run_id, ticket)`、`start_verdict(turn, hold, ticket)`；`write_fence` 改为「没有服务回合的别的运行持有 Driver 行」。`is_live`、`owns`、`start_fence` 删除。
+  - 工具边界的联合语句比较 `turn_epoch` 与执行行的 `generation`，并在同一条语句里带回当前回合，拒绝时不再开第二条语句区分原因。
+  - `start_run` 必须带 Driver 租约，重复检查删除（`reserve_run` 对活着的 Driver 行已抛 `DriverBusyError`）。测试经 `tests/support/runs.py` 先预约租约再开始运行。
+  - `finish_run` 用一条 `UPDATE agent_driver_states SET turn_epoch = NULL ... RETURNING run_origin, run_progress` 判定并取得运行事实，所以结束与释放之间的取代不会再记一次中断；租约被 `preserve_for_recovery` 保存、恢复尚未接手时，仍由运行自己结算。每回合多 1 条语句，SQL 预算 190/299/229/339 → 191/300/230/340，提交数不变，步骤 4 并入 `release` 后去掉。
+  - 「是不是这个运行」的读取方同时比较 `turn_epoch` 与执行行 `generation`：被取代的运行停下之前仍持有 Driver 行（通知守卫、轨迹迟到结果）。
+  - 执行行旧列照写（开始、心跳、两个进展边界、结束和取代时清空）。只剩 `_recover_expired_run` 读它们，Driver 行活着时跳过。
+  - 验证：新增 `test_run_lease_facts.py::test_the_resume_sweep_skips_an_answered_session_while_its_driver_row_is_live`；改写 `test_run_fencing_api.py` 的规则表用例、`test_dispatch_freshness.py` 的联合边界用例（运行和过期改在 Driver 行上制造）。其余用例只改为经 Driver 租约开始运行。
 
 已定（2026-12-08，按「自主决定」的授权）：
 

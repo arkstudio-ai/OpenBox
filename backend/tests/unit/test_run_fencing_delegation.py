@@ -18,6 +18,7 @@ from db.models.question import SessionExecution
 from db.models.session import Session
 from models.message import ToolPartData, ToolStatus
 from question import runtime
+from tests.support import runs
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from tests.unit.test_run_fencing_api import (  # noqa: F401
     acting_as,
@@ -201,7 +202,7 @@ async def test_parent_superseded_elsewhere_spawns_no_subagent(state, monkeypatch
     async def run_child(ctx, child_id):
         spawned.append(child_id)
     monkeypatch.setattr(task, "_run_child", run_child)
-    parent = await runtime.start_run("s1", "u1")
+    parent = await runs.start_run("s1", "u1")
     await supersede_elsewhere("s1")
     ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1")
     with acting_as(parent), pytest.raises(runtime.RunRevoked):
@@ -251,7 +252,7 @@ async def _injected_rows(run_id: str) -> list:
 async def test_revoked_run_flush_consumes_no_cron_result(state, recording):
     from cron.injector import flush_pending_cron_results
     run_id = await _cron_result("The dashboard is green")
-    ticket = await runtime.start_run("s1", "u1")
+    ticket = await runs.start_run("s1", "u1")
     await supersede_elsewhere("s1")
     with acting_as(ticket):
         with pytest.raises(runtime.RunRevoked):

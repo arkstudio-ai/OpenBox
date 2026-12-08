@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from tests.support import runs
 from sqlalchemy import func, select
 
 from db.base import get_db_session
@@ -455,7 +456,7 @@ async def test_read_only_reveals_keep_owner_generation_and_avoid_exclusive_lock(
 
     user, session, messages, parts = await _seed_scope(message_count=2, reveal_origins=True)
     await commit_tool_reveal(_event(user, session, messages[1], parts[1], "read"))
-    ticket = await runtime.start_run(session, user)
+    ticket = await runs.start_run(session, user)
     scope = dict(session_id=session, user_id=user, agent_id="build", catalog_generation="generation-1",
                  schema_digests={"read": _digest("schema:read")})
 

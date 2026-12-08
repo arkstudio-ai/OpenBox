@@ -40,7 +40,7 @@ if datetime.date.fromisoformat(release_date).isoformat() != release_date:
     raise ValueError("Expected a YYYY-MM-DD release date")
 print(json.dumps({
     "version": version, "build": int(build), "bytes": int(size),
-    "publishedAt": release_date, "sha256": sha256,
+    "publishedAt": release_date, "sha256": sha256, "format": "apk",
 }, indent=2))
 PY
 

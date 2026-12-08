@@ -14,7 +14,9 @@ import db.models  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Leave loggers created before the migration running: an in-process upgrade
+    # (tests, the embedded worker) must not silence the application's logs.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

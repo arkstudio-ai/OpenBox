@@ -15,7 +15,7 @@ def write_workflow(root, name, description, policy=""):
 async def test_passive_skill_catalogue_only_lists_workflows_its_loader_can_read(tmp_path, monkeypatch):
     from assistant import service
     from sandbox.manager import sandbox_manager
-    from skill import skill, user_library
+    from skill import user_library
     from skill.provider import ScopeKey, skill_registry_for
     from skill.skill_tool import invocation_snapshot, load_selected_skill
     from tool.framework.tool import ToolContext
@@ -28,8 +28,8 @@ async def test_passive_skill_catalogue_only_lists_workflows_its_loader_can_read(
     monkeypatch.setattr(sandbox_manager, "get_client_any", desktop)
     library = AsyncMock(return_value=[{"name": "desktop-only", "restore_available": True}])
     monkeypatch.setattr(user_library, "list_owned_skills", library)
-    monkeypatch.setattr(skill, "_skill_dirs", lambda: [])
     roots = tmp_path / ".agents" / "skills"
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), (roots,)))
     write_workflow(roots, "guide", "Manual workflow", "disable-model-invocation: true\n")
     write_workflow(roots, "background", "Autonomous workflow", "user-invocable: false\n")
     rows = await list_skills({"user_id": "owner", "workspace_id": "workspace"}, surface="assistant")
@@ -67,21 +67,27 @@ async def test_workspace_mention_excludes_disabled_winners_and_keeps_management_
     root = tmp_path / "builtin"
     write_workflow(root, "reserved", "Host winner", "user-invocable: false\n")
     monkeypatch.setattr(skill, "_skill_dirs", lambda: [tmp_path/"global1", tmp_path/"global2", root])
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), (root,)))
     user = {"user_id": "owner"}
     assert await list_skills(user, surface="mention") == [
         {"name": "manual", "description": "Private workflow", "model_invocable": False}]
     assert {row["name"] for row in await list_skills(user)} == {"reserved", "manual", "background"}
 
 
-async def test_session_picker_uses_the_authenticated_session_project_directory(tmp_path, monkeypatch):
+async def test_session_picker_uses_the_authenticated_session(tmp_path, monkeypatch):
     from api import sessions
     from project import workspace
     from sandbox.manager import sandbox_manager
-    from skill import skill, user_library
+    from skill import user_library
 
-    root = tmp_path / ".agents" / "skills" / "only-in-project"
+    # The session's workdir is in its sandbox, so only the backend's own
+    # directories supply host rows; a same-path host directory adds nothing.
+    stray = tmp_path / ".agents" / "skills" / "workdir-copy"
+    stray.mkdir(parents=True)
+    (stray / "SKILL.md").write_text("---\nname: workdir-copy\ndescription: not mine\n---\nBODY")
+    root = tmp_path / "checkout" / "only-in-checkout"
     root.mkdir(parents=True)
-    (root / "SKILL.md").write_text("---\nname: only-in-project\ndescription: select me\ndisable-model-invocation: true\n---\nBODY")
+    (root / "SKILL.md").write_text("---\nname: only-in-checkout\ndescription: select me\ndisable-model-invocation: true\n---\nBODY")
     session = SimpleNamespace(project_id="project")
     user = {"user_id": "owner", "workspace_id": "workspace"}
     owned = AsyncMock(return_value=session)
@@ -91,8 +97,8 @@ async def test_session_picker_uses_the_authenticated_session_project_directory(t
     monkeypatch.setattr(sandbox_manager, "get_client", session_client)
     monkeypatch.setattr(user_library, "list_owned_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(user_library, "annotate_installed_skills", AsyncMock(side_effect=lambda _, rows, __: rows))
-    monkeypatch.setattr(skill, "_skill_dirs", lambda: [])
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), (root.parent,)))
     assert await list_skills(user, surface="mention", session_id="chat") == [
-        {"name": "only-in-project", "description": "select me", "model_invocable": False}]
+        {"name": "only-in-checkout", "description": "select me", "model_invocable": False}]
     owned.assert_awaited_once_with("chat", user)
     session_client.assert_awaited_once_with("chat", user_id="owner", prepare=False)

@@ -40,6 +40,9 @@ _PROVIDER_ID = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-"
 )
 _SOURCE_SCOPE = Literal["global", "user", "project", "workdir"]
+#: Who controls a Skill's text: the backend's own files, or a desktop.
+Trust = Literal["host", "sandbox"]
+_TRUST = frozenset({"host", "sandbox"})
 _CACHE_TTL_SECONDS = 2.0
 _CACHE_MAX_ENTRIES = 128
 _MAX_SOURCE_CHARS = 128
@@ -131,6 +134,11 @@ class SkillCandidate:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     model_invocable: bool = True
     user_invocable: bool = True
+    #: "host" for the backend's own files. Only host rows may serve while a
+    #: desktop is offline, and only they are listed in every request.
+    trust: Trust = "sandbox"
+    #: Where the agent's tools reach the package's files ("" when they cannot).
+    resource_base: str = ""
     # Native host evidence, excluded from the public listing.
     _manifest_digest: str = field(default="", repr=False)
 
@@ -150,6 +158,9 @@ class SkillDefinition:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     model_invocable: bool = True
     user_invocable: bool = True
+    # The selected candidate's, never the provider's own claim at load time.
+    trust: Trust = "sandbox"
+    resource_base: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +222,8 @@ class _Selection:
                                content="", path=candidate.path, allowed_tools=candidate.allowed_tools,
                                provider_id=self.provider_id, provider_revision=self.provider_revision,
                                metadata=candidate.metadata, model_invocable=candidate.model_invocable,
-                               user_invocable=candidate.user_invocable)
+                               user_invocable=candidate.user_invocable, trust=candidate.trust,
+                               resource_base=candidate.resource_base)
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,6 +376,10 @@ def _validate_candidate(candidate: SkillCandidate, provider_id: str) -> None:
         )
     if not isinstance(candidate.path, str) or len(candidate.path) > _MAX_PATH_CHARS:
         raise ValueError(f"Skill provider {provider_id!r} returned an invalid path")
+    if candidate.trust not in _TRUST:
+        raise ValueError(f"Skill provider {provider_id!r} returned an invalid trust")
+    if not isinstance(candidate.resource_base, str) or len(candidate.resource_base) > _MAX_PATH_CHARS:
+        raise ValueError(f"Skill provider {provider_id!r} returned an invalid resource base")
     if not isinstance(candidate.scope, ScopeKey):
         raise TypeError(f"Skill provider {provider_id!r} returned an invalid scope")
     if (
@@ -472,7 +488,6 @@ class SkillRegistry:
         ttl_seconds: float = _CACHE_TTL_SECONDS,
         max_cache_entries: int = _CACHE_MAX_ENTRIES,
         clock: Callable[[], float] | None = None,
-        fallback_provider_ids: Sequence[str] = (),
     ) -> None:
         if not math.isfinite(ttl_seconds) or ttl_seconds < 0:
             raise ValueError("ttl_seconds must be a finite non-negative number")
@@ -488,7 +503,6 @@ class SkillRegistry:
         self._clock = clock or time.monotonic
         self._disposal: asyncio.Task[None] | None = None
         self._retiring: set[asyncio.Task[None]] = set()
-        self._fallback_provider_ids = frozenset(fallback_provider_ids)
 
     @property
     def provider_ids(self) -> tuple[str, ...]:
@@ -871,14 +885,14 @@ class SkillRegistry:
             if observations and not unavailable and selected:
                 return replace(fresh, _confirmed_fallbacks=confirmed)
             # Main can still load host instructions while a desktop is
-            # offline. Only explicitly configured, fully observed host roots
-            # may supply that fallback; never expose a partial remote list or
-            # turn a guessable name into an unselected live lookup.
+            # offline. Only host rows of fully observed providers may supply
+            # that fallback; never expose a partial remote list or turn a
+            # guessable name into an unselected live lookup.
             fallback, fallback_diagnostics = self._merge(scope, [
-                (provider, observation)
+                (provider, replace(observation, candidates=tuple(
+                    candidate for candidate in observation.candidates if candidate.trust == "host")))
                 for provider, observation in observations
-                if provider.id in self._fallback_provider_ids
-                and observation.complete and observation.available
+                if observation.complete and observation.available
                 and observation.revision == dict(expected_revisions).get(provider.id)
             ])
             if fallback and epoch == self._epoch:
@@ -917,7 +931,7 @@ class SkillRegistry:
                            default=None)
         confirmed = []
         for winner in selected.values():
-            if winner.provider_id not in self._fallback_provider_ids or winner.provider_id not in confirmed_providers:
+            if winner.candidate.trust != "host" or winner.provider_id not in confirmed_providers:
                 continue
             candidate = winner.candidate
             winner_key = key(self._providers[winner.provider_id], _scope_specificity(candidate.scope, scope),
@@ -1088,6 +1102,8 @@ class SkillRegistry:
             definition,
             provider_id=selection.provider_id,
             provider_revision=selection.provider_revision,
+            trust=selection.candidate.trust,
+            resource_base=selection.candidate.resource_base or definition.resource_base,
             model_invocable=(selection.candidate.model_invocable and definition.model_invocable is True
                              and policy["model_invocable"] and body_policy["model_invocable"]),
             user_invocable=(selection.candidate.user_invocable and definition.user_invocable is True

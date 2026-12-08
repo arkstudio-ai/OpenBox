@@ -339,6 +339,7 @@ class SandboxCatalogueSkillProvider:
             base_dir=str(payload.get("base_dir") or ""),
             files=tuple(str(item) for item in (payload.get("files") or [])[:50]),
             metadata=metadata,
+            resource_base=str(payload.get("base_dir") or "")[:4_096],
             **catalogue_policy(payload),
         )
 

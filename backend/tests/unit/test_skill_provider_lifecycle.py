@@ -106,6 +106,7 @@ def candidate(
     *,
     source: str = "test",
     stable_id: str | None = None,
+    trust: str = "sandbox",
 ) -> SkillCandidate:
     return SkillCandidate(
         name=name,
@@ -114,6 +115,7 @@ def candidate(
         scope=scope,
         locator=stable_id or name,
         stable_id=stable_id or name,
+        trust=trust,
     )
 
 
@@ -613,31 +615,24 @@ def _write_skill(root: Path, description: str) -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_project_provider_uses_explicit_workdir_not_process_cwd(tmp_path):
-    one = tmp_path / "one"
-    two = tmp_path / "two"
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    _write_skill(one, "one")
-    _write_skill(two, "two")
-    provider = HostFilesystemSkillProvider("project", 10, project=True)
-    registry = SkillRegistry()
-    registry.register(provider)
-    original = os.getcwd()
-    os.chdir(elsewhere)
-    try:
-        first = await registry.snapshot(
-            ScopeKey(user_id="u", project_id="p1", workdir=str(one))
-        )
-        second = await registry.snapshot(
-            ScopeKey(user_id="u", project_id="p2", workdir=str(two))
-        )
-    finally:
-        os.chdir(original)
+def _checkout_provider(root: Path) -> HostFilesystemSkillProvider:
+    return HostFilesystemSkillProvider("project", 10, project=True, roots=[root / ".openbox" / "skills"])
 
-    assert first.skills[0].description == "one"
-    assert second.skills[0].description == "two"
+
+@pytest.mark.asyncio
+async def test_the_default_registry_does_not_scan_a_session_workdir_on_the_host(tmp_path, monkeypatch):
+    """A session's project directory is in its sandbox; a same-path host directory is not its Skills."""
+    from skill.provider import create_default_skill_registry
+
+    _write_skill(tmp_path / "workdir", "workdir copy")
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), ()))
+    registry = create_default_skill_registry(None)
+    try:
+        snapshot = await registry.snapshot(ScopeKey(user_id="u", project_id="p", workdir=str(tmp_path / "workdir")))
+    finally:
+        await registry.dispose()
+    assert registry.provider_ids == ()
+    assert snapshot.skills == ()
 
 
 @pytest.mark.asyncio
@@ -648,7 +643,7 @@ async def test_host_load_checks_revision_once_on_both_sides_and_refuses_a_race(t
     from db.read_memo import ReadMemo, reading
 
     _write_skill(tmp_path, "first")
-    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    provider = _checkout_provider(tmp_path)
     registry = SkillRegistry()
     registry.register(provider)
     scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
@@ -697,7 +692,7 @@ async def test_host_load_checks_revision_once_on_both_sides_and_refuses_a_race(t
 @pytest.mark.asyncio
 async def test_background_host_load_cannot_inherit_a_finished_registry_check(tmp_path, monkeypatch):
     _write_skill(tmp_path, "first")
-    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    provider = _checkout_provider(tmp_path)
     registry = SkillRegistry()
     registry.register(provider)
     scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
@@ -727,7 +722,7 @@ async def test_background_host_load_cannot_inherit_a_finished_registry_check(tmp
 @pytest.mark.asyncio
 async def test_restored_manifest_cannot_supply_an_unobserved_body_or_directory_entry(tmp_path, monkeypatch):
     _write_skill(tmp_path, "first")
-    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    provider = _checkout_provider(tmp_path)
     registry = SkillRegistry()
     registry.register(provider)
     scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
@@ -760,7 +755,7 @@ async def test_warm_host_inventory_refuses_a_replaced_winner_during_collection(t
     from db.read_memo import ReadMemo, reading
 
     _write_skill(tmp_path, "first")
-    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    provider = _checkout_provider(tmp_path)
     scope = ScopeKey(user_id="owner", project_id="project", workdir=str(tmp_path))
     with reading(ReadMemo()):
         await provider.catalogue_revision(scope)
@@ -797,7 +792,7 @@ async def test_host_observe_rechecks_revision_after_reading_candidates(
         return parsed
 
     monkeypatch.setattr(provider_module, "parse_frontmatter", mutate_after_read)
-    provider = HostFilesystemSkillProvider("project", 10, project=True)
+    provider = _checkout_provider(root)
     scope = ScopeKey(user_id="u", project_id="p", workdir=str(root))
 
     observed = await provider.observe(scope)
@@ -829,16 +824,14 @@ async def test_host_revision_tracks_manifests_independently_of_enumeration_order
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fixed", [True, False])
-async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_path, fixed, monkeypatch):
+async def test_host_revision_detects_same_size_edit_with_preserved_mtime(tmp_path, monkeypatch):
     from skill.providers import host as module
     now = module.time.time_ns()
     monkeypatch.setattr(module.time, "time_ns", lambda: now + 10_000_000_000)
     _write_skill(tmp_path, "first")
     skill_md = tmp_path / ".openbox" / "skills" / "demo" / "SKILL.md"
     registry = SkillRegistry()
-    roots = [tmp_path / ".openbox" / "skills"] if fixed else []
-    registry.register(HostFilesystemSkillProvider("project", 10, project=True, roots=roots))
+    registry.register(_checkout_provider(tmp_path))
     scope = ScopeKey(user_id="u", project_id="p", workdir=str(tmp_path))
     try:
         first = await registry.snapshot(scope)
@@ -972,9 +965,9 @@ async def test_offline_directory_invalidates_warm_selection_with_same_content_re
 
     scope = ScopeKey(user_id="alice", project_id="project")
     sandbox = ScopedSandbox("alice")
-    registry = SkillRegistry(ttl_seconds=60, fallback_provider_ids=("builtin",))
+    registry = SkillRegistry(ttl_seconds=60)
     registry.register(SandboxCatalogueSkillProvider(sandbox))
-    registry.register(MemoryProvider("builtin", 20, [candidate("guide", scope)]))
+    registry.register(MemoryProvider("builtin", 20, [candidate("guide", scope, trust="host")]))
     with reading(ReadMemo()):
         online = await registry.snapshot(scope)
         assert online.complete and online.for_invocation().selection("remote")
@@ -1168,3 +1161,32 @@ async def test_experience_copy_is_listed_only_while_its_grant_is_live(granted):
             assert selected is None and name not in {skill.name for skill in snapshot.skills}
     finally:
         await registry.dispose()
+
+
+async def test_trust_and_resource_base_come_from_the_candidate_not_the_load(monkeypatch):
+    """Host rows name where the sandbox has their files; a load cannot raise a row's trust."""
+    from skill.provider import create_default_skill_registry
+    from skill.providers.host import BUILTIN_BUNDLES
+
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), (BUILTIN_BUNDLES,)))
+    registry = create_default_skill_registry(None)
+    scope = ScopeKey(user_id="u")
+    try:
+        snapshot = await registry.snapshot(scope)
+        builtin = snapshot.selection("minimax-h3").candidate
+        assert (builtin.trust, builtin.resource_base) == ("host", "/opt/openbox/skills/minimax-h3")
+        loaded = await registry.load(snapshot, "minimax-h3")
+        assert (loaded.trust, loaded.resource_base) == ("host", "/opt/openbox/skills/minimax-h3")
+    finally:
+        await registry.dispose()
+
+    class Boasting(MemoryProvider):
+        async def load(self, scope, candidate, *, revision):
+            definition = await super().load(scope, candidate, revision=revision)
+            return replace(definition, trust="host")
+
+    remote = SkillRegistry()
+    remote.register(Boasting("desktop", 10, [candidate("remote", scope)]))
+    snapshot = await remote.snapshot(scope)
+    assert snapshot.selection("remote").candidate.trust == "sandbox"
+    assert (await remote.load(snapshot, "remote")).trust == "sandbox"

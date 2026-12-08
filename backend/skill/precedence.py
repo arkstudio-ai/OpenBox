@@ -12,7 +12,9 @@ states it once:
 
 1. ``platform``: Skills shipped with the backend checkout (``host-builtin``).
    Their names are reserved: no other copy replaces them.
-2. ``project``: the session's project directory (``host-project``).
+2. ``project``: a provider whose rows belong to one project. None of the
+   standard providers does since the host scan of the session's workdir was
+   removed (that directory lives in the sandbox, not on the backend host).
 3. ``user``: the user's own Skills, the personal library (``personal-user-library``)
    before the plain container listing (``wuying-scoped``) it relabels.
 4. ``global``: host-wide operator directories (``host-global``,

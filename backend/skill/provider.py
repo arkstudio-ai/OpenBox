@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from db.read_memo import read_resource
 
-from skill.providers.host import HostFilesystemSkillProvider, host_file_digest, project_skill_roots
+from skill.providers.host import HostFilesystemSkillProvider, host_file_digest, host_skill_roots
 from skill.providers.personal import PersonalLibrarySkillProvider
 from skill.providers.sandbox import SandboxCatalogueSkillProvider
 from skill.registry import (
@@ -17,7 +17,7 @@ __all__ = [
     "ScopeKey", "SkillCandidate", "SkillCatalogSnapshot", "SkillCatalogueUnavailable", "SkillDefinition",
     "SkillDiagnostic", "SkillProvider", "SkillProviderSnapshot", "SkillRegistry", "SkillScopeMismatch",
     "SkillSnapshotStale", "catalogue_observation", "create_default_skill_registry",
-    "dispose_skill_registry_for", "host_file_digest", "project_skill_roots", "skill_registry_for",
+    "dispose_skill_registry_for", "host_file_digest", "skill_registry_for",
 ]
 
 
@@ -27,35 +27,21 @@ def create_default_skill_registry(
     ttl_seconds: float = _CACHE_TTL_SECONDS,
 ) -> SkillRegistry:
     """Create a lifecycle-owned registry with OpenBox's standard providers."""
-    from skill.skill import _skill_dirs
-
-    # Retain all main host roots, captured once for this client lifecycle.
-    # Session-local project discovery still uses the explicit workdir below.
-    host_roots = _skill_dirs()
-    registry = SkillRegistry(
-        ttl_seconds=ttl_seconds,
-        fallback_provider_ids=("host-global", "host-builtin", "host-project"),
-    )
+    # Host roots are captured once for this client lifecycle.
+    operator_roots, builtin_roots = host_skill_roots()
+    registry = SkillRegistry(ttl_seconds=ttl_seconds)
     # Layers of the unified override rule (skill/precedence.py): the
     # checkout's built-ins are the platform layer, ~/.config the global one.
     registry.register(
-        HostFilesystemSkillProvider("host-global", 600, roots=host_roots[:2], layer="global")
+        HostFilesystemSkillProvider("host-global", 600, roots=operator_roots, layer="global")
     )
     registry.register(
         HostFilesystemSkillProvider(
             "host-builtin",
             200,
-            roots=host_roots[2:],
+            roots=builtin_roots,
             project=True,
             layer="platform",
-        )
-    )
-    registry.register(
-        HostFilesystemSkillProvider(
-            "host-project",
-            100,
-            project=True,
-            layer="project",
         )
     )
     if sandbox is not None:

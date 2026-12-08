@@ -35,17 +35,25 @@ retain their own visibility rules. [Prompt assembly](../backend/agent/prompts/sy
 
 The provider implementations own their source reads and revisions. The registry owns selection, scope checks and invalidation. [Host filesystem](../backend/skill/providers/host.py) · [Sandbox catalogue](../backend/skill/providers/sandbox.py) · [Personal library](../backend/skill/providers/personal.py)
 
-The standard registry (`create_default_skill_registry`) mounts five sources
-(corrected 2026-11-29; an earlier version of this table listed four, with the
-built-ins ranked last, which the code never did):
+The standard registry (`create_default_skill_registry`) mounts four sources:
 
-| Provider | What | Candidate scope | Rank | Layer |
-|---|---|---|---:|---|
-| `host-project` | session workdir dirs on the backend host (`.openbox/skills`, ...) | exact workdir | 100 | `project` |
-| `host-builtin` | the backend checkout's built-ins (cwd `.openbox/skills`, ...) | project (user without a project) | 200 | `platform` |
-| `personal-user-library` | owner-filtered personal library, projected through the sandbox | user | 200 | `user` |
-| `wuying-scoped` | tenant-scoped Action Server catalogue | user | 400 | `user` |
-| `host-global` | operator dirs (`~/.config/openbox/skills`, ...) | global | 600 | `global` |
+| Provider | What | Candidate scope | Rank | Layer | Trust |
+|---|---|---|---:|---|---|
+| `host-builtin` | the backend checkout's built-ins (cwd `.openbox/skills`, ...) | project (user without a project) | 200 | `platform` | host |
+| `personal-user-library` | owner-filtered personal library, projected through the sandbox | user | 200 | `user` | sandbox |
+| `wuying-scoped` | tenant-scoped Action Server catalogue | user | 400 | `user` | sandbox |
+| `host-global` | operator dirs (`~/.config/openbox/skills`, ...) | global | 600 | `global` | host |
+
+The former `host-project` source scanned the session's workdir on the backend
+host. That directory lives in the sandbox, so in production the scan read a
+path that does not exist there, and a path that did resolve would have turned
+workspace files into trusted host text. It was removed on 2026-12-08.
+
+Each candidate states its `trust` and `resource_base`. Only `host` rows can
+serve while a desktop is offline. For a checkout built-in, `resource_base` is
+`/opt/openbox/skills/<name>`, where the sandbox has its runtime files; another
+host Skill's files are not reachable from the agent's tools. A desktop row's
+base directory is known when its body is loaded.
 
 Override rule (`skill/precedence.py`): built-in names are reserved
 (`platform` layer first), then `project` > `user` > `global`. Inside a layer
@@ -81,7 +89,7 @@ The winning package can declare two independent YAML frontmatter flags. Omitting
 | `user-invocable: false` | Yes | No |
 | Both of the above | No | No |
 
-The flags accept booleans and the case-insensitive spellings `true/false`, `yes/no`, `on/off` and `1/0`. An invalid flag closes both invocation surfaces. The installation management list retains restricted packages. In an existing workspace chat the mention picker resolves project overrides in the session’s working directory. The Assistant picker uses the host providers available to its fixed session and project. Personal packages that require desktop loading remain in workspace management. Older personal snapshots recover omitted policy metadata from the archived SKILL.md without contacting the desktop. Old desktop directories with a package digest obtain the flags from the matching manifest generation once per changed catalogue. Body loading rechecks the policy before returning instructions.
+The flags accept booleans and the case-insensitive spellings `true/false`, `yes/no`, `on/off` and `1/0`. An invalid flag closes both invocation surfaces. The installation management list retains restricted packages. The Assistant picker uses the host providers available to its fixed session and project. Personal packages that require desktop loading remain in workspace management. Older personal snapshots recover omitted policy metadata from the archived SKILL.md without contacting the desktop. Old desktop directories with a package digest obtain the flags from the matching manifest generation once per changed catalogue. Body loading rechecks the policy before returning instructions.
 
 Web and mobile send an optional `selected_skills` list of up to 32 names alongside the user's text. Acceptance binds the selection to an authenticated human message. Quoted names, tool output and text such as `@skill:poster-maker` carry ordinary text semantics. Removing a selection before sending removes it from the request. If the Inbox claims several messages at one step boundary, each selected workflow in that batch is projected once.
 

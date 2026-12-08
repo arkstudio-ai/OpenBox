@@ -55,13 +55,13 @@ class Provider:
 def _registry(shared=("shared",)):
     registry = SkillRegistry(ttl_seconds=60)
     names = {
-        "host-project": shared + ("project-only",),
+        "project-layer": shared + ("project-only",),
         "host-builtin": shared + ("builtin-and-user", "builtin-and-global"),
         "personal-user-library": shared + ("builtin-and-user", "library-and-container"),
         "wuying-scoped": shared + ("builtin-and-user", "library-and-container", "container-and-global"),
         "host-global": shared + ("builtin-and-global", "container-and-global"),
     }
-    registry.register(Provider("host-project", 100, "project", lambda scope: scope, names["host-project"]))
+    registry.register(Provider("project-layer", 100, "project", lambda scope: scope, names["project-layer"]))
     registry.register(Provider("host-builtin", 200, "platform", lambda scope: scope.project_scope(),
                                names["host-builtin"]))
     registry.register(Provider("personal-user-library", 200, "user", lambda scope: scope.user_scope(),
@@ -87,9 +87,9 @@ async def test_built_in_names_are_reserved_and_otherwise_the_nearest_layer_wins(
         assert winners[name] == "host-builtin"
     assert winners["library-and-container"] == "personal-user-library"
     assert winners["container-and-global"] == "wuying-scoped"
-    assert winners["project-only"] == "host-project"
+    assert winners["project-only"] == "project-layer"
     messages = [d.message for d in snapshot.diagnostics if d.code == "skill_conflict" and d.skill == "shared"]
-    assert any("'host-project'" in m and "reserved built-in name" in m for m in messages)
+    assert any("'project-layer'" in m and "reserved built-in name" in m for m in messages)
 
 
 @pytest.mark.asyncio
@@ -126,7 +126,7 @@ async def test_providers_without_a_layer_keep_the_nearest_scope_order():
 async def test_the_skill_tool_lists_and_loads_the_selected_copy():
     loader, _search = await build_skill_tools_with_listing(None, [], scope_key=ALICE, registry=_registry())
     assert "shared from host-builtin" in loader.description
-    assert "shared from host-project" not in loader.description
+    assert "shared from project-layer" not in loader.description
 
 
 def test_the_app_listing_follows_the_same_rule():

@@ -184,7 +184,7 @@ async def test_explicit_scope_catalogue_uses_the_client_registry_getter_contract
                 "mcp_tools": [], "mcp_resources": []})
 
     monkeypatch.setattr("agent.model.tool_payload._proxy_encoding", lambda: None)
-    monkeypatch.setattr("skill.skill._skill_dirs", lambda: [])
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), ()))
     monkeypatch.setitem(registry._tools, "skill", skill_tool)
     monkeypatch.setitem(registry._tools, "skill_search", skill_search_tool)
     client = OrdinaryClient()

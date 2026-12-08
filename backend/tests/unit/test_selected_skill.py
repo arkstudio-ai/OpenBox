@@ -505,10 +505,11 @@ async def test_partial_catalog_selects_only_provable_host_winners(warm, project,
     from tool.framework.tool import ToolContext
 
     tenant = ScopeKey(user_id="owner")
-    registry = SkillRegistry(ttl_seconds=0, fallback_provider_ids=("builtin", "global"))
-    builtin = MemoryProvider("builtin", 200, [candidate("guide", ScopeKey(user_id="owner", project_id=project))])
+    registry = SkillRegistry(ttl_seconds=0)
+    builtin = MemoryProvider("builtin", 200, [candidate("guide", ScopeKey(user_id="owner", project_id=project),
+                                                        trust="host")])
     builtin.layer = "platform"
-    operator = MemoryProvider("global", 600, [candidate("custom", ScopeKey())])
+    operator = MemoryProvider("global", 600, [candidate("custom", ScopeKey(), trust="host")])
     operator.layer = "global"
     remote = MemoryProvider("personal", 100, [candidate("guide", tenant), candidate("custom", tenant)])
     remote.layer = "user"

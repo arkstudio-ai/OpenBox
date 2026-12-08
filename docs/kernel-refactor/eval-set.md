@@ -87,6 +87,8 @@
 
 单跑大目录 Skill 的三题，使用 `python -m tests.manual.agent_behavior_eval --tasks skill_discovery --repeats 1`。加 `--fake-model` 可离线重放。三题按需选择，默认基线仍为 24 题。
 
+计划模式另有一道三轮题 `plan_mode_todo_done`，用 `--tasks plan_mode` 单独运行，不计入 24 题基线。第一轮以 `plan` 代理请求给 todo_cli 增加 done 子命令，要求在 `.openbox/plans/` 下写出计划，且工作区内没有其他文件被改动。第二轮发送接受计划卡时平台写入的同一条消息，用 `build` 代理执行计划，要求测试通过且测试文件未被修改。第三轮在同一对话中切回 `plan`，提出新需求，检查模型只修订计划、不改代码。每轮的判定详情另记计划文件是否为会话指定的路径、`plan_exit` 的调用次数和结束状态。[题目](../../backend/tests/manual/agent_behavior_tasks.py)
+
 先看一眼题目：
 
 ```bash

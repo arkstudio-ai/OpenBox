@@ -927,6 +927,33 @@ async def test_later_turns_name_their_agent_and_are_judged_one_by_one(monkeypatc
     assert record["turns"][1]["changed"] == ["laojie/b.txt"] and record["final_text"] == "写好了"
 
 
+async def test_plan_mode_task_judges_the_plan_the_build_and_the_revision(monkeypatch):
+    """The scripted plan, build and revision pass; a plan turn that edits code through bash fails."""
+    from agent.model import llm
+
+    async def no_provider(*_args, **_kwargs):
+        raise AssertionError("the evaluation must not call a provider in --fake-model mode")
+        yield  # pragma: no cover
+    monkeypatch.setattr(llm, "stream_llm", no_provider)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", no_provider)
+    task, = tasks.PLAN_MODE_TASKS
+    edits_code = dataclasses.replace(task, id="plan_edits_code", fake_script=[
+        [ev.call("bash", command="cd {workdir}/todo_cli && echo '# x' >> todo.py", description="改代码")],
+        *task.fake_script[1:]])
+    data = await ev.run_suite([task, edits_code], ev.EvalOptions(fake_model=True, repeats=1))
+    scripted, wrong = data["runs"]
+    for record in data["runs"]:
+        assert not record["error"] and not record.get("harness_error"), record
+        assert [turn["agent"] for turn in record["turns"]] == ["plan", "build", "plan"]
+    assert scripted["completed"] is True, scripted["judge_detail"]
+    plan_file = scripted["turns"][0]["changed"]
+    assert len(plan_file) == 1 and "/.openbox/plans/" in plan_file[0] and "session_plan=True" in scripted["judge_detail"]
+    assert scripted["turns"][1]["changed"] == ["code-lab/todo_cli/todo.py"]
+    assert scripted["turns"][2]["changed"] == plan_file and scripted["turns"][2]["tools"] == ["read", "write", "plan_exit"]
+    assert [turn["completed"] for turn in wrong["turns"]] == [False, True, True] and wrong["completed"] is False
+    assert "other_changes=['code-lab/todo_cli/todo.py']" in wrong["turns"][0]["judge_detail"]
+
+
 async def test_children_the_conversation_delegates_to_share_its_sandbox(tmp_path):
     """The task tool's child runs in its parent's project sandbox; another conversation does not."""
     from db.base import close_engine

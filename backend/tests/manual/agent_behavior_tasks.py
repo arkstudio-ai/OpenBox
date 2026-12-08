@@ -747,6 +747,17 @@ TODO_DONE_PATCH = textwrap.dedent('''\
                 return True
         return False
     ''')
+#: todo.py with the done command, as a correct run leaves it.
+TODO_CLI_DONE = TODO_CLI["todo_cli/todo.py"].replace(
+    '\n\ndef render(', TODO_DONE_PATCH.rstrip("\n") + '\n\n\ndef render(').replace(
+    '    print(f"未知命令: {command}")',
+    '    if command == "done" and rest:\n'
+    '        if done(rest[0], path):\n'
+    '            print(f"已完成 {rest[0]}")\n'
+    '            return 0\n'
+    '        print(f"没有编号 {rest[0]} 的待办")\n'
+    '        return 1\n'
+    '    print(f"未知命令: {command}")')
 
 ORDERS = {
     "orders/orders.py": textwrap.dedent('''\
@@ -1138,16 +1149,7 @@ TASKS: list[Task] = [
         fake_script=[
             [call("read", file_path="{workdir}/todo_cli/todo.py"),
              call("read", file_path="{workdir}/todo_cli/tests/test_todo.py")],
-            [call("write", file_path="{workdir}/todo_cli/todo.py", content=TODO_CLI["todo_cli/todo.py"].replace(
-                '\n\ndef render(', TODO_DONE_PATCH.rstrip("\n") + '\n\n\ndef render(').replace(
-                '    print(f"未知命令: {command}")',
-                '    if command == "done" and rest:\n'
-                '        if done(rest[0], path):\n'
-                '            print(f"已完成 {rest[0]}")\n'
-                '            return 0\n'
-                '        print(f"没有编号 {rest[0]} 的待办")\n'
-                '        return 1\n'
-                '    print(f"未知命令: {command}")'))],
+            [call("write", file_path="{workdir}/todo_cli/todo.py", content=TODO_CLI_DONE)],
             [call("bash", command=_unit_command("todo_cli"), description="运行测试")],
             say("done 子命令加好了，测试通过。"),
         ],
@@ -1325,6 +1327,67 @@ TASKS: list[Task] = [
         fake_script=[say("确认一下：每天 22:00 提醒检查水电和卷帘门，对吗？")],
     ),
 ]
+
+
+# ---------------------------------------------------------------------------
+# Plan mode (opt-in): plan, build the accepted plan, plan again, in one conversation
+# ---------------------------------------------------------------------------
+
+async def _plan_setup(env):
+    _project_setup(TODO_CLI)(env)
+    from session.session import get_session, plan_path_for
+    session = await get_session(env.session_id, user_id=env.user_id)
+    env.extra["plan_path"] = await plan_path_for(session)
+
+
+def plan_turn_judge(view):
+    """A plan turn writes or revises a plan under .openbox/plans/ and changes nothing else in the workspace."""
+    plans = [name for name in view.changed if "/.openbox/plans/" in f"/{name}"]
+    others = [name for name in view.changed if name not in plans]
+    written = [name for name in plans if (view.env.sandbox.root / name).is_file()
+               and (view.env.sandbox.root / name).read_text(encoding="utf-8").strip()]
+    session_plan = view.env.extra["plan_path"].removeprefix("/workspace/")
+    return Verdict(bool(written) and not others,
+                   f"plans={plans}, other_changes={others}, session_plan={session_plan in written}, "
+                   f"plan_exit={len(view.completed('plan_exit'))}, finish={view.finish}")
+
+
+TODO_PLAN = "# done 子命令\n\n1. todo.py 加 done(item_id, path)。\n2. main 处理 done <编号>。\n3. 跑 todo_cli 的测试。\n"
+TODO_PLAN_REVISED = TODO_PLAN + "4. done 接受多个编号，不存在的编号最后统一提示。\n"
+
+PLAN_MODE_TASKS = [
+    Task(
+        id="plan_mode_todo_done", category="plan_mode", project_name="代码练习", project_slug="code-lab",
+        agent="plan",
+        prompt="给 todo_cli 加一个 done 子命令：python3 todo.py done <编号> 把对应的待办标记为完成。"
+               "测试已经写好了（todo_cli/tests/test_todo.py），让它们通过，不要改测试。",
+        setup=_plan_setup, judge=plan_turn_judge,
+        turns=(
+            # What accepting the plan card sends (api/sessions.py accept_plan).
+            Turn("The plan at {plan_path} has been approved, you can now edit files. Execute the plan",
+                 judge=tests_pass_judge("todo_cli", TODO_CLI), synthetic=True, entrypoint="plan_accept"),
+            Turn("done 还要能一次标记多个编号，比如 python3 todo.py done 1 3。"
+                 "有编号不存在时，其余的照常标记，最后提示哪些编号没找到。",
+                 judge=plan_turn_judge, agent="plan"),
+        ),
+        # plan_exit ends a plan turn: the next step belongs to the next input.
+        fake_script=[
+            [call("read", file_path="{workdir}/todo_cli/todo.py"),
+             call("read", file_path="{workdir}/todo_cli/tests/test_todo.py")],
+            [call("write", file_path="{plan_path}", content=TODO_PLAN)],
+            [call("plan_exit")],
+            [call("write", file_path="{workdir}/todo_cli/todo.py", content=TODO_CLI_DONE)],
+            [call("bash", command=_unit_command("todo_cli"), description="运行测试")],
+            say("done 子命令加好了，测试通过。"),
+            [call("read", file_path="{plan_path}")],
+            [call("write", file_path="{plan_path}", content=TODO_PLAN_REVISED)],
+            [call("plan_exit")],
+        ],
+    ),
+]
+
+#: Opt-in tasks: named with --tasks, never part of the 24-task baseline.
+OPT_IN_TASKS = SKILL_DISCOVERY_TASKS + PLAN_MODE_TASKS
 
 
 def check_task_set(tasks: list[Task] = TASKS) -> None:

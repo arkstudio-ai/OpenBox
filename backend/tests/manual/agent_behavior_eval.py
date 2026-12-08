@@ -1694,10 +1694,10 @@ def main(argv: list[str] | None = None) -> int:
         if len(inputs) not in (2, 3):
             parser.error("comparison takes BASELINE [BASELINE2] CANDIDATE")
         loaded = [json.loads(path.read_text()) for path in inputs]
-        from tests.manual.agent_behavior_tasks import SKILL_DISCOVERY_TASKS, TASKS
+        from tests.manual.agent_behavior_tasks import OPT_IN_TASKS, TASKS
         if args.tasks == [] or args.repeats < 1:
             parser.error("comparison requires named tasks when --tasks is given, and positive --repeats")
-        requested = {task.id for task in select_tasks(TASKS + SKILL_DISCOVERY_TASKS, args.tasks)} if args.tasks else None
+        requested = {task.id for task in select_tasks(TASKS + OPT_IN_TASKS, args.tasks)} if args.tasks else None
         if args.describe_comparison:
             if args.a1:
                 parser.error("--a1 requires --compare")
@@ -1720,8 +1720,8 @@ def main(argv: list[str] | None = None) -> int:
         print(format_rules(rules))
         return 0 if all(rule["passed"] is not False for rule in rules) else 1
 
-    from tests.manual.agent_behavior_tasks import SKILL_DISCOVERY_TASKS, TASKS
-    available = TASKS + SKILL_DISCOVERY_TASKS if args.tasks or args.list else TASKS
+    from tests.manual.agent_behavior_tasks import OPT_IN_TASKS, TASKS
+    available = TASKS + OPT_IN_TASKS if args.tasks or args.list else TASKS
     tasks = select_tasks(available, args.tasks)
     if args.list:
         for task in tasks:

@@ -49,7 +49,7 @@ Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：
 
 会话事件只追加不改写。内核只列自己的事件类型，产品在启动时登记自己追加的证据类事件（`add_evidence_kinds`）。证据类事件写入时载荷带 `ignorable: true`，回滚后的旧版本或没装该产品的进程读到不认识的这类事件就跳过；不带标记的未知类型仍然报错。事件载荷、公开快照和模型快照各有版本号，读取方接受 N 和 N−1，每一步一个升级函数（`FORMAT_UPGRADES`，目前为空），读取时升级，存储的事件不改写，前缀摘要按存储的字节计算。升版本分两次发布：第一次让读取方认识 N 并加上升级函数，写入方仍写 N−1；第二次写入方改写 N。这样回滚到上一版时，所有会话仍然可读。[事件折叠](../backend/session/event_fold.py) · [插件契约](kernel-refactor/plugin-interfaces.md)
 
-会话事件按职责分在五个模块。[追加](../backend/session/event_append.py)在调用方的写围栏里追加事件、补旧会话的种子，并在写入边界清理供应商私有字段。[折叠](../backend/session/event_fold.py)不访问数据库，逐个事件得出公开投影、模型投影、前缀摘要和每条消息所属的逻辑回合。[折叠缓存](../backend/session/fold_cache.py)在进程内保留长会话的折叠，只读新事件。[尾部修复](../backend/session/tail_repair.py)关闭其他运行留下的未结束回合。[请求检查点](../backend/session/request_checkpoint.py)给出模型上下文，并在派发前比对事件前缀。`session/agent_event_log.py` 只为内核以外已有的导入保留旧路径。事件与读模型的一致性检查、平衡诊断和读模型重建只有测试使用，见 [event_log_parity.py](../backend/tests/unit/event_log_parity.py)。
+会话事件按职责分在五个模块。[追加](../backend/session/event_append.py)在调用方的写围栏里追加事件、补旧会话的种子，并在写入边界清理供应商私有字段。[折叠](../backend/session/event_fold.py)不访问数据库，逐个事件得出公开投影、模型投影、前缀摘要和每条消息所属的逻辑回合。[折叠缓存](../backend/session/fold_cache.py)在进程内保留长会话的折叠，只读新事件。[尾部修复](../backend/session/tail_repair.py)关闭其他运行留下的未结束回合：`plan_tail_repair` 只看折叠、不访问数据库，决定关哪些回合，执行部分再按计划写入。[请求检查点](../backend/session/request_checkpoint.py)给出模型上下文，并在派发前比对事件前缀。读取模型上下文（`load_canonical_model_surface`）不拿写围栏，也不追加事件；运行在每步开始时先调用 `repair_canonical_tail`，在单独的写事务里关闭旧回合、锚定本次运行的触发消息，然后再读。唯一的例外是缺模型种子的旧会话，读取前在单独的事务里补一次种子。`session/agent_event_log.py` 只为内核以外已有的导入保留旧路径。事件与读模型的一致性检查、平衡诊断和读模型重建只有测试使用，见 [event_log_parity.py](../backend/tests/unit/event_log_parity.py)。
 
 ## 验证与迁移记录
 

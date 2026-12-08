@@ -579,22 +579,35 @@ async def ensure_surface_seed_locked(
     )
 
 
+async def _model_seed_markers(db: AsyncSession, session_row: Session) -> list[Any]:
+    """The model versions of the first two seed events: one statement on a warm log."""
+    # Seed payloads may contain the entire pre-migration transcript. Only the
+    # model version and the existence of a second marker matter on a warm log.
+    version = type_coerce(AgentEvent.payload, JSON)[("model", "version")]
+    return list((await db.execute(select(version).where(
+        AgentEvent.session_id == session_row.id,
+        AgentEvent.kind.in_(("surface.seed", "surface.model_seed")),
+    ).order_by(AgentEvent.sequence).limit(2))).scalars().all())
+
+
+def _model_seeded(markers: Sequence[Any]) -> bool:
+    return bool(markers) and (markers[0] in readable_versions("model_surface") or len(markers) > 1)
+
+
+async def model_seed_current(db: AsyncSession, session_row: Session) -> bool:
+    """Whether the log already holds the model seed ``ensure_model_seed_locked`` would append."""
+    return _model_seeded(await _model_seed_markers(db, session_row))
+
+
 async def ensure_model_seed_locked(
     db: AsyncSession,
     session_row: Session,
 ) -> AgentEvent | None:
     """Ensure public and model initialization, returning any newly appended seed."""
-    # Seed payloads may contain the entire pre-migration transcript. Only the
-    # model version and the existence of a second marker matter on a warm log.
-    version = type_coerce(AgentEvent.payload, JSON)[("model", "version")]
-    markers = (await db.execute(select(version).where(
-        AgentEvent.session_id == session_row.id,
-        AgentEvent.kind.in_(("surface.seed", "surface.model_seed")),
-    ).order_by(AgentEvent.sequence).limit(2))).scalars().all()
-    if markers:
-        if markers[0] in readable_versions("model_surface") or len(markers) > 1:
-            return None
-    else:
+    markers = await _model_seed_markers(db, session_row)
+    if _model_seeded(markers):
+        return None
+    if not markers:
         # A new public seed includes the model snapshot. Logs with events but
         # no markers retain the legacy private-only bootstrap below.
         seed = await ensure_surface_seed_locked(db, session_row)

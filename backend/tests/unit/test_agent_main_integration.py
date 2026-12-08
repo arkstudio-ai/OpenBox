@@ -74,7 +74,7 @@ async def test_question_answer_updates_canonical_history_with_driver_generation(
         assert statuses[-1]["status"] == "queued"
         assert statuses[-1]["generation"] == lease.generation
         await apply_answers("s1", "u1")
-        surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+        surface = await load_canonical_model_surface("s1", user_id="u1")
         part = next(part for message in surface.messages for part in message.parts
                     if part.id == "p-generation")
         assert part.status == "completed"

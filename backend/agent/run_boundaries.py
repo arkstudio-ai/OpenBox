@@ -243,7 +243,6 @@ async def close_dangling_tool_parts(
         session_id,
         user_id=user_id,
         run_fence=run_fence,
-        repair_tail=False,
     )
     final_msgs = list(final_surface.messages)
     for msg in final_msgs:

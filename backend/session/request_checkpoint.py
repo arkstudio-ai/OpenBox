@@ -14,7 +14,7 @@ import hashlib
 import re
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.extensions import session_kind
@@ -24,6 +24,7 @@ from db.models.session import Session
 from session.event_append import (
     append_agent_event_locked,
     ensure_model_seed_locked,
+    model_seed_current,
     prepare_agent_event_write,
 )
 from session.event_fold import (
@@ -35,12 +36,29 @@ from session.event_fold import (
     _canonical_bytes,
     _json_copy,
 )
-from session.fold_cache import _project_fold, load_event_fold_locked
-from session.tail_repair import _repair_projected_tail_locked
+from session.fold_cache import _project_fold, _publish_fold, load_event_fold_locked
 
 
 def _fold_model_surface(fold: EventFold) -> CanonicalModelSurface:
     return fold.model_surface()
+
+
+async def _owned_session(db: AsyncSession, session_id: str, user_id: str) -> Session:
+    """The owner's Session row, read without a lock; refused as ``lock_for_write`` refuses it."""
+    row = await db.scalar(select(Session).where(
+        Session.id == session_id, Session.user_id == user_id, Session.is_deleted.is_(False),
+    ))
+    if row is not None:
+        return row
+    from question import runtime
+    from session.internal_parts import SessionNotFound
+
+    ticket = runtime.bound_ticket(session_id)
+    if ticket is not None and ticket.user_id == user_id and await db.scalar(select(Session.id).where(
+            Session.id == session_id, Session.user_id == user_id, Session.is_deleted.is_(True))):
+        # A run bound to a Session its owner deleted is revoked, as at a write.
+        raise runtime.RunRevoked(ticket, "deleted", "read")
+    raise SessionNotFound("session not found")
 
 
 async def load_canonical_model_surface(
@@ -48,46 +66,45 @@ async def load_canonical_model_surface(
     *,
     user_id: str,
     run_fence: RunFence | None = None,
-    repair_tail: bool = True,
 ) -> CanonicalModelSurface:
-    """Load model context only from one stable, owner-checked Event prefix."""
+    """Model context from one owner-checked Event prefix, read without writing.
+
+    No write fence is taken and nothing is appended: before a step reads, the
+    run closes older open turns and anchors its own with
+    ``session.tail_repair.repair_canonical_tail``. ``run_fence`` names the run
+    whose request will cite this prefix; ``checkpoint_model_request`` checks
+    it. The one write is a legacy Session's missing model seed, appended once
+    in a transaction of its own before the read.
+    """
+    async with get_db_session(read_only=True) as db:
+        session_row = await _owned_session(db, session_id, user_id)
+        if await model_seed_current(db, session_row):
+            return await _read_model_surface(db, session_row, run_fence)
     async with get_db_session() as db:
         session_row = await prepare_agent_event_write(
-            db,
-            session_id=session_id,
-            user_id=user_id,
-            run_fence=run_fence,
+            db, session_id=session_id, user_id=user_id, run_fence=run_fence,
         )
         await ensure_model_seed_locked(db, session_row)
-        fold = await load_event_fold_locked(db, session_row)
-        if repair_tail:
-            repaired = await _repair_projected_tail_locked(
-                db,
-                session_row,
-                fold=fold,
-                run_fence=run_fence,
-            )
-            # A legacy recovery may append only lifecycle evidence when its
-            # mutable SQL tail has already changed. Check the head as well as
-            # the repair counters before reusing the original prefix.
-            head = fold.sequence
-            if not repaired.changed:
-                head = await db.scalar(select(func.max(AgentEvent.sequence)).where(
-                    AgentEvent.session_id == session_id,
-                    AgentEvent.user_id == user_id,
-                ))
-            if repaired.changed or head != fold.sequence:
-                # Recovery appends events: extend the fold with them, inside
-                # this same locked transaction.
-                fold = await load_event_fold_locked(db, session_row, fold)
-        surface = await _project_fold(_fold_model_surface, fold)
-        if run_fence is None or fold.last_event_id is None:
-            return surface
-        _, run_id, generation = run_fence
-        return replace(surface, _checkpoint=_ProjectedPrefix(
-            user_id, run_fence, fold.last_event_id, surface.event_digest,
-            surface.replacement_generation, fold.turns_by_run.get((run_id, generation)),
-        ))
+    async with get_db_session(read_only=True) as db:
+        return await _read_model_surface(db, await _owned_session(db, session_id, user_id), run_fence)
+
+
+async def _read_model_surface(
+    db: AsyncSession,
+    session_row: Session,
+    run_fence: RunFence | None,
+) -> CanonicalModelSurface:
+    fold = await load_event_fold_locked(db, session_row)
+    surface = await _project_fold(_fold_model_surface, fold)
+    # A read transaction commits nothing, and every event it read was committed.
+    _publish_fold(fold)
+    if run_fence is None or fold.last_event_id is None:
+        return surface
+    _, run_id, generation = run_fence
+    return replace(surface, _checkpoint=_ProjectedPrefix(
+        session_row.user_id, run_fence, fold.last_event_id, surface.event_digest,
+        surface.replacement_generation, fold.turns_by_run.get((run_id, generation)),
+    ))
 
 
 def model_tool_schema_digest(tools: Mapping[str, Any]) -> str:

@@ -141,7 +141,7 @@ async def test_legacy_bootstrap_does_not_exhaust_the_database_bind_limit(state):
         # refactor's first canonical read of an existing chat must do so too.
         public = await get_messages("s1", user_id="u1")
         assert [message.id for message in public] == ids
-        surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+        surface = await load_canonical_model_surface("s1", user_id="u1")
         assert [message.id for message in surface.messages] == ids
         assert all(len(message.parts) == 1 for message in surface.messages)
     finally:

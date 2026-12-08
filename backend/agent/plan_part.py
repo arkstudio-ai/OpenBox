@@ -37,7 +37,6 @@ async def _upsert_plan_part(
         session_id,
         user_id=user_id,
         run_fence=run_fence,
-        repair_tail=False,
     )
     messages = list(surface.messages)
     current = next((message for message in messages if message.id == message_id), None)

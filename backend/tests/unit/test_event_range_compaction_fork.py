@@ -393,7 +393,6 @@ async def test_compaction_commits_descriptor_summary_and_replacement_atomically(
     canonical = await load_canonical_model_surface(
         session_id,
         user_id=user_id,
-        repair_tail=False,
     )
     assert [message.id for message in canonical.messages] == [
         boundary_id,
@@ -463,7 +462,6 @@ async def test_inbox_batch_is_one_closed_canonical_fork_boundary():
             session_id,
             user_id=user_id,
             run_fence=run_fence,
-            repair_tail=False,
         )
         assert [message.id for message in canonical.messages] == list(
             frozen.covered_message_ids
@@ -1041,7 +1039,6 @@ async def test_fork_remaps_compaction_replacement_links_and_preserved_tail():
     canonical = await load_canonical_model_surface(
         child.id,
         user_id=user_id,
-        repair_tail=False,
     )
     assert [message.id for message in canonical.messages] == [
         child_boundary.id,

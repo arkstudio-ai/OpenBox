@@ -1395,7 +1395,6 @@ async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggres
         session_id,
         user_id=user_id or "default",
         run_fence=run_fence,
-        repair_tail=False,
     )
     msgs = list(surface.messages)
 

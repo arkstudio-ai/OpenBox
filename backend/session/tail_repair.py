@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.identifier import ascending
+from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
 from db.models.session import Session
@@ -31,6 +32,8 @@ from session.event_append import (
     append_agent_event_locked,
     append_message_events_locked,
     append_part_event_locked,
+    ensure_model_seed_locked,
+    prepare_agent_event_write,
 )
 from session.event_fold import AgentEventProjectionError, EventFold, RunFence
 from session.fold_cache import load_event_fold_locked
@@ -172,6 +175,26 @@ async def close_open_parts_locked(
         )
         closed_steps += 1
     return repaired_tools, closed_steps
+
+
+async def repair_canonical_tail(
+    session_id: str,
+    *,
+    user_id: str,
+    run_fence: RunFence | None = None,
+) -> CanonicalTailRepair:
+    """Close older open turns, in a write transaction of its own, before a step reads.
+
+    A run calls this at each step start, then reads its context with
+    ``load_canonical_model_surface``, which never repairs. Seeds a legacy
+    Session first, as every canonical write does.
+    """
+    async with get_db_session() as db:
+        session_row = await prepare_agent_event_write(
+            db, session_id=session_id, user_id=user_id, run_fence=run_fence,
+        )
+        await ensure_model_seed_locked(db, session_row)
+        return await repair_canonical_tail_locked(db, session_row, run_fence=run_fence)
 
 
 async def repair_canonical_tail_locked(

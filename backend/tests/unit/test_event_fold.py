@@ -141,7 +141,7 @@ async def test_a_long_session_reads_only_new_events_and_rejects_a_changed_prefix
                                  id=last.id + "x", created_at=last.created_at, user_id=last.user_id)
         db.add(replacement)
     with history_reads() as reads:
-        again = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+        again = await load_canonical_model_surface("s1", user_id="u1")
     assert len(reads) == 2  # the stale check, then the full replay
     assert again.event_digest == later.event_digest
 
@@ -155,5 +155,5 @@ async def test_a_fold_read_in_a_rolled_back_transaction_is_not_published(state, 
             await fold_cache.load_event_fold_locked(db, row)
             raise RuntimeError("abandon")
     assert ("s1", "u1") not in fold_cache._FOLD_CACHE
-    await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    await load_canonical_model_surface("s1", user_id="u1")
     assert ("s1", "u1") in fold_cache._FOLD_CACHE

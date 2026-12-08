@@ -21,7 +21,7 @@ async def test_message_and_step_commit_together_and_publish_in_order(state):
     events = [(e, p) for e, p in state if p.get("messageId") == answer.id or p.get("message", {}).get("id") == answer.id]
     assert [event for event, _ in events] == ["message.created", "part.created"]
     assert "session_id" not in events[-1][1]["part"]
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     assert surface.messages[-1].parts[0].id == start.id
 
 

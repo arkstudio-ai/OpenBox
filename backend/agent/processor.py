@@ -337,7 +337,6 @@ async def _history_for_compaction(
         session_id,
         user_id=user_id,
         run_fence=run_fence,
-        repair_tail=False,
     )
     return list(surface.messages)
 

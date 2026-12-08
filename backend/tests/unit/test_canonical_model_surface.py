@@ -39,6 +39,7 @@ from session.request_checkpoint import (
     model_tool_definition_digest,
     model_tool_schema_digest,
 )
+from session.tail_repair import repair_canonical_tail
 from tests.unit.event_fold_oracle import oracle_private_state
 from tests.unit.event_log_parity import (
     rebuild_sql_read_model_from_events,
@@ -166,7 +167,7 @@ async def test_public_projection_is_exact_but_private_replay_never_leaks():
     user_message_id, assistant_id, tool = await _closed_tool_turn(user_id, session_id)
 
     model = await load_canonical_model_surface(
-        session_id, user_id=user_id, repair_tail=False,
+        session_id, user_id=user_id,
     )
     user = next(message for message in model.messages if message.id == user_message_id)
     assert user.parts[0].text == (
@@ -208,7 +209,7 @@ async def test_hidden_identity_replays_same_binding_and_remaps_provider_switch()
     user_id, session_id = await _seed_session()
     _, assistant_id, _ = await _closed_tool_turn(user_id, session_id)
     model = await load_canonical_model_surface(
-        session_id, user_id=user_id, repair_tail=False,
+        session_id, user_id=user_id,
     )
     assistant = next(message for message in model.messages if message.id == assistant_id)
     part = next(item for item in assistant.parts if item.type == "tool")
@@ -253,7 +254,7 @@ async def test_events_rebuild_deleted_sql_surface_and_provider_replay_equivalent
         session_id, user_id=user_id,
     )]
     before_model = await load_canonical_model_surface(
-        session_id, user_id=user_id, repair_tail=False,
+        session_id, user_id=user_id,
     )
     before_replay = before_model.provider_replay_for(binding.digest())
     assert before_replay[assistant_id][0]["data"] == {
@@ -288,7 +289,7 @@ async def test_events_rebuild_deleted_sql_surface_and_provider_replay_equivalent
         session_id, user_id=user_id,
     )]
     after_model = await load_canonical_model_surface(
-        session_id, user_id=user_id, repair_tail=False,
+        session_id, user_id=user_id,
     )
     assert after_public == before_public
     assert after_model.provider_replay_for(binding.digest()) == before_replay
@@ -370,7 +371,6 @@ async def test_fork_imports_private_replay_from_events_and_advances_read_model_o
     child_surface = await load_canonical_model_surface(
         child.id,
         user_id=user_id,
-        repair_tail=False,
     )
     child_assistant = next(
         message for message in child_surface.messages
@@ -684,6 +684,7 @@ async def test_idle_open_tail_repairs_pending_running_step_and_missing_assistant
             is_new=True,
             user_id=user_id,
         )
+    await repair_canonical_tail(session_id, user_id=user_id)
     repaired = await load_canonical_model_surface(session_id, user_id=user_id)
     repaired_assistant = next(
         message for message in repaired.messages if message.id == assistant.id
@@ -701,6 +702,7 @@ async def test_idle_open_tail_repairs_pending_running_step_and_missing_assistant
 
     user_id2, session_id2 = await _seed_session()
     orphan = await create_user_message(session_id2, "no assistant", user_id=user_id2)
+    await repair_canonical_tail(session_id2, user_id=user_id2)
     repaired2 = await load_canonical_model_surface(session_id2, user_id=user_id2)
     terminal = next(
         message for message in repaired2.messages if message.parent_id == orphan.id
@@ -729,6 +731,7 @@ async def test_current_exact_generation_open_tail_is_never_repaired():
         message_id=assistant.id,
     )
     await save_part(pending, is_new=True, user_id=user_id, run_fence=fence)
+    assert not (await repair_canonical_tail(session_id, user_id=user_id, run_fence=fence)).changed
     surface = await load_canonical_model_surface(
         session_id, user_id=user_id, run_fence=fence,
     )
@@ -771,6 +774,7 @@ async def test_unfenced_loader_uses_database_clock_for_live_driver(monkeypatch):
             return value if tz is not None else value.replace(tzinfo=None)
 
     monkeypatch.setattr(event_log, "datetime", SkewedWorkerDateTime)
+    assert not (await repair_canonical_tail(session_id, user_id=user_id, run_fence=None)).changed
     surface = await load_canonical_model_surface(
         session_id,
         user_id=user_id,

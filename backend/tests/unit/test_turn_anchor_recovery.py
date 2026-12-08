@@ -12,6 +12,7 @@ from db.models.message import Message
 from session import event_append
 from session.event_fold import AgentEventProjectionError
 from session.request_checkpoint import load_canonical_model_surface
+from session.tail_repair import repair_canonical_tail
 from session.session import create_assistant_message, create_user_message, update_message_info
 from tests.unit import event_log_parity
 from tests.unit.test_agent_recovery import _seed_recovery_session
@@ -50,6 +51,12 @@ async def _waiting_steered_turn():
     return user_id, session_id, trigger_id, steer.message_id
 
 
+async def _step_surface(session_id, user_id, fence=None):
+    """What a step start reads: the tail repair (and this run's anchor), then the read."""
+    await repair_canonical_tail(session_id, user_id=user_id, run_fence=fence)
+    return await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+
+
 async def _events(session_id):
     async with get_db_session() as db:
         return list((await db.execute(select(AgentEvent).where(
@@ -66,16 +73,14 @@ async def test_question_resumes_inherit_steered_turn_across_multiple_runs(read_b
         try:
             await lease.set_phase("running")
             if read_before_write:
-                await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+                await _step_surface(session_id, user_id, fence)
             assistant = await create_assistant_message(
                 session_id, steer_id, user_id=user_id, run_fence=fence,
             )
             assistant.finish = "waiting_input"
             await update_message_info(assistant, user_id=user_id, run_fence=fence)
             for _ in range(2):
-                surface = await load_canonical_model_surface(
-                    session_id, user_id=user_id, run_fence=fence,
-                )
+                surface = await _step_surface(session_id, user_id, fence)
                 assert next(m for m in surface.messages if m.id == assistant.id).parent_id == steer_id
             events = await _events(session_id)
             own_events = [e for e in events if e.run_id == lease.run_id]
@@ -112,7 +117,7 @@ async def test_existing_unanchored_resume_is_readable_without_rewriting_events(m
     assert {e.turn_id for e in before if e.message_id == assistant.id} == {steer_id}
     assert steer_id != turn_id
     for _ in range(2):
-        surface = await load_canonical_model_surface(session_id, user_id=user_id)
+        surface = await _step_surface(session_id, user_id)
         assert {m.id for m in surface.messages} >= {turn_id, steer_id, assistant.id}
         assert next(m for m in surface.messages if m.id == assistant.id).finish == "aborted"
     after = await _events(session_id)
@@ -141,8 +146,8 @@ async def test_delayed_recovery_reply_does_not_break_or_terminate_new_turn():
             message_id=current_id, run_fence=fence,
         )
         await lease.set_phase("running")
-        first = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
-        second = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+        first = await _step_surface(session_id, user_id, fence)
+        second = await _step_surface(session_id, user_id, fence)
         assert [m.id for m in first.messages] == [m.id for m in second.messages]
         assert [m.role for m in second.messages] == ["user", "user", "assistant"]
         assert second.messages[-1].parent_id == old_id
@@ -160,7 +165,7 @@ async def test_delayed_recovery_reply_does_not_break_or_terminate_new_turn():
         )
         reply.finish = "stop"
         await update_message_info(reply, user_id=user_id, run_fence=fence)
-        surface = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+        surface = await _step_surface(session_id, user_id, fence)
         scan = scan_messages(list(surface.messages))
         assert should_terminate(scan.last_assistant, scan.last_user)
     finally:
@@ -183,7 +188,7 @@ async def test_explicit_turn_still_rejects_an_unrelated_or_absent_parent(parent_
             user_id=user_id, run_fence=fence,
         )
         with pytest.raises(AgentEventProjectionError, match="Assistant parent crosses its logical turn"):
-            await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+            await _step_surface(session_id, user_id, fence)
     finally:
         await lease.release(session_status="error")
 
@@ -197,7 +202,7 @@ async def test_unstarted_resume_cannot_invent_a_missing_user_anchor():
             session_id, "absent-user", user_id=user_id, run_fence=fence,
         )
         with pytest.raises(AgentEventProjectionError, match="assistant tail has no User turn anchor"):
-            await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+            await _step_surface(session_id, user_id, fence)
     finally:
         await lease.release(session_status="error")
 
@@ -243,14 +248,14 @@ async def test_direct_question_resume_anchors_model_visible_user(monkeypatch, re
     fence = (session_id, resumed.run_id, resumed.generation)
     try:
         await resumed.set_phase("running")
-        surface = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+        surface = await _step_surface(session_id, user_id, fence)
         last_user = next(message for message in reversed(surface.messages) if message.role == "user")
         assert last_user.id == steer_id
         assert not set(excluded) & {message.id for message in surface.messages}
         reply = await create_assistant_message(session_id, last_user.id, user_id=user_id, run_fence=fence)
         reply.finish = "stop"
         await update_message_info(reply, user_id=user_id, run_fence=fence)
-        surface = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=fence)
+        surface = await _step_surface(session_id, user_id, fence)
         assert next(message for message in surface.messages if message.id == reply.id).parent_id == steer_id
         assert {event.turn_id for event in await _events(session_id)
                 if event.run_id == resumed.run_id} == {turn_id}

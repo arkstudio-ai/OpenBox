@@ -48,7 +48,7 @@ async def test_final_summary_cut_at_limit_is_retried_shorter(state, monkeypatch,
                for message in first if message["role"] == "tool")
     assert second[-1]["content"].startswith(first[-1]["content"])
     assert "cut off at the" in second[-1]["content"]
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     summaries = [m for m in surface.messages if m.summary and m.finish]
     assert summaries
     text = "".join(p.text for p in summaries[-1].parts if getattr(p, "type", "") == "text")
@@ -71,7 +71,7 @@ async def test_final_summary_cut_twice_still_fails(state, monkeypatch):
         "s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o", auto=False, user_id="u1",
     ) == "stop"
     assert calls == ["compaction", "compaction"]
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     assert set(ids) <= {m.id for m in surface.messages}
     attempt = (await get_messages("s1", user_id="u1"))[-1]
     assert attempt.error and not attempt.finish
@@ -134,5 +134,5 @@ async def test_final_output_limit_retry_obeys_compaction_request_budget(state, m
                                         auto=False, user_id="u1")
     attempt = next(m for m in await get_messages("s1", user_id="u1") if m.summary)
     assert calls == ["compaction"] and not attempt.finish and attempt.tokens.total == 30
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     assert set(ids) <= {message.id for message in surface.messages}

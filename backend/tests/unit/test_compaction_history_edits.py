@@ -74,7 +74,7 @@ async def _compact(
 
 
 async def _model_ids(session_id: str, user_id: str) -> list[str]:
-    surface = await load_canonical_model_surface(session_id, user_id=user_id, repair_tail=False)
+    surface = await load_canonical_model_surface(session_id, user_id=user_id)
     return [message.id for message in surface.messages]
 
 

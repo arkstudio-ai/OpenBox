@@ -283,7 +283,7 @@ async def test_refused_start_settles_its_claim_not_run_and_hides_it_from_the_mod
             AgentEvent.kind == "surface.model_exclusion"))
         assert exclusion.payload["message_ids"] == [row.message_id, closing.id]
         assert exclusion.payload["reason"] == "inbox_waiting_input"
-    surface = await load_canonical_model_surface(session_id, user_id=owner, repair_tail=False)
+    surface = await load_canonical_model_surface(session_id, user_id=owner)
     assert not {row.message_id, closing.id} & {message.id for message in surface.messages}
     # The card is still current and answerable.
     assert await listed(args) == [request_id]

@@ -448,12 +448,11 @@ async def _open_run(r: _Run) -> bool:
         # Resolve the same User the model can see: a later SQL User may have
         # been refused while a question was pending and excluded from model
         # context. Binding that User would put the resumed reply in another
-        # logical turn. Do not repair the waiting tail before its lease exists.
+        # logical turn. The read repairs nothing: the waiting tail stays as it
+        # is until a lease exists.
         from session.request_checkpoint import load_canonical_model_surface
 
-        trigger_surface = await load_canonical_model_surface(
-            r.session_id, user_id=r.user_id, repair_tail=False,
-        )
+        trigger_surface = await load_canonical_model_surface(r.session_id, user_id=r.user_id)
         trigger = next((message.id for message in reversed(trigger_surface.messages)
                         if message.role == "user" and message.agent != "compaction"), None)
         try:
@@ -712,11 +711,9 @@ async def _roll_history(r: _Run) -> None:
 
 
 async def _load_rolling_messages(r: _Run) -> list:
-    """The canonical messages the rolling summary reads, without repairing the tail."""
+    """The canonical messages the rolling summary reads."""
     from session.request_checkpoint import load_canonical_model_surface
-    surface = await load_canonical_model_surface(
-        r.session_id, user_id=r.user_id, run_fence=r.run_fence, repair_tail=False,
-    )
+    surface = await load_canonical_model_surface(r.session_id, user_id=r.user_id, run_fence=r.run_fence)
     return list(surface.messages)
 
 
@@ -782,11 +779,14 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
     r.undelivered_inputs = await deliver_step_inputs(
         r.lease, batch, opens_turn=opens_turn, retry=r.undelivered_inputs)
 
-    # Agent context is built only from one canonical Event prefix.
-    # This load also seeds legacy Sessions and conservatively repairs
-    # an older interrupted tail without touching this exact run.
+    # Agent context is built only from one canonical Event prefix. First
+    # seed a legacy Session, conservatively close an older interrupted tail
+    # without touching this exact run, and anchor this run's trigger; the
+    # read after it writes nothing.
     from session.request_checkpoint import load_canonical_model_surface
+    from session.tail_repair import repair_canonical_tail
 
+    await repair_canonical_tail(r.session_id, user_id=r.user_id, run_fence=r.run_fence)
     request_material.model_surface = await load_canonical_model_surface(
         r.session_id,
         user_id=r.user_id,

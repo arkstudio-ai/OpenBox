@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from fastapi import HTTPException
 import pytest
 
+from agent.driver import reserve_run
+from api import sessions as routes
 from models.message import StepStartPart
 from sandbox import sandbox_manager
-from session.session import create_assistant_message, create_user_message, save_part
+from session.session import create_assistant_message, create_user_message, get_session, save_part
 from snapshot import snapshot
 from tests.unit.test_event_range_compaction_fork import _seed_session
 
@@ -43,6 +47,13 @@ async def _turn_with_snapshot(session_id: str, user_id: str, tree: str) -> str:
     return reply.id
 
 
+def _restart_worker():
+    """Forget everything a backend process keeps in memory about reverts."""
+    import session.revert
+    snapshot._ready.clear()
+    snapshot._locks.clear()
+    return importlib.reload(session.revert)
+
 
 @pytest.mark.asyncio
 async def test_bounded_revert_keeps_large_files_no_snapshot_holds(project, monkeypatch):
@@ -72,3 +83,62 @@ async def test_bounded_revert_keeps_large_files_no_snapshot_holds(project, monke
     assert (project / "app.py").read_text() == "v2\n"
     assert (project / "helper.py").read_text() == "added by the agent\n"
     assert (project / "uploaded.csv").read_bytes() == data
+
+
+async def _agent_changed_files(project, session_id: str, user_id: str) -> str:
+    """Return the reply id whose step started before the agent changed two files."""
+    (project / "app.py").write_text("v1\n")
+    before = await snapshot.track(session_id, SimpleNamespace(execute=_execute))
+    message_id = await _turn_with_snapshot(session_id, user_id, before)
+    (project / "app.py").write_text("v2\n")
+    (project / "helper.py").write_text("added by the agent\n")
+    return message_id
+
+
+@pytest.mark.asyncio
+async def test_unrevert_works_after_the_backend_restarts(project):
+    from session.revert import revert_to_message
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    assert await revert_to_message(session_id, message_id, user_id=user_id) is True
+    assert not (project / "helper.py").exists()
+
+    revert = _restart_worker()
+    assert await revert.unrevert(session_id, user_id=user_id) is True
+    assert (project / "app.py").read_text() == "v2\n"
+    assert (project / "helper.py").read_text() == "added by the agent\n"
+    # The undo is spent: a second one has nothing to restore.
+    assert await revert.unrevert(session_id, user_id=user_id) is False
+
+
+@pytest.mark.asyncio
+async def test_revert_and_its_undo_refuse_while_a_run_is_live(project, monkeypatch):
+    from session.revert import revert_to_message
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    session = await get_session(session_id, user_id=user_id)
+    monkeypatch.setattr(routes, "_require_session_owned", AsyncMock(return_value=session))
+    current_user = {"user_id": user_id}
+
+    lease = await reserve_run(session_id, user_id)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            await routes.revert_to_message(session_id, message_id, current_user)
+        assert refused.value.status_code == 409
+        assert (project / "helper.py").exists()
+    finally:
+        await lease.release(session_status="idle")
+
+    assert await revert_to_message(session_id, message_id, user_id=user_id) is True
+    lease = await reserve_run(session_id, user_id)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            await routes.unrevert(session_id, current_user)
+        assert refused.value.status_code == 409
+        assert not (project / "helper.py").exists()
+    finally:
+        await lease.release(session_status="idle")
+    assert await routes.unrevert(session_id, current_user) == {"ok": True}
+    assert (project / "helper.py").exists()

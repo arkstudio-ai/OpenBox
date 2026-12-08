@@ -44,6 +44,11 @@ EXCLUDE = [
 #: shell commands, so nothing else is accepted.
 _TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
+#: Each session's pre-revert snapshot, as a ref in its project's store, so an
+#: undo survives a restart and works from any backend worker, and git keeps
+#: the tree. Outside refs/openbox/, whose refs the bounded snapshot trims.
+_REVERT_REFS = "refs/openbox-revert/"
+
 #: One lock per store, so two sessions in the same project cannot run git
 #: against the same index at once.
 _locks: dict[str, asyncio.Lock] = {}
@@ -54,6 +59,12 @@ _ready: set[str] = set()
 
 def _is_tree_id(value: str | None) -> bool:
     return bool(value) and _TREE_ID.fullmatch(value) is not None
+
+
+def _revert_ref(session_id: str) -> str | None:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id):
+        return None
+    return _REVERT_REFS + session_id
 
 
 def _lock(gitdir: str) -> asyncio.Lock:
@@ -249,6 +260,43 @@ async def restore(
     except Exception as e:
         log.warning(f"Failed to restore snapshot {snapshot_id}: {e}")
         return False
+
+
+async def save_revert_point(session_id: str, tree: str, sandbox) -> bool:
+    """Remember the tree a revert of this session left, for its undo."""
+    ref = _revert_ref(session_id)
+    if ref is None or not _is_tree_id(tree):
+        return False
+    store = await _store(session_id)
+    async with _lock(store.gitdir):
+        if not await _ensure_store(sandbox, store):
+            return False
+        result = await sandbox.execute(store.git(f"update-ref {ref} {tree}"), workdir=store.workdir)
+    if result.exit_code != 0:
+        log.warning(f"Could not save the revert point of {session_id}: {result.stderr}")
+        return False
+    return True
+
+
+async def revert_point(session_id: str, sandbox) -> str | None:
+    """The tree the last revert of this session left, until its undo succeeds."""
+    ref = _revert_ref(session_id)
+    if ref is None:
+        return None
+    store = await _store(session_id)
+    result = await sandbox.execute(store.git(f"rev-parse --verify --quiet {ref}"), workdir=store.workdir)
+    tree = (result.stdout or "").strip()
+    return tree if result.exit_code == 0 and _is_tree_id(tree) else None
+
+
+async def clear_revert_point(session_id: str, tree: str, sandbox) -> None:
+    """Forget a spent revert point; a newer revert's point is left alone."""
+    ref = _revert_ref(session_id)
+    if ref is None or not _is_tree_id(tree):
+        return
+    store = await _store(session_id)
+    async with _lock(store.gitdir):
+        await sandbox.execute(store.git(f"update-ref -d {ref} {tree}"), workdir=store.workdir)
 
 
 async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[FileDiff]:

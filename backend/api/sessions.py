@@ -1230,8 +1230,11 @@ async def revert_to_message(session_id: str, message_id: str, current_user: dict
     user_id = current_user["user_id"]
     session = await _require_session_owned(session_id, current_user)
     _preserve_assistant_evidence(session)
-    from session.revert import revert_to_message as do_revert
-    success = await do_revert(session_id, message_id, user_id=user_id)
+    from session.revert import RevertBusyError, revert_to_message as do_revert
+    try:
+        success = await do_revert(session_id, message_id, user_id=user_id)
+    except RevertBusyError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if not success:
         raise HTTPException(400, "Revert failed: no snapshot found for message")
     return {"ok": True}
@@ -1243,8 +1246,11 @@ async def unrevert(session_id: str, current_user: dict = Depends(get_current_use
     user_id = current_user["user_id"]
     session = await _require_session_owned(session_id, current_user)
     _preserve_assistant_evidence(session)
-    from session.revert import unrevert as do_unrevert
-    success = await do_unrevert(session_id, user_id=user_id)
+    from session.revert import RevertBusyError, unrevert as do_unrevert
+    try:
+        success = await do_unrevert(session_id, user_id=user_id)
+    except RevertBusyError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if not success:
         raise HTTPException(400, "Unrevert failed: no revert to undo")
     return {"ok": True}

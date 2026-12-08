@@ -9,6 +9,7 @@ import pytest
 from core.config import OpenBoxConfig, VideoGenerationConfig, VideoModelConfig
 from tool import video_production as vp, video_providers as providers
 from tool.tool import ToolContext
+from video.tools import set_guided_video_render
 
 
 def route():
@@ -520,7 +521,8 @@ async def test_jusuanhub_safety_outage_retries_the_original_submission(monkeypat
                        project_id=ctx.project_id, status="idle", light_entry="video", model=config.model,
                        light_production={"run": {"retry_rejected_jobs": [job.id]}},
                        created_at=now, updated_at=now))
-    new_run = replace(ctx, run_id="explicit-retry", guided_video_render=True)
+    new_run = replace(ctx, run_id="explicit-retry")
+    set_guided_video_render(new_run, True)
     resumed = await vp.execute_generate(retry_args, new_run)
     if legacy:
         # A corrected prompt is a different payload: a new key, never the refused one.
@@ -755,7 +757,7 @@ async def test_guided_rejection_scope_uses_shot_or_route(monkeypatch, status, bl
                              "resolutions": ["768p"], "duration_range": [5, 15]}]})
     monkeypatch.setattr("core.config.get_config", lambda: cfg)
     ctx = await new_context()
-    ctx.guided_video_render = True
+    set_guided_video_render(ctx, True)
     set_plugin_state(ctx, "video.guided_cloud_route", (model, "768p"))
     prefix = f"light:{ctx.session_id}:1"
     now = datetime.now(timezone.utc)

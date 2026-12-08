@@ -16,6 +16,7 @@ from core.config import PRODUCT_CHAT_VARIANT
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import TaskResult
+from memory.read_contract import set_memory_turn
 from session.agent_event_log import load_canonical_model_surface
 from session.session import create_assistant_message
 from tests.unit.assistant_helpers import finish, no_task_dispatch  # noqa: F401
@@ -47,7 +48,7 @@ async def test_semantic_recall_keeps_current_voice_revision_without_legacy_histo
                                     "session_id": "same-task"}}
     ctx, lease, _, _ = await claimed(owner, workspace, main, client_id="voice-revision",
         text=context["heard"], voice=True, context=context)
-    ctx.memory_turn = SimpleNamespace(read_policy=policy, explicit_read=False)
+    set_memory_turn(ctx, SimpleNamespace(read_policy=policy, explicit_read=False))
     try:
         messages = await projected(ctx)
         [block] = [message for message in messages if message.id == VOICE]

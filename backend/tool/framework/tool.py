@@ -4,15 +4,12 @@ from __future__ import annotations
 import asyncio
 import time
 import posixpath
-from dataclasses import InitVar, dataclass, field
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Awaitable, Literal
 
 from pydantic import BaseModel, Field
 
-from agent.extensions import (
-    ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, plugin_state, run_tool_call,
-    set_plugin_state,
-)
+from agent.extensions import ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, run_tool_call
 from core.log import create_logger
 
 from tool.framework.permission_subjects import PermissionSubjects, require_declared
@@ -22,28 +19,6 @@ if TYPE_CHECKING:
     from permission.permission import CataloguePermissions
 
 log = create_logger("tool")
-
-#: Product fields kept in ``ToolContext._plugin_state`` (agent.extensions.plugin_state),
-#: not in kernel fields: name -> (plugin state key, default). Reading or assigning
-#: the attribute, the constructor keyword and ``dataclasses.replace`` work as they
-#: did when each was a field, and ``copy.copy`` keeps the same separation.
-PLUGIN_FIELDS: dict[str, tuple[str, Any]] = {
-    # Original session for cron jobs (cron tool uses this).
-    "origin_session_id": ("cron.origin_session_id", ""),
-    # App submission or the same render resumed by the backend.
-    "guided_video_render": ("video.guided_render", False),
-    # Also applies to subsequent edits in this conversation.
-    "production_output_language": ("video.output_language", ""),
-    # Ephemeral source projection; only the main loop binds it into the exact
-    # model.requested checkpoint. Never populated from model/tool metadata.
-    "_assistant_context": ("assistant.context", None),
-    # Bound by the loop to the original user turn, never by tool arguments.
-    "memory_turn": ("memory.turn", None),
-    "memory_read_budget": ("memory.read_budget", None),
-    # Directors explicitly mark constituent media that are only inputs to a later deliverable.
-    "transient_output": ("media.transient_output", False),
-}
-_UNSET: Any = object()
 
 
 class DelegatedToolArguments(BaseModel):
@@ -81,7 +56,6 @@ class ToolResult(BaseModel):
 class ToolContext:
     """Context passed to tool execution functions."""
     session_id: str = ""
-    origin_session_id: InitVar[str] = _UNSET  # PLUGIN_FIELDS
     user_id: str = ""
     workspace_id: str = ""
     timezone: str | None = None
@@ -96,8 +70,6 @@ class ToolContext:
     # compaction. In-memory budgets must not reset with every assistant message.
     run_id: str = ""
     run_generation: int = 0
-    guided_video_render: InitVar[bool] = _UNSET  # PLUGIN_FIELDS
-    production_output_language: InitVar[str] = _UNSET  # PLUGIN_FIELDS
     agent_id: str = ""
     # Bound by the loop for attribution, never accepted from tool arguments.
     model_id: str = ""
@@ -123,9 +95,6 @@ class ToolContext:
     _step_tool_binding: Any = None
     # Copied call contexts share only their step's namespaced read/search state.
     _step_state: dict[tuple[str, object], Any] = field(default_factory=dict, repr=False, kw_only=True)
-    _assistant_context: InitVar[dict[str, Any] | None] = _UNSET  # PLUGIN_FIELDS
-    memory_turn: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
-    memory_read_budget: InitVar[Any] = _UNSET  # PLUGIN_FIELDS
     # Actual image bytes retained in this provider request, independent of
     # optional trajectory recording. Never supplied by the model or tool args.
     _resource_image_inputs: dict[str, dict] | None = None
@@ -154,27 +123,11 @@ class ToolContext:
     # descriptor.  It is built by the loop after tool resolution and includes
     # every inherited must-pass permission plane.
     _subagent_authority_snapshot: dict[str, Any] | None = None
-    transient_output: InitVar[bool] = _UNSET  # PLUGIN_FIELDS
     # The projected Messages the provider received in this step (after the
     # compaction replacement, memory read policy and assistant projection).
     # Bound by the loop, read-only for tools: the Skill loader uses it to tell
     # whether an unchanged body is still in context. None outside the loop.
     _history_view: Any = field(default=None, repr=False)
-
-    def __post_init__(self, origin_session_id, guided_video_render, production_output_language,
-                      _assistant_context, memory_turn, memory_read_budget, transient_output) -> None:
-        values = {"origin_session_id": origin_session_id, "guided_video_render": guided_video_render,
-                  "production_output_language": production_output_language,
-                  "_assistant_context": _assistant_context, "memory_turn": memory_turn,
-                  "memory_read_budget": memory_read_budget, "transient_output": transient_output}
-        for name, (key, default) in PLUGIN_FIELDS.items():
-            value = values[name]
-            if value is _UNSET:
-                continue
-            # A default for a key never set adds nothing (dataclasses.replace passes every field).
-            if key not in self._plugin_state and type(value) is type(default) and value == default:
-                continue
-            set_plugin_state(self, key, value)
 
     def step_state[T](self, namespace: object, factory: Callable[[], T]) -> T:
         key = (self.message_id, namespace)
@@ -252,21 +205,6 @@ class ToolContext:
         candidate = posixpath.normpath(candidate)
 
         return candidate
-
-
-def _plugin_field(name: str, key: str, default: Any) -> property:
-    def get(self):
-        return plugin_state(self, key, default)
-
-    def set(self, value):
-        set_plugin_state(self, key, value)
-
-    return property(get, set, doc=f"``{name}``, kept in the plugin state slot {key!r}.")
-
-
-for _name, (_key, _default) in PLUGIN_FIELDS.items():
-    setattr(ToolContext, _name, _plugin_field(_name, _key, _default))
-del _name, _key, _default
 
 
 SandboxRequirement = bool | Callable[[dict], bool]

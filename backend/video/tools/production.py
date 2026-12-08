@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import select, update
 
 from agent.driver import LeaseLostError
+from assets.exposure import transient_output
 from question.question import QuestionSuspended
 from question.runtime import RunRevoked
 from core.log import create_logger
@@ -397,7 +398,7 @@ def _validate_generation(
 #: Refusals this backend decides for itself. Their text names only the
 #: caller's own request, so it is safe to show and useless to withhold.
 from video.providers.router import VideoRequestError as _RequestError
-from video.tools import VIDEO_RESULT_METADATA
+from video.tools import VIDEO_RESULT_METADATA, guided_video_render, production_output_language
 
 
 def _stale_finalization_needs_provider(job) -> bool:
@@ -797,14 +798,14 @@ async def _resolve_open_submission(
             watermark = not await requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id)
     channel = getattr(declared, "channel", "")
     native_h3 = channel in {"comfyui", "jusuanhub"}
-    form = (getattr(session_row, "light_production", None) or {}) if getattr(ctx, "guided_video_render", False) else {}
+    form = (getattr(session_row, "light_production", None) or {}) if guided_video_render(ctx) else {}
     run = form.get("run") or {}
     if template := plugin_state(ctx, "video.fixed_template"):
         if run.get("job_prefix") != template.prefix:
             raise _RequestError("The confirmed template run changed. Resume the current run in the App.")
         if args.shot is not None:
             duration = max(duration, template.minimum_take_duration(args.shot))
-    output_language = getattr(ctx, "production_output_language", "") or run.get("output_language")
+    output_language = production_output_language(ctx) or run.get("output_language")
     prompt, spoken_line = resolve_spoken_line(
         args.prompt or "", spoken_line=args.spoken_line, no_speech=args.no_speech,
         generate_audio=bool(generate_audio), native_dialogue=native_h3,
@@ -826,7 +827,7 @@ async def _resolve_open_submission(
             prompt = prompt.replace(marker, marker + " " + direction, 1)
         else:
             prompt = direction + prompt
-    if args.final_clip and (args.shot is not None or getattr(ctx, "guided_video_render", False)):
+    if args.final_clip and (args.shot is not None or guided_video_render(ctx)):
         raise _RequestError("A production shot is source material. Omit final_clip and continue with the approved edit.")
     active_run = (getattr(session_row, "light_production", None) or {}).get("run") or {}
     if (not run and active_run.get("job_prefix")
@@ -1700,7 +1701,7 @@ async def _guided_retry_source(job_id: str, ctx: ToolContext):
     from db.models.session import Session
     from video.providers.router import retryable_safety_refusal
 
-    if not getattr(ctx, "guided_video_render", False):
+    if not guided_video_render(ctx):
         return None
     job = await video_jobs.owned_job(job_id, ctx, "segment")
     if not job or job.session_id != ctx.session_id or not retryable_safety_refusal(job):
@@ -2202,7 +2203,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     filename=None,
                     request_hash=request_hash,
                     prompt_hash=prompt_hash,
-                    transient=ctx.transient_output,
+                    transient=transient_output(ctx),
                 )
                 if retry_source and not created:
                     created = await _claim_guided_retry(retry_source, ctx, request_data)
@@ -2807,7 +2808,7 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
                 facts = await ensure_meta(source.id, user_id=ctx.user_id)
                 if facts is not None and not facts.get("has_audio"):
                     raise _RequestError(f"video '{args.asset_id}' has no sound track to transcribe.")
-            if (language_name := getattr(ctx, "production_output_language", "")) and not args.language:
+            if (language_name := production_output_language(ctx)) and not args.language:
                 from light.video_language import recognition_hint
                 language = recognition_hint(language_name)
             else:

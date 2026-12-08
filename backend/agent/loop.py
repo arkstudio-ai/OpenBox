@@ -2612,9 +2612,10 @@ async def _close_run_ticket(r: _Run) -> None:
     from session.status import clear_abort
     close_context_runs(r.context_runs)
     if r.failed and r.ctx is not None:
-        # A rejected candidate must not survive as reusable authority.
-        # Consumed provider receipts already have their own durable copy.
-        r.ctx._assistant_context = None
+        # A failed run's context keeps no plugin's per-step state: a rejected
+        # candidate must not survive as reusable authority. Consumed provider
+        # receipts already have their own durable copy.
+        r.ctx._plugin_state = {}
     if r.main_budget is not None:
         await r.main_budget.close()
     current_turn_budget.reset(r.budget_context)

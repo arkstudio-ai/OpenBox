@@ -17,6 +17,7 @@ from tool.video_production import (
     VideoInputRef,
     _model_capability_lines,
 )
+from video.tools import set_guided_video_render, set_production_output_language
 
 WAN3 = VideoModelConfig(
     id="wan3.0-video",
@@ -234,7 +235,7 @@ def _selected_preferences(monkeypatch, *, model="MiniMax-H3", resolution="720p",
 @pytest.mark.parametrize("line", [None, "欢迎光临"])
 async def test_freeform_source_keeps_editorial_copy_out_of_generated_picture(monkeypatch, line):
     ctx = _selected_preferences(monkeypatch, form={"run": {"action": "render", "output_language": "普通话"}})
-    ctx.guided_video_render = True
+    set_guided_video_render(ctx, True)
     prompt = "subject_definitions:\n<Picture 1> is the bag.\ndetailed_description:\nTrack the bag over the counter."
     args = VideoGenerateArgs(action="validate", prompt=prompt, spoken_line=line,
                              no_speech=not line, generate_audio=bool(line))
@@ -257,7 +258,7 @@ async def test_advanced_edit_keeps_the_submitted_video_language(monkeypatch):
     session = SimpleNamespace(light_entry="video", light_production={
         "run": {"action": "render", "output_language": "越南语", "perfect_film": False},
     })
-    ctx.production_output_language = render_output_language(session)
+    set_production_output_language(ctx, render_output_language(session))
     approved = await video_production._resolve_open_submission(
         VideoGenerateArgs(action="submit", prompt="close-up of the headphones", no_speech=True,
                           idempotency_key="requested-edit"), ctx,

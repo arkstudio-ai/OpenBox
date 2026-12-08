@@ -119,19 +119,20 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 
 ## 3. ToolContext 瘦身
 
-7 个产品字段不再是内核的 dataclass 字段，而是 `_plugin_state` 上的属性（`tool/tool.py` 的 `PLUGIN_FIELDS`）：
+`ToolContext` 只有内核字段，共 34 个，没有 `InitVar`，上限由[字段检查](../../backend/tests/unit/test_tool_context_fields.py)守住：调用身份 13 个（含 `chat_step`）；服务和控制 8 个（含 `sandbox`、`sandbox_error`、`_plugin_state`）；内核的每次调用状态 8 个；工具暴露 1 个；其余 4 个：`_resource_image_inputs`、`_image_input_uris`（`assistant/review_guard.py` 会读）、`_subagent_authority_snapshot`（task 工具）、`_history_view`（Skill 工具）。按"是否因产品而不同"算，还带产品色彩的是 `sandbox`/`sandbox_error`（执行空间，工具改用 `ctx.files`/`ctx.processes` 之后可以收起）和 `_image_input_uris`。
 
-| 属性 | 插件状态键 | 归属 |
+工具暴露是一个对象 `ctx.exposure`（[StepExposure](../../backend/tool/framework/step_exposure.py)）：本步的目录和发现范围、搜索计数、揭示回调、激活延迟目录的回调和原生 Tool Search 计划。本步的 `StepCatalogue` 建出并持有它（`new_exposure`），`capability_search`、`skill_search`、`mcp_find_tool` 和原生 Tool Search 都读写它。隔离执行的调用在它的 `fork()` 上计数，到结果游标处由 `merge()` 并回本步。它原来是 18 个字段，由派发器手工合并其中 3 个。
+
+产品状态在 `_plugin_state` 里，各产品在自己的代码旁用 `plugin_state`/`set_plugin_state` 读写自己的键，内核不读：
+
+| 键 | 读写函数 | 写入方 / 读取方 |
 |---|---|---|
-| `origin_session_id` | `cron.origin_session_id` | 定时任务 |
-| `guided_video_render`、`production_output_language` | `video.guided_render`、`video.output_language` | 视频 |
-| `transient_output` | `media.transient_output` | 出图、出视频 |
-| `_assistant_context` | `assistant.context` | 助理 |
-| `memory_turn`、`memory_read_budget` | `memory.turn`、`memory.read_budget` | 记忆 |
+| `video.guided_render`、`video.output_language` | [video/tools](../../backend/video/tools/__init__.py) | Light 的工作流 / 视频工具 |
+| `media.transient_output` | [assets/exposure.py](../../backend/assets/exposure.py) | Light / 出图、出视频 |
+| `assistant.context` | [assistant/projection.py](../../backend/assistant/projection.py) | 助理 |
+| `memory.turn`、`memory.read_budget` | [memory/read_contract.py](../../backend/memory/read_contract.py) | 记忆 |
 
-构造参数、读写属性、`dataclasses.replace`、`copy.copy` 的语义都和原来一样（`InitVar` 加属性），调用方一个没改。字段数 57 → 50。
-
-剩下的 50 个：调用身份 12 个；服务和控制 8 个（含 `sandbox`、`sandbox_error`、`_plugin_state`）；内核的每次调用状态 8 个；工具暴露子系统 18 个（`_capability_*`、`_native_*`，属于另一组改动的范围，没动）；其余 4 个：`_resource_image_inputs`、`_image_input_uris`（`assistant/review_guard.py` 会读）、`_subagent_authority_snapshot`（task 工具）、`_history_view`（Skill 工具）。按"是否因产品而不同"算，还带产品色彩的是 `sandbox`/`sandbox_error`（执行空间，工具改用 `ctx.files`/`ctx.processes` 之后可以收起）和 `_image_input_uris`。
+写入一律换掉整个映射，所以 `copy.copy(ctx)` 的副本写入不会改到原上下文。运行失败时内核清空最后一步上下文的整个 `_plugin_state`，被拒的候选不会留作可复用的授权。
 
 ## 4. 提问续跑注册表
 
@@ -174,4 +175,4 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 | 按层：exec+ext / memory / platform-services / products | 61 / 30 / 26 / 179 | 38 / 26 / 26 / 147 |
 | `tool/` 框架文件对上层 | 49（registry 42、tool.py 4、batch.py 3） | 1（`batch.py` 对 `memory.transient_tools`，第一轮有意留在内核） |
 | `question/` 对上层 | 37 | 26 |
-| `ToolContext` 字段 | 57 | 50 |
+| `ToolContext` 字段 | 57 | 34（2026-12，重构 13） |

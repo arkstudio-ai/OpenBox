@@ -15,6 +15,7 @@ from db.models.agent_event import AgentEvent
 from db.models.part import Part
 from db.models.session import Session
 from memory import service
+from memory.read_contract import set_memory_read_budget, set_memory_turn
 from memory.tool_projection import revalidate_memory_tool_messages
 from models.message import TextPart, ToolPartData, ToolStateCompleted
 from session.agent_event_log import load_canonical_model_surface
@@ -43,7 +44,8 @@ async def test_creator_read_cannot_bypass_the_current_turn_restriction(monkeypat
     await manual_memory(seed, BODY)
     config_module.get_config().memory.semantic_recall = True
     ctx = tool_context(seed)
-    ctx.memory_turn, ctx.memory_read_budget = semantic_turn(seed, policy), ReadBudget()
+    set_memory_turn(ctx, semantic_turn(seed, policy))
+    set_memory_read_budget(ctx, ReadBudget())
 
     async def forbidden(*args, **kwargs):
         pytest.fail("Legacy creator read escaped the semantic read contract")
@@ -61,7 +63,8 @@ async def test_creator_read_uses_the_same_batch_budget_as_search(monkeypatch):
     await manual_memory(seed, BODY)
     config_module.get_config().memory.semantic_recall = True
     ctx = tool_context(seed)
-    ctx.memory_turn, ctx.memory_read_budget = semantic_turn(seed, "allowed"), ReadBudget()
+    set_memory_turn(ctx, semantic_turn(seed, "allowed"))
+    set_memory_read_budget(ctx, ReadBudget())
     ctx.part_id = "creator-read"
     first = await execute_creator_context(CreatorContextArgs(action="get_user_context"), ctx)
     assert BODY in first.output
@@ -78,7 +81,7 @@ async def test_pre_upgrade_creator_result_does_not_regain_a_broad_read_on_replay
     lease, ctx, messages, part, _ = await tool_history(seed, "creator_context", CreatorContextArgs(action="get_user_context"))
     try:
         config_module.get_config().memory.semantic_recall = True
-        ctx.memory_turn = semantic_turn(seed, policy)
+        set_memory_turn(ctx, semantic_turn(seed, policy))
         async def forbidden(*args, **kwargs):
             pytest.fail("Replay performed the unbounded legacy read")
         monkeypatch.setattr("memory.context.legacy_read", forbidden)

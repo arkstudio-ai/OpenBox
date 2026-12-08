@@ -7,7 +7,7 @@ import pytest
 
 from memory import packet
 from memory.orchestrator import render_memory_context
-from memory.read_contract import permits
+from memory.read_contract import TURN_KEY, memory_read_budget, permits, set_memory_read_budget, set_memory_turn
 from tests.unit.test_memory_read_protocol import allowed, context
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from memory.tools import MemoryPrepareArgs, execute_memory_prepare
@@ -128,8 +128,9 @@ async def test_voice_still_uses_the_existing_transcript_and_ack_protocol(monkeyp
 async def test_tool_cannot_cross_execution_identity_or_return_raw_packet(monkeypatch):
     config, value = await deferred(monkeypatch)
     original = value["_turn"]
-    ctx = ToolContext(user_id="different-owner", workspace_id=original.workspace_id,
-        session_id=original.session_id, memory_turn=original, memory_read_budget=packet.ReadBudget())
+    ctx = ToolContext(user_id="different-owner", workspace_id=original.workspace_id, session_id=original.session_id)
+    set_memory_turn(ctx, original)
+    set_memory_read_budget(ctx, packet.ReadBudget())
     denied = await execute_memory_prepare(preparation_args(), ctx)
     assert json.loads(denied.output)["reason_code"] == "turn_read_scope_unavailable"
     async def route(*args, **kwargs):
@@ -141,7 +142,7 @@ async def test_tool_cannot_cross_execution_identity_or_return_raw_packet(monkeyp
     payload = json.loads(result.output)
     assert payload["status"] == "restricted"
     assert "_turn" not in payload and "items" not in payload
-    assert ctx.memory_read_budget.prepared["_turn"].query == original.query
+    assert memory_read_budget(ctx).prepared["_turn"].query == original.query
 
 
 async def test_assistant_preparation_keeps_mode_authority_and_original_turn(monkeypatch):
@@ -151,8 +152,9 @@ async def test_assistant_preparation_keeps_mode_authority_and_original_turn(monk
     from tool.assistant_tools import assistant_tools
     config, value = await deferred(monkeypatch)
     turn = value["_turn"]
-    ctx = ToolContext(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id,
-        memory_turn=turn, memory_read_budget=packet.ReadBudget())
+    ctx = ToolContext(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id)
+    set_memory_turn(ctx, turn)
+    set_memory_read_budget(ctx, packet.ReadBudget())
     seen = []
     async def authorize(ctx, operation, arguments):
         seen.append(operation)
@@ -203,11 +205,11 @@ async def test_a_read_before_preparation_says_it_is_pending_not_empty(monkeypatc
         enabled=lambda feature, user_id=None: True)))
     turn = replace(bundle["_turn"], read_policy="uncertain")
     assert turn.deferred_read
-    denied = check(SimpleNamespace(user_id=turn.user_id, memory_turn=turn), "task_state")
+    denied = check(SimpleNamespace(user_id=turn.user_id, _plugin_state={TURN_KEY: turn}), "task_state")
     assert denied["status"] == "restricted" and denied["items"] == []
     assert denied["read_scope"] == "pending" and denied["checked"] is False
     assert "memory.prepare" in denied["instruction"] and "not evidence" in denied["instruction"]
     # A resolved restriction is still a plain refusal.
     resolved = replace(turn, deferred_read=False, read_policy="current_only")
-    assert check(SimpleNamespace(user_id=turn.user_id, memory_turn=resolved), "task_state") == {
+    assert check(SimpleNamespace(user_id=turn.user_id, _plugin_state={TURN_KEY: resolved}), "task_state") == {
         "status": "restricted", "items": [], "reason": "turn_read_scope"}

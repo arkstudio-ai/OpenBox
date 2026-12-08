@@ -10,6 +10,7 @@ from agent.driver import reserve_run
 from assistant.projection import project_main_messages
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
+from memory.read_contract import set_memory_turn
 from question import question as q
 from session.agent_event_log import load_canonical_model_surface
 from session.session import create_assistant_message
@@ -132,7 +133,7 @@ async def test_bound_answer_survives_semantic_recall_and_continues_original_requ
     config.memory.semantic_recall = True
     config.memory.allowed_user_ids = []
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    ctx.memory_turn = SimpleNamespace(read_policy=policy, explicit_read=False)
+    set_memory_turn(ctx, SimpleNamespace(read_policy=policy, explicit_read=False))
     try:
         messages = await project(ctx)
         [block] = [m for m in messages if m.id == "assistant:answered-card"]
@@ -160,7 +161,7 @@ async def test_unbound_or_forged_receipt_never_reads_another_card(monkeypatch, c
     config.memory.semantic_recall = True
     config.memory.allowed_user_ids = []
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    ctx.memory_turn = SimpleNamespace(read_policy="no_history", explicit_read=False)
+    set_memory_turn(ctx, SimpleNamespace(read_policy="no_history", explicit_read=False))
     try:
         async with get_db_session() as db:
             row = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.run_id == ctx.run_id))

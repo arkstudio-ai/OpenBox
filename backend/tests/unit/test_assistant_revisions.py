@@ -16,6 +16,7 @@ from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask
 from db.models.file_asset import FileAsset
 from db.models.question import QuestionCheckpoint
+from memory.read_contract import set_memory_turn
 from question import question as q
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_requests_v2 import ask_in
@@ -186,7 +187,7 @@ async def test_current_confirmed_revision_survives_restricted_recall_after_resta
         config.memory.retrieval_v2 = True
         config.memory.allowed_user_ids = []
         monkeypatch.setattr("core.config.get_config", lambda: config)
-        ctx.memory_turn = SimpleNamespace(read_policy="uncertain", explicit_read=False)
+        set_memory_turn(ctx, SimpleNamespace(read_policy="uncertain", explicit_read=False))
         from memory.packet import TurnContext, prepare_context
         async def must_not_classify(*_):
             pytest.fail("A current server card answer must not invoke the semantic router")

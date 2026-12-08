@@ -10,7 +10,7 @@ from memory import packet, readers
 from memory.providers.jev import NATIVE_READ_QUESTIONS, validate_response
 from memory.providers.common import MemoryProviderError
 from memory.providers.configured_read import decode
-from memory.read_contract import permits
+from memory.read_contract import memory_read_budget, permits, set_memory_read_budget, set_memory_turn
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_memory_read_protocol import context
 
@@ -195,7 +195,9 @@ async def test_assistant_document_supplement_is_bounded_and_transient(monkeypatc
     config, turn = await native_context(monkeypatch, decision("documents_only", "access"))
     turn = replace(turn, read_policy="documents_only", time_intent={"choice": "none", "expression": "", "confidence": 1})
     ctx = ToolContext(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id,
-        memory_turn=turn, memory_read_budget=packet.ReadBudget(), part_id="document-supplement")
+        part_id="document-supplement")
+    set_memory_turn(ctx, turn)
+    set_memory_read_budget(ctx, packet.ReadBudget())
     calls = []
     async def authorize(ctx, operation, arguments):
         _authorize_tool_scope({"mode": "ordinary", "tool_ids": ASSISTANT_TOOLS}, operation, arguments)
@@ -207,7 +209,7 @@ async def test_assistant_document_supplement_is_bounded_and_transient(monkeypatc
     assert calls == ["memory.read_more"] and payload["results"][0]["kind"] == "documents"
     assert result.metadata["transient_memory_refs"]["packet_read"]
     assert result.metadata["transient_memory_refs"]["operation"] == "memory.read_more"
-    assert "document-supplement" in ctx.memory_read_budget.results
+    assert "document-supplement" in memory_read_budget(ctx).results
     hidden = strip_memory_text({"type": "tool", "tool": tool.id, "output": "PRIVATE DOCUMENT BODY",
         "metadata": result.metadata})
     assert "PRIVATE DOCUMENT BODY" not in json.dumps(hidden)

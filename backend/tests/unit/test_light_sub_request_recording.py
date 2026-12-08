@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from assets.exposure import transient_output
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.trajectory_producer_support import recording_spool  # noqa: F401
 from tool.tool import ToolContext, ToolResult
@@ -89,7 +90,7 @@ async def test_a_gallery_poster_records_like_a_fresh_call(state, recording_spool
     form = {"shop": "小店", "product_name": "汽水", "asset_ids": ["asset_product"], "promotion_brief": {}}
     assert await light_gallery.prepare_poster(parent, "prefix", 1, shot, form) == "asset_1"
     [poster_ctx] = seen
-    assert poster_ctx.part_id.startswith("gallery-poster-") and poster_ctx.transient_output is True
+    assert poster_ctx.part_id.startswith("gallery-poster-") and transient_output(poster_ctx) is True
     _fresh(poster_ctx, parent)
     await _record_image_request(poster_ctx)
     [prepared] = recording_spool.events("request.prepared")
@@ -108,6 +109,7 @@ async def test_a_story_still_records_like_a_fresh_call(state, monkeypatch):
     assert await wan_remake._still(parent, "prefix", "opening", "开场静帧", ["asset_product"]) == "asset_1"
     [still_ctx] = seen
     assert still_ctx.part_id.startswith("wan-story-") and still_ctx.message_id == ""
+    assert transient_output(still_ctx) is True and transient_output(parent) is False
     _fresh(still_ctx, parent)
 
 

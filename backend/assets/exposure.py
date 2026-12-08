@@ -1,12 +1,27 @@
 """Owned file outputs eligible for delivery in the current session."""
 from sqlalchemy import JSON, select, type_coerce
 
+from agent.extensions import plugin_state, set_plugin_state
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.message import Message
 from db.models.part import Part
 
 _MAX_DELIVERABLE_ASSETS = 32
+
+#: A director (Light) marks the media it generates only as inputs to a later
+#: deliverable, in the call's ToolContext plugin state. The image and video
+#: tools then save them transient: never offered for delivery here, nor listed
+#: in the resource centre (assets.service).
+TRANSIENT_OUTPUT_KEY = "media.transient_output"
+
+
+def transient_output(ctx) -> bool:
+    return plugin_state(ctx, TRANSIENT_OUTPUT_KEY, False)
+
+
+def set_transient_output(ctx, value: bool) -> None:
+    set_plugin_state(ctx, TRANSIENT_OUTPUT_KEY, value)
 
 
 async def deliverable_asset_ids(user_id: str, session_id: str) -> tuple[str, ...]:

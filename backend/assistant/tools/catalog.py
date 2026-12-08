@@ -26,6 +26,7 @@ from assistant.runtime import authorize_assistant_tool
 from core.log import create_logger
 from db.base import get_db_session
 from tool.framework.tool import ToolContext, ToolInfo, ToolResult, define_tool
+from memory.read_contract import memory_read_budget
 from memory.tools import MemoryPrepareArgs, MemorySupplementArgs, PREPARE_DESCRIPTION, memory_read_more_tool
 
 log = create_logger("tool.assistant")
@@ -42,7 +43,7 @@ async def read_operation(operation: str, arguments: dict, ctx: ToolContext, *, r
         return result  # Budget accounting must not conceal a privacy refusal.
     from core.config import get_config
     config = get_config().memory
-    budget = getattr(ctx, "memory_read_budget", None)
+    budget = memory_read_budget(ctx)
     if not record or budget is None or not config.enabled("semantic_recall", ctx.user_id):
         return result
     from memory.packet import tokens

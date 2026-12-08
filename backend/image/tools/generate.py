@@ -21,6 +21,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from assets.exposure import transient_output
 from image.assets import (
     MAX_OUTPUT_BYTES as _MAX_OUTPUT_BYTES, detect_output as _detect_output,
     download_generated_url as _download_generated_url, fence_image_write as _fence_image_write,
@@ -265,7 +266,7 @@ async def _store_output(
 
     await _assert_image_current(ctx)
     watermark = getattr(reserved_asset, "watermark", None)
-    if not watermark and not ctx.transient_output and await protects_image_delivery(
+    if not watermark and not transient_output(ctx) and await protects_image_delivery(
         ctx.workspace_id, ctx.session_id, entries=("poster", "menu"),
     ):
         watermark = delivery_link(ctx.workspace_id, asset_id, key)
@@ -308,7 +309,7 @@ async def _store_output(
                         size=size,
                         status="ready",
                         source="agent",
-                        transient=ctx.transient_output,
+                        transient=transient_output(ctx),
                         watermark=watermark,
                         created_at=datetime.now(timezone.utc),
                     )
@@ -328,7 +329,7 @@ async def _store_output(
                         mime=mime,
                         size=size,
                         status="ready",
-                        transient=ctx.transient_output,
+                        transient=transient_output(ctx),
                     )
                     .execution_options(synchronize_session=False)
                 )
@@ -397,7 +398,7 @@ async def _store_output(
                 asset_id=asset_id,
                 oss_key=key,
                 size=size,
-                transient=ctx.transient_output,
+                transient=transient_output(ctx),
                 relation=FileRelation(
                     source_part_id=ctx.part_id or None,
                     group_id=f"tool:{ctx.part_id}" if ctx.part_id else asset_id,
@@ -561,7 +562,7 @@ async def _reserve_image_outputs(
                     size=0,
                     status="pending",
                     source="agent",
-                    transient=ctx.transient_output,
+                    transient=transient_output(ctx),
                     created_at=now,
                 )
                 db.add(row)
@@ -639,7 +640,7 @@ async def _store_reused(
     from assets.watermark import protects_image_delivery
 
     source_watermark = getattr(cached_asset, "watermark", None)
-    if source_watermark or not ctx.transient_output and await protects_image_delivery(
+    if source_watermark or not transient_output(ctx) and await protects_image_delivery(
         ctx.workspace_id, ctx.session_id, entries=("poster", "menu"),
     ):
         source_key = source_watermark["original_key"] if source_watermark else cached_asset.oss_key
@@ -701,7 +702,7 @@ async def _store_reused(
                 size=size,
                 status="ready",
                 source="agent",
-                transient=ctx.transient_output,
+                transient=transient_output(ctx),
                 created_at=datetime.now(timezone.utc),
         )
         db.add(asset)
@@ -744,7 +745,7 @@ async def _store_reused(
                 asset_id=asset_id,
                 oss_key=key,
                 size=size,
-                transient=ctx.transient_output,
+                transient=transient_output(ctx),
                 relation=FileRelation(
                     source_part_id=ctx.part_id or None,
                     group_id=f"tool:{ctx.part_id}" if ctx.part_id else asset_id,

@@ -17,6 +17,7 @@ from core.log import create_logger
 from db.base import get_db_session
 from db.models.session import Session
 from memory.policy import MemoryAccessDenied, resolve_access_scope
+from memory.read_contract import memory_read_budget, memory_turn
 from memory.redaction import redact_text, redact_value
 from memory.dialogue_read import DialogueReadPlan, DESCRIPTION as PREPARE_DESCRIPTION
 from tool.framework.tool import ToolContext, ToolResult, define_tool
@@ -86,15 +87,14 @@ async def execute_memory_prepare(args, ctx):
     from memory.packet import prepare_on_demand
     if not _settings().enabled("retrieval_v2", ctx.user_id):
         return _unavailable("feature_disabled")
-    if not _settings().enabled("semantic_recall", ctx.user_id) or ctx.memory_turn is None or ctx.memory_read_budget is None:
+    turn, budget = memory_turn(ctx), memory_read_budget(ctx)
+    if not _settings().enabled("semantic_recall", ctx.user_id) or turn is None or budget is None:
         return _unavailable("turn_read_scope_unavailable")
-    if (ctx.user_id, ctx.workspace_id, ctx.session_id) != (
-            ctx.memory_turn.user_id, ctx.memory_turn.workspace_id, ctx.memory_turn.session_id):
+    if (ctx.user_id, ctx.workspace_id, ctx.session_id) != (turn.user_id, turn.workspace_id, turn.session_id):
         return _unavailable("turn_read_scope_unavailable")
     await ctx.assert_run_current()
     try:
-        prepared = await prepare_on_demand(ctx.memory_turn, ctx.memory_read_budget,
-            plan=args.plan, model=ctx.model_id)
+        prepared = await prepare_on_demand(turn, budget, plan=args.plan, model=ctx.model_id)
         await ctx.assert_run_current()
     except (MemoryAccessDenied, SQLAlchemyError):
         return _unavailable("authority_unavailable")
@@ -115,15 +115,15 @@ async def execute_memory_read_more(args, ctx, *, operation="memory_read_more"):
     from memory.packet import ReadRequest, read_more
     if not _settings().enabled("retrieval_v2", ctx.user_id):
         return _unavailable("feature_disabled")
-    if not _settings().enabled("semantic_recall", ctx.user_id) or ctx.memory_turn is None or ctx.memory_read_budget is None:
+    turn, budget = memory_turn(ctx), memory_read_budget(ctx)
+    if not _settings().enabled("semantic_recall", ctx.user_id) or turn is None or budget is None:
         return _unavailable("turn_read_scope_unavailable")
-    if (ctx.user_id, ctx.workspace_id, ctx.session_id) != (
-            ctx.memory_turn.user_id, ctx.memory_turn.workspace_id, ctx.memory_turn.session_id):
+    if (ctx.user_id, ctx.workspace_id, ctx.session_id) != (turn.user_id, turn.workspace_id, turn.session_id):
         return _unavailable("turn_read_scope_unavailable")
     try:
         await ctx.assert_run_current()
         result = await read_more([ReadRequest(**{**item.model_dump(), "refs": tuple(
-            ref.model_dump() for ref in item.refs)}) for item in args.reads], ctx.memory_turn, ctx.memory_read_budget)
+            ref.model_dump() for ref in item.refs)}) for item in args.reads], turn, budget)
         await ctx.assert_run_current()
     except (MemoryAccessDenied, SQLAlchemyError):
         return _unavailable("authority_unavailable")
@@ -133,7 +133,7 @@ async def execute_memory_read_more(args, ctx, *, operation="memory_read_more"):
             for item in value.get("items", []) if all(key in item for key in ("kind", "id", "revision")))
     # Raw evidence stays only in this turn's memory, never in canonical history.
     # Every provider step revalidates it against SQL before rematerializing it.
-    ctx.memory_read_budget.results[ctx.part_id] = (args.model_dump(), result)
+    budget.results[ctx.part_id] = (args.model_dump(), result)
     return _result("Memory evidence", result, metadata={"references": references,
         "transient_memory_refs": await _transient_boundary(ctx, operation, references,
             packet_read=True, read_id=ctx.part_id)})

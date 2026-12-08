@@ -30,9 +30,8 @@ async def execute(args: CronToolArgs, ctx: ToolContext) -> ToolResult:
     from cron.service import cron_service
     from cron.types import CronJobCreate, CronScheduleCron, CronScheduleEvery
 
-    # Jobs are project-scoped; the current conversation (its origin when this
-    # runs inside a cron temp session) becomes the notify target.
-    notify_session = ctx.origin_session_id or ctx.session_id
+    # Jobs are project-scoped; the current conversation becomes the notify target.
+    notify_session = ctx.session_id
     project_id = ctx.project_id
     if not project_id and notify_session:
         from session.session import project_id_for
@@ -71,9 +70,8 @@ async def execute(args: CronToolArgs, ctx: ToolContext) -> ToolResult:
                 output="Required: name, schedule, and task. Example: cron(action='add', name='Daily Report', schedule='0 9 * * *', task='Generate a daily summary report')",
             )
 
-        # Recursion guard on the CALLING session: a scheduled task's agent
-        # must not schedule further tasks, even though its tool context may
-        # point origin_session_id back at the main session.
+        # Recursion guard on the calling session: a scheduled task's agent
+        # must not schedule further tasks.
         from cron.validation import ensure_not_cron_session
         try:
             await ensure_not_cron_session(ctx.session_id)

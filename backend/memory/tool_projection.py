@@ -18,6 +18,7 @@ from db.models.agent_driver import AgentDriverState
 from db.models.session import Session
 from memory.policy import MemoryAccessDenied, resolve_access_scope
 from memory.presentation import document_item, model_item
+from memory.read_contract import memory_read_budget, memory_turn
 from memory.redaction import redact_text, redact_value
 from memory.transient_tools import TRANSIENT_TOOL_IDS, memory_operation  # noqa: F401  (re-exported)
 
@@ -151,6 +152,7 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
         return detached
     if ctx is not None:
         user_id, workspace_id, project_id, session_id = ctx.user_id, ctx.workspace_id, ctx.project_id or None, ctx.session_id
+    turn, budget = memory_turn(ctx), memory_read_budget(ctx)
     settings = get_config().memory
     access = None
     try:
@@ -162,10 +164,10 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
             if session is None or session.project_id != project_id:
                 raise MemoryAccessDenied("Projection identity is not available")
             from memory.session_policy import memory_isolated
-            if memory_isolated(session) and not (session.kind == "assistant" and ctx is not None and ctx.memory_turn):
+            if memory_isolated(session) and not (session.kind == "assistant" and turn):
                 raise MemoryAccessDenied("Persistent memory isolation is enabled")
             access = await resolve_access_scope(db, user_id=user_id, workspace_id=workspace_id, project_id=project_id,
-                include_all_projects=bool(ctx and ctx.memory_turn and ctx.memory_turn.include_all_projects))
+                include_all_projects=bool(turn and turn.include_all_projects))
             if ctx is not None and getattr(ctx, "run_id", None):
                 driver = await db.get(AgentDriverState, session_id)
                 if (driver is None or driver.user_id != user_id or driver.run_id != ctx.run_id
@@ -195,7 +197,7 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
             # Packet reads check each typed request below (including the
             # narrow current-input/settings capabilities). Older results have
             # no such grant and must not bypass this turn's read restriction.
-            if not metadata.get("packet_read") and not permits(getattr(ctx, "memory_turn", None), kind):
+            if not metadata.get("packet_read") and not permits(turn, kind):
                 marker.update(status="restricted", reason_code="turn_read_scope")
                 message.parts[index] = _replace_output(part, marker, verified=True, citations_only=True)
                 continue
@@ -212,12 +214,12 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
             continue
         same_turn = bool(logical_turn_id and metadata.get("logical_turn_id") == logical_turn_id)
         if metadata.get("packet_read"):
-            if same_turn and not for_compaction and ctx is not None and ctx.memory_turn is not None:
+            if same_turn and not for_compaction and turn is not None:
                 from memory.readers import revalidate_result
-                saved = ctx.memory_read_budget.results.get(metadata.get("read_id")) if ctx.memory_read_budget else None
+                saved = budget.results.get(metadata.get("read_id")) if budget else None
                 if saved:
                     try:
-                        value = await revalidate_result(*saved, ctx.memory_turn, settings)
+                        value = await revalidate_result(*saved, turn, settings)
                         message.parts[index] = _replace_output(part, value, verified=True)
                         continue
                     except (MemoryAccessDenied, SQLAlchemyError, ValueError):

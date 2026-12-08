@@ -18,7 +18,7 @@ from agent import inbox, loop, processor
 from agent.driver import reserve_run
 from agent.loop import _to_llm_messages
 from assistant.commands import accept_task_command, command_digest
-from assistant.projection import project_main_messages
+from assistant.projection import assistant_context, project_main_messages
 from assistant.service import ensure_main_session
 from db.base import get_db_session, get_engine
 from db.models.agent_event import AgentEvent
@@ -124,7 +124,7 @@ async def checkpoint(ctx, surface):
         request_id=f"knowledge:{ctx.message_id}:{surface.event_sequence}", model_id="test/model",
         provider_binding_digest="a" * 64, tool_schema_digest="b" * 64, prompt_shape_digest="c" * 64,
         expected_event_sequence=surface.event_sequence, expected_event_digest=surface.event_digest,
-        message_id=ctx.message_id, kind_context=ctx._assistant_context)
+        message_id=ctx.message_id, kind_context=assistant_context(ctx))
 
 
 # --- Report and continuation turns (V2: a non-empty answer settles a report) ---

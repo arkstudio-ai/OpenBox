@@ -11,6 +11,7 @@ import re
 import time
 
 from sqlalchemy import select
+from assets.exposure import set_transient_output
 from assets.service import owned_ready_query
 from core.oss import get_oss
 from db.base import get_db_session
@@ -71,8 +72,8 @@ async def _still(ctx, prefix, name, prompt, references, *, size="1008x1792", qua
     await _check(ctx)
     frame_ctx = sub_request_context(
         ctx, part_id=f"wan-story-{_digest(prefix + name)}", message_id="", sandbox=None, _on_output=None,
-        transient_output=True,
     )
+    set_transient_output(frame_ctx, True)
     args = image_gen.ImageGenArgs(
         prompt=prompt, input_images=references, size=size, quality=quality, filename=filename
     )

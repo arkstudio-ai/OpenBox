@@ -13,6 +13,7 @@ import pytest
 import video.tools.production as video_mod
 from video.tools.production import VideoGenerateArgs, resolve_spoken_line
 from video.providers.router import VideoRequestError
+from video.tools import set_production_output_language
 
 
 def test_spoken_line_is_appended_as_the_label_line():
@@ -122,7 +123,8 @@ async def test_h3_open_submission_keeps_native_sound_direction(monkeypatch, mode
 
     config = OpenBoxConfig(video_generation={"model": model, "models": [{"id": model, "channel": channel}]})
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    ctx = SimpleNamespace(session_id="", user_id="qa", production_output_language="普通话")
+    ctx = SimpleNamespace(session_id="", user_id="qa")
+    set_production_output_language(ctx, "普通话")
     prompt = ("(S1) lifts the phone and says <d>[Chinese] 好，那我安排一下。</d>" if speaks
               else "Two closed mouths. A key taps the counter. Quiet room tone.")
     args = VideoGenerateArgs(action="validate", model=model, prompt=prompt, no_speech=not speaks,

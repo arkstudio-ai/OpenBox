@@ -986,6 +986,8 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
             "created_at",
         }
     ),
+    # Every model request checkpoint writes the bodies it cites here.
+    "model_request_contents": frozenset({"user_id", "digest", "kind", "body", "created_at"}),
     "subagent_descriptors": frozenset(
         {
             "id",

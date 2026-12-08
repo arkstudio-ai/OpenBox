@@ -195,6 +195,7 @@ def _agent_before(history, message_id: str) -> str | None:
 class SwitchText:
     """A turn's switch text as a step's contribution: fixed for the turn, nothing to re-authorize."""
 
+    source = "plan_mode"
     replaces_user_context = False
 
     def __init__(self, fragment: str) -> None:

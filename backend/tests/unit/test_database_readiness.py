@@ -64,10 +64,11 @@ def _create_current_schema(connection, *, missing_internal_column: str | None = 
     from db.models.agent_event import AgentEvent
     from db.models.agent_inbox import AgentInboxItem
     from db.models.external_effect import ExternalEffect, ExternalEffectEvidence
+    from db.models.model_request_content import ModelRequestContent
     from db.models.resource_control import ResourceControlLease
     from db.models.subagent import SubagentDescriptor, SubagentOutbox, SubagentActivation
-    for model in (AgentDriverState, AgentEvent, AgentInboxItem, ResourceControlLease, ExternalEffect, ExternalEffectEvidence,
-                  SubagentDescriptor, SubagentOutbox, SubagentActivation):
+    for model in (AgentDriverState, AgentEvent, ModelRequestContent, AgentInboxItem, ResourceControlLease, ExternalEffect,
+                  ExternalEffectEvidence, SubagentDescriptor, SubagentOutbox, SubagentActivation):
         model.__table__.create(connection)
     from db.models.desktop_activation import DesktopActivation
     from db.models.desktop_event import DesktopEvent
@@ -184,6 +185,16 @@ def test_readiness_requires_the_durable_question_migration(table):
         _create_current_schema(connection)
         connection.exec_driver_sql(f"DROP TABLE {table}")
         assert _missing_readiness_schema(connection) == (table,)
+    engine.dispose()
+
+
+def test_readiness_requires_the_model_request_contents_migration():
+    """Every request checkpoint writes the bodies it cites; a database without the table cannot run a turn."""
+    engine = sa.create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        _create_current_schema(connection)
+        connection.exec_driver_sql("DROP TABLE model_request_contents")
+        assert _missing_readiness_schema(connection) == ("model_request_contents",)
     engine.dispose()
 
 

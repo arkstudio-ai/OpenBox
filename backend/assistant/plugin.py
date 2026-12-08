@@ -337,6 +337,8 @@ class PlanReviewProjection:
 class RevisionBaseline:
     """A revision request's original proposal, on the turn's input (``assistant.review_guard``)."""
 
+    # Recorded under the name the request checkpoint gave it before it was a contribution.
+    source = "plan_revision"
     replaces_user_context = False
 
     def __init__(self, user_message, ctx, fragment: str) -> None:

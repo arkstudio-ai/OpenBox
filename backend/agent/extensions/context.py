@@ -222,11 +222,22 @@ def guard_transient_part(part: dict, *, verified: bool) -> dict:
 
 @dispatcher("propagate")
 async def project_history(messages: list, *, ctx=None, session_id: str | None = None, user_id: str | None = None,
-                          for_compaction: bool = False) -> list:
-    """A request's history after every history projection; unchanged when none is registered."""
-    for _source, project in _defining(extensions().context_sources, "project"):
+                          for_compaction: bool = False, projected=None) -> list:
+    """A request's history after every history projection; unchanged when none is registered.
+
+    ``projected(source_name, before, after)``, when given, hears in order of
+    each message a source changed (matched by id), for the request record.
+    """
+    for source, project in _defining(extensions().context_sources, "project"):
+        before = messages
         messages = await project(messages, ctx=ctx, session_id=session_id, user_id=user_id,
                                  for_compaction=for_compaction)
+        if projected is not None and messages is not before:
+            earlier = {message.id: message for message in before}
+            for message in messages:
+                prior = earlier.get(message.id)
+                if prior is not message and prior != message:
+                    projected(source.name, prior, message)
     return messages
 
 

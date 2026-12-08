@@ -20,7 +20,7 @@ from .contracts import (
     RecoveryHook, Refusal, RollingSummary, RunContinuation, RunFinished, RunParticipant, SessionCreation, SessionDefaults,
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
     SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolBody,
-    ToolCall, ToolCatalog, ToolHook, ToolPack,
+    ToolCall, ToolCatalog, ToolHook, ToolPack, TransientText,
     TurnBudget, TurnHook, TurnInputRefused, TurnObserver, UnhandledClaim,
     VerifiesAdmissionReceipt, current_turn_budget,
 )

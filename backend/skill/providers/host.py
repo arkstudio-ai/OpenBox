@@ -157,13 +157,89 @@ def _read_host_manifest(path: Path, digest: str) -> str:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def project_skill_roots(workdir: str) -> tuple[Path, ...]:
-    return tuple(Path(workdir) / directory / "skills"
-                 for directory in (".openbox", ".openagent", ".claude", ".agents", ".cursor"))
+def host_skill_roots() -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    """The operator's directories and the checkout's built-in directories, in scan order.
+
+    Built-ins are read relative to the process directory (the backend checkout
+    in production); a later root replaces an earlier same-name Skill.
+    """
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")))
+    cwd = Path.cwd()
+    return (tuple(config_home / name / "skills" for name in ("openbox", "openagent")),
+            tuple(cwd / name / "skills" for name in (".openbox", ".openagent", ".claude", ".agents")))
+
+
+#: The checkout's built-in Skills. Each one's runtime files are deployed in
+#: the sandbox at SANDBOX_BUNDLES/<name>.
+BUILTIN_BUNDLES = Path(__file__).resolve().parents[2] / ".openbox" / "skills"
+SANDBOX_BUNDLES = "/opt/openbox/skills"
+
+
+def _sandbox_bundle(skill_dir: Path, name: str) -> str:
+    """Where the sandbox has this host Skill's files: built-ins only, by their own name."""
+    resolved = skill_dir.resolve()
+    return f"{SANDBOX_BUNDLES}/{name}" if resolved.parent == BUILTIN_BUNDLES and resolved.name == name else ""
+
+
+# Never worth naming: the model cannot act on them and they crowd out the files
+# that matter. A single skill with a node_modules tree contributed 890 entries,
+# which is what a 50-line listing gets spent on if nothing filters it.
+_SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv",
+              "dist", "build", ".next", ".cache"}
+
+
+def bundled_files(root: Path, limit: int = 20) -> tuple[str, ...]:
+    """Files bundled beside a host skill's SKILL.md, sampled.
+
+    SKILL.md itself is excluded — its content is inlined right above the
+    listing. So are dotfiles and macOS AppleDouble stubs (._foo), which appear
+    whenever a skill has been zipped on a Mac.
+    """
+    try:
+        out = []
+        for f in sorted(root.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(root)
+            if any(p in _SKIP_DIRS for p in rel.parts):
+                continue
+            if any(p.startswith(".") for p in rel.parts):
+                continue
+            if rel.name == "SKILL.md":
+                continue
+            out.append(str(rel))
+            if len(out) >= limit:
+                break
+        return tuple(out)
+    except OSError:
+        return ()
+
+
+def inline_references(skill_dir: Path, metadata: dict) -> tuple[str, ...]:
+    """A built-in's ``inline-references``: Markdown files under ``references/``, read in order."""
+    names = metadata.get("inline-references", [])
+    if not names:
+        return ()
+    if not isinstance(names, list):
+        raise ValueError("inline-references must list Markdown files under references/")
+    texts = []
+    for filename in names:
+        if not isinstance(filename, str) or Path(filename).name != filename or not filename.endswith(".md"):
+            raise ValueError("Invalid built-in Skill reference filename")
+        reference = (skill_dir / "references" / filename).resolve()
+        if not reference.is_relative_to(skill_dir):
+            raise ValueError("Built-in Skill reference outside its bundle")
+        texts.append(reference.read_text(encoding="utf-8"))
+    return tuple(texts)
 
 
 class HostFilesystemSkillProvider:
-    """Filesystem provider with fixed roots or explicit session workdirs."""
+    """Filesystem provider over fixed roots on the backend host.
+
+    The roots are captured when the registry is assembled. A session's
+    project directory lives in its sandbox, not on this host, so no root is
+    derived from a session's workdir.
+    """
 
     def __init__(
         self,
@@ -186,15 +262,9 @@ class HostFilesystemSkillProvider:
         self._disposed = False
 
     def _scope_and_roots(self, scope: ScopeKey) -> tuple[ScopeKey, tuple[Path, ...]]:
-        if not self._project:
-            return ScopeKey(), self._roots
-        if self._roots:
-            # Application checkout workflows are authoritative in main even
-            # when the session executes in a remote sandbox workdir.
-            return scope.project_scope(), self._roots
-        if not scope.workdir:
-            return scope.project_scope(), ()
-        return scope, project_skill_roots(scope.workdir)
+        # Application checkout workflows are authoritative in main even when
+        # the session executes in a remote sandbox workdir.
+        return (scope.project_scope() if self._project else ScopeKey()), self._roots
 
     async def _scan(
         self, scope: ScopeKey, *, files_by_root: list[list[tuple[Path, str]]] | None = None,
@@ -291,6 +361,8 @@ class HostFilesystemSkillProvider:
                         # Arbitrary frontmatter belongs to the on-demand body,
                         # not the hot directory cache.
                         metadata={},
+                        trust="host",
+                        resource_base=_sandbox_bundle(skill_md.parent, name),
                         **frontmatter_policy(metadata),
                     )
                 except Exception as exc:
@@ -333,14 +405,22 @@ class HostFilesystemSkillProvider:
             return None
         if name != candidate.name or candidate.scope != candidate_scope:
             raise SkillSnapshotStale("Host Skill identity changed after selection")
+        skill_dir = resolved.parent
         return SkillDefinition(
             name=name,
             description=clip_description(metadata.get("description", "")),
             source=candidate.source,
             content=body,
-            path=str(resolved.parent),
+            path=str(skill_dir),
+            # The agent's tools cannot open these; the loader names them.
+            files=bundled_files(skill_dir),
             allowed_tools=candidate.allowed_tools,
             metadata=dict(metadata),
+            trust="host",
+            resource_base=candidate.resource_base,
+            # Only a built-in shows reference guides: its runtime copy is in
+            # the sandbox, but the guides are instructions the model needs.
+            references=inline_references(skill_dir, metadata) if candidate.resource_base else (),
             **frontmatter_policy(metadata),
         )
 

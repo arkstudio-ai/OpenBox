@@ -308,7 +308,7 @@ async def uninstall(
             502, detail="Uninstall could not be verified; scan again"
         ) from exc
     # Preserve authored packages and other users' installations. Disable only
-    # this owner's automatic restore; uninstall must not resurrect on next GET.
+    # this owner's automatic restore; uninstall must not resurrect on the next sync.
     if body.kind == "skill":
         async with get_db_session() as session:
             owned = (

@@ -53,7 +53,6 @@ export interface InstalledSkill {
   /** "container" for user installs, "builtin" for image-baked, "global"/"project" for host. */
   source?: string
   install_dir?: string
-  files?: string[]
   /** Product-facing origin. Unlike `source`, this distinguishes a user's own
    *  work from something they installed from the public store. */
   category?: "personal" | "store" | "installed" | "builtin" | "host"
@@ -78,10 +77,13 @@ export interface InstalledSkill {
   catalog_id?: string | null
   published_at?: string | null
   /** Set on an installed package whose name a built-in Skill keeps (backend
-   *  `skill/precedence.py` `merge_listing`):
+   *  `SkillCatalogSnapshot.for_management`, `skill/precedence.py`):
    *  the agent loads the built-in, so this copy is inactive. It arrives as a
-   *  row of its own beside the built-in of the same name, still removable. */
+   *  row of its own right after the built-in of the same name, still removable. */
   shadowed_by?: string | null
+  /** The backend Skill provider the row comes from, for example
+   *  `host-builtin`, `personal-user-library` or `wuying-scoped`. */
+  provider?: string
 }
 
 export interface CatalogEnvField {

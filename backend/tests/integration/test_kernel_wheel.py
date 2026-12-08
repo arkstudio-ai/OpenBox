@@ -26,7 +26,8 @@ def test_installed_wheel_can_assemble_the_kernel(tmp_path):
 def _verify_install(installed):
     import kernel_plugins
     from agent.extensions import install
-    from skill.skill_tool import _host_bundle_note
+    from core.markdown import parse_frontmatter
+    from skill.providers.host import inline_references
     from tool.framework.registry import get_tool, register_builtin_tools
 
     assert Path(kernel_plugins.__file__).resolve().is_relative_to(installed)
@@ -60,7 +61,8 @@ def _verify_install(installed):
         assert getattr(legacy, name) is getattr(video, name)
 
     bundle = installed / ".openbox" / "skills" / "minimax-h3"
-    notes = _host_bundle_note("minimax-h3", str(bundle))
+    metadata, _body = parse_frontmatter((bundle / "SKILL.md").read_text(encoding="utf-8"))
+    notes = inline_references(bundle, metadata)
     assert (bundle / "SKILL.md").read_text(encoding="utf-8").strip()
     for reference in ("prompt-writing.md", "comfyui-api.md"):
         assert (bundle / "references" / reference).read_text(encoding="utf-8") in notes

@@ -2,6 +2,7 @@
 
 from skill.provider import (
     HostFilesystemSkillProvider,
+    ManagedSkill,
     PersonalLibrarySkillProvider,
     SandboxCatalogueSkillProvider,
     ScopeKey,
@@ -22,6 +23,7 @@ from skill.provider import (
 
 __all__ = [
     "HostFilesystemSkillProvider",
+    "ManagedSkill",
     "PersonalLibrarySkillProvider",
     "SandboxCatalogueSkillProvider",
     "ScopeKey",

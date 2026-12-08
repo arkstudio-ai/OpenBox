@@ -3,21 +3,22 @@ from __future__ import annotations
 
 from db.read_memo import read_resource
 
-from skill.providers.host import HostFilesystemSkillProvider, host_file_digest, project_skill_roots
+from skill.providers import provider_factories, register_provider
+from skill.providers.host import HostFilesystemSkillProvider, host_file_digest, host_skill_roots
 from skill.providers.personal import PersonalLibrarySkillProvider
 from skill.providers.sandbox import SandboxCatalogueSkillProvider
 from skill.registry import (
-    ScopeKey, SkillCandidate, SkillCatalogSnapshot, SkillCatalogueUnavailable, SkillDefinition,
+    ManagedSkill, ScopeKey, SkillCandidate, SkillCatalogSnapshot, SkillCatalogueUnavailable, SkillDefinition,
     SkillDiagnostic, SkillProvider, SkillProviderSnapshot, SkillRegistry, SkillScopeMismatch,
     SkillSnapshotStale, _CACHE_TTL_SECONDS, catalogue_observation,
 )
 
 __all__ = [
-    "HostFilesystemSkillProvider", "PersonalLibrarySkillProvider", "SandboxCatalogueSkillProvider",
+    "HostFilesystemSkillProvider", "ManagedSkill", "PersonalLibrarySkillProvider", "SandboxCatalogueSkillProvider",
     "ScopeKey", "SkillCandidate", "SkillCatalogSnapshot", "SkillCatalogueUnavailable", "SkillDefinition",
     "SkillDiagnostic", "SkillProvider", "SkillProviderSnapshot", "SkillRegistry", "SkillScopeMismatch",
     "SkillSnapshotStale", "catalogue_observation", "create_default_skill_registry",
-    "dispose_skill_registry_for", "host_file_digest", "project_skill_roots", "skill_registry_for",
+    "dispose_skill_registry_for", "host_file_digest", "register_standard_providers", "skill_registry_for",
 ]
 
 
@@ -26,43 +27,44 @@ def create_default_skill_registry(
     *,
     ttl_seconds: float = _CACHE_TTL_SECONDS,
 ) -> SkillRegistry:
-    """Create a lifecycle-owned registry with OpenBox's standard providers."""
-    from skill.skill import _skill_dirs
-
-    # Retain all main host roots, captured once for this client lifecycle.
-    # Session-local project discovery still uses the explicit workdir below.
-    host_roots = _skill_dirs()
-    registry = SkillRegistry(
-        ttl_seconds=ttl_seconds,
-        fallback_provider_ids=("host-global", "host-builtin", "host-project"),
-    )
-    # Layers of the unified override rule (skill/precedence.py): the
-    # checkout's built-ins are the platform layer, ~/.config the global one.
-    registry.register(
-        HostFilesystemSkillProvider("host-global", 600, roots=host_roots[:2], layer="global")
-    )
-    registry.register(
-        HostFilesystemSkillProvider(
-            "host-builtin",
-            200,
-            roots=host_roots[2:],
-            project=True,
-            layer="platform",
-        )
-    )
-    registry.register(
-        HostFilesystemSkillProvider(
-            "host-project",
-            100,
-            project=True,
-            layer="project",
-        )
-    )
-    if sandbox is not None:
-        remote = SandboxCatalogueSkillProvider(sandbox)
-        registry.register(remote)
-        registry.register(PersonalLibrarySkillProvider(remote))
+    """A lifecycle-owned registry with every registered source, in registration order (skill/providers)."""
+    registry = SkillRegistry(ttl_seconds=ttl_seconds)
+    made: list[SkillProvider] = []
+    for create in provider_factories():
+        provider = create(sandbox, tuple(made))
+        if provider is not None:
+            registry.register(provider)
+            made.append(provider)
     return registry
+
+
+# OpenBox's standard sources. Host roots are read when a registry is
+# assembled and kept for its lifetime. Layers of the unified override rule
+# (skill/precedence.py): the checkout's built-ins are the platform layer,
+# ~/.config the global one.
+def _operator_directories(sandbox, made):
+    return HostFilesystemSkillProvider("host-global", 600, roots=host_skill_roots()[0], layer="global")
+
+
+def _checkout_builtins(sandbox, made):
+    return HostFilesystemSkillProvider(
+        "host-builtin", 200, roots=host_skill_roots()[1], project=True, layer="platform")
+
+
+def _sandbox_catalogue(sandbox, made):
+    return SandboxCatalogueSkillProvider(sandbox) if sandbox is not None else None
+
+
+def _personal_library(sandbox, made):
+    # Projected through the same sandbox provider, so one catalogue read serves both.
+    remote = next((provider for provider in made if isinstance(provider, SandboxCatalogueSkillProvider)), None)
+    return PersonalLibrarySkillProvider(remote) if remote is not None else None
+
+
+def register_standard_providers() -> None:
+    """Register OpenBox's four standard sources, in their order; repeating it changes nothing."""
+    for create in (_operator_directories, _checkout_builtins, _sandbox_catalogue, _personal_library):
+        register_provider(create)
 
 
 def skill_registry_for(sandbox=None) -> SkillRegistry:

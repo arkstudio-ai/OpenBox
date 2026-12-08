@@ -26,6 +26,13 @@ class SkillsApi {
     ];
   }
 
+  /// Bring the desktop in line with the library: restore personal packages a
+  /// replaced desktop lost and remove revoked experience copies. Listing only
+  /// reads, so the listing provider calls this first.
+  Future<void> syncSkills() async {
+    await _dio.post<Map<String, dynamic>>('/api/agent/skill/sync');
+  }
+
   Future<List<McpServer>> listServers() async {
     final resp = await _dio.get<List<dynamic>>('/api/agent/mcp');
     return [
@@ -262,10 +269,20 @@ void bumpSkills(WidgetRef ref) =>
     ref.read(skillsRevisionProvider.notifier).state++;
 
 /// A skill can be created by an agent while this route is unmounted, so the
-/// list always refetches rather than serving a stale cache.
-final installedSkillsProvider = FutureProvider<List<InstalledSkill>>((ref) {
+/// list always refetches rather than serving a stale cache. Each listing syncs
+/// the desktop first; a failed sync (no desktop yet, for one) still lists, and
+/// a lost package shows as a library-only row (web `useInstalledSkills`).
+final installedSkillsProvider = FutureProvider<List<InstalledSkill>>((
+  ref,
+) async {
   ref.watch(skillsRevisionProvider);
-  return ref.watch(skillsApiProvider).listSkills();
+  final api = ref.watch(skillsApiProvider);
+  try {
+    await api.syncSkills();
+  } on DioException catch (_) {
+    // The listing below still shows what the library and desktop hold.
+  }
+  return api.listSkills();
 });
 
 final mcpServersProvider = FutureProvider<List<McpServer>>((ref) {

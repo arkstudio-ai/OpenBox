@@ -190,8 +190,6 @@ class ReconcileDecision:
 
 
 EffectAdapter = AdapterPort[EffectSnapshot, ReconcileDecision]
-#: The ``reconcile`` half of an adapter, as the process-local registration below holds it.
-EffectReconciler = EffectAdapter
 
 
 @dataclass(frozen=True, slots=True)

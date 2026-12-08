@@ -153,8 +153,8 @@ async def poll_owned_runninghub_image(fence: EffectRunFence, *, operation: str, 
     return await poll_owned_effect(OwnedEffectPoll(fence, "image_gen", operation, key, matches))
 
 
-class ImageEffectReconciler:
-    """Reconcile only the deterministic FileAsset/OSS projection.
+class ImageEffectAdapter:
+    """The ``image_gen`` effects: reconcile only the deterministic FileAsset/OSS projection.
 
     The synchronous image endpoint exposes no queryable provider handle.  A
     complete set of ready deterministic asset rows proves local projection,
@@ -164,8 +164,9 @@ class ImageEffectReconciler:
     paid replay.
     """
 
+    name = "image_gen"
+    owner_acknowledgeable = False
     can_reconcile_without_handle = True
-    poll_owned_image = staticmethod(poll_owned_runninghub_image)
 
     async def reconcile(self, effect):
         from agent.effect_ledger import ReconcileDecision

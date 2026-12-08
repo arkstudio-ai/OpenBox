@@ -54,7 +54,7 @@ from .interactions import (
     take_question_reply, verify_decisions_locked,
 )
 from .runs import (
-    choose_agent, follow_through_reminder, handled_claim_kinds, hold_locked, hold_of, outcome_of,
+    choose_agent, effect_adapters, follow_through_reminder, handled_claim_kinds, hold_locked, hold_of, outcome_of,
     refusal_of, refused, require_handled_claims, require_unheld, require_unheld_locked,
     run_recovery_hooks,
 )

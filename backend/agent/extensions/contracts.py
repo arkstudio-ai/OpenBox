@@ -24,11 +24,36 @@ _EffectInput = TypeVar("_EffectInput", contravariant=True)
 _EffectDecision = TypeVar("_EffectDecision", covariant=True)
 
 
-class EffectReconciler(Protocol[_EffectInput, _EffectDecision]):
-    """Interpret durable evidence without replaying the original paid dispatch."""
+class EffectAdapter(Protocol[_EffectInput, _EffectDecision]):
+    """One kind of external effect, registered by the product that sends it (agent/effect_ledger.py).
+
+    ``name`` is the ``adapter`` its effects are prepared with.
+    ``owner_acknowledgeable``: its lost outcomes can only be parked in
+    ``manual_review``, and the owner, after looking, may release them as
+    failed (``acknowledge_parked_effects_locked``). Without ``reconcile``,
+    recovery parks every unknown outcome; ``can_reconcile_without_handle``
+    lets ``reconcile`` see an effect that recorded no provider handle. An
+    effect bound to a physical resource is prepared and dispatched only
+    through ``validate_locked``.
+    """
+
+    name: str
+    owner_acknowledgeable: bool
     can_reconcile_without_handle: bool
 
-    async def reconcile(self, effect: _EffectInput) -> _EffectDecision: ...
+    async def reconcile(self, effect: _EffectInput) -> _EffectDecision:
+        """Interpret durable evidence without replaying the original paid dispatch."""
+
+    async def validate_locked(self, db, fence, *, tenant_id: str, session_id: str, require_open: bool = True,
+                              effect: Any = None, consume: bool = False) -> None:
+        """Admit work on the resource ``fence`` names, in the ledger's transaction; raise to refuse.
+
+        Lock order Session/Driver -> resource -> effect. ``require_open=False``
+        (an effect already in flight looked up again) proves only that the
+        resource still belongs to the session's owner. At the send boundary
+        ``effect`` is the stored row, whose own pins are checked too, and
+        ``consume`` is set when it crosses into ``submitting``.
+        """
 
 
 class FileDelivery(Protocol):

@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping
 from core.log import create_logger
 from .contracts import (
     AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext,
-    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectReconciler, FileDelivery,
+    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectAdapter, FileDelivery,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
@@ -190,15 +190,23 @@ class KernelExtensions:
     recovery_groups: dict[RecoveryPhase, tuple[RecoveryHook, ...]] = field(default_factory=dict)
     inbox_handlers: dict[type, tuple[InboxSubscription, ...]] = field(default_factory=dict)
 
-    effect_reconcilers: Mapping[str, EffectReconciler[Any, Any]] = field(default_factory=dict)
+    #: ``EffectAdapter`` by the ``adapter`` name its effects are prepared with.
+    effect_adapters: Mapping[str, EffectAdapter[Any, Any]] = field(default_factory=dict)
 
-    def add_effect_reconciler(self, adapter: str, reconciler: EffectReconciler[Any, Any]) -> None:
-        """Bind the reconciler before a worker can claim any external effects."""
+    def add_effect_adapter(self, adapter: EffectAdapter[Any, Any]) -> None:
+        """Bind an adapter before a worker can prepare, dispatch or reconcile its effects."""
         self._open()
-        if adapter in self.effect_reconcilers:
-            raise ValueError(f"external-effect reconciler already registered: {adapter}")
-        _checked(reconciler, "effect reconciler")
-        self.effect_reconcilers = {**self.effect_reconcilers, adapter: reconciler}
+        _checked(adapter, "effect adapter")
+        name = adapter.name
+        # The ledger's bound on ExternalEffect.adapter.
+        if not isinstance(name, str) or not 1 <= len(name) <= 64:
+            raise IncompleteRegistration(f"effect adapter name {name!r} is not 1..64 characters")
+        for flag in ("owner_acknowledgeable", "can_reconcile_without_handle"):
+            if not isinstance(getattr(adapter, flag), bool):
+                raise IncompleteRegistration(f"effect adapter {name!r}: {flag} must be True or False")
+        if name in self.effect_adapters:
+            raise ValueError(f"external-effect adapter already registered: {name}")
+        self.effect_adapters = {**self.effect_adapters, name: adapter}
 
     def _open(self) -> None:
         if self._sealed:

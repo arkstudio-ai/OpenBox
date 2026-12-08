@@ -1,7 +1,7 @@
 """Classify outcomes and dispatch holds, turn policies and recovery."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from core.log import create_logger
 from .contracts import HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim
@@ -30,6 +30,12 @@ async def run_recovery_phase(phase: RecoveryPhase) -> dict[str, int]:
 async def run_recovery_hooks() -> int:
     """Existing recovery hooks run after the Inbox wake and before external effects."""
     return sum((await run_recovery_phase(RecoveryPhase.BEFORE_EFFECTS)).values())
+
+
+@dispatcher("propagate")
+def effect_adapters() -> Mapping[str, Any]:
+    """``EffectAdapter`` by name; the ledger calls its ``validate_locked`` and ``reconcile`` itself."""
+    return extensions().effect_adapters
 
 
 # ---------------------------------------------------------------------------

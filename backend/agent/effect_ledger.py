@@ -27,7 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import exists, func, or_, select, text, update
 
-from agent.extensions.contracts import EffectReconciler as ReconcilerPort
+from agent.extensions.contracts import EffectAdapter as AdapterPort
 from agent.resource_fence import ResourceFence
 
 from core.identifier import ascending
@@ -189,7 +189,9 @@ class ReconcileDecision:
     retry_after_seconds: int = RECONCILE_RETRY_SECONDS
 
 
-EffectReconciler = ReconcilerPort[EffectSnapshot, ReconcileDecision]
+EffectAdapter = AdapterPort[EffectSnapshot, ReconcileDecision]
+#: The ``reconcile`` half of an adapter, as the process-local registration below holds it.
+EffectReconciler = EffectAdapter
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,9 +220,26 @@ ProjectionCallback = Callable[[Any, ExternalEffect, dict[str, Any]], Any]
 _reconcilers: dict[str, EffectReconciler] = {}
 
 
+def _effect_adapter(adapter: str) -> EffectAdapter | None:
+    """The registered adapter its product binds to ``adapter`` (agent.extensions EffectAdapter)."""
+    from agent.extensions import effect_adapters
+    return effect_adapters().get(adapter)
+
+
 def _effect_reconciler(adapter: str) -> EffectReconciler | None:
-    from agent.extensions import extensions
-    return extensions().effect_reconcilers.get(adapter) or _reconcilers.get(adapter)
+    registered = _effect_adapter(adapter)
+    if registered is not None and getattr(registered, "reconcile", None) is not None:
+        return registered
+    return _reconcilers.get(adapter)
+
+
+async def _validate_resource_locked(db, adapter: str, fence: ResourceFence, *, tenant_id: str,
+                                    session_id: str, **check) -> None:
+    """The adapter's own admission of an effect bound to a physical resource; refused without one."""
+    validate = getattr(_effect_adapter(adapter), "validate_locked", None)
+    if validate is None:
+        raise EffectNotDispatchableError(f"effect adapter {adapter!r} cannot admit a physical resource")
+    await validate(db, fence, tenant_id=tenant_id, session_id=session_id, **check)
 
 
 def register_effect_reconciler(adapter: str, reconciler: EffectReconciler) -> None:
@@ -659,8 +678,7 @@ async def prepare_effect(
     async with get_db_session() as db:
         await _assert_agent_fence_locked(db, fence)
         if resource_fence is not None:
-            from assistant.resource_control import validate_locked
-            await validate_locked(db, resource_fence, user_id=fence.tenant_id,
+            await _validate_resource_locked(db, adapter, resource_fence, tenant_id=fence.tenant_id,
                 session_id=fence.session_id, require_open=False)
         from db.models.session import Session as SessionRow
 
@@ -700,7 +718,8 @@ async def prepare_effect(
                     "stable effect identity conflicts with its durable request"
                 )
             if row.state == "prepared" and resource_fence is not None:
-                await validate_locked(db, resource_fence, user_id=fence.tenant_id, session_id=fence.session_id)
+                await _validate_resource_locked(db, adapter, resource_fence, tenant_id=fence.tenant_id,
+                    session_id=fence.session_id)
             if row.project_id is None:
                 row.project_id = project_id
             # A *prepared* row with no recorded send may safely move to a new
@@ -727,7 +746,8 @@ async def prepare_effect(
             return PreparedEffect(_snapshot(row), created=False)
 
         if resource_fence is not None:
-            await validate_locked(db, resource_fence, user_id=fence.tenant_id, session_id=fence.session_id)
+            await _validate_resource_locked(db, adapter, resource_fence, tenant_id=fence.tenant_id,
+                session_id=fence.session_id)
         row = ExternalEffect(
             id=effect_id,
             tenant_id=fence.tenant_id,
@@ -998,8 +1018,8 @@ async def _guard_resource_dispatch(db, claim, *, consume_observation=False):
     if row is not None and row.resource_id is not None:
         await _assert_agent_fence_locked(db, EffectRunFence(claim.session_id,
             claim.tenant_id, claim.run_id, claim.run_generation))
-        from assistant.resource_control import validate_effect_locked
-        await validate_effect_locked(db, row, consume_observation=consume_observation)
+        await _validate_resource_locked(db, row.adapter, _snapshot(row).resource_fence, tenant_id=row.tenant_id,
+            session_id=row.session_id, effect=row, consume=consume_observation)
 
 
 async def renew_effect_claim(claim: EffectClaim) -> EffectClaim:
@@ -1392,15 +1412,6 @@ async def record_effect_outcome_unknown(
         return _snapshot(row)
 
 
-#: Desktop adapters with no provider to query: recovery can only park their
-#: unknown outcomes in ``manual_review``, and only the owner, after looking at
-#: the desktop, can release them. Adapters with a reconciler (image_gen) keep
-#: their own query path and are never released here.
-OWNER_ACKNOWLEDGEABLE_ADAPTERS = frozenset({
-    "sandbox_tool", "sandbox_preparation", "sandbox_runtime", "computer",
-})
-
-
 async def acknowledge_parked_effects_locked(
     db,
     *,
@@ -1410,16 +1421,21 @@ async def acknowledge_parked_effects_locked(
     command_id: str,
     limit: int = 256,
 ) -> list[str]:
-    """Owner-confirmed release of parked desktop outcomes: manual_review -> failed.
+    """Owner-confirmed release of parked outcomes: manual_review -> failed.
 
-    Runs in the caller's command transaction. The row becomes ``failed`` with
+    Only adapters registered ``owner_acknowledgeable`` (the desktop's: no
+    provider to query, so recovery can only park their unknown outcomes and
+    only the owner, after looking, can release them). Runs in the caller's
+    command transaction. The row becomes ``failed`` with
     ``acknowledged_unverified``: OpenBox never claims it happened, never sends
     it again (only a ``prepared`` row is dispatchable) and its evidence names
     the actor and command. Unknown, accepted or submitting rows are untouched:
     those are still in flight or awaiting recovery.
     """
+    from agent.extensions import effect_adapters
     session_ids = tuple(session_ids)
-    if not session_ids:
+    adapters = tuple(sorted(name for name, adapter in effect_adapters().items() if adapter.owner_acknowledgeable))
+    if not session_ids or not adapters:
         return []
     query = (
         select(ExternalEffect)
@@ -1427,7 +1443,7 @@ async def acknowledge_parked_effects_locked(
             ExternalEffect.tenant_id == tenant_id,
             ExternalEffect.session_id.in_(session_ids),
             ExternalEffect.state == "manual_review",
-            ExternalEffect.adapter.in_(tuple(sorted(OWNER_ACKNOWLEDGEABLE_ADAPTERS))),
+            ExternalEffect.adapter.in_(adapters),
         )
         .order_by(ExternalEffect.created_at, ExternalEffect.id)
         .limit(max(1, int(limit)))
@@ -1694,12 +1710,6 @@ async def poll_owned_effect(poll: OwnedEffectPoll) -> str:
     if snapshot is None or not poll.matches(snapshot):
         return "unavailable"
     return snapshot.state if snapshot.state in _TERMINAL_STATES else "pending"
-
-
-async def poll_owned_runninghub_image(fence: EffectRunFence, **receipt) -> str:
-    """Historical Python entry point. The installed image plugin owns this receipt."""
-    poll = getattr(_effect_reconciler("image_gen"), "poll_owned_image", None)
-    return await poll(fence, **receipt) if poll is not None else "unavailable"
 
 
 async def _reconcile_claim(claim: EffectClaim) -> str:

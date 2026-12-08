@@ -143,8 +143,8 @@ _INTERFACES: dict[str, _Interface] = {
     "tool restriction": _Interface("ToolRestriction", ("name",), ("state", "admits", "admits_call", "instruction",
                                                                   "refusal")),
     "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
-    "effect reconciler": _Interface("EffectReconciler", methods=("reconcile",),
-                                    optional=("can_reconcile_without_handle",)),
+    "effect adapter": _Interface("EffectAdapter", ("name", "owner_acknowledgeable", "can_reconcile_without_handle"),
+                                 optional=("reconcile", "validate_locked")),
     "file delivery": _Interface("FileDelivery", methods=("record_locked",)),
     "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
 }

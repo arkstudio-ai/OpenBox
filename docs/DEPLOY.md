@@ -349,4 +349,4 @@ WHERE effect_id = '<上一条查询的 id>'
 ORDER BY sequence;"
 ```
 
-拿 `provider` 和 `provider_handle` 到供应商控制台核对结果。云桌面类适配器（`sandbox_tool`、`sandbox_preparation`、`sandbox_runtime`、`computer`）属于助理 Task 的行，由所有者看过桌面后在助理里确认，转为 `failed` 并记下确认人（`acknowledge_effects`）；不要手工改状态。其余行没有放行入口，核对结论记在运维记录里。[副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
+拿 `provider` 和 `provider_handle` 到供应商控制台核对结果。云桌面类适配器（`sandbox_tool`、`sandbox_preparation`、`sandbox_runtime`、`computer`，沙箱插件登记为 `owner_acknowledgeable`）属于助理 Task 的行，由所有者看过桌面后在助理里确认，转为 `failed` 并记下确认人（`acknowledge_effects`）；不要手工改状态。其余行没有放行入口，核对结论记在运维记录里。[副作用账本](../backend/agent/effect_ledger.py) · [桌面适配器](../backend/sandbox/plugin.py) · [媒体通道与恢复](media.md)

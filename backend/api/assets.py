@@ -415,8 +415,8 @@ async def complete_asset(
             raise HTTPException(413, detail="File too large (max 1 GB)")
         row.size = actual_size or row.size
         row.status = "ready"
-        from assets.descriptions import queue
-        queue(row)
+        from assets.descriptions import queue_for_user
+        queue_for_user(row)
         probe_video = str(row.mime or "").startswith("video/")
         if row.session_id:
             from trajectory.producers import activity_context, paused_in_tx
@@ -451,13 +451,13 @@ async def complete_asset(
 async def describe_asset(asset_id: str, current_user: dict = Depends(get_current_user),
                          _workspace: dict = Depends(get_workspace)):
     """Retry recognition without replacing a user's existing description."""
-    from assets.descriptions import queue
+    from assets.descriptions import queue_for_user
     oss = _oss_or_503()
     async with get_db_session() as db:
         row = await _owned_asset(db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True)
         if row.description.strip():
             raise HTTPException(409, detail="A description already exists")
-        queue(row, retry=True)
+        queue_for_user(row, retry=True)
         await db.commit()
         _updated(row)
         return _to_item(row, oss)

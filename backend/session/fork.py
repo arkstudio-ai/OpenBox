@@ -465,8 +465,6 @@ async def fork_session(
         db.add(destination_row)
         await db.flush()
 
-        await session_created_locked(db, destination_row, source_session_id=source_row.id)
-
         copied = await clone_stable_event_prefix_locked(
             db,
             source_row=source_row,
@@ -474,6 +472,9 @@ async def fork_session(
             frozen=frozen,
             now=now,
         )
+        # After the copy: the copied Surface's seed must be the child's first
+        # event, and a participant may append its own evidence.
+        await session_created_locked(db, destination_row, source_session_id=source_row.id)
         await _close_copied_questions_locked(db, destination_row, now=now)
         from agent.recording import baseline_candidate_in_tx, enabled, new_identity, record
         from agent.recording import session_identity as session_context

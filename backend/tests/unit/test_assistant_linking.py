@@ -25,7 +25,9 @@ from db.models.session import Session
 from db.models.workspace import WorkspaceMember
 from models.message import TextPart, ToolPartData
 from session.fork import fork_session
-from session.session import create_assistant_message, create_session, save_part, update_message_info
+from session.session import (create_assistant_message, create_session, create_user_message, save_part,
+                             update_message_info)
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_assistant_api import client_for
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
@@ -243,6 +245,17 @@ async def test_fork_retains_its_top_level_parent_and_any_fork_can_be_watched():
     second_fork = await fork_session(fork.id, user_id=scope["user_id"])
     second = await link_existing(**await inspected(scope, second_fork, "second-fork"))
     assert second["execution_session_id"] == second_fork.id and second["task_id"] != linked["task_id"]
+
+
+async def test_a_fork_of_an_isolated_conversation_seeds_its_copy_before_the_birth_evidence():
+    scope, _, _, session = await setup()
+    await create_user_message(session.id, "carried over", user_id=scope["user_id"])
+    fork = await fork_session(session.id, user_id=scope["user_id"])
+    async with get_db_session() as db:
+        kinds = list((await db.execute(select(AgentEvent.kind).where(
+            AgentEvent.session_id == fork.id).order_by(AgentEvent.sequence))).scalars())
+    assert kinds[0] == "surface.seed" and "assistant.isolation.created" in kinds
+    assert (await verify_agent_event_parity(fork.id, user_id=scope["user_id"], require_closed=False)).ok is True
 
 
 @pytest.mark.parametrize("waiting", ["question", "tool"])

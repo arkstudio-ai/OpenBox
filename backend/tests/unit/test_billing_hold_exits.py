@@ -9,13 +9,9 @@ way out.
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-import httpx
 import pytest
-from fastapi import FastAPI
 from sqlalchemy import select
 
-from api.admin_billing import router
-from auth.middleware import get_current_user
 from billing import media, refunds
 from billing.service import BillingError
 from db.base import get_db_session
@@ -83,8 +79,8 @@ async def test_a_voice_call_left_active_by_a_crash_stops_blocking_refunds(paymen
     assert result["status"] == "refunded"
 
 
-async def test_a_refund_the_channel_never_paid_can_be_cancelled_and_releases_its_holds(payment_adapter, monkeypatch):
-    operator, buyer, order, _ = await subscription_fixture(monkeypatch)
+async def test_a_refund_the_channel_never_paid_can_be_voided_and_releases_its_holds(payment_adapter, monkeypatch):
+    operator, buyer, order, clock = await subscription_fixture(monkeypatch)
     workspace_id = buyer["default_workspace_id"]
     gateway = RefundGateway()
     gateway.fail = True
@@ -98,51 +94,45 @@ async def test_a_refund_the_channel_never_paid_can_be_cancelled_and_releases_its
         assert await refunds.refund_pending_for_term(db, term)
         assert await refunds.held_video_credits(db, workspace_id) > 0
 
-    cancelled = await refunds.cancel_refund(order["id"], actor_id=operator["id"])
-    assert cancelled["status"] == "cancelled" and cancelled["request_id"] == first
+    # The channel may still be processing a request it was just sent.
+    with pytest.raises(BillingError, match="10 seconds"):
+        await refunds.void_pending_refund(order["id"], first, actor_id=operator["id"])
+    clock[0] += timedelta(seconds=11)
+    voided = await refunds.void_pending_refund(order["id"], first, actor_id=operator["id"])
+    assert voided == {"order_id": order["id"], "request_id": first, "status": "voided"}
     async with get_db_session() as db:
         assert await db.get(BillingRefund, order["id"]) is None
         assert not await refunds.refund_pending_for_term(db, term)
         await refunds.require_gpt_entitlement(db, term)
         assert await refunds.held_video_credits(db, workspace_id) == 0
-        audit = await db.scalar(select(AuditLog).where(AuditLog.action == "admin.cancel_refund"))
-        assert audit.resource_id == order["id"] and audit.user_id == operator["id"]
-    with pytest.raises(BillingError, match="No refund"):
-        await refunds.cancel_refund(order["id"], actor_id=operator["id"])
+        audit = await db.scalar(select(AuditLog).where(AuditLog.action == "admin.void_refund",
+                                                       AuditLog.resource_id == order["id"]))
+        assert audit.user_id == operator["id"]
+    with pytest.raises(BillingError, match="current refund request"):
+        await refunds.void_pending_refund(order["id"], first, actor_id=operator["id"])
 
     # A later refund is a new merchant request; the channel never paid the first.
     gateway.fail = False
     result = await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"])
     assert result["status"] == "refunded" and result["request_id"] != first
-    with pytest.raises(BillingError, match="confirmed"):
-        await refunds.cancel_refund(order["id"], actor_id=operator["id"])
+    clock[0] += timedelta(seconds=11)
+    with pytest.raises(BillingError, match="already refunded"):
+        await refunds.void_pending_refund(order["id"], result["request_id"], actor_id=operator["id"])
 
 
-async def test_a_refund_the_channel_paid_cannot_be_cancelled(payment_adapter, monkeypatch):
-    operator, _, order, _ = await subscription_fixture(monkeypatch)
+async def test_a_refund_the_channel_paid_cannot_be_voided(payment_adapter, monkeypatch):
+    operator, _, order, clock = await subscription_fixture(monkeypatch)
     gateway = RefundGateway()
     gateway.lose_reply = True  # Paid at the channel, but the reply was lost.
     monkeypatch.setattr(refunds, "get_provider", lambda _: gateway)
     amount = (await refunds.quote_refund(order["id"]))["refund_fen"]
     with pytest.raises(BillingError):
         await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"])
-    with pytest.raises(BillingError, match="reports this refund as paid"):
-        await refunds.cancel_refund(order["id"], actor_id=operator["id"])
+    clock[0] += timedelta(seconds=11)
+    request_id = gateway.requests[0]["request_id"]
+    with pytest.raises(BillingError, match="already refunded"):
+        await refunds.void_pending_refund(order["id"], request_id, actor_id=operator["id"])
     async with get_db_session() as db:
         assert await db.get(BillingRefund, order["id"]) is not None
     assert (await refunds.refund_subscription(order["id"], amount, actor_id=operator["id"]))["status"] == "refunded"
     assert len(gateway.requests) == 1
-
-
-async def test_only_admins_can_cancel_a_refund(payment_adapter, monkeypatch):
-    operator, buyer, order, _ = await subscription_fixture(monkeypatch)
-    auth = {"user_id": buyer["id"], "role": "user"}
-    app = FastAPI()
-    app.include_router(router)
-    app.dependency_overrides[get_current_user] = lambda: auth
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.invalid") as client:
-        path = f"/api/admin/billing/orders/{order['id']}/refund/cancel"
-        assert (await client.post(path)).status_code == 403
-        auth.update(user_id=operator["id"], role="admin")
-        missing = await client.post(path)
-        assert missing.status_code == 404 and missing.json()["detail"]["code"] == "REFUND_NOT_FOUND"

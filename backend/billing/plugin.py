@@ -7,6 +7,9 @@ registered here and reached through ``agent.extensions``:
   meter of every model call, at the place ``agent.llm`` used to call it; the
   kernel settles it with ``UsageMeter.finish``. The price step for compaction
   is ``billing.pricing.long_context_cutoff``.
+- ``PartnerChatRouter`` (the chat router): API-key conversations and the
+  sessions they start resolve each step's model through
+  ``billing.partner.PartnerRoute`` instead of the product chat route.
 - ``PlanConfirmationGate`` (an answer gate): the confirming answer of a priced
   plan card is checked against the balance and the credit cap before anything
   applies it, and the plan is stamped confirmed in the transaction that
@@ -53,6 +56,25 @@ class CompletionReward:
             enqueue_reward(db, session.workspace_id)
 
 
+class PartnerChatRouter:
+    """API-key conversations, and the Task and scheduled sessions they start, keep the partner route.
+
+    Their steps call the deployment's partner chat model
+    (``billing.partner.resolve_partner_turn``) and choose their reasoning;
+    every other conversation stays on the product route.
+    """
+
+    name = "billing.partner_chat"
+
+    async def route(self, session):
+        from billing import partner
+        from core.config import get_config
+
+        if session is None or not await partner.follows_partner_route(session):
+            return None
+        return partner.PartnerRoute.open(session, get_config())
+
+
 class BillingPlugin:
     name = "billing"
 
@@ -62,3 +84,4 @@ class BillingPlugin:
         registry.set_model_meter(CreditMeter())
         registry.set_file_delivery(CompletionReward())
         registry.add_answer_gate(PlanConfirmationGate())
+        registry.set_chat_router(PartnerChatRouter())

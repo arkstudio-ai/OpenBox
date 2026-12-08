@@ -177,7 +177,7 @@ async def resume_unattached_completions() -> None:
     past temporarily unavailable sessions so they cannot starve later jobs.
     """
     global _completion_scan_after
-    from sqlalchemy import JSON, and_, or_, select, type_coerce
+    from sqlalchemy import JSON, and_, func, or_, select, type_coerce
 
     from db.base import get_db_session
     from db.models.agent_inbox import AgentInboxItem
@@ -200,7 +200,9 @@ async def resume_unattached_completions() -> None:
         ~select(AgentInboxItem.id).where(
             AgentInboxItem.session_id == VideoJob.session_id,
             AgentInboxItem.user_id == VideoJob.user_id,
-            AgentInboxItem.client_id.like("vjob:" + VideoJob.id + "%"),
+            AgentInboxItem.client_id.like(func.coalesce(
+                type_coerce(VideoJob.result_data, JSON)["delivery_wake_key"].as_string(), "vjob:" + VideoJob.id,
+            ) + "%"),
             # A wake closed unrun because a card owned the turn handed nothing over: it is tried again.
             or_(AgentInboxItem.outcome.is_(None), AgentInboxItem.outcome != "not_run"),
         ).exists(),
@@ -337,6 +339,10 @@ SEGMENT_FAILED_PROMPT = "视频任务 {job_id} 生成失败。用 video_generate
 REVIEW_RESUME_PROMPT = ("系统提示：本次制作已提交的镜头已结束后台验收。用 video_generate(action=status) 查看作业 ID，"
     "把尚待交付的镜头一起传给 video_generate(action=await_ready, job_ids=[...]) 取回画面、对白和字幕时间，"
     "继续本次制作。已验收片段复用回执。关联作业 {job_id}。")
+FIXED_TEMPLATE_RESUME_PROMPT = (
+    '系统提示：固定模板的后台镜头有了结果。调用 video_generate(action="await_ready") 读取本次制作的镜头结果。'
+    '按已确认的镜头继续制作，素材齐备后用 video_compose(action="submit", template_stage="final") 导出成片。'
+)
 
 COMPOSE_RESUME_PROMPT = (
     "系统提示：合成任务 {job_id} 已在后台完成。用 video_compose(action=\"status\", job_id=\"{job_id}\") 取回成片，"
@@ -423,6 +429,10 @@ SUPERSEDED_TEXT = {
 }
 
 
+def _wake_key_base(job) -> str:
+    return (getattr(job, "result_data", None) or {}).get("delivery_wake_key", f"vjob:{job.id}")
+
+
 async def _wake_key(job) -> str:
     """The wake's inbox key: the job's own, or a fresh one after wakes a pending card closed unrun."""
     from sqlalchemy import func, select
@@ -430,11 +440,12 @@ async def _wake_key(job) -> str:
     from db.base import get_db_session
     from db.models.agent_inbox import AgentInboxItem
 
+    key = _wake_key_base(job)
     async with get_db_session() as db:
         unrun = await db.scalar(select(func.count()).select_from(AgentInboxItem).where(
             AgentInboxItem.session_id == job.session_id, AgentInboxItem.user_id == job.user_id,
-            AgentInboxItem.client_id.like(f"vjob:{job.id}%"), AgentInboxItem.outcome == "not_run")) or 0
-    return f"vjob:{job.id}" if not unrun else f"vjob:{job.id}:{unrun}"
+            AgentInboxItem.client_id.like(f"{key}%"), AgentInboxItem.outcome == "not_run")) or 0
+    return f"{key}:{unrun}" if unrun else key
 
 
 async def _legacy_exchange(db, session, job):
@@ -603,7 +614,7 @@ async def _covering_wake(db, job) -> bool:
                                       AgentInboxItem.claimed_at >= job.completed_at))
     return await db.scalar(select(AgentInboxItem.id).where(
         AgentInboxItem.session_id == job.session_id, AgentInboxItem.user_id == job.user_id,
-        AgentInboxItem.client_id.like("vjob:%"), AgentInboxItem.client_id != f"vjob:{job.id}", covering,
+        AgentInboxItem.client_id.like("vjob:%"), AgentInboxItem.client_id != _wake_key_base(job), covering,
     ).limit(1)) is not None
 
 
@@ -613,6 +624,7 @@ async def _accept_idle_completion(job, request):
     from agent.inbox import accept_inbox_item_locked
     from db.base import get_db_session
     from db.models.video_job import VideoJob
+    from light.fixed_template import for_form as fixed_template_for_form
     from session.agent_event_log import prepare_agent_event_write
     from video.compose_recovery import BUSY_STATUSES
 
@@ -636,6 +648,8 @@ async def _accept_idle_completion(job, request):
             if not delivered:
                 request["origin_ref"] = {**(request.get("origin_ref") or {}),
                                          "entrypoint": "light_video_resume", "job_prefix": scope}
+                if session.light_entry == "video" and fixed_template_for_form(session.light_production):
+                    request["prompt"] = FIXED_TEMPLATE_RESUME_PROMPT
             if delivered:
                 current.result_data = {**current.result_data, "completion_delivery_pending": False}
                 return None

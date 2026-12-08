@@ -45,7 +45,7 @@
     "type": "step-finish",
     "id": "<part#4>",
     "step": 1,
-    "input_tokens": 170000,
+    "input_tokens": 850000,
     "output_tokens": 20,
     "cost": 0.0,
     "credits": null,

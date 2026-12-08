@@ -37,12 +37,22 @@ async def search(args: MusicSearchArgs, _ctx: ToolContext) -> ToolResult:
             return ToolResult(title="Live NetEase search", output=json.dumps(choices, ensure_ascii=False),
                               metadata={"query": query, "tracks": choices})
         except ValueError as exc:
-            return ToolResult(title="NetEase track unavailable", output=str(exc))
-        except (httpx.HTTPError, TimeoutError, OSError):
-            return ToolResult(title="NetEase request failed",
-                              output="The live search or audio request failed. Refine the query or try another result.")
+            return ToolResult.failure("NetEase track unavailable", str(exc), "music_track_unavailable")
+        except (httpx.TimeoutException, TimeoutError):
+            return ToolResult.failure(
+                "NetEase request timed out",
+                "The live music request timed out. Continue the edit with the App's automatic soundtrack fallback.",
+                "music_upstream_timeout",
+            )
+        except (httpx.HTTPError, OSError):
+            return ToolResult.failure(
+                "NetEase request failed",
+                "The live music request failed. Continue the edit with the App's automatic soundtrack fallback.",
+                "music_upstream_failed",
+            )
     if args.prepare_track_id:
-        return ToolResult(title="Live NetEase preparation is unavailable", output="Use a track from the local catalogue.")
+        return ToolResult.failure("Live NetEase preparation is unavailable", "Use a track from the local catalogue.",
+                                  "music_upstream_unavailable")
     moods = {mood.strip().casefold() for mood in args.moods}
     excluded = set(args.exclude_track_ids)
     curated = [

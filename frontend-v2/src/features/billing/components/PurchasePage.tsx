@@ -1,7 +1,11 @@
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { useSearchParams } from "react-router"
+import { Link, useSearchParams } from "react-router"
 import { useBillingPlans, useBillingSubscription, useCreditBalance } from "@/shared/api/billing"
 import { formatDateTime } from "@/shared/lib/format"
+import { checkoutCoupon } from "@/shared/lib/checkoutCoupon"
+import { inWeChat } from "@/shared/lib/device"
+import { paths } from "@/shared/router/paths"
 import { Spinner } from "@/shared/ui/Spinner"
 import { CreditBalanceCard } from "./CreditBalanceCard"
 import { CreditTopUp } from "./CreditTopUp"
@@ -10,24 +14,39 @@ import { PlanOptions } from "./PlanOptions"
 export function PurchasePage() {
   const { t } = useTranslation("billing")
   const [params] = useSearchParams()
-  const code = (params.get("coupon") ?? "").slice(0, 64)
+  const code = checkoutCoupon(params) ?? ""
   const isTopup = params.get("kind") === "topup"
   const initialAmount = params.get("amount_fen")
   const amountFen = initialAmount && /^\d{1,8}$/.test(initialAmount) ? Number(initialAmount) : undefined
   const appQuery = new URLSearchParams({ coupon: code, kind: isTopup ? "topup" : "subscription" })
   if (amountFen !== undefined) appQuery.set("amount_fen", String(amountFen))
+  // The App link does nothing on a phone without the App; offer the download once it was tried.
+  const [triedApp, setTriedApp] = useState(false)
   const balance = useCreditBalance()
   const catalog = useBillingPlans()
   const subscription = useBillingSubscription()
   return (
     <div className="flex min-w-0 flex-col gap-5">
+      {inWeChat() && (
+        <p role="note" className="bg-n100 text-ink rounded-lg px-3 py-2 text-sm">
+          {t("coupon.wechat")}
+        </p>
+      )}
       {code && (
-        <a
-          className="text-ink self-start text-sm underline sm:hidden"
-          href={`bossip-checkout://checkout/app/billing/purchase?${appQuery}`}
-        >
-          {t("coupon.openApp")}
-        </a>
+        <div className="flex flex-col gap-1 self-start text-sm sm:hidden">
+          <a
+            className="text-ink underline"
+            href={`bossip-checkout://checkout/app/billing/purchase?${appQuery}`}
+            onClick={() => setTriedApp(true)}
+          >
+            {t("coupon.openApp")}
+          </a>
+          {triedApp && (
+            <Link className="text-n700 underline" to={paths.getApp}>
+              {t("coupon.getApp")}
+            </Link>
+          )}
+        </div>
       )}
       <CreditBalanceCard
         balance={balance.data?.balance}

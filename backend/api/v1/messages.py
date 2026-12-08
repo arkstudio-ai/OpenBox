@@ -152,7 +152,8 @@ async def send_message(
         accept_inbox_item_locked,
         wake_inbox_session,
     )
-    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    from billing.partner import resolve_partner_turn
+    from core.config import get_config
 
     if len(body.text.encode("utf-8")) > TEXT_MAX_BYTES:
         raise ApiError(413, "PAYLOAD_TOO_LARGE", f"text must be at most {TEXT_MAX_BYTES} bytes")
@@ -190,11 +191,13 @@ async def send_message(
                 if refusal is not None:
                     raise refusal
 
+                model, variant = resolve_partner_turn(owner.model, owner.variant, get_config(),
+                                                      context=f"v1 session {owner.id}")
                 receipt = await accept_inbox_item_locked(
                     db, owner, delivery="followup", prompt=body.text, attachments=attachments,
-                    client_id=body.client_message_id, agent=owner.agent or None, model=PRODUCT_CHAT_MODEL,
+                    client_id=body.client_message_id, agent=owner.agent or None, model=model,
                     video_model=owner.video_model or None, video_resolution=owner.video_resolution or None,
-                    variant=PRODUCT_CHAT_VARIANT,
+                    variant=variant,
                 )
                 if receipt.created:
                     set_cap_locked(owner, parse_max_credits(body.max_credits))

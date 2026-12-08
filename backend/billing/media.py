@@ -519,11 +519,13 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
         legacy_partner_weekly = bool(getattr(session, "api_key_id", None))
     async with _workspace_lock(workspace_id), get_db_session() as db:
         account = await lock_balance(db, workspace_id)
-        await check_room_locked(db, account, step, credits, exclude_job_id, legacy_partner_weekly=legacy_partner_weekly)
+        await check_room_locked(db, account, step, credits, exclude_job_id,
+                                legacy_partner_weekly=legacy_partner_weekly, session_id=session_id)
         yield
 
 
-async def check_room_locked(db, account, step, credits, exclude_job_id=None, *, legacy_partner_weekly=False):
+async def check_room_locked(db, account, step, credits, exclude_job_id=None, *, legacy_partner_weekly=False,
+                            session_id: str | None = None):
     from billing.subscriptions import ensure_period_allowance
     await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=legacy_partner_weekly)
     need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
@@ -532,7 +534,12 @@ async def check_room_locked(db, account, step, credits, exclude_job_id=None, *, 
     balance = account.balance - await held_video_credits(db, account.workspace_id)
     in_flight = await workspace_in_flight(db, account.workspace_id, exclude_job_id=exclude_job_id)
     if balance <= 0 or balance - in_flight < need:
-        raise InsufficientMediaCredits(step=step, credits=credits, balance=balance, in_flight=in_flight)
+        from billing.partner import is_partner_session
+
+        # Partner API sessions see amounts in their own credits.
+        ratio = video_ratio() if await is_partner_session(db, session_id, workspace_id=account.workspace_id) else Decimal(1)
+        raise InsufficientMediaCredits(step=step, credits=credits / ratio if credits is not None else None,
+                                       balance=balance / ratio, in_flight=in_flight / ratio)
 
 
 def _settled_compose_quote(saved: dict, duration_sec: float | None) -> MediaQuote:
@@ -734,7 +741,9 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
     if mode == "off":
         return None
     session = await db.get(Session, session_id) if session_id else None
-    meter = meter_for_usage(kind, partner=bool(session and session.api_key_id))
+    from billing.partner import spends_partner_credits
+    uses_video_meter = await spends_partner_credits(db, session)
+    meter = meter_for_usage(kind, partner=uses_video_meter)
     if meter == VIDEO:
         price = rebase_video_quote(price, video_ratio())
         if account is None:

@@ -69,6 +69,10 @@ class ToolResult(BaseModel):
     output: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @classmethod
+    def failure(cls, title: str, output: str, code: str, **metadata) -> ToolResult:
+        return cls(title=title, output=output, metadata={**metadata, "error": True, "failure_code": code})
+
 
 @dataclass
 class ToolContext:
@@ -94,7 +98,9 @@ class ToolContext:
     agent_id: str = ""
     # Bound by the loop for attribution, never accepted from tool arguments.
     model_id: str = ""
-    model_variant: str | None = field(default=None, kw_only=True)
+    # The step's route (agent.extensions.ChatStep): its variant and the
+    # reasoning controls offered on its model. None outside a loop step.
+    chat_step: Any = field(default=None, kw_only=True)
     # Opaque per-plugin state (agent.extensions.plugin_state). The kernel never
     # reads it; a write replaces the mapping, so a copy never changes its parent.
     _plugin_state: dict[str, Any] = field(default_factory=dict, repr=False)

@@ -143,7 +143,7 @@ async def generate_suggestions(ticket: RunTicket, message_id: str, chat_model: s
             # The request reads the session's agent_tuning switches, as its chat turns do.
             workspace_id = session.workspace_id or ""
             config = get_config()
-            model = config.suggestion_model.strip() or chat_model
+            model = chat_model
             part = SuggestionsPart(
                 session_id=ticket.session_id, message_id=message_id, model=model, status="pending",
                 expires_at=(datetime.now(timezone.utc) + timedelta(seconds=TIMEOUT_SECONDS + 15)).isoformat(),

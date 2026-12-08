@@ -8,6 +8,8 @@ import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../../../shared/legal/legal_links.dart';
 import '../../../shared/router/paths.dart';
+import '../../app_update/android_update.dart';
+import '../../app_update/android_update_widgets.dart';
 import '../../onboarding/state/onboarding_store.dart';
 import 'notifications_section.dart';
 
@@ -76,6 +78,10 @@ class AccountSection extends ConsumerWidget {
             ),
           ),
         ]),
+        if (hasAndroidUpdates) ...[
+          const SizedBox(height: 16),
+          _rowCard(t, [const AndroidUpdateCheckTile()]),
+        ],
         const SizedBox(height: 24),
         const LegalFooter(),
         if (user.role == 'admin') ...[

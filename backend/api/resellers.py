@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from auth.jwt import create_reseller_referral_token
@@ -18,16 +18,21 @@ from billing.service import BillingError
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.audit_log import AuditLog
-from db.models.reseller import ResellerCommission, ResellerCoupon, ResellerCustomer, ResellerMember, ResellerStatement
+from db.models.reseller import (
+    Reseller, ResellerCommission, ResellerCoupon, ResellerCustomer, ResellerMember,
+    ResellerSalesInvitation, ResellerStatement,
+)
 from db.models.user import User
-from reseller.attribution import AttributionError, report_customer, require_member, utc
-from reseller.commissions import advance_commissions, commission_view
+from reseller.attribution import AttributionError, active_reseller, report_customer, require_member, utc
+from reseller.commissions import commission_view
 from reseller.portal import coupon_scope, coupon_used, coupon_view, customer_orders, customer_rows
 from reseller.statements import parse_month, require_statement, statement_csv, statement_items, statement_view
 
 
 router = APIRouter(prefix="/api/reseller", tags=["reseller"])
+invitation_router = APIRouter(prefix="/api/reseller-invitations", tags=["reseller"])
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+MAX_PENDING_SALES_INVITATIONS = 50
 
 
 class CustomerReportBody(BaseModel):
@@ -51,11 +56,11 @@ def _http_error(error: AttributionError) -> HTTPException:
 
 
 @asynccontextmanager
-async def _portal(user: dict, *, role: str | None = None):
+async def _portal(user: dict, *, role: str | None = None, write: bool = False):
     at = datetime.now(timezone.utc)
     async with get_db_session() as db:
         try:
-            member, reseller = await require_member(db, user["user_id"], at, role=role)
+            member, reseller = await require_member(db, user["user_id"], at, role=role, lock=write)
             yield db, member, reseller, at
         except AttributionError as error:
             raise _http_error(error) from error
@@ -158,31 +163,130 @@ async def list_sales(pager: Annotated[Pager, Depends()], user: dict = Depends(ge
         return pager.result([_sales_view(item, username) for item, username in rows], total)
 
 
+def _pending_invitations(reseller_id: str):
+    return (ResellerSalesInvitation.reseller_id == reseller_id, ResellerSalesInvitation.accepted_at.is_(None),
+            ResellerSalesInvitation.revoked_at.is_(None))
+
+
+@router.get("/invitations")
+async def list_sales_invitations(user: dict = Depends(get_current_user)):
+    async with _portal(user, role="admin") as (db, actor, _, at):
+        rows = (await db.scalars(select(ResellerSalesInvitation).where(*_pending_invitations(actor.reseller_id),
+            ResellerSalesInvitation.expires_at > at).order_by(ResellerSalesInvitation.expires_at.desc(),
+                                                            ResellerSalesInvitation.id))).all()
+        # Send only the administrator's own input. Eligibility and resolved
+        # account identifiers never form part of the invitation list.
+        return {"items": [{"id": row.id, "target": row.target, "expires_at": utc(row.expires_at),
+                           "max_discount_bps": row.max_discount_bps} for row in rows]}
+
+
+@router.post("/invitations/{invitation_id}/revoke")
+async def revoke_sales_invitation(invitation_id: Identifier, request: Request,
+                                  user: dict = Depends(get_current_user)):
+    async with _portal(user, role="admin", write=True) as (db, actor, _, at):
+        row = await db.scalar(select(ResellerSalesInvitation).where(*_pending_invitations(actor.reseller_id),
+            ResellerSalesInvitation.id == invitation_id, ResellerSalesInvitation.expires_at > at))
+        if row is None:
+            raise _invitation_unavailable()
+        row.revoked_at = at
+        _portal_audit(db, request, actor, "reseller.member.invite_revoke", "reseller_sales_invitation", row.id, at,
+                      {"target": row.target})
+        return {"status": "revoked"}
+
+
 @router.post("/members", status_code=201)
-async def add_sales(body: SalesCreate, request: Request, user: dict = Depends(get_current_user)):
+async def invite_sales(body: SalesCreate, request: Request, user: dict = Depends(get_current_user)):
+    async with _portal(user, role="admin", write=True) as (db, actor, reseller, at):
+        pending = _pending_invitations(actor.reseller_id)
+        await db.execute(update(ResellerSalesInvitation).where(*pending, ResellerSalesInvitation.target == body.user)
+                         .values(revoked_at=at))
+        count = await db.scalar(select(func.count()).select_from(ResellerSalesInvitation).where(
+            *pending, ResellerSalesInvitation.expires_at > at,
+        ))
+        if count >= MAX_PENDING_SALES_INVITATIONS:
+            raise HTTPException(409, detail={"code": "RESELLER_INVITATION_LIMIT"})
+        target_id = await db.scalar(select(User.id).where(
+            or_(User.id == body.user, User.username == body.user),
+            User.is_deleted.is_(False), User.is_active.is_(True),
+        ).order_by((User.id == body.user).desc()).limit(1))
+        if target_id and await db.scalar(select(ResellerMember.id).where(
+            ResellerMember.user_id == target_id,
+            or_(ResellerMember.reseller_id == actor.reseller_id, ResellerMember.status == "active"),
+        )):
+            target_id = None
+        if target_id is not None:
+            # An ID and a username may refer to the same target. Disable old
+            # aliases without exposing that they resolved to a real account.
+            await db.execute(update(ResellerSalesInvitation).where(*pending,
+                ResellerSalesInvitation.target_user_id == target_id).values(target_user_id=None))
+        row = ResellerSalesInvitation(
+            id=token_hex(24), reseller_id=actor.reseller_id, inviter_member_id=actor.id,
+            target=body.user, target_user_id=target_id, max_discount_bps=body.max_discount_bps,
+            expires_at=min(at + timedelta(days=7), utc(reseller.contract_ends_at)),
+        )
+        db.add(row)
+        _portal_audit(db, request, actor, "reseller.member.invite", "reseller_sales_invitation", row.id, at,
+                      {"target": body.user, "max_discount_bps": body.max_discount_bps})
+        return {"status": "pending", "invitation_id": row.id}
+
+
+def _invitation_unavailable() -> HTTPException:
+    return HTTPException(404, detail={"code": "RESELLER_INVITATION_UNAVAILABLE"})
+
+
+async def _sales_invitation(db, invitation_id: str, user_id: str, *, lock: bool = False):
+    invite = await db.get(ResellerSalesInvitation, invitation_id)
+    if invite is None or invite.target_user_id != user_id:
+        raise _invitation_unavailable()
+    reseller = await db.get(Reseller, invite.reseller_id, with_for_update=lock)
+    if lock:
+        await db.refresh(invite, with_for_update=True)
+    at = datetime.now(timezone.utc)
+    issuer = await db.get(ResellerMember, invite.inviter_member_id)
+    if (invite.target_user_id != user_id or invite.revoked_at is not None or utc(invite.expires_at) <= at
+            or not active_reseller(reseller, at) or issuer is None or issuer.status != "active" or issuer.role != "admin"):
+        raise _invitation_unavailable()
+    return invite, reseller
+
+
+@invitation_router.get("/{invitation_id}")
+async def get_sales_invitation(invitation_id: Identifier, user: dict = Depends(get_current_user)):
+    async with get_db_session() as db:
+        invite, reseller = await _sales_invitation(db, invitation_id, user["user_id"])
+        return {"reseller_name": reseller.name, "accepted": invite.accepted_at is not None}
+
+
+@invitation_router.post("/{invitation_id}/accept")
+async def accept_sales_invitation(invitation_id: Identifier, request: Request, user: dict = Depends(get_current_user)):
     try:
-        async with _portal(user, role="admin") as (db, actor, _, at):
-            account = await db.scalar(select(User).where(
-                or_(User.id == body.user, User.username == body.user),
-                User.is_deleted.is_(False), User.is_active.is_(True),
-            ).order_by((User.id == body.user).desc()).limit(1))
-            if account is None:
-                raise AttributionError("RESELLER_MEMBER_USER_NOT_FOUND", 404)
-            row = ResellerMember(id=generate_id(), reseller_id=actor.reseller_id, user_id=account.id,
-                                 role="sales", status="active", max_discount_bps=body.max_discount_bps, created_at=at)
-            db.add(row)
-            _portal_audit(db, request, actor, "reseller.member.create", "reseller_member", row.id, at,
-                          {"max_discount_bps": body.max_discount_bps})
-            return _sales_view(row, account.username)
+        async with get_db_session() as db:
+            user_id = user["user_id"]
+            invite, reseller = await _sales_invitation(db, invitation_id, user_id, lock=True)
+            if invite.accepted_at is not None:
+                raise _invitation_unavailable()
+            account = await db.get(User, user_id, with_for_update=True)
+            if account is None or account.is_deleted or not account.is_active or await db.scalar(
+                select(ResellerMember.id).where(ResellerMember.user_id == user_id,
+                    or_(ResellerMember.reseller_id == reseller.id, ResellerMember.status == "active"))
+            ):
+                raise _invitation_unavailable()
+            at = datetime.now(timezone.utc)
+            member = ResellerMember(id=generate_id(), reseller_id=reseller.id, user_id=user_id, role="sales",
+                                    status="active", max_discount_bps=invite.max_discount_bps, created_at=at)
+            db.add(member)
+            invite.accepted_at = at
+            _portal_audit(db, request, member, "reseller.member.accept", "reseller_member", member.id, at,
+                          {"invitation_id": invite.id, "max_discount_bps": member.max_discount_bps})
+            return {"status": "accepted"}
     except IntegrityError as error:
-        raise HTTPException(409, detail={"code": "RESELLER_MEMBER_EXISTS"}) from error
+        raise _invitation_unavailable() from error
 
 
 @router.patch("/members/{member_id}")
 async def update_sales(member_id: Identifier, body: SalesUpdate, request: Request,
                        user: dict = Depends(get_current_user)):
     try:
-        async with _portal(user, role="admin") as (db, actor, _, at):
+        async with _portal(user, role="admin", write=True) as (db, actor, _, at):
             row = await _sales_member(db, actor.reseller_id, member_id)
             account = await db.get(User, row.user_id)
             before = _sales_view(row, account.username)
@@ -192,6 +296,11 @@ async def update_sales(member_id: Identifier, body: SalesUpdate, request: Reques
                 if body.status == "active" and (account.is_deleted or not account.is_active):
                     raise AttributionError("RESELLER_MEMBER_USER_NOT_FOUND", 404)
                 row.status = body.status
+                if body.status == "disabled":
+                    await db.execute(update(ResellerSalesInvitation).where(*_pending_invitations(actor.reseller_id), or_(
+                        ResellerSalesInvitation.target_user_id == row.user_id,
+                        ResellerSalesInvitation.target.in_((row.user_id, account.username)),
+                    )).values(revoked_at=at))
             updated = _sales_view(row, account.username)
             if before != updated:
                 _portal_audit(db, request, actor, "reseller.member.update", "reseller_member", member_id, at,
@@ -225,7 +334,7 @@ async def get_coupon(coupon_id: Identifier, user: dict = Depends(get_current_use
 
 @router.post("/coupons", status_code=201)
 async def issue_coupon(body: PortalCoupon, request: Request, user: dict = Depends(get_current_user)):
-    async with _portal(user) as (db, member, reseller, at):
+    async with _portal(user, write=True) as (db, member, reseller, at):
         expires = utc(body.expires_at)
         if expires <= at or expires > utc(reseller.contract_ends_at):
             raise AttributionError("RESELLER_COUPON_EXPIRY", 422)
@@ -269,7 +378,6 @@ async def list_commissions(pager: Annotated[Pager, Depends()], sales_member_id: 
                 raise AttributionError("RESELLER_ACCESS_DENIED", 403)
             await _sales_member(db, reseller.id, sales_member_id)
         owner = member.id if member.role == "sales" else sales_member_id
-        await advance_commissions(db, reseller.id, at)
         scope = [ResellerCommission.reseller_id == reseller.id]
         if owner is not None:
             scope.append(ResellerCommission.sales_member_id == owner)
@@ -277,7 +385,7 @@ async def list_commissions(pager: Annotated[Pager, Depends()], sales_member_id: 
             .order_by(ResellerCommission.paid_at.desc(), ResellerCommission.order_id.desc())
             .offset(pager.offset).limit(pager.page_size))
         total = await db.scalar(select(func.count()).select_from(ResellerCommission).where(*scope))
-        return pager.result([commission_view(row) for row in rows], total)
+        return pager.result([commission_view(row, at=at) for row in rows], total)
 
 
 @router.get("/statements")
@@ -321,7 +429,7 @@ async def create_report(body: CustomerReportBody, user: dict = Depends(get_curre
     at = datetime.now(timezone.utc)
     async with get_db_session() as db:
         try:
-            member, _ = await require_member(db, user["user_id"], at, role="sales")
+            member, _ = await require_member(db, user["user_id"], at, role="sales", lock=True)
             row = await report_customer(db, member, body.phone_number, at)
         except AttributionError as error:
             raise _http_error(error) from error
@@ -333,7 +441,7 @@ async def transfer_customers(body: CustomerTransferBody, request: Request, user:
     at = datetime.now(timezone.utc)
     async with get_db_session() as db:
         try:
-            actor, _ = await require_member(db, user["user_id"], at, role="admin")
+            actor, _ = await require_member(db, user["user_id"], at, role="admin", lock=True)
         except AttributionError as error:
             raise _http_error(error) from error
         if body.from_sales_member_id == body.to_sales_member_id:

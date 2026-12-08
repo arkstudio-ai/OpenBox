@@ -43,12 +43,14 @@ class SystemNotifications extends ChangeNotifier {
   Future<void> refresh() =>
       _refreshing ??= _refresh().whenComplete(() => _refreshing = null);
 
+  Future<String?> readAppVersion() => _invoke<String>('getAppVersion');
+
   Future<void> _refresh() async {
     _channel.setMethodCallHandler(_handle);
     final nextStatus = await _invoke<String>('getAuthorizationStatus');
     final nextToken = await _invoke<String>('getDeviceToken');
     final nextEnvironment = await _invoke<String>('getApnsEnvironment');
-    final version = await _invoke<String>('getAppVersion');
+    final version = await readAppVersion();
     if (_disposed) return;
     status = nextStatus ?? status;
     token = nextToken?.isNotEmpty == true ? nextToken : token;

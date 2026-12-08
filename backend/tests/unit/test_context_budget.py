@@ -41,7 +41,7 @@ def test_stage_summary_threshold_follows_the_billing_cutoff():
 ])
 def test_gpt_62_sol_compaction_threshold_on_measured_transcript(monkeypatch, lines, provider_input, under_pressure):
     model = "openai/gpt-6.2-sol"
-    config = OpenBoxConfig(model=model, models=[ModelConfig(id=model, context_limit=200000)])
+    config = OpenBoxConfig(model=model, models=[ModelConfig(id=model, context_limit=200000, max_tokens=40000)])
     monkeypatch.setattr("core.config.get_config", lambda: config)
     line = "产品模板编号 {i}，对白开始于第 3 秒。Review cut {i}: preserve the dialogue and audio.\n"
     transcript = "".join(line.format(i=i) for i in range(lines)) + "\n请只回复 OK。"
@@ -356,7 +356,7 @@ def _small_window(monkeypatch, *, prune):
     from core.config import get_config
     cfg = get_config()
     # The loop pins product chat to one route; give that route the small window.
-    cfg.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=20000)]
+    cfg.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=20000, max_tokens=2048)]
     cfg.compaction.prune = prune
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _: 2048)
     return cfg

@@ -13,22 +13,22 @@ from cron.types import CronJobCreate, CronJobUpdate, CronScheduleEvery
 
 
 def test_template_defaults_and_strictness():
-    t = AutopilotTemplate(credits_cap_per_run="30")
+    t = AutopilotTemplate(credits_cap_per_run="9000")
     assert t.kind == "marketing_autopilot" and t.model_tier == "medium" and t.publish_mode == "auto"
     assert t.content_forms == list(CONTENT_FORMS) and t.tolerances.stt_similarity == 0.85
-    assert t.public()["credits_cap_per_run"] == "30"
+    assert t.public()["credits_cap_per_run"] == "9000"
     with pytest.raises(ValidationError):
-        AutopilotTemplate(credits_cap_per_run="30", unknown_field=1)
+        AutopilotTemplate(credits_cap_per_run="9000", unknown_field=1)
     with pytest.raises(ValidationError, match="unknown content form"):
-        AutopilotTemplate(credits_cap_per_run="30", content_forms=["口播", "舞蹈"])
+        AutopilotTemplate(credits_cap_per_run="9000", content_forms=["口播", "舞蹈"])
     with pytest.raises(ValidationError, match="cannot pay for one"):
         AutopilotTemplate(credits_cap_per_run="1", model_tier="medium")
     with pytest.raises(ValidationError):
-        AutopilotTemplate(credits_cap_per_run="30", model_tier="ultra")
+        AutopilotTemplate(credits_cap_per_run="9000", model_tier="ultra")
     with pytest.raises(ValidationError):
-        AutopilotTemplate(credits_cap_per_run="30", videos_per_run=9)
+        AutopilotTemplate(credits_cap_per_run="9000", videos_per_run=9)
     # dedupe + trim of word lists
-    t = AutopilotTemplate(credits_cap_per_run="30", topics_blocklist=[" 政治 ", "政治", "医疗"], categories=["美食", "美食"])
+    t = AutopilotTemplate(credits_cap_per_run="9000", topics_blocklist=[" 政治 ", "政治", "医疗"], categories=["美食", "美食"])
     assert t.topics_blocklist == ["政治", "医疗"] and t.categories == ["美食"]
     assert parse_template(None) is None and parse_template(t.model_dump(mode="json")) == t
 
@@ -46,7 +46,7 @@ def test_validate_template_gives_a_field_path():
     validation.validate_template(None)
     validation.validate_template({})
     with pytest.raises(ValueError, match="Invalid template: model_tier"):
-        validation.validate_template({"credits_cap_per_run": "30", "model_tier": "ultra"})
+        validation.validate_template({"credits_cap_per_run": "9000", "model_tier": "ultra"})
     with pytest.raises(ValueError, match="Invalid template"):
         validation.validate_template({"credits_cap_per_run": "0.5"})
 
@@ -85,9 +85,10 @@ def _create(**overrides) -> CronJobCreate:
 
 async def test_template_is_stored_read_back_updated_and_cleared(svc):
     user = "u_" + uuid.uuid4().hex[:8]
-    tpl = AutopilotTemplate(credits_cap_per_run="45", categories=["美食"], model_tier="low", publish_mode="package").public()
-    created = await svc.add(user, _create(template=tpl))
+    tpl = AutopilotTemplate(credits_cap_per_run="13500", categories=["美食"], model_tier="low", publish_mode="package").public()
+    created = await svc.add(user, _create(template={key: value for key, value in tpl.items() if key not in {"kind", "version"}}))
     job = await svc.get_job(created["id"], user)
+    assert job["template"]["version"] == 2 and job["template"]["credits_cap_per_run"] == "13500"
     assert job["template"]["model_tier"] == "low" and job["template"]["categories"] == ["美食"] and job["template"]["publish_mode"] == "package"
     await svc.update(job["id"], user, CronJobUpdate(template={**tpl, "publish_mode": "auto"}))
     assert (await svc.get_job(job["id"], user))["template"]["publish_mode"] == "auto"
@@ -100,14 +101,14 @@ async def test_template_is_stored_read_back_updated_and_cleared(svc):
 async def test_add_and_update_reject_a_bad_template(svc):
     user = "u_" + uuid.uuid4().hex[:8]
     with pytest.raises(ValueError, match="Invalid template: content_forms"):
-        await svc.add(user, _create(template={"credits_cap_per_run": "30", "content_forms": ["跳舞"]}))
-    job = await svc.add(user, _create(template=AutopilotTemplate(credits_cap_per_run="30").public()))
+        await svc.add(user, _create(template={"credits_cap_per_run": "9000", "content_forms": ["跳舞"]}))
+    job = await svc.add(user, _create(template=AutopilotTemplate(credits_cap_per_run="9000").public()))
     with pytest.raises(ValueError, match="Invalid template: model_tier"):
-        await svc.update(job["id"], user, CronJobUpdate(template={"credits_cap_per_run": "30", "model_tier": "ultra"}))
+        await svc.update(job["id"], user, CronJobUpdate(template={"credits_cap_per_run": "9000", "model_tier": "ultra"}))
 
 
 def test_executor_prompt_carries_the_template_block():
-    job = {"id": "cron_1", "name": "自动营销", "task_prompt": "跑一次", "template": {"kind": "marketing_autopilot", "credits_cap_per_run": "30", "model_tier": "medium"}}
+    job = {"id": "cron_1", "name": "自动营销", "task_prompt": "跑一次", "template": {"kind": "marketing_autopilot", "credits_cap_per_run": "9000", "model_tier": "medium"}}
     zh = _build_cron_prompt(job, "", "zh-CN")
     assert "模版参数（预算授权）" in zh and '"model_tier": "medium"' in zh and "不要再出确认卡" in zh
     en = _build_cron_prompt(job, "", "en-US")

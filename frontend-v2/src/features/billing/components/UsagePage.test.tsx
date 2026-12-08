@@ -105,14 +105,14 @@ describe("video credits and GPT quota", () => {
     vi.mocked(http.get).mockResolvedValue(balance)
     mount(<WorkspaceCreditStatus />)
     expect(await screen.findByText("视频积分 6,600")).toBeTruthy()
-    expect(await screen.findByText("本周 GPT 已用 80%")).toBeTruthy()
+    expect(await screen.findByText("本周对话已用 80%")).toBeTruthy()
     await waitFor(() => expect(useToastStore.getState().items).toHaveLength(1))
     useToastStore.getState().clear()
 
     const cache = clients.at(-1)!
     const key = ["billing", "user", "workspace", "balance"]
     act(() => cache.setQueryData(key, { ...balance, gpt_quota: { used_percent: 93, reset_at: reset } }))
-    expect(await screen.findByText("本周 GPT 已用 93%")).toBeTruthy()
+    expect(await screen.findByText("本周对话已用 93%")).toBeTruthy()
     expect(useToastStore.getState().items).toHaveLength(0)
 
     const nextReset = new Date(Date.now() + 8 * 86_400_000).toISOString()
@@ -144,7 +144,7 @@ it("only sells the two monthly plans and shows the one-time free grants", async 
   const plans = {
     version: "bossip-reseller", currency: "CNY",
     plans: [
-      { id: "free", prices_fen: { monthly: 0 }, credits: "0", signup_gift_credits: "6600" },
+      { id: "free", prices_fen: { monthly: 0 }, credits: "0", signup_gift_credits: "6675", completion_video_credits: "4725" },
       { id: "pro", prices_fen: { monthly: 49900 }, credits: "52500" },
       { id: "max", prices_fen: { monthly: 99900 }, credits: "127000" },
     ],
@@ -162,8 +162,8 @@ it("only sells the two monthly plans and shows the one-time free grants", async 
   const max = await screen.findByRole("article", { name: "旗舰版" })
   expect(within(pro).getByText("¥499")).toBeTruthy()
   expect(within(max).getByText("¥999")).toBeTruthy()
-  expect(screen.getByText(/注册即领 6,600 视频积分/)).toBeTruthy()
-  expect(screen.getByText(/加赠 4,800 视频积分/)).toBeTruthy()
+  expect(screen.getByText(/注册即领 6,675 视频积分/)).toBeTruthy()
+  expect(screen.getByText(/加赠 4,725 视频积分/)).toBeTruthy()
   expect(screen.queryByText(/年付|1,999/)).toBeNull()
   fireEvent.click(within(pro).getByRole("button", { name: "订购套餐" }))
   await waitFor(() => expect(http.post).toHaveBeenCalledWith("/api/billing/orders", expect.objectContaining({
@@ -307,10 +307,10 @@ describe("credit usage", () => {
     fireEvent.change(screen.getByLabelText("结束日期"), { target: { value: "2026-09-04" } })
     fireEvent.click(screen.getByRole("button", { name: "筛选" }))
     await screen.findByRole("link", { name: "筛选会话" })
-    await screen.findByText("45")
-    expect(screen.getByText("0.02")).toBeDefined()
+    expect(await screen.findByText("0.02")).toBeDefined()
     expect(screen.getByText("8.25 积分")).toBeDefined()
-    expect(screen.getByText("筛选结果词元")).toBeDefined()
+    expect(screen.getByText("筛选结果消耗积分")).toBeDefined()
+    expect(screen.queryByText("筛选结果词元")).toBeNull()
     expect(screen.getByText("1 / 1 页")).toBeDefined()
     for (const endpoint of ["summary", "usage"]) {
       const request = vi.mocked(http.get).mock.calls.find(([path]) => {
@@ -326,8 +326,9 @@ describe("credit usage", () => {
     }
     fireEvent.click(screen.getByRole("button", { name: "重置" }))
     await screen.findByRole("link", { name: "会话 1" })
-    expect(screen.getByText("累计词元")).toBeDefined()
-    expect(screen.getByText("123")).toBeDefined()
+    expect(screen.getByText("累计消耗积分")).toBeDefined()
+    expect(screen.queryByText("累计词元")).toBeNull()
+    expect(screen.queryByText("123")).toBeNull()
     expect((screen.getByLabelText("开始日期") as HTMLInputElement).value).toBe("")
     expect((screen.getByLabelText("结束日期") as HTMLInputElement).value).toBe("")
     expect(screen.queryByRole("link", { name: "筛选会话" })).toBeNull()
@@ -586,5 +587,6 @@ describe("media usage rows", () => {
     expect(screen.getByText("2 张")).toBeDefined()
     expect(screen.getByText(/图片生成 · 已统计/)).toBeDefined()
     expect(screen.queryByText(/输入/)).toBeNull()
+    expect(screen.queryByText("累计词元")).toBeNull()
   })
 })

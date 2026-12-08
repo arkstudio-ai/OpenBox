@@ -15,7 +15,9 @@ from core.identifier import generate_id
 from db.models.billing import PaymentOrder
 from db.models.reseller import ResellerCommission, ResellerCouponRedemption, ResellerCustomer
 from reseller.attribution import AttributionError, checkout_attribution
-from tests.integration.test_billing_postgres import COMMISSION_MIGRATION, RESELLER_MIGRATION, STATEMENT_MIGRATION, postgres  # noqa: F401
+from tests.integration.test_billing_postgres import (
+    COMMISSION_MIGRATION, INVITATION_MIGRATION, RESELLER_MIGRATION, STATEMENT_MIGRATION, postgres,
+)  # noqa: F401
 from tests.unit.test_admin_resellers import account, client_for, coupon, create_reseller
 from tests.unit.test_reseller_attribution import attribution, issue_coupon, new_reseller, seed_customer
 from tests.unit.test_reseller_checkout import checkout, offer, paid_receipt, payment_adapter  # noqa: F401
@@ -29,6 +31,7 @@ async def test_existing_order_survives_reseller_migration_round_trip(postgres):
         migration = RESELLER_MIGRATION
         order_fields = {*migration.ORDER_AMOUNTS, *migration.ORDER_REFERENCES}
         with Operations.context(MigrationContext.configure(connection)):
+            INVITATION_MIGRATION.downgrade()
             STATEMENT_MIGRATION.downgrade()
             COMMISSION_MIGRATION.downgrade()
             migration.downgrade()
@@ -48,6 +51,7 @@ async def test_existing_order_survives_reseller_migration_round_trip(postgres):
                     migration.downgrade()
             COMMISSION_MIGRATION.upgrade()
             STATEMENT_MIGRATION.upgrade()
+            INVITATION_MIGRATION.upgrade()
 
     async with base._engine.begin() as connection:
         await connection.run_sync(round_trip)

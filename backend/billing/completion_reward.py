@@ -33,6 +33,15 @@ async def reward_granted(db: AsyncSession, workspace_id: str) -> bool:
     return await db.scalar(select(CreditLedger.id).where(CreditLedger.idempotency_key == _ledger_key(workspace_id))) is not None
 
 
+async def rewarded_workspaces(db: AsyncSession, workspace_ids: list[str]) -> set[str]:
+    if not workspace_ids:
+        return set()
+    rows = await db.scalars(select(CreditLedger.workspace_id).where(
+        CreditLedger.idempotency_key.in_([_ledger_key(workspace_id) for workspace_id in workspace_ids]),
+    ))
+    return set(rows)
+
+
 async def record_delivery(db: AsyncSession, session, part: dict) -> bool:
     """Record verified evidence in the same transaction as the assistant file part."""
     entry = session.light_entry

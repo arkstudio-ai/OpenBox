@@ -75,6 +75,63 @@ async def test_margin_is_identical_with_the_same_usage_in_both_denominations():
         assert await _usage_by_key(db, instant - timedelta(microseconds=1)) == before
 
 
+async def test_partner_tool_replays_use_the_recorded_credit_denomination():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from db.base import get_db_session
+    from db.models.billing import UsageEvent
+    from db.models.session import Session
+    from session.session import create_session
+    from tests.unit.test_admin_resellers import account
+    from tool.tool import ToolContext
+    from tool.video_production import _tool_transcription_lines
+
+    user = await account()
+    partner = await create_session(user_id=user["id"])
+    consumer = await create_session(user_id=user["id"])
+    async with get_db_session() as db:
+        (await db.get(Session, partner.id)).api_key_id = "fixture-key"
+
+    for ratio in (1, 300):
+        job_id = uuid4().hex
+        credits = Decimal("0.04") * ratio
+        job = SimpleNamespace(id=job_id, status="completed", result_data={"credits": str(credits)},
+                              error=None, request_data={})
+        async with get_db_session() as db:
+            db.add(UsageEvent(id=uuid4().hex, idempotency_key=f"transcribe:{job_id}", workspace_id=partner.workspace_id,
+                user_id=user["id"], session_id=partner.id, session_title="Recorded transcription", model_id="fun-asr",
+                kind="video_transcribe", credits=credits, credits_per_cny=ratio, tokens={}, total_tokens=0,
+                status="shadow", pricing={}, created_at=datetime.now(timezone.utc)))
+        assert "credits=0.04" in await _tool_transcription_lines(job, ToolContext(session_id=partner.id))
+        assert f"credits={credits}" in await _tool_transcription_lines(job, ToolContext(session_id=consumer.id))
+
+
+async def test_partner_autopilot_reserves_internal_credits_but_displays_cny(video_gateway_config):
+    from autopilot import ledger
+    from db.base import get_db_session
+    from db.models.session import Session
+    from session.session import create_session
+    from tests.unit.test_admin_resellers import account
+    from tool.autopilot_run import AutopilotRunArgs, execute
+    from tool.tool import ToolContext
+
+    user = await account()
+    partner = await create_session(user_id=user["id"])
+    async with get_db_session() as db:
+        (await db.get(Session, partner.id)).api_key_id = "fixture-key"
+    ctx = ToolContext(session_id=partner.id, user_id=user["id"], workspace_id=partner.workspace_id)
+    started = await execute(AutopilotRunArgs(action="start", template={"credits_cap_per_run": "60"}), ctx)
+    assert Decimal(started.metadata["run"]["cap"]) == 60
+    reserved = await execute(AutopilotRunArgs(action="reserve", kind="generation", credits="2.5"), ctx)
+    assert Decimal(reserved.metadata["run"]["remaining"]) == Decimal("57.5")
+    assert ledger.get(partner.id).reserved == 750
+    stopped = await execute(AutopilotRunArgs(action="reserve", kind="compose", credits="58"), ctx)
+    assert stopped.metadata["allowed"] is False
+    assert "预算上限 60 积分" in stopped.output
+
+
 async def test_v1_credit_cap_and_usage_bytes_preserve_legacy_values(monkeypatch):
     import json
     from datetime import datetime, timezone

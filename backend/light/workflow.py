@@ -4,6 +4,7 @@ from dataclasses import replace
 from agent.extensions import set_plugin_state
 from core.log import create_logger
 from light import production_form
+from light.fixed_template import for_form
 from light.video_language import render_output_language
 from video.providers.jusuanhub import MODEL as CLOUD_H3
 
@@ -116,6 +117,7 @@ class ProductionTurn:
         set_plugin_state(ctx, "video.target_duration", (run or {}).get("target_duration"))
         set_plugin_state(ctx, "video.protect_template_dialogue", self.compact_generated and bool(
             form.get("template") or form.get("template_selected") or getattr(self.session, "light_example_id", None)))
+        set_plugin_state(ctx, "video.fixed_template", for_form(form) if self.compact_generated else None)
 
     async def prompt(self, *, user_id, language, ctx, first_step, stable, include_language):
         from light.prompt import light_mode_fragment, output_language_line

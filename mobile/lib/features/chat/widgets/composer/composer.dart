@@ -485,8 +485,8 @@ class _ComposerState extends ConsumerState<Composer> {
       for (final name in skills) '@skill:$name',
       _controller.text.trim(),
     ].join(' ').trim();
-    // Files alone still make a request the assistant can read as one.
-    if (widget.assistant && text.isEmpty) {
+    // The prompt endpoint requires text even when the user only attaches files.
+    if (text.isEmpty) {
       text = ref
           .read(i18nProvider)
           .t(

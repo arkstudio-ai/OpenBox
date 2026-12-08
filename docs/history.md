@@ -54,3 +54,4 @@
 | 2026-11-15 | [App 1.2.0(115) 发版记录（2026-11-15）](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MOBILE_RELEASE_1_2_0_115_20261115.md) |
 | 2026-11-16 | [App 1.2.0(116) 发版记录（2026-11-16）](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MOBILE_RELEASE_1_2_0_116_20261116.md) |
 | 2026-11-16 | [App 1.2.0(117) 发版记录（2026-11-16）](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/MOBILE_RELEASE_1_2_0_117_20261116.md) |
+| 2026-12-01 | [BossIP Android 1.2.9（136）更新说明](https://github.com/arkstudio-ai/OpenBox/blob/9d3676c0deb1c4dae0b8b5bf82ea56ece9b99c71/docs/MOBILE_RELEASE_1_2_9_136_20261201.md) |

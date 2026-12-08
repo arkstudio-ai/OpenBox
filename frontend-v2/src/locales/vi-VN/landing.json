@@ -1,81 +1,176 @@
 {
-  "nav": { "capabilities": "Tính năng", "workflow": "Cách hoạt động", "useCases": "Tình huống sử dụng", "faq": "Câu hỏi thường gặp" },
+  "nav": {
+    "video": "Tạo video",
+    "poster": "Áp phích",
+    "autopilot": "Tự động hóa",
+    "download": "Tải ứng dụng",
+    "faq": "Câu hỏi thường gặp"
+  },
   "signIn": "Đăng nhập",
-  "register": "Tạo tài khoản",
-  "start": "Bắt đầu ngay",
+  "start": "Bắt đầu miễn phí",
   "hero": {
-    "eyebrow": "Không gian làm việc AI trên đám mây cho chủ doanh nghiệp và các đội ngũ đang phát triển",
-    "title": "Một trợ lý AI luôn trực tuyến cho công việc vận hành hằng ngày.",
-    "lede": "BossIP đưa tiếp thị, đơn hàng, khách hàng, tài chính và quản lý đội ngũ vào cùng một không gian làm việc, giúp bạn biến ý tưởng thành các việc cần làm cụ thể.",
-    "primary": "Bắt đầu ngay",
-    "secondary": "Xem tính năng",
-    "metrics": [
-      { "value": "Luôn trực tuyến", "label": "Sẵn sàng trên đám mây" },
-      { "value": "Trọn quy trình", "label": "Từ tăng trưởng đến đánh giá kết quả" }
-    ]
+    "eyebrow": "Không gian AI cho nhà sáng tạo nội dung",
+    "title": "Tạo video và áp phích,",
+    "titleTail": "đăng theo lịch của bạn.",
+    "description": "Bắt đầu từ mẫu hoặc ý tưởng của bạn. BossIP tạo video, áp phích và nội dung. Khi đã mở máy tính đám mây và đăng nhập Douyin, bạn có thể tự động tạo và đăng theo lịch."
   },
-  "preview": {
-    "title": "Công việc kinh doanh hôm nay",
-    "status": "AI đang trực tuyến",
-    "rails": ["Kế hoạch", "Tiếp thị", "Tài chính", "Đội ngũ"],
-    "kicker": "Việc nên làm tiếp theo",
-    "panelTitle": "Danh sách việc cần làm để ra mắt combo cuối tuần",
-    "time": "Hôm nay 16:30",
-    "tasks": [
-      { "title": "Soạn ba nội dung quảng bá tại địa phương", "body": "Chọn điểm nổi bật theo mức giá, khung giờ và lượng hàng còn lại." },
-      { "title": "Xem lại biên lợi nhuận và kế hoạch tồn kho", "body": "So sánh chi phí nguyên liệu, doanh số dự kiến và nhân sự trong cùng một bảng." },
-      { "title": "Thống nhất cách trả lời khách hàng", "body": "Tổng hợp câu hỏi thường gặp và đánh dấu các trường hợp cần xem xét trực tiếp." }
+  "phone": {
+    "greeting": "Chào buổi chiều",
+    "account": "Tài khoản của tôi",
+    "create": "Tạo nội dung",
+    "items": [
+      "Tạo video",
+      "Chỉnh sửa clip",
+      "Tạo áp phích",
+      "Tạo thực đơn"
     ],
-    "signalKicker": "Chỉ số kinh doanh",
-    "signalValue": "+18%",
-    "signalBody": "Tỷ lệ chuyển đổi vào giờ trưa tăng so với tuần trước"
-  },
-  "band": "Một tài khoản kết nối các quyết định hằng ngày, việc cần thực hiện và quá trình phối hợp của đội ngũ.",
-  "capabilities": {
-    "eyebrow": "Tính năng chính",
-    "title": "BossIP hỗ trợ cả tiếp thị lẫn vận hành doanh nghiệp.",
-    "items": [
-      { "title": "Tiếp thị và tăng trưởng", "body": "Lập kế hoạch chiến dịch, viết quảng cáo, soạn bài mạng xã hội và đánh giá hiệu quả từng kênh." },
-      { "title": "Vận hành cửa hàng", "body": "Sắp xếp việc xử lý đơn hàng, tồn kho, ca làm, chăm sóc khách và làm việc với nhà cung cấp thành danh sách rõ ràng." },
-      { "title": "Tài chính và báo cáo", "body": "Tổng hợp doanh thu, chi phí, biên lợi nhuận và dòng tiền, rồi giải thích các thay đổi bằng ngôn ngữ dễ hiểu." },
-      { "title": "Quản lý doanh nghiệp", "body": "Ghi lại nội dung họp, quy định, mục tiêu và dự án, kèm người phụ trách và thời hạn." }
+    "autopilot": "Tự động hóa",
+    "recent": "Gần đây",
+    "preview": "Giao diện mẫu",
+    "states": [
+      "Đã đăng lên Douyin",
+      "Chờ duyệt nội dung áp phích",
+      "Đã bật tự động hóa"
+    ],
+    "notes": [
+      "Quảng cáo kể chuyện",
+      "Áp phích ưu đãi cuối tuần",
+      "Tạo vào thời điểm đã lên lịch"
     ]
   },
-  "workflow": {
-    "eyebrow": "Cách hoạt động",
-    "title": "Từ một yêu cầu đến những việc cụ thể có thể theo dõi.",
+  "video": {
+    "title": "Tạo video từ một yêu cầu.",
+    "description": "Mô tả điều bạn muốn hoặc chọn một mẫu. Bạn có thể chỉnh kịch bản, cảnh quay, phụ đề và nhạc trong quá trình tạo.",
+    "gallery": "Quảng cáo kể chuyện · Video mẫu",
+    "names": [
+      "Quảng cáo kể chuyện thương hiệu",
+      "Đi trước một bước",
+      "Hương vị Con đường Tơ lụa"
+    ],
+    "features": [
+      "Chọn mẫu kể chuyện hoặc dùng ý tưởng của bạn",
+      "Tải clip đã quay lên để AI chỉnh sửa",
+      "Chọn 15 giây, 30 giây hoặc thời lượng tùy chỉnh cùng chất lượng phù hợp",
+      "Lưu cách làm thành mẫu để sử dụng lại"
+    ]
+  },
+  "poster": {
+    "title": "Duyệt nội dung trước khi tạo áp phích.",
+    "description": "Thêm chủ đề và tư liệu, duyệt tiêu đề, phụ đề và nội dung rồi tạo áp phích. Bạn cũng có thể nhập tên món và giá từ ảnh thực đơn.",
     "steps": [
-      { "title": "Nêu mục tiêu", "body": "Ví dụ: “Lên chương trình cho khách quay lại mua tuần sau” hoặc “Giải thích vì sao lợi nhuận tháng này giảm”." },
-      { "title": "Chia nhỏ công việc", "body": "AI hỏi thêm thông tin còn thiếu, sắp xếp tệp và dữ liệu rồi chia công việc thành các bước cụ thể." },
-      { "title": "Thực hiện và đánh giá", "body": "Dùng lại kết quả dưới dạng mẫu, báo cáo và đề xuất cho lần sau để bớt công chuẩn bị." }
+      "Thêm chủ đề và tư liệu",
+      "Duyệt nội dung",
+      "Tạo áp phích"
+    ],
+    "names": [
+      "Quảng bá món đặc trưng",
+      "Thực đơn và bảng giá"
+    ],
+    "gallery": "Mẫu hình ảnh"
+  },
+  "autopilot": {
+    "title": "Tạo nội dung theo lịch của bạn.",
+    "description": "Đặt lịch và giới hạn điểm mỗi lần chạy. Chọn chỉ tạo hoặc tạo rồi đăng. Đăng trực tiếp cần máy tính đám mây đã đăng nhập Douyin.",
+    "settings": "Cài đặt tự động hóa",
+    "history": "Lần chạy gần đây · Ví dụ",
+    "schedule": "Lịch chạy",
+    "action": "Hành động",
+    "cap": "Tối đa mỗi lần",
+    "daily": "Mỗi ngày",
+    "weekday": "Ngày làm việc",
+    "weekly": "Thứ Hai",
+    "only": "Chỉ tạo",
+    "publish": "Tạo và đăng",
+    "points": "30 điểm",
+    "published": "Đã đăng lên Douyin",
+    "ready": "Chờ xác nhận",
+    "scan": "Đăng bằng mã QR",
+    "scanDetail": "Cấp quyền tài khoản Douyin và quét mã QR đăng bài trong Douyin.",
+    "desktop": "Đăng từ máy tính đám mây",
+    "desktopDetail": "Duy trì đăng nhập Douyin Creator Center để trợ lý chuẩn bị, tải lên và đăng video."
+  },
+  "capabilities": {
+    "title": "Tạo, tổ chức và theo dõi trong cùng một nơi.",
+    "items": [
+      {
+        "title": "Máy tính đám mây",
+        "body": "Mở máy đã được cấp trên web và tiếp quản khi cần."
+      },
+      {
+        "title": "Kho tri thức",
+        "body": "Lưu định hướng tài khoản, thông tin sản phẩm và nội dung dùng lại."
+      },
+      {
+        "title": "Trung tâm tài nguyên",
+        "body": "Sắp xếp, xem, tải xuống và dùng lại video, áp phích và tư liệu."
+      },
+      {
+        "title": "Trợ lý cá nhân",
+        "body": "Giao việc bằng văn bản hoặc giọng nói rồi theo dõi tiến độ và việc cần xác nhận."
+      }
     ]
   },
-  "useCases": {
-    "eyebrow": "Tình huống sử dụng",
-    "title": "Để BossIP sắp xếp những việc chủ doanh nghiệp phải xử lý mỗi ngày.",
-    "items": [
-      { "title": "Chủ cửa hàng và chuỗi cửa hàng", "body": "Ra mắt món mới, chạy ưu đãi địa phương, xử lý đánh giá, xếp ca, chuẩn bị hàng và tổng hợp báo cáo tuần." },
-      { "title": "Đội ngũ bán hàng địa phương và thương hiệu", "body": "Soạn nội dung cho từng kênh, giao việc cho nhà sáng tạo, lập ngân sách và theo dõi khách hàng tiềm năng." },
-      { "title": "Doanh nghiệp đang phát triển", "body": "Phân tích kinh doanh, ghi biên bản họp, theo dõi dự án, lập đề xuất cho khách hàng và soạn quy định quản lý." }
-    ]
+  "download": {
+    "app": "BossIP App",
+    "title": "Tạo và đăng trên điện thoại.",
+    "description": "Dùng cùng tài khoản BossIP trên web và ứng dụng để xem sản phẩm, việc tự động và cuộc trò chuyện.",
+    "android": "BossIP cho Android",
+    "button": "Tải bộ cài Android (ZIP)",
+    "heroButton": "Tải cho Android",
+    "metadata": "Phiên bản {{version}} · {{size}} MB · Cập nhật {{date}}",
+    "loading": "Đang kiểm tra bộ cài…",
+    "unavailable": "Tạm thời chưa có bộ cài. Vui lòng thử lại sau.",
+    "retry": "Thử lại",
+    "qr": "Quét mã để mở trang tải",
+    "qrAlt": "Mã QR trang tải BossIP Android chính thức",
+    "wechat": "Nếu dùng WeChat, hãy mở trang này trong trình duyệt từ menu.",
+    "install": "Giải nén ZIP rồi mở tệp APK bên trong. Khi cài lần đầu, hãy làm theo hướng dẫn cấp quyền của Android.",
+    "checksum": "Xem mã kiểm tra SHA-256 của APK"
+  },
+  "getApp": {
+    "title": "Tải ứng dụng",
+    "titleSignedIn": "Đăng ký xong rồi, hãy tải ứng dụng",
+    "body": "Sau khi cài đặt, hãy đăng nhập bằng cùng một tài khoản. Tác phẩm và cuộc trò chuyện được dùng chung giữa web và ứng dụng.",
+    "bodySignedIn": "Tài khoản của bạn là {{account}}. Sau khi cài đặt, hãy đăng nhập ứng dụng bằng tài khoản này. Tác phẩm và cuộc trò chuyện được dùng chung giữa web và ứng dụng.",
+    "apple": "Ở đây chỉ có gói cài đặt Android. Trên iPhone, tạm thời hãy dùng bản web.",
+    "plans": "Chọn gói",
+    "web": "Dùng bản web"
   },
   "faq": {
-    "eyebrow": "Câu hỏi thường gặp",
-    "title": "Những điều chủ doanh nghiệp thường hỏi trước tiên.",
+    "title": "Trước khi bắt đầu",
     "items": [
-      { "q": "BossIP là công cụ trò chuyện hay hệ thống quản lý kinh doanh?", "a": "BossIP là trợ lý kinh doanh trên đám mây. Bạn có thể trò chuyện với trợ lý và theo dõi công việc, tài liệu nguồn và kết quả." },
-      { "q": "Tôi có cần biết kỹ thuật không?", "a": "Bạn chỉ cần mô tả mục tiêu theo cách thông thường. Trợ lý sẽ hỏi thêm nếu thiếu thông tin và tự xử lý bảng tính, tài liệu và trang web." },
-      { "q": "Đội ngũ của tôi có thể dùng chung không?", "a": "Có. Dự án và cuộc trò chuyện nằm trong không gian làm việc chung. Bạn có thể mời đồng nghiệp chia sẻ tài liệu và phân công công việc." }
+      {
+        "q": "Tôi có cần kỹ năng chỉnh sửa hoặc thiết kế không?",
+        "a": "Không. Chọn mẫu hoặc nêu mục tiêu rồi làm theo các bước để thêm tư liệu, duyệt nội dung và xem kết quả."
+      },
+      {
+        "q": "Có thể lên lịch tạo mà chưa đăng không?",
+        "a": "Có. Chọn Chỉ tạo, xem kết quả rồi quyết định có đăng hay không."
+      },
+      {
+        "q": "Tôi có thể đăng lên nền tảng nào?",
+        "a": "BossIP hỗ trợ Douyin bằng mã QR hoặc đăng trực tiếp từ máy tính đám mây đã đăng nhập."
+      },
+      {
+        "q": "Chi phí được tính thế nào?",
+        "a": "Tính theo điểm sử dụng. Thời lượng, gói chất lượng và hình ảnh có thể ảnh hưởng đến chi phí. Xem mức dự kiến trước khi bắt đầu."
+      },
+      {
+        "q": "Cài ứng dụng Android như thế nào?",
+        "a": "Mở APK chính thức đã tải xuống trên điện thoại Android và làm theo hướng dẫn. Trên máy tính, quét mã QR để mở trang tải chính thức."
+      }
     ]
   },
   "final": {
-    "eyebrow": "Sẵn sàng khi bạn cần",
-    "title": "Để AI sắp xếp công việc vận hành hôm nay trước khi việc dồn lại.",
-    "cta": "Bắt đầu ngay"
+    "title": "Tạo video đầu tiên ngay hôm nay."
   },
   "footer": {
     "copy": "Không gian làm việc AI trên đám mây cho vận hành doanh nghiệp.",
     "rights": "© 2026 BossIP",
-    "links": { "terms": "Điều khoản", "privacy": "Quyền riêng tư", "contact": "Liên hệ" }
+    "links": {
+      "terms": "Điều khoản",
+      "privacy": "Quyền riêng tư",
+      "contact": "Liên hệ"
+    }
   }
 }

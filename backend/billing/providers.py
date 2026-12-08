@@ -12,11 +12,12 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Mapping, Protocol
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
 from billing.service import BillingError
 
@@ -31,6 +32,7 @@ class PaymentReceipt(BaseModel):
 
 class PaidReceipt(PaymentReceipt):
     status: str = Field(pattern="^paid$")
+    paid_at: AwareDatetime | None = None
 
 
 class CancelledReceipt(PaymentReceipt):
@@ -68,7 +70,8 @@ class CheckoutResponse(BaseModel):
 class PaymentProvider(Protocol):
     display_name: str
 
-    async def create_checkout(self, *, order_id: str, amount_fen: int, callback_url: str | None) -> Checkout: ...
+    async def create_checkout(self, *, order_id: str, amount_fen: int, callback_url: str | None,
+                              expires_at: datetime | None = None) -> Checkout: ...
     async def verify_webhook(self, body: bytes, headers: Mapping[str, str]) -> VerifiedReceipt | None: ...
 
 
@@ -78,6 +81,8 @@ def signature(secret: str, timestamp: str, body: bytes) -> str:
 
 class HttpPaymentProvider:
     """Version 1 signed JSON contract, with provider-side order-id idempotency."""
+    supports_checkout_expiration = True
+
     def __init__(self, config: dict):
         self.base_url = config["base_url"].rstrip("/")
         self.api_key = config["api_key"]
@@ -87,11 +92,15 @@ class HttpPaymentProvider:
         if urlsplit(self.base_url).scheme != "https" or len(self.secret) < 32 or not self.checkout_hosts:
             raise ValueError("Payment provider requires HTTPS, allowed checkout hosts and a 32+ character secret")
 
-    async def create_checkout(self, *, order_id: str, amount_fen: int, callback_url: str | None) -> Checkout:
+    async def create_checkout(self, *, order_id: str, amount_fen: int, callback_url: str | None,
+                              expires_at: datetime | None = None) -> Checkout:
         if not callback_url:
             raise BillingError("PAYMENT_UNAVAILABLE", "The HTTP payment adapter requires a callback URL")
-        body = json.dumps({"version": 1, "order_id": order_id, "amount_fen": amount_fen,
-                           "currency": "CNY", "callback_url": callback_url}, separators=(",", ":")).encode()
+        payload = {"version": 1, "order_id": order_id, "amount_fen": amount_fen,
+                   "currency": "CNY", "callback_url": callback_url}
+        if expires_at is not None:
+            payload["expires_at"] = expires_at.isoformat()
+        body = json.dumps(payload, separators=(",", ":")).encode()
         timestamp = str(int(time.time()))
         async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
             response = await client.post(self.base_url + "/checkouts", content=body, headers={

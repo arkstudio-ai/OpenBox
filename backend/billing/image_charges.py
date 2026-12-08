@@ -60,7 +60,7 @@ async def reserve(ctx, key, asset_ids, model, tier, *, mark_submitting=None):
             raise BillingError("IMAGE_PRICE_UNAVAILABLE", "The requested image generation has no confirmed price")
         if account is not None:
             await media.check_room_locked(db, account, "图片生成", price.credits,
-                                          legacy_partner_weekly=bool(session.api_key_id))
+                                          legacy_partner_weekly=bool(session.api_key_id), session_id=ctx.session_id)
         refusal = await credit_cap.check_locked(db, session, "image_gen", price.credits)
         if not refusal:
             if mark_submitting:

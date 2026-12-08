@@ -12,7 +12,8 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.light_example import LightExample
 from db.models.media_template import (
-    MediaTemplate as Family, MediaTemplateEdition as Edition, MediaTemplateImport as Import,
+    MediaTemplate as Family, MediaTemplateAdminTrial as AdminTrial, MediaTemplateEdition as Edition,
+    MediaTemplateImport as Import,
     MediaTemplateReview as Review, MediaTemplateSubmission as Submission, MediaTemplateTrial as Trial,
 )
 from db.models.message import Message
@@ -353,9 +354,22 @@ async def _trial_evidence(db, family, edition, session_id):
 
     row = await production._lock(db, session_id, family.owner_id, family.workspace_id)
     trial = await db.get(Trial, session_id, with_for_update=True)
+    if not trial or trial.edition_id != edition.id:
+        raise missing()
+    asset, view = await _trial_output(db, row, edition, family.entry_id)
     form = row.light_production
-    if (not trial or trial.edition_id != edition.id or row.light_entry != family.entry_id
-            or not form.get("media_template_trial") or (form.get("media_template") or {}).get("id") != edition.id):
+    snapshot = {"fields": {key: form[key] for key in _MEDIA_FIELDS if key in form}, "revision": form["revision"],
+                "asset_ids": [a["id"] for a in view["materials"]]}
+    return trial, asset, snapshot
+
+
+async def _trial_output(db, row, edition, entry_id):
+    from light import production
+
+    form = row.light_production
+    pinned = form.get("media_template") or {}
+    if (row.light_entry != entry_id or not form.get("media_template_trial")
+            or pinned.get("id") != edition.id or pinned.get("version") != edition.version):
         raise missing()
     # Advanced turns and post-production repair can also attach media to a
     # session. Only a completed render requested by the guided form counts.
@@ -365,18 +379,16 @@ async def _trial_evidence(db, family, edition, session_id):
     view = (await production._views(db, [row]))[0]
     if view["status"] != "completed" or not view.get("output"):
         raise conflict("请先在精简版完成试做。")
-    asset = await db.scalar(owned_ready_query(family.owner_id, family.workspace_id).where(
+    asset = await db.scalar(owned_ready_query(row.user_id, row.workspace_id).where(
         FileAsset.id == view["output"]["id"], FileAsset.source == "agent",
-    ))
-    if not asset or not _media_matches(family.entry_id, asset.mime):
+    ).with_for_update())
+    if not asset or not _media_matches(entry_id, asset.mime):
         raise conflict("试做的成品已不可用。")
-    if family.entry_id == "video" and "template_video_spec" not in run:
+    if entry_id == "video" and "template_video_spec" not in run:
         restored = await restore_pin(db, form)
         if production._review_old_script(restored):
             raise conflict("旧试做使用了此前的制作规格，请先核对剧本并按本版模板重新试做。")
-    snapshot = {"fields": {key: form[key] for key in _MEDIA_FIELDS if key in form}, "revision": form["revision"],
-                "asset_ids": [a["id"] for a in view["materials"]]}
-    return trial, asset, snapshot
+    return asset, view
 
 
 async def confirm(user_id, workspace_id, edition_id, session_id, output_id):
@@ -400,6 +412,23 @@ async def _copy_evidence(asset, edition_id):
     return {"key": key, "mime": asset.mime, "name": asset.name}
 
 
+async def _freeze_author_trial(db, family, edition, session_id):
+    trial, asset, snapshot = await _trial_evidence(db, family, edition, session_id)
+    if not trial.confirmed_at or trial.output_asset_id != asset.id or trial.snapshot != snapshot:
+        raise conflict("请重新确认本次试做。")
+    material_ids = snapshot["asset_ids"]
+    materials = (await db.scalars(owned_ready_query(family.owner_id, family.workspace_id).where(
+        FileAsset.id.in_(material_ids),
+    ))).all()
+    if len(materials) != len(material_ids):
+        raise conflict("请重新确认完整试做素材。")
+    by_id = {material.id: material for material in materials}
+    trial.snapshot = {**snapshot, "evidence": {
+        "result": await _copy_evidence(asset, edition.id),
+        "materials": [await _copy_evidence(by_id[asset_id], edition.id) for asset_id in material_ids],
+    }}
+
+
 async def submit(user_id, workspace_id, edition_id, session_id, scene):
     from core.oss import get_oss
     from notifications.inbox import add_inbox
@@ -413,9 +442,8 @@ async def submit(user_id, workspace_id, edition_id, session_id, scene):
         await _require_current_draft(db, edition)
         if scene not in (await taxonomy.refresh(force=True)).scene_ids(family.entry_id):
             raise LightError("MEDIA_TEMPLATE_CATEGORY", "请选择该制作类型下的二级分类。", 422)
-        trial, asset, snapshot = await _trial_evidence(db, family, edition, session_id)
-        if not trial.confirmed_at or trial.output_asset_id != asset.id or trial.snapshot != snapshot:
-            raise conflict("请重新确认本次试做。")
+        if session_id is not None:
+            await _freeze_author_trial(db, family, edition, session_id)
         source = await db.scalar(owned_ready_query(user_id, workspace_id).where(FileAsset.id == edition.source_asset_id)
                                  .with_for_update())
         if not source:
@@ -426,22 +454,12 @@ async def submit(user_id, workspace_id, edition_id, session_id, scene):
         copied = await get_oss().copy(source.oss_key, key)
         if not copied or copied["size"] != source.size:
             raise LightError("MEDIA_TEMPLATE_PREVIEW", "样片保存失败，可以重试提交。", 503)
-        evidence = {"result": await _copy_evidence(asset, edition.id)}
-        material_ids = snapshot["asset_ids"]
-        materials = (await db.scalars(owned_ready_query(user_id, workspace_id).where(
-            FileAsset.id.in_(material_ids),
-        ))).all()
-        if len(materials) != len(material_ids):
-            raise conflict("请重新确认完整试做素材。")
-        by_id = {material.id: material for material in materials}
-        evidence["materials"] = [await _copy_evidence(by_id[asset_id], edition.id) for asset_id in material_ids]
         await taxonomy.lock_edit(db)
         if scene not in (await taxonomy.for_write(db)).scene_ids(family.entry_id):
             raise LightError("MEDIA_TEMPLATE_CATEGORY", "请选择该制作类型下的二级分类。", 422)
-        trial.snapshot = {**snapshot, "evidence": evidence}
         edition.preview_key, edition.preview_mime = key, source.mime
         edition.scene, edition.status, edition.submitted_at = scene, "pending", now()
-        db.add(Submission(edition_id=edition.id, trial_session_id=trial.session_id))
+        db.add(Submission(edition_id=edition.id, trial_session_id=session_id))
         reviewers = (await db.execute(select(User.id, User.default_workspace_id).where(
             User.role == "admin", User.is_active.is_(True), User.is_deleted.is_(False),
         ))).all()
@@ -503,54 +521,137 @@ def legacy_status(skill, *, visible=True):
 
 
 
-async def review_detail(edition_id):
+async def _review_edition(db, edition_id, *, lock=False):
+    statement = _edition().where(Edition.id == edition_id, Edition.status != "draft")
+    found = (await db.execute(statement.with_for_update(of=Family) if lock else statement)).first()
+    if not found:
+        raise missing()
+    edition, family = found
+    if lock:
+        await db.refresh(edition)
+    return edition, family
+
+
+def _require_pending(edition):
+    if edition.status != "pending":
+        raise conflict("模板审核状态已变化，请刷新。")
+
+
+async def _latest_admin_trial(db, edition_id, reviewer_id, workspace_id):
+    return (await db.execute(select(AdminTrial, Session).join(Session, Session.id == AdminTrial.session_id)
+                             .where(AdminTrial.edition_id == edition_id, Session.user_id == reviewer_id,
+                                    Session.workspace_id == workspace_id, Session.is_deleted.is_(False))
+                             .order_by(Session.created_at.desc(), Session.id.desc()).limit(1))).first()
+
+
+async def start_admin_trial(reviewer_id, workspace_id, edition_id, lang):
+    from light import production
+    from light.production_form import StartForm
+
     async with get_db_session() as db:
-        found = (await db.execute(_edition().where(Edition.id == edition_id, Edition.status != "draft"))).first()
-        if not found:
-            raise missing()
-        edition, family = found
+        edition, family = await _review_edition(db, edition_id)
+        _require_pending(edition)
+        body = StartForm(entry_id=family.entry_id)
+        pinned = await pin(db, edition, family.entry_id)
+        previous = await _latest_admin_trial(db, edition_id, reviewer_id, workspace_id)
+        previous_id = previous[0].session_id if previous else None
+
+    async def bind(db, row):
+        current, _ = await _review_edition(db, edition_id, lock=True)
+        _require_pending(current)
+        latest = await _latest_admin_trial(db, edition_id, reviewer_id, workspace_id)
+        if (latest[0].session_id if latest else None) != previous_id:
+            raise conflict("管理员试做已更新，请刷新后继续。")
+        db.add(AdminTrial(session_id=row.id, edition_id=edition_id))
+
+    return await production.create(reviewer_id, workspace_id, body, lang, trial=pinned, on_created=bind)
+
+
+async def _admin_trial_output(db, edition, family, reviewer_id, workspace_id, session_id):
+    from light import production
+
+    latest = await _latest_admin_trial(db, edition.id, reviewer_id, workspace_id)
+    if not latest or latest[0].session_id != session_id:
+        raise conflict("请先完成你对当前待审版本的试做。")
+    trial, _ = latest
+    row = await production._lock(db, session_id, reviewer_id, workspace_id)
+    asset, _ = await _trial_output(db, row, edition, family.entry_id)
+    return trial, asset
+
+
+async def confirm_admin_trial(reviewer_id, workspace_id, edition_id, session_id, output_id):
+    async with get_db_session() as db:
+        edition, family = await _review_edition(db, edition_id, lock=True)
+        _require_pending(edition)
+        trial, asset = await _admin_trial_output(db, edition, family, reviewer_id, workspace_id, session_id)
+        if asset.id != output_id:
+            raise conflict("成品已变化，请刷新后重新确认。")
+        if not trial.confirmed_at or trial.output_asset_id != asset.id:
+            trial.output_asset_id, trial.confirmed_at = asset.id, now()
+    return {"session_id": session_id, "output_asset_id": output_id, "confirmed": True}
+
+
+async def _admin_trial_view(db, edition, reviewer_id, workspace_id):
+    from light import production
+
+    latest = await _latest_admin_trial(db, edition.id, reviewer_id, workspace_id)
+    if not latest:
+        return None
+    trial, row = latest
+    view = (await production._views(db, [row]))[0]
+    confirmed = (bool(trial.confirmed_at) and view["status"] == "completed"
+                 and trial.output_asset_id == (view.get("output") or {}).get("id"))
+    return {"session_id": row.id, "status": view["status"], "confirmed": confirmed}
+
+
+async def review_detail(edition_id, reviewer_id, workspace_id):
+    async with get_db_session() as db:
+        edition, family = await _review_edition(db, edition_id)
         submission = await db.get(Submission, edition.id)
-        trial = await db.get(Trial, submission.trial_session_id)
-        snapshot = trial.snapshot
-        evidence = snapshot["evidence"]
+        trial = await db.get(Trial, submission.trial_session_id) if submission and submission.trial_session_id else None
+        snapshot = (trial.snapshot or {}) if trial else {}
+        evidence = snapshot.get("evidence", {})
 
         def display(asset):
-            return _attachment(None, public_key=asset["key"], mime=asset["mime"], name=asset["name"])
+            return _attachment(None, public_key=asset["key"], mime=asset["mime"], name=asset["name"]) if asset else None
 
         return {**item(edition, family, private=True), "owner_id": family.owner_id,
                 "original": _attachment(None, public_key=edition.preview_key, mime=edition.preview_mime,
                                         name=edition.title),
-                "input": snapshot["fields"],
-                "materials": [display(material) for material in evidence["materials"]],
-                "trial_result": display(evidence["result"]),
-                "trial_session_id": trial.session_id,
+                "input": snapshot.get("fields"),
+                "materials": [display(material) for material in evidence.get("materials", [])],
+                "trial_result": display(evidence.get("result")),
+                "trial_session_id": submission.trial_session_id if submission else None,
+                "admin_trial": await _admin_trial_view(db, edition, reviewer_id, workspace_id),
                 "decisions": [{"decision": review.decision, "reviewer_id": review.reviewer_id, "reason": review.reason,
                                "created_at": review.created_at.isoformat()}
                               for review in (await db.scalars(select(Review).where(Review.edition_id == edition.id)
                                                              .order_by(Review.created_at))).all()]}
 
 
-async def decide(edition_id, reviewer_id, decision, reason):
+async def decide(edition_id, reviewer_id, workspace_id, decision, reason, admin_trial_session_id):
     from notifications.inbox import add_inbox
 
     async with get_db_session() as db:
-        found = (await db.execute(_edition().where(Edition.id == edition_id).with_for_update(of=Family))).first()
-        if not found:
-            raise missing()
-        edition, family = found
-        await db.refresh(edition)
+        edition, family = await _review_edition(db, edition_id, lock=True)
         expected = "listed" if decision == "withdrawn" else "pending"
         if edition.status != expected:
             raise conflict("模板审核状态已变化，请刷新。")
         submission = await db.get(Submission, edition.id)
-        trial = await db.get(Trial, submission.trial_session_id)
+        admin_trial = None
         if decision == "listed":
-            if not trial.output_asset_id or not (trial.snapshot or {}).get("evidence") or not edition.preview_key:
+            if not edition.preview_key:
                 raise conflict("审核所需的成品已不可用。")
+            admin_trial, asset = await _admin_trial_output(db, edition, family, reviewer_id, workspace_id,
+                                                           admin_trial_session_id)
+            if not admin_trial.confirmed_at or admin_trial.output_asset_id != asset.id:
+                raise conflict("请先确认你对当前待审版本的试做成品。")
             await db.execute(update(Edition).where(Edition.template_id == edition.template_id, Edition.status == "listed")
                              .values(status="superseded"))
         edition.status = decision
-        db.add(Review(id=ascending("mtr"), edition_id=edition.id, trial_session_id=trial.session_id,
+        db.add(Review(id=ascending("mtr"), edition_id=edition.id,
+                      trial_session_id=submission.trial_session_id if submission else None,
+                      admin_trial_session_id=admin_trial.session_id if admin_trial else None,
                       reviewer_id=reviewer_id, decision=decision, reason=reason, created_at=now()))
         message = {"listed": "模板已上架", "rejected": "模板未通过审核", "withdrawn": "模板已下架"}[decision]
         await add_inbox(db, workspace_id=family.workspace_id, user_id=family.owner_id, kind="media_template_review",

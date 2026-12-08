@@ -529,6 +529,66 @@ async def test_light_chat_tier_is_ignored_on_the_same_assistant_session(monkeypa
             assert (item.model, item.variant) == (session.model, session.variant)
 
 
+async def test_retrying_the_same_render_lists_only_shots_refused_before_creation(monkeypatch):
+    from db.models.video_job import VideoJob
+
+    owner = await _user()
+
+    async def facts(_):
+        return {"plan_id": "free", "paid_plan": False, "desktop": False, "bound": set()}
+
+    monkeypatch.setattr(mode, "_workspace_facts", facts)
+    monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_: None)
+    async with _client(owner) as client:
+        entry = (await client.post("/api/light/productions", json={"entry_id": "video"})).json()
+        path = f"/api/light/productions/{entry['session_id']}"
+        saved = (await client.patch(path, json={"revision": entry["revision"], "page": "review",
+                                                "script": "热菜上桌"})).json()
+        render = {"revision": saved["revision"], "action": "render"}
+        first = await client.post(f"{path}/actions", json={**render, "request_id": uuid4().hex})
+        assert first.status_code == 200, first.text
+        refusal = {"code": "jusuanhub_content_safety_unavailable", "http_status": 503,
+                   "submission_outcome": "rejected", "retryable": True}
+        parameters = {"code": "video_provider_request_rejected", "http_status": 400,
+                      "submission_outcome": "rejected", "retryable": False}
+        now = datetime.now(timezone.utc)
+        async with get_db_session() as db:
+            row = await db.get(Session, entry["session_id"])
+            prefix = row.light_production["run"]["job_prefix"]
+            assert "retry_rejected_jobs" not in row.light_production["run"]
+            # The first run ended without a result, so the App offers Retry.
+            item = await db.get(AgentInboxItem, row.light_production["run"]["id"])
+            item.state, item.canceled_at = "canceled", now
+            ids = {}
+            for shot, error in ((1, refusal), (2, parameters)):
+                ids[shot] = f"video_{uuid4().hex}"
+                db.add(VideoJob(id=ids[shot], user_id=owner["id"], session_id=row.id, kind="segment",
+                                idempotency_key=f"{prefix}:shot{shot}", status="failed", model="JusuanHub-MiniMax-H3",
+                                prompt="热菜上桌", request_data={"shot": shot}, result_data={"submit_error": error},
+                                created_at=now, updated_at=now))
+        retried = await client.post(f"{path}/actions", json={**render, "request_id": uuid4().hex})
+        assert retried.status_code == 200, retried.text
+        async with get_db_session() as db:
+            row = await db.get(Session, entry["session_id"])
+            assert row.light_production["run"]["job_prefix"] == prefix
+            assert row.light_production["run"]["retry_rejected_jobs"] == [ids[1]]
+            instruction = forms.turn_instruction(row, "render")
+        assert "video_generate(action=retry_rejected" in instruction and ids[1] in instruction
+        assert ids[2] not in instruction.split("rejected before generation")[1].split("\n")[0]
+
+
+@pytest.mark.parametrize("edition", [False, True])
+def test_owner_retry_direction_reaches_free_and_edition_renders(edition):
+    run = {"action": "render", "job_prefix": "light:s:1", "retry_rejected_jobs": ["video_1"]}
+    form = {**forms.initial_form("video", "巷口", ""), "script": "热菜上桌", "run": run,
+            **({"builtin_h3": True, "template_recipe": {"title": "edition"}} if edition else {})}
+    session = SimpleNamespace(light_entry="video", light_production=form, id="s", video_model=None)
+    instruction = forms.turn_instruction(session, "render")
+    assert "video_generate(action=retry_rejected" in instruction and '["video_1"]' in instruction
+    form["run"] = {key: value for key, value in run.items() if key != "retry_rejected_jobs"}
+    assert "retry_rejected" not in forms.turn_instruction(session, "render")
+
+
 @pytest.mark.parametrize("decision,length,source", [("template", 20, "template"), ("keep", 15, "custom")])
 async def test_video_template_first_preserves_draft_until_duration_conflict_is_confirmed(monkeypatch, decision, length, source):
     from core.config import OpenBoxConfig

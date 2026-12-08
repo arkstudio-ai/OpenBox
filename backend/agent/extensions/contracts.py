@@ -939,7 +939,7 @@ class RunParticipant(Protocol):
 
     Every method is optional: at each call point the kernel calls, in
     registration order, every registered participant that defines it (the
-    Protocol's own stubs do not count). The lifecycle callbacks run in the caller's transaction
+    Protocol's own stubs do not count). The ``_locked`` callbacks run in the caller's transaction
     after the kernel locked the Session row, writes only through ``db``, never
     commits or opens another database session, and locks only the product's own
     rows after the Session row; its exception rolls the transaction back.
@@ -968,10 +968,13 @@ class RunParticipant(Protocol):
       None; the driver then invalidates that run's questions, revokes it and
       sets the Session idle in the same transaction.
 
-    The question runtime's run end (``question/runtime.py``):
+    The question runtime's run end (``question/runtime.py``), after its
+    transaction committed:
 
-    - ``finished_locked``: a run ended in error or completed idle
-      (``finish_run``), or a lost lease ended it in error.
+    - ``finished``: a run ended in error or completed idle (``finish_run``), or
+      a lost lease ended it in error. It opens its own transaction; its
+      exception is logged and never raised, since the run's outcome is
+      already durable (a notice is not part of the turn).
 
     Optional ``claim_kinds``: the ``(plugin, kind)`` of each ``Claim`` this
     participant carries out (``reserved_locked`` consumes it).
@@ -995,7 +998,7 @@ class RunParticipant(Protocol):
 
     async def cancel_requested_locked(self, db, session, *, expected_run_id: str | None) -> str | None: ...
 
-    async def finished_locked(self, db, session, ticket, *, failed: bool) -> None: ...
+    async def finished(self, ticket, *, failed: bool) -> None: ...
 
 
 class AgentChoice(Protocol):

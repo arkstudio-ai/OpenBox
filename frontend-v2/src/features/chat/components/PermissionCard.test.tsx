@@ -33,6 +33,23 @@ it.each([
   client.clear()
 })
 
+it.each([
+  [["*"], "permission.alwaysScopeProjectAll"],
+  [["/workspace/.env"], "permission.alwaysScopeProject"],
+  [[], "permission.alwaysNotRemembered"],
+])("tells a session's card what Always allow remembers in its project (%j)", (always, scope) => {
+  const request = { id: "permission-4", session_id: "session-1", tool: "read", patterns: ["/workspace/.env"], always }
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+  render(
+    <QueryClientProvider client={client}>
+      <PermissionCard request={request} />
+    </QueryClientProvider>,
+  )
+  expect(screen.getByText(scope)).toBeTruthy()
+  expect(screen.queryByText("permission.alwaysScope")).toBeNull()
+  client.clear()
+})
+
 it("retires a card whose expires_at has passed instead of offering buttons that would 410", () => {
   const request = { id: "permission-2", session_id: "session-1", tool: "doom_loop",
     expires_at: "2000-01-01T00:00:00Z", assistant: { task_id: "t", workspace_id: "w", assistant_session_id: "a", project_id: "p" } }

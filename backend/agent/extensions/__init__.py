@@ -49,7 +49,7 @@ from .interactions import (
     question_changed_locked, question_continuation, question_deadline_changed,
     question_invalidated_locked, question_reply_owned_locked, question_resolved_locked,
     question_superseded_locked, question_visible, question_waiting_locked, read_run_continuation,
-    refuse_approval_reply, register_approval, run_cancel_requested_locked, run_finished_locked,
+    refuse_approval_reply, register_approval, run_cancel_requested_locked, run_finished,
     run_recovered_locked, run_released_locked, run_reserved_locked, take_approval_reply,
     take_question_reply, verify_decisions_locked,
 )

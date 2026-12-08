@@ -17,11 +17,13 @@ from tests.unit.test_batch_parallel_safety import _batch_ctx, state  # noqa: F40
 @pytest.fixture(autouse=True)
 def _isolated_permission_state(monkeypatch):
     permission_mod._approved.clear()
+    permission_mod._project_approved.clear()
     permission_mod._loaded_users.clear()
     permission_mod._pending.clear()
     monkeypatch.setattr(permission_mod, "_get_redis_client", lambda: None)
     yield
     permission_mod._approved.clear()
+    permission_mod._project_approved.clear()
     permission_mod._loaded_users.clear()
     permission_mod._pending.clear()
 
@@ -329,3 +331,93 @@ async def test_batch_grep_reuses_the_same_sensitive_read_authorization(state, mo
 
     assert "Permission denied" in result.output
     assert "No matches" not in result.output
+
+
+@pytest.fixture
+def durable_grants(monkeypatch):
+    """Always replies persist in memory; each row keeps the project it was granted in."""
+    rows = []
+
+    async def loaded(user_id):
+        permission_mod._loaded_users.add(user_id)
+
+    async def persist(user_id, rule, *, project_id=None, raise_on_error=False):
+        rows.append((user_id, project_id, rule.permission, rule.pattern))
+        return True
+
+    monkeypatch.setattr(permission_mod, "load_persisted_rules", loaded)
+    monkeypatch.setattr(permission_mod, "_persist_rule", persist)
+    monkeypatch.setattr(permission_mod.bus, "publish", lambda *_a, **_k: None)
+    return rows
+
+
+async def _answer_always(hooks, tool_id, args, ctx):
+    """Run one call that asks, click Always on its card, and return the call's result."""
+    call = asyncio.create_task(hooks.authorize_tool(tool_id, args, ctx=ctx))
+    for _ in range(100):
+        pending = permission_mod.list_pending("user-a")
+        if pending:
+            break
+        await asyncio.sleep(0)
+    else:
+        pytest.fail(f"{tool_id} did not ask")
+    await permission_mod.reply(pending[0].id, "always", user_id="user-a")
+    return await call
+
+
+@pytest.mark.asyncio
+async def test_an_always_allow_in_one_project_does_not_answer_another(durable_grants):
+    rules = [Rule(permission="bash", pattern="*", action="ask")]
+    in_a = ToolHooks(session_id="session-a", user_id="user-a", config_rules=rules)
+    in_b = ToolHooks(session_id="session-b", user_id="user-a", config_rules=rules)
+    command = {"command": "echo ok"}
+
+    assert await _answer_always(in_a, "bash", command, ToolContext(project_id="project-a")) is None
+
+    assert await in_a.authorize_tool("bash", command, ctx=ToolContext(project_id="project-a"),
+                                     check_only=True) is None
+    elsewhere = await in_b.authorize_tool("bash", command, ctx=ToolContext(project_id="project-b"),
+                                          check_only=True)
+    assert elsewhere is not None and elsewhere.metadata["approval_required"] is True
+    assert durable_grants == [("user-a", "project-a", "bash", "*")]
+
+
+@pytest.mark.asyncio
+async def test_an_always_allow_on_a_secret_file_answers_only_that_file(durable_grants):
+    hooks = ToolHooks(session_id="session-a", user_id="user-a",
+                      config_rules=_get_permission_rules(SimpleNamespace(permission={})))
+    ctx = ToolContext(project_id="project-a")
+
+    assert await _answer_always(hooks, "read", {"file_path": "/workspace/.env"}, ctx) is None
+
+    assert await hooks.authorize_tool("read", {"file_path": "/workspace/.env"}, ctx=ctx,
+                                      check_only=True) is None
+    for other in ("/workspace/.ssh/id_ed25519", "/workspace/config/credentials.json", "/workspace/.env.local"):
+        refused = await hooks.authorize_tool("read", {"file_path": other}, ctx=ctx, check_only=True)
+        assert refused is not None and refused.metadata["approval_required"] is True, other
+    assert durable_grants == [("user-a", "project-a", "read", "/workspace/.env")]
+
+
+@pytest.mark.asyncio
+async def test_an_always_allow_on_a_secret_glob_is_not_remembered_as_a_pattern(durable_grants):
+    hooks = ToolHooks(session_id="session-a", user_id="user-a",
+                      config_rules=_get_permission_rules(SimpleNamespace(permission={})))
+    ctx = ToolContext(project_id="project-a")
+    command = {"command": "ls .env*"}
+
+    assert await _answer_always(hooks, "bash", command, ctx) is None
+
+    piggyback = await hooks.authorize_tool("bash", {"command": "ls .env* ; cat credentials.json"}, ctx=ctx,
+                                           check_only=True)
+    assert piggyback is not None and piggyback.metadata["approval_required"] is True
+    assert durable_grants == []
+
+
+@pytest.mark.asyncio
+async def test_an_account_wide_grant_stored_before_project_scoping_still_answers():
+    permission_mod._approved["user-a"] = [Rule(permission="bash", pattern="*", action="allow")]
+    hooks = ToolHooks(session_id="session-b", user_id="user-a",
+                      config_rules=[Rule(permission="bash", pattern="*", action="ask")])
+
+    assert await hooks.authorize_tool("bash", {"command": "echo ok"}, ctx=ToolContext(project_id="project-b"),
+                                      check_only=True) is None

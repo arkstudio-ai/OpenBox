@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select, tuple_, update
 
-from agent.extensions import agent_session_kind, session_created_locked, session_kind
+from agent.extensions import agent_session_kind, require_installed, session_created_locked, session_kind
 from bus import bus
 from bus.events import SESSION_STATUS, SESSION_TITLE
 from db.base import get_db_session
@@ -174,6 +174,9 @@ async def create_session(
     video_resolution: str = "",
 ) -> Session:
     """Create a new session."""
+    # Without the deployment's plugins the session would get no creation
+    # participants, and the paid tools later run in it no credit hold.
+    require_installed("Creating a session")
     if strict_project:
         from project.workspace import get_project
         if not project_id or await get_project(project_id, user_id, workspace_id or None) is None:

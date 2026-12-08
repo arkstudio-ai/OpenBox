@@ -4,7 +4,8 @@ The kernel used to call ``notifications.events`` itself from question/ and
 permission/ (docs/kernel-refactor/plugin-interfaces.md). These hooks call
 the same functions at the same points, in the same transactions, so the
 notification row locks (``auth.mobile.lock_notification``) are taken where
-they were. Each method resolves the function when it is called.
+they were; only a run's end is told after its transaction committed. Each
+method resolves the function when it is called.
 """
 from __future__ import annotations
 
@@ -28,13 +29,23 @@ class QuestionNotices:
 
 
 class RunNotices:
-    """「任务完成」/「任务失败」 when a run of the question runtime ends."""
+    """「任务完成」/「任务失败」 once a run's end of the question runtime committed.
+
+    Its own transaction: a notice that fails is logged by the kernel and never
+    turns the finished turn into a failed one.
+    """
 
     name = "notifications.runs"
 
-    async def finished_locked(self, db, session, ticket, *, failed):
+    async def finished(self, ticket, *, failed):
+        from db.base import get_db_session
+        from db.models.session import Session
         from notifications.events import task_finished
-        await task_finished(db, session, ticket, failed=failed)
+        async with get_db_session() as db:
+            session = await db.get(Session, ticket.session_id)
+            if session is None or session.is_deleted or session.user_id != ticket.user_id:
+                return
+            await task_finished(db, session, ticket, failed=failed)
 
 
 class ApprovalNotices:

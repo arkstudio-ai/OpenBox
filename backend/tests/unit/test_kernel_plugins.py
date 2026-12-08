@@ -275,6 +275,44 @@ async def test_an_agent_turn_is_refused_without_a_registry():
             await run_loop("s1", "u1")
 
 
+async def test_a_session_is_not_created_without_a_registry():
+    """Without the plugins a session would get no creation participants and its paid tools no hold."""
+    from session.session import create_session
+
+    with _uninstalled():
+        with pytest.raises(KernelExtensionsNotInstalled, match="Creating a session"):
+            await create_session(user_id="u1", workspace_id="w1")
+
+
+async def test_the_light_samples_script_installs_the_production_registry(monkeypatch):
+    """The script creates sessions and calls paid tool bodies directly, so it installs what main.py does."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+    try:
+        import light_samples
+    finally:
+        sys.path.pop(0)
+    installed = []
+
+    class Stop(Exception):
+        pass
+
+    async def account(username):
+        installed.append(ext.require_installed("The script's first query"))
+        raise Stop
+    monkeypatch.setattr(sys, "argv", ["light_samples.py", "--user", "samples"])
+    monkeypatch.setattr(light_samples, "_account", account)
+    monkeypatch.setattr("db.base.init_engine", lambda *args, **kwargs: None)
+    monkeypatch.setattr("cache.redis_cache.RedisCache", lambda url: object())
+    monkeypatch.setattr("cache.set_cache", lambda cache: None)
+    with _uninstalled(), pytest.raises(Stop):
+        await light_samples.main()
+    names = [[item.name for item in registry.run_participants] for registry in installed]
+    assert names == [[item.name for item in kernel_plugins.production_extensions().run_participants]]
+
+
 def test_the_built_in_tools_are_not_registered_from_an_empty_catalogue(monkeypatch):
     from tool import registry
 

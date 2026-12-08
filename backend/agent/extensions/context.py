@@ -79,8 +79,20 @@ def open_context_runs(session_id: str) -> tuple:
 
 
 def prefetch_context(runs: Sequence, turn: ContextTurn) -> None:
-    for _provider, run in runs:
-        run.prefetch(turn)
+    """Let each provider start the turn's work early, under its declared failure policy.
+
+    A prefetch is only a head start: under ``skip`` or ``status`` its failure is
+    logged and the provider's ``contribute`` does the work itself, or fails
+    there and the same policy applies. Under ``raise`` it reaches the run.
+    """
+    for provider, run in runs:
+        try:
+            run.prefetch(turn)
+        except Exception as exc:
+            log.warning("Context provider prefetch failed provider=%s policy=%s error_type=%s",
+                        provider.name, provider.failure, type(exc).__name__)
+            if provider.failure not in (CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS):
+                raise
 
 
 async def _contribution(provider, run, step: ContextStep):

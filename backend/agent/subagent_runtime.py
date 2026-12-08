@@ -70,6 +70,10 @@ class SubagentBusyError(RuntimeError):
     """A continuable child already owns an unfinished activation."""
 
 
+class SubagentCapacityError(RuntimeError):
+    """The Task tree already has its configured number of subagents at work."""
+
+
 @dataclass(frozen=True, slots=True)
 class ActivationRef:
     id: str
@@ -274,6 +278,33 @@ async def _parent_lineage(db, parent: Session) -> tuple[str, str | None, int]:
     return parent_descriptor.root_session_id, parent_descriptor.id, depth
 
 
+async def _require_tree_capacity(db, *, root_session_id: str, user_id: str, project_id: str) -> None:
+    """Refuse a spawn once the root's tree has ``max_active_subagents_per_tree`` children at work.
+
+    Called with the parent Session row locked, so one step's parallel ``task``
+    calls take their turn and cannot pass the count together. Spawns under
+    different parents of one tree lock different rows; they can pass it
+    together, overshooting by at most their own number.
+    """
+    from core.config import get_config
+
+    limit = get_config().max_active_subagents_per_tree
+    at_work = await db.scalar(
+        select(func.count()).select_from(SubagentDescriptor).where(
+            SubagentDescriptor.project_id == project_id,
+            SubagentDescriptor.user_id == user_id,
+            SubagentDescriptor.state == "active",
+            SubagentDescriptor.root_session_id == root_session_id,
+            SubagentDescriptor.active_activation_id.is_not(None),
+        )
+    )
+    if at_work >= limit:
+        raise SubagentCapacityError(
+            f"This task tree already has {at_work} subagents at work (limit {limit}); no subagent was "
+            "started. Wait for a running one to finish, or do this part yourself."
+        )
+
+
 def _activation_metadata(
     *, descriptor_id: str, activation_id: str, child_session_id: str,
     subagent_type: str, generation: int,
@@ -381,6 +412,8 @@ async def accept_spawn(
             return _ref(existing)
 
         root_session_id, parent_descriptor_id, depth = await _parent_lineage(db, parent)
+        await _require_tree_capacity(db, root_session_id=root_session_id, user_id=user_id,
+                                     project_id=parent.project_id)
         from session.session import _insert_user_message_locked, _new_session_record
 
         child_row, published_session = _new_session_record(

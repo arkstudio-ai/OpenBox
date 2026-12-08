@@ -102,7 +102,7 @@ _INTERFACES: dict[str, _Interface] = {
     "hold check": _Interface("HoldCheck", ("name",), ("held_locked", "require_locked", "held", "require"),
                              optional=("claim_kinds",)),
     "run participant": _Interface("RunParticipant", ("name",), optional=(
-        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished_locked",
+        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished",
         "read_continuation", "claim_kinds")),
     "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",)),
     "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),

@@ -1,10 +1,11 @@
 """The kernel plugins this deployment runs (docs/kernel-refactor/plugin-interfaces.md).
 
 This is the one list. main.py installs it at startup, every test starts with it
-(tests/conftest.py), and any other process that runs agent turns or model calls
-installs it the same way (``agent.extensions.install(production_extensions())``);
-the kernel refuses to do either with nothing installed
-(``agent.extensions.require_installed``).
+(tests/conftest.py), and any other process that creates sessions, runs agent
+turns or model calls installs it the same way
+(``agent.extensions.install(production_extensions())``, as
+scripts/light_samples.py does); the kernel refuses to do any of them with
+nothing installed (``agent.extensions.require_installed``).
 
 ``verify`` names what the product cannot run without. A plugin dropped from the
 list, or one whose registration stopped registering, then stops the backend at

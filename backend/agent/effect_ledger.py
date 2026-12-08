@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Literal, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import exists, func, or_, select, text, update
 
 from agent.extensions.contracts import EffectReconciler as ReconcilerPort
 from agent.resource_fence import ResourceFence
@@ -1458,18 +1458,23 @@ async def acknowledge_parked_effects_locked(
     return [row.id for row in rows]
 
 
+def _live_origin_run(db, session_id, tenant_id, run_id, run_generation):
+    """The driver row that shows an effect's origin run still holds a live lease."""
+    return (
+        AgentDriverState.session_id == session_id,
+        AgentDriverState.user_id == tenant_id,
+        AgentDriverState.run_id == run_id,
+        AgentDriverState.generation == run_generation,
+        AgentDriverState.phase != "idle",
+        AgentDriverState.lease_expires_at.is_not(None),
+        AgentDriverState.lease_expires_at > _database_now(db),
+    )
+
+
 async def _origin_run_is_live(db, row: ExternalEffect) -> bool:
     result = await db.execute(
         select(AgentDriverState.session_id)
-        .where(
-            AgentDriverState.session_id == row.session_id,
-            AgentDriverState.user_id == row.tenant_id,
-            AgentDriverState.run_id == row.run_id,
-            AgentDriverState.generation == row.run_generation,
-            AgentDriverState.phase != "idle",
-            AgentDriverState.lease_expires_at.is_not(None),
-            AgentDriverState.lease_expires_at > _database_now(db),
-        )
+        .where(*_live_origin_run(db, row.session_id, row.tenant_id, row.run_id, row.run_generation))
         .limit(1)
     )
     live = result.scalar_one_or_none() is not None
@@ -1807,6 +1812,12 @@ async def recover_external_effects_once(
                     ExternalEffect.prepared_at
                     <= _database_before(db, PREPARED_RECOVERY_GRACE_SECONDS),
                 ),
+                # A live run settles its own effects and the claim below would
+                # skip them; left in, the oldest 32 of them filled every batch.
+                ~exists().where(*_live_origin_run(
+                    db, ExternalEffect.session_id, ExternalEffect.tenant_id,
+                    ExternalEffect.run_id, ExternalEffect.run_generation,
+                )),
             )
             .order_by(ExternalEffect.updated_at, ExternalEffect.id)
             .limit(bounded_limit)

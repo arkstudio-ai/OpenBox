@@ -164,7 +164,7 @@
      "Performs exact string replacements in files.",
      "",
      "Usage:",
-     "- Read the file before editing so old_string matches its current text. If it changed since that read, the edit still applies and the result says to re-read it.",
+     "- Read the file before editing so old_string matches its current text. If it changed since that read, the edit still applies and the result warns you to re-read it.",
      "- Read output prefixes each line with its number and a tab. Match only the text after that tab, with its exact indentation; never include the prefix in old_string or new_string.",
      "- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.",
      "- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.",
@@ -907,7 +907,7 @@
      "",
      "Usage:",
      "- This tool will overwrite the existing file if there is one at the provided path.",
-     "- For an existing file, Read it first. If it changed since that read, it is still overwritten and the result says to re-read it.",
+     "- For an existing file, Read it first. If it changed since that read, it is still overwritten and the result warns you to re-read it.",
      "- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.",
      "- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the user.",
      "- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked."

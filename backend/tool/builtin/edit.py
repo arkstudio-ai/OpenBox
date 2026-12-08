@@ -458,7 +458,7 @@ EDIT_DESCRIPTION = """\
 Performs exact string replacements in files.
 
 Usage:
-- Read the file before editing so old_string matches its current text. If it changed since that read, the edit still applies and the result says to re-read it.
+- Read the file before editing so old_string matches its current text. If it changed since that read, the edit still applies and the result warns you to re-read it.
 - Read output prefixes each line with its number and a tab. Match only the text after that tab, with its exact indentation; never include the prefix in old_string or new_string.
 - ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.
 - Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.

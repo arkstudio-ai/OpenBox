@@ -512,10 +512,13 @@ async def test_a_hold_raised_while_delivering_an_item_is_not_a_delivery_failure(
         recorded.append(item_id)
         return 1, False
 
+    from sandbox.plugin import SandboxExecutionSpace
     monkeypatch.setattr(inbox, "_claimed_delivery_items", claimed_items)
     monkeypatch.setattr("sandbox.assets.deliver_asset_ids", deliver)
     monkeypatch.setattr(inbox, "_record_delivery_failure", record_failure)
-    with ext.use(_holding(_InboxHold())):
+    registry = _holding(_InboxHold())
+    registry.set_execution_space(SandboxExecutionSpace())
+    with ext.use(registry):
         lease = await reserve_run(session_id, user_id)
         try:
             with pytest.raises(_Held):

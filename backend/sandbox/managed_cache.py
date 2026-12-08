@@ -142,7 +142,7 @@ try:
   output.flush();os.fsync(output.fileno())
 finally:os.close(fd)
 '''
-    copied = await ctx.sandbox.execute("python3 -c " + shlex.quote(script) + " " + shlex.quote(json.dumps(pending))
+    copied = await ctx.processes.execute("python3 -c " + shlex.quote(script) + " " + shlex.quote(json.dumps(pending))
                                        + " " + shlex.quote(path) + " " + str(size), timeout=120)
     if copied.exit_code != 0:
         raise RuntimeError("Output retained; pending copy failed")

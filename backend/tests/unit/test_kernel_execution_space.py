@@ -7,21 +7,12 @@ from agent.execution_space import FileSystem, ProcessRunner
 
 
 # Keep the function identity across directory moves. A new call even in the
-# same file (or a copy moved to another owner) increases its count.
+# same file (or a copy moved to another owner) increases its count. The
+# computer tool drives the physical desktop it prepared; every other command
+# runs through the call's process runner (``ctx.processes``).
 _LEGACY = {
-    ("sandbox.assets", "attach_sandbox_image", "execute"): 1,
-    ("sandbox.managed_cache", "stage_output", "execute"): 1,
     ("tool.builtin.computer", "_prepare", "execute"): 1,
     ("tool.builtin.computer", "_execute_locked", "execute"): 1,
-    ("image.tools.generate", "_store_output", "execute"): 1,
-    ("image.tools.generate", "_store_reused", "execute"): 1,
-    ("tool.builtin.share_file", "execute", "execute"): 1,
-    ("video.tools.analyze", "_sample", "execute"): 2,
-    ("video.tools.analyze", "_content_digest", "execute"): 1,
-    ("video.tools.analyze", "_stage", "execute"): 1,
-    ("video.tools.analyze", "execute", "execute"): 1,
-    ("video.tools.analyze", "_execute_screen_text", "execute"): 1,
-    ("tool.builtin.view_image", "execute", "execute"): 1,
 }
 _OPERATIONS = {name for protocol in (FileSystem, ProcessRunner) for name, method in vars(protocol).items()
                if not name.startswith("_") and callable(method)}

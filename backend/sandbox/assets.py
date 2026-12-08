@@ -13,6 +13,7 @@ import base64
 import re
 import shlex
 
+from agent.execution_space import AssetDeliveryError
 from core.log import create_logger
 from core.oss import OssClient
 
@@ -47,17 +48,6 @@ esac
 
 #: Container ids that already have the tool this process lifetime.
 _installed: set[str] = set()
-
-
-class AssetDeliveryError(RuntimeError):
-    """A claimed prompt cannot execute before its attachments are available."""
-    def __init__(self, *, expected_asset_ids, missing_asset_ids,
-                 code="delivery_failed", retryable=True):
-        self.expected_asset_ids = tuple(expected_asset_ids)
-        self.missing_asset_ids = tuple(missing_asset_ids)
-        self.code = code
-        self.retryable = retryable
-        super().__init__("Attachment delivery incomplete")
 
 
 def _use_internal_oss(oss: OssClient) -> bool:
@@ -164,9 +154,13 @@ async def _session_project(db, session_id: str | None, user_id: str) -> str | No
 
 
 async def deliver_asset_ids(session_id: str, user_id: str, asset_ids,
-                            *, run_fence=None, strict=True, expected_asset_ids=None,
+                            *, run_fence=None, expected_asset_ids=None,
                             delivery_id=None) -> list[str]:
-    """Deliver a claimed inbox's assets through the current per-user desktop."""
+    """Deliver a claimed inbox's assets through the current per-user desktop.
+
+    The execution space's ``transfer`` (sandbox/plugin.py); raises
+    ``agent.execution_space.AssetDeliveryError`` when they cannot all land.
+    """
     from sqlalchemy import select
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -379,7 +373,7 @@ async def attach_sandbox_image(
         # Keyed by the machine, not the conversation.
         await ensure_cli(ctx.sandbox, getattr(ctx.sandbox, "base_url", "") or ctx.session_id)
         put_url = oss.presign_put(key, mime, expires_sec=600, internal=_use_internal_oss(oss))
-        push = await ctx.sandbox.execute(
+        push = await ctx.processes.execute(
             f'PATH="$HOME/.local/bin:$PATH" obx-file put {shlex.quote(path)} {shlex.quote(put_url)} {shlex.quote(mime)}',
             timeout=120,
         )

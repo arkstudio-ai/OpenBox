@@ -741,10 +741,9 @@ async def test_reserved_accepted_prompt_is_resumed_without_replaying_running_wor
         _user_id,
         asset_ids,
         *,
-        strict=False,
         expected_asset_ids=None,
+        delivery_id=None,
     ):
-        assert strict is True
         assert expected_asset_ids == asset_ids
         delivered.append(asset_ids)
         if delivery_fails:

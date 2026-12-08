@@ -46,7 +46,7 @@ async def execute(args: ViewImageArgs, ctx: ToolContext) -> ToolResult:
     except OssNotConfigured:
         return _failure("image_storage_unavailable", "view_image unavailable", "Image storage is not configured.")
 
-    probe = await ctx.sandbox.execute(
+    probe = await ctx.processes.execute(
         f"stat -c %s {shlex.quote(path)} && file --brief --mime-type {shlex.quote(path)}",
         timeout=15,
         workdir=ctx.workdir,

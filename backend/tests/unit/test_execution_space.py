@@ -87,10 +87,32 @@ async def test_only_a_physical_desktop_binds_the_model_request_and_it_cannot_ski
     assert await capture(None, None) is None  # a client with no desktop binds nothing
 
 
+class LocalSpace:
+    """A provider a test binds services from; a run opens nothing in it."""
+
+    async def open(self, session_id, user_id, *, run=None):
+        return None
+
+    def refusal(self, error):
+        return None
+
+    async def prepare(self, space, session_id):
+        pass
+
+    async def finish(self, space):
+        pass
+
+    async def transfer(self, session_id, user_id, asset_ids, *, expected_asset_ids, delivery_id=None):
+        raise RuntimeError("nothing to transfer into")
+
+    async def release(self, session_id, user_id):
+        pass
+
+
 def test_a_registered_execution_space_chooses_both_services():
     files, processes = object(), object()
 
-    class Space:
+    class Space(LocalSpace):
         name = "probe"
 
         def files(self, ctx):
@@ -147,7 +169,7 @@ class MemoryFiles:
         return sorted(k for k in self.contents if k.startswith(path) and k.endswith(pattern[1:]))
 
 
-class TestSpace:
+class TestSpace(LocalSpace):
     __test__ = False
     name = "alternate"
 
@@ -212,11 +234,12 @@ async def test_path_approval_and_queued_body_use_the_same_selected_files(monkeyp
     args = {"path": ".", "pattern": "*.txt"}
     with ext.use(registry):
         first.aliases["/workspace/project"] = "/restricted"
-        denied = await hooks.wrap_execute("glob", glob_tool.execute, args, ctx, part_id="deny")
+        denied = await hooks.wrap_execute("glob", glob_tool.execute, args, ctx, part_id="deny", tool_info=glob_tool)
         assert denied.metadata["blocked"] and first.probes == ["/workspace/project"]
 
         first.aliases.clear()
-        prepared = await hooks.prepare_execute("glob", glob_tool.execute, args, ctx, part_id="allow")
+        prepared = await hooks.prepare_execute("glob", glob_tool.execute, args, ctx, part_id="allow",
+                                                tool=glob_tool)
         assert prepared.blocked_result is None
         space.fs = replacement
         replacement.contents = {"/workspace/project/unapproved.txt": "wrong backend"}
@@ -264,3 +287,101 @@ async def test_bash_owns_stream_idle_judgment_and_cancellation_on_the_selected_r
     else:
         runner.kill_command.assert_awaited_once_with(567)
         assert result.metadata["exit_code"] == 0
+
+
+@pytest.mark.parametrize("raised", ["subscription", "not_ready"])
+async def test_a_refusal_raised_in_a_tool_body_is_reported_as_it_always_was(monkeypatch, raised):
+    """A lasting refusal raised as a PermissionError is "Sandbox unavailable", not a lost connection."""
+    from agent.hooks import ToolHooks
+    from permission.permission import Rule
+    from sandbox.entitlement import SandboxSubscriptionRequired
+    from sandbox.wuying_desktop_service import DesktopNotReady
+
+    error = (SandboxSubscriptionRequired() if raised == "subscription"
+             else DesktopNotReady({"state": "channel_down"}))
+
+    async def body(args, ctx):
+        raise error
+
+    hooks = ToolHooks("refused-space", config_rules=[Rule(permission="*", pattern="*", action="allow")])
+    result = await hooks.wrap_execute("glob", body, {"pattern": "*"}, ToolContext(workdir="/workspace"),
+                                      part_id="refused")
+    if raised == "subscription":
+        assert result.title == "Sandbox unavailable" and result.output == error.detail
+        assert result.metadata == {"error": True, **error.payload}
+    else:
+        assert result.title == "Error in glob" and result.output == "channel_down"
+        assert result.metadata["failure_code"] == "tool_exception"
+
+
+def test_the_sandbox_reads_its_own_refusals():
+    from sandbox.entitlement import SandboxSubscriptionRequired
+    from sandbox.plugin import DesktopAssigning, SandboxExecutionSpace
+    from sandbox.privacy import PrivateRuntimeUnavailable
+    from sandbox.wuying_desktop_service import DesktopNotReady
+
+    space = SandboxExecutionSpace()
+    paid = space.refusal(SandboxSubscriptionRequired())
+    assert (paid.code, paid.retryable, paid.detail) == (
+        "SANDBOX_SUBSCRIPTION_REQUIRED", False, SandboxSubscriptionRequired.detail)
+    assert paid.evidence == SandboxSubscriptionRequired().payload
+    ready = space.refusal(DesktopNotReady({"state": "channel_down", "api_key": "never-copy-this"}))
+    assert ready.retryable and ready.evidence == {
+        "code": "DESKTOP_NOT_READY", "state": "channel_down",
+        "detail": "无影云正在准备或暂不可用。普通对话可继续，sandbox 准备好后请重试执行。"}
+    assert "never-copy-this" not in str(ready)
+    assigning = space.refusal(DesktopAssigning("assigning"))
+    assert assigning.retryable and assigning.evidence == {
+        "code": "DESKTOP_NOT_READY", "state": "assigning",
+        "detail": "无影云正在完成分配。普通对话可继续，桌面就绪后请重试执行。"}
+    private = space.refusal(PrivateRuntimeUnavailable())
+    assert not private.retryable and private.evidence == PrivateRuntimeUnavailable().payload
+    assert space.refusal(RuntimeError("not a refusal")) is None
+
+
+async def test_a_run_opens_the_sandbox_without_preparing_it_and_refuses_a_desktop_being_assigned(monkeypatch):
+    from unittest.mock import AsyncMock
+    from sandbox import plugin, sandbox_manager
+
+    prepared = []
+
+    async def get_client(session_id, *, user_id, prepare=True):
+        prepared.append(prepare)
+        return SimpleNamespace(desktop_id="d1")
+
+    monkeypatch.setattr(sandbox_manager, "get_client", get_client)
+    monkeypatch.setattr("sandbox.entitlement.subscription_sandbox_enabled", lambda: True)
+    subscribed = AsyncMock()
+    monkeypatch.setattr("sandbox.entitlement.require_sandbox_subscription", subscribed)
+    monkeypatch.setattr("sandbox.wuying_desktop_service.unsettled_pool_state",
+                        AsyncMock(side_effect=[None, "assigning"]))
+    space, run = plugin.SandboxExecutionSpace(), SimpleNamespace(workspace_id="w1")
+    assert (await space.open("s1", "u1", run=run)).desktop_id == "d1"
+    with pytest.raises(plugin.DesktopAssigning):
+        await space.open("s1", "u1", run=run)
+    # An operation outside a run (a snapshot, a revert) acquires and prepares the space.
+    assert (await space.open("s1", "u1")).desktop_id == "d1"
+    assert prepared == [False, False, True]
+    assert [call.args for call in subscribed.await_args_list] == [("w1",), ("w1",)]
+
+
+async def test_without_a_provider_a_run_has_no_space_and_attachments_have_nowhere_to_go():
+    from snapshot import snapshot
+
+    with ext.use(ext.KernelExtensions()):
+        assert await ext.open_execution_space("s1", "u1", run=SimpleNamespace(workspace_id="w1")) is None
+        assert ext.execution_space_refusal(RuntimeError("anything")) is None
+        with pytest.raises(RuntimeError, match="No execution space"):
+            await ext.transfer_assets("s1", "u1", ["a1"], expected_asset_ids=["a1"])
+        await ext.release_execution_space("s1", "u1")
+        await ext.prepare_execution_space(object(), "s1")
+        await ext.finish_execution_space(object())
+        assert await snapshot.track("s1", None, user_id="u1") is None
+
+
+def test_a_sandbox_keeps_bounded_snapshots_while_the_managed_cache_runs(monkeypatch):
+    client = sandbox_client.SandboxClient("desktop.invalid", 80, "test")
+    monkeypatch.delenv("OPENBOX_MANAGED_CACHE", raising=False)
+    assert client.bounded_snapshots is False
+    monkeypatch.setenv("OPENBOX_MANAGED_CACHE", "1")
+    assert client.bounded_snapshots is True

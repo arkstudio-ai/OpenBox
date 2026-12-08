@@ -123,6 +123,7 @@ async def test_attach_runs_end_to_end_and_carries_the_relation(monkeypatch, mime
 
     ctx = SimpleNamespace(run_fence=None, user_id="u1", session_id="s1", message_id="m1",
                           part_id="p1", sandbox=_Sandbox())
+    ctx.processes = ctx.sandbox
 
     asset_id, size = await module.attach_sandbox_image(
         ctx, "/workspace/shot1", mime, 1234, name="shot1",

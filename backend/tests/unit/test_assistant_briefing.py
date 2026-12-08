@@ -122,7 +122,8 @@ async def test_a_briefing_turn_only_reads_and_says_so(monkeypatch):
 
     async def stream(**kwargs):
         seen.append({"tools": sorted(tool.id for tool in kwargs["tools"].values()),
-                     "system": json.dumps(kwargs["system"], ensure_ascii=False)})
+                     "system": json.dumps(kwargs["system"], ensure_ascii=False),
+                     "instructions": kwargs["messages"][-1]["content"]})
         yield {"type": "text_delta", "text": "今日简报：昨天没有新结果。"}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
@@ -135,6 +136,7 @@ async def test_a_briefing_turn_only_reads_and_says_so(monkeypatch):
     [request] = seen
     assert set(request["tools"]) <= briefing.BRIEFING_TOOLS and "status.briefing" in request["tools"]
     assert not {"tasks.submit", "tasks.followup", "requests.answer", "memory.remember"} & set(request["tools"])
-    assert "daily briefing" in request["system"]
+    # The briefing view is this turn's instruction, after the history; the system prompt stays the main one's.
+    assert briefing.SYSTEM in request["instructions"] and "This turn is the user's daily briefing" not in request["system"]
     [item] = await briefing_inputs(main)
     assert (item.state, item.outcome) == ("settled", "succeeded")

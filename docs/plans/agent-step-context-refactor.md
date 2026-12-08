@@ -393,7 +393,7 @@ OpenBox 发送的请求暴露了两处可以避免的变化。首次加载 Skill
 
 | 行为 | v2 的实现与验收条件 |
 |---|---|
-| 平台策略与用户资料 | 助理简报、报告、任务恢复、工具收窄和桌面可用性走提供方系统角色。Light 表单、商家资料、参考图说明、输出语言名称及已保存的结果随当前输入提供。普通文件、工具结果和摘要保留原文中的标记。真实用户输入保持原角色与顺序。见[提示组装](../../backend/agent/loop.py)和[请求回归](../../backend/tests/unit/test_stable_prefix_requests.py)。 |
+| 平台策略与用户资料 | 助理简报、报告、任务恢复、工具收窄和桌面可用性走提供方系统角色。Light 表单、商家资料、参考图说明、输出语言名称及已保存的结果随当前输入提供。普通文件、工具结果和摘要保留原文中的标记。真实用户输入保持原角色与顺序。见[提示组装](../../backend/agent/loop.py)和[请求回归](../../backend/tests/unit/test_stable_prefix_requests.py)。此后这些本步指令改为历史之后的一条本步消息，系统消息在一次运行内保持不变，见[审查修复计划](v2-review-fixes.md)的重构 5。 |
 | 连发与停止 | 受理事务保存每条普通输入，下一回合按序领取。用户点停止后暂停尚未领取的人工输入，两端刷新可查看并撤回；真正的新发送可唤醒，重试同一发送请求不会意外重启。见[收件箱](../../backend/agent/inbox.py)。此后改为停止时取消并退回输入框，见[变更设计](stop-returns-queued-input.md)。 |
 | 批量工具与计费 | 先做整批授权与预检，再按并行上限派发。控制异常停止派发并取消在途工作；未派发、已取得结果和已开始但结果未知分别收尾。图片与视频按用户、会话、输入和实际请求核对业务回执。换租约或模型更换计费键后仍能找到原作业，用户新增制作请求时可再次生成。已接单、成品就绪、失败和结果未知分别计数。见[批量执行](../../backend/agent/tools/nested_runtime.py)。 |
 | 桌面读取 | 主文件保留自己的结果。路径权限探测同时发现候选目录指令，仅对命中的文件另开只读作用域，按相同用户和文件系统校验后才交给模型。无目录规则的模拟物理桌面路径仍为三次请求。见[指令解析](../../backend/session/instruction.py)。 |
@@ -433,7 +433,7 @@ OpenBox 发送的请求暴露了两处可以避免的变化。首次加载 Skill
 |---|---|
 | 用户选择或寻找 Skill | Web 和移动端把点选转成文本 `@skill:名称`，首个模型请求未直接拿到正文。自然语言任务已有 `skill_search` 和 `skill`，紧凑模式下常用内置目录默认关闭。若照搬 DSH 的全量名称和描述，目录会随技能数增长。本地将 15 项内置描述扩为 100 项，按 DSH 格式和 `o200k_base` 分词约 8,100 tokens。该数值是合成样本。[Web 入口](../../frontend-v2/src/features/chat/hooks/useMentionMenu.ts) · [移动端入口](../../mobile/lib/features/chat/widgets/composer/composer.dart) · [现有目录与加载器](../../backend/skill/skill_tool.py) |
 | 上一步的 token 用量决定本步是否压缩 | 当前计量会排除摘要替换前的用量，但复用旧用量时没有核对本步模型和工具定义。上一步有很多工具、下一步只允许回复时，旧值可能使本步提前裁剪或摘要。实际发生频率待测。[用量基线](../../backend/agent/context/token_accounting.py) · [压力判断](../../backend/agent/context/pressure.py) |
-| 连续两步发给模型的内容 | 本地两步回放将工具从 11 个缩到 1 个。启用稳定布局后，两步 system 消息的公共前缀从 25,326 增至 30,200 字符，首步增加 783 字符。工具定义依然变化。这个回放只验证布局，供应商实际缓存读取量、费用和延迟须另测。[回放用例](../../backend/tests/unit/test_stable_prefix_requests.py) · [提示词布局](../../backend/agent/prompts/layout.py) |
+| 连续两步发给模型的内容 | 本地两步回放将工具从 11 个缩到 1 个。启用稳定布局后，两步 system 消息的公共前缀从 25,326 增至 30,200 字符，首步增加 783 字符。工具定义依然变化。这个回放只验证布局，供应商实际缓存读取量、费用和延迟须另测。[回放用例](../../backend/tests/unit/test_stable_prefix_requests.py) · [提示词布局](../../backend/agent/loop.py) |
 | Agent 单步编排 | 每步已有请求、供应商尝试和回复对象，但 16 个阶段都接收完整 `_Run`。准备请求、准入和结算能修改哪些跨步状态，难以从签名判断。[步骤编排](../../backend/agent/loop.py) · [请求快照](../../backend/agent/model/request.py) |
 
 ## 目标与范围
@@ -550,7 +550,7 @@ GPT 工具稳定组在这组样本的积分下降约 43%，首文本中位数略
 |---|---|---|
 | 1A | Web、Flutter、会话和助手任务传递 `selected_skills`。Skill 插件在派发前核对真人输入、工具权限及来源版本，点选的正文随首个请求进入模型。同名来源按工作区已有优先级解析，拒绝、待批、来源变化和离线分别有回归。一批 Inbox 补充可包含多条消息，点选逐条核验、同名正文只展示一次。普通任务通过短目录和搜索发现技能。 | 点选不再依靠文本标记触发。点选与工具执行共用名称校验、目录规则、读取和正文渲染。单条输入最多点选 32 个不同技能，两个客户端在超限时保留草稿。目录上限为 3,000 字符，100/500 项安装目录有定向覆盖。[选择投影](../../backend/skill/selection.py) · [Skill 回归](../../backend/tests/unit/test_selected_skill.py) |
 | 1B | 在成功的步骤用量里保存冻结请求摘要、消息数、当时的本地输入估数和估算器版本。只有消息按相同前缀追加时，才把上次实测输入高于估数的差额带入本次。切模型、改工具定义、换分词器及恢复无版本旧记录都会重算。 | 删除跨步裸 token 值和裁剪后单独补偿的路径。计量信息留在内部持久记录，会话 API 继续返回用量。原生工具搜索可能更换传输形式，走当次估算。[计量实现](../../backend/agent/context/budget.py) · [预算回归](../../backend/tests/unit/test_context_budget.py) |
-| 2 | 普通请求共用一种前缀布局，把步内工具收窄、修复要求和产品状态置于尾部，消息接收时间跟随该条消息。工具定义始终反映本步授权。原生工具搜索采用独立的固定指引，回退时使用便携搜索提示。聊天、分块摘要和摘要重试均对来自正文的平台标签作转义。 | 删除 `stable_prompt_prefix`、`accepted_time_outside_system_prompt`、`resident_skill_catalogue`、`skill_mention_rule` 四个生产开关及旧分支。读取旧配置时忽略退役键。[布局](../../backend/agent/prompts/layout.py) · [旧配置回归](../../backend/tests/unit/test_agent_tuning_config.py) |
+| 2 | 普通请求共用一种前缀布局，把步内工具收窄、修复要求和产品状态置于尾部，消息接收时间跟随该条消息。工具定义始终反映本步授权。原生工具搜索采用独立的固定指引，回退时使用便携搜索提示。聊天、分块摘要和摘要重试均对来自正文的平台标签作转义。 | 删除 `stable_prompt_prefix`、`accepted_time_outside_system_prompt`、`resident_skill_catalogue`、`skill_mention_rule` 四个生产开关及旧分支。读取旧配置时忽略退役键。[布局](../../backend/agent/loop.py) · [旧配置回归](../../backend/tests/unit/test_agent_tuning_config.py) |
 | 3 | 首次调用和重试共用准备函数，租约与模型身份由编排层传入。准入复核当前预算和会话模式，结算读取执行结果和策略，编排层据此写入。 | 三个阶段的直接接口已收窄，投影与供应商尝试等回调仍通过 `partial` 持有完整 `_Run`。`_StepReply` 从 8 个字段减为 5 个，另删重复的缓存键和用量状态。结构检查将整轮、本步输入、结算的字段上限分别收紧到 104、15、5。回归覆盖取消、额度拒绝、已付费工具结果和恢复。[回合编排](../../backend/agent/loop.py) · [副作用回归](../../backend/tests/unit/test_effect_ledger.py) |
 
 ### 六项补充工作的原始分支结果（截至 2608220b）

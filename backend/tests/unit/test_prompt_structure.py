@@ -9,10 +9,10 @@ import pytest
 import core.config as config_mod
 from agent import extensions as ext
 from agent.agent import AGENTS, AgentDef, get_agent
+from agent.context.request_messages import _append_step_instructions
 from agent.model.llm import build_litellm_messages
 from agent.tools.prompt_visibility import build_tool_visibility_fragment
 from agent.prompts import base as B
-from agent.prompts import layout as L
 from agent.prompts import sections as SEC
 from agent.prompts import system as S
 from agent.tools.resolution import strip_denied
@@ -409,27 +409,33 @@ async def _requests(state, *, eligible):
     agent, light_parts, (first, second) = _states()[state]
     stable = await _system(agent, tools=eligible["build"] if agent == "build" else None,
                            kind="assistant" if agent == "assistant" else "normal")
-    tail = [build_tool_visibility_fragment(["read", "capability_search"], strategy="portable", deferred_count=3)]
-    requests = []
-    for history, fragments in ((HISTORY, first), (HISTORY + STEP, second)):
-        system = L.step_system([*stable, *light_parts], fragments, tail)
-        requests.append((fragments, build_litellm_messages(system, list(history), MODEL)))
-    return requests
+    system = [*stable, *light_parts,
+              build_tool_visibility_fragment(["read", "capability_search"], strategy="portable", deferred_count=3)]
+    return [(fragments, build_litellm_messages(system, _append_step_instructions(list(history), fragments), MODEL))
+            for history, fragments in ((HISTORY, first), (HISTORY + STEP, second))]
 
 
 @pytest.mark.parametrize("state", sorted(_states()))
-async def test_platform_instructions_use_the_system_role(tuning, offline_prompt, eligible, state):
+async def test_platform_instructions_follow_the_history(tuning, offline_prompt, eligible, state):
+    """The step's instructions change between the two requests; the system message and the history do not."""
     tuning(browser_prompt_on_demand=True)
     offline_prompt("light")
-    for fragments, sent in await _requests(state, eligible=eligible):
-        assert sent[0]["role"] == "system"
-        assert all(fragment in sent[0]["content"] for fragment in fragments)
-        assert [m["content"] for m in sent if m["role"] == "user"] == [HISTORY[0]["content"]]
+    (first_fragments, first), (second_fragments, second) = await _requests(state, eligible=eligible)
+    assert first[0]["role"] == "system" and first[0] == second[0]
+    assert first[:len(HISTORY) + 1] == second[:len(HISTORY) + 1]
+    for fragments, sent in ((first_fragments, first), (second_fragments, second)):
+        assert not any(fragment in sent[0]["content"] for fragment in fragments)
+        history = sent[1:len(sent) - bool(fragments)]
+        assert [m["content"] for m in history if m["role"] == "user"] == [HISTORY[0]["content"]]
+        if fragments:
+            assert sent[-1]["role"] == "user" and all(fragment in sent[-1]["content"] for fragment in fragments)
 
 
-def test_layout_keeps_the_visibility_fragment_in_the_system_tail():
-    assert L.step_system(["base", "env"], ["guided", "", "repair"], ["visibility", "structured"]) == [
-        "base", "env", "guided", "repair", "visibility", "structured"]
+def test_step_instructions_are_one_reminder_after_the_history():
+    history = [{"role": "user", "content": "hi"}]
+    assert _append_step_instructions(history, ()) == history
+    assert _append_step_instructions(history, ("guided", "repair")) == [
+        *history, {"role": "user", "content": "<system-reminder>\nguided\n\nrepair\n</system-reminder>"}]
 
 
 async def test_light_fragment_hands_the_guided_form_to_the_step_context(monkeypatch):

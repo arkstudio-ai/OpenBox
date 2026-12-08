@@ -416,7 +416,7 @@ def build_tool_visibility_fragment(
 
 
 # Use the session's static, permission-filtered tool set for the system prompt.
-# The system role also carries the current step’s narrower permissions.
+# The current step’s narrower permissions follow the history (agent/loop.py _build_step_system).
 
 #: In the stable fragment of the eager strategies, after the static names.
 STABLE_NARROWING_SENTENCE = (
@@ -455,7 +455,7 @@ def step_visibility_note(
     static_deferred_count: int,
     deferred_count: int,
 ) -> str:
-    """The system instruction for what this step changes about the static fragment; "" for nothing."""
+    """The step instruction for what this step changes about the static fragment; "" for nothing."""
     static, visible = frozenset(static_names), frozenset(step_names)
     if not visible:
         return STEP_NO_TOOLS if static else ""
@@ -472,7 +472,7 @@ def step_listing_note(
     *,
     fetchable: Iterable[str],
 ) -> str:
-    """The system instruction for the listed names a narrowed step cannot fetch; "" when it can fetch them all.
+    """The step instruction for the listed names a narrowed step cannot fetch; "" when it can fetch them all.
 
     Nothing when capability_search is not callable either: ``step_visibility_note``
     then says that nothing can be fetched.
@@ -499,7 +499,7 @@ def stable_tool_visibility(
     resident_prompts: Iterable[tuple[str, str]] = (),
     fetchable: Iterable[str] = (),
 ) -> tuple[str, str]:
-    """Build the shared system fragment and this step's narrower system instructions.
+    """Build the shared system fragment and the instructions for this step's narrowing.
 
     ``static_tools`` is the loop's ``prompt_tools`` (never one step's
     narrowing); ``step_tool_names``, ``deferred_count`` and ``fetchable``

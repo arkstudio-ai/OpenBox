@@ -866,7 +866,7 @@ v2 不是白手起家。v1 有一批经过生产验证的实现，**应当**移�
 | 文件面板内容预览 | **新增后端端点** `GET /api/containers/{id}/files/content?path=` | 转发容器 `/read_file` 并去行号（backend/api/files.py，本次唯一后端改动） |
 | 终端 | WS `/ws/terminal/{containerId}?ticket=` PTY 字节透传 | 完整实现（xterm，懒加载） |
 | 浏览器面板 | WS `/ws/dev-browser/auto?ticket=` 截图流 | 移植 v1 协议 + 设计稿皮肤 |
-| 权限/提问交互（设计稿未覆盖） | `permission.asked` / `question.asked` | **必须补**：行内卡片，沿用设计语言（后端流程依赖它） |
+| 权限/提问交互（设计稿未覆盖） | `question.asked`（审批是 `detail.kind = "approval"` 的提问卡片，见 [durable-approvals](../../docs/plans/durable-approvals.md)） | **必须补**：行内卡片，沿用设计语言（后端流程依赖它） |
 | 字号缩放（root zoom） | — | 按对接文档建议改为 html 根字号 + rem |
 
 ### D.4 实施期发现并修复的后端问题（2026-08-20 联调）

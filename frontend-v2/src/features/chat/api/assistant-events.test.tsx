@@ -84,7 +84,7 @@ it("rebuilds the snapshot on a gap and continues after its matching high-water m
     .mockResolvedValueOnce(response(ready(10)))
   const { client } = mount()
   const taskKey = assistantKeys.task("owner", "workspace", "older-task")
-  const requestsKey = [...assistantKeys.requests("owner", "workspace"), "permission"]
+  const requestsKey = [...assistantKeys.requests("owner", "workspace"), "question"]
   client.setQueryData(taskKey, { stale: true })
   client.setQueryData(requestsKey, { stale: true })
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))

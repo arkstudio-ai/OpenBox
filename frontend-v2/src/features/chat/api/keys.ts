@@ -7,6 +7,5 @@ export const chatKeys = {
   liveHistory: (userId: string, sessionId: string) => ["messages-live", userId, sessionId] as const,
   todo: (userId: string, sessionId: string) => ["todo", userId, sessionId] as const,
   config: (userId: string) => ["config", userId] as const,
-  permissions: (userId: string) => ["permissions", userId] as const,
   questions: (userId: string) => ["questions", userId] as const,
 }

@@ -40,7 +40,7 @@ export function readApprovalDetail(value: unknown): ApprovalCardDetail | null {
  * environment: the whole tool (`*`), the exact secret paths asked, or nothing
  * when a target is a wildcard. Null when the request does not say.
  */
-export function alwaysScope(tool: string, always: string[] | null | undefined, t: TFunction): string | null {
+export function alwaysScope(tool: string, always: string[] | null, t: TFunction): string | null {
   if (!always) return null
   if (!always.length) return t("permission.alwaysNotRemembered")
   if (always.length === 1 && always[0] === "*") return t("permission.alwaysScopeProjectAll", { tool })

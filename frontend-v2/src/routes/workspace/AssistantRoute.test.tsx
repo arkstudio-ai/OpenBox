@@ -69,7 +69,7 @@ function route(url: string) {
   if (url === "/api/agent/session/main") return session
   if (url.startsWith("/api/agent/session/main/history?")) return { messages: history, has_more: false }
   if (url === "/api/agent/question") return pendingQuestions
-  if (url === "/api/agent/permission" || url === "/api/agent/agent") return []
+  if (url === "/api/agent/agent") return []
   if (url === "/api/agent/config") return {}
   if (url === "/api/assistant/requests/waiting") return { items: [] }
   if (url === "/api/assistant/watch") return { items: [], has_more: false }

@@ -432,7 +432,7 @@ export interface AppConfig {
 }
 
 export interface AssistantRequestBinding {
-  kind: "question" | "permission"
+  kind: "question"
   task_id: string
   assistant_session_id: string
   workspace_id: string
@@ -443,19 +443,6 @@ export interface AssistantRequestBinding {
   options_hash: string
 }
 
-export interface PermissionRequest {
-  id: string
-  session_id: string
-  tool: string
-  action?: string
-  input?: Record<string, unknown>
-  title?: string
-  created_at?: string
-  patterns?: string[]
-  always?: string[]
-  expires_at?: string | null
-  assistant?: AssistantRequestBinding | null
-}
 export interface QuestionOption {
   label: string
   description?: string

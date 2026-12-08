@@ -9,6 +9,7 @@ import { useUserId } from "./messages"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import { pendingSendIdentity } from "../lib/pending-send"
+import { useChatPollInterval } from "../hooks/useChatPollInterval"
 
 export interface QuestionReceipt {
   ok: boolean
@@ -18,8 +19,7 @@ export interface QuestionReceipt {
   task_id?: string
   state?: "accepted" | "applying" | "applied" | "failed"
   accepted_at?: string
-  request_kind?: "question" | "permission"
-  action?: "once" | "always" | "reject"
+  request_kind?: "question"
   error_code?: string
 }
 
@@ -50,8 +50,11 @@ export async function postQuestionReply(userId: string, requestId: string, body:
   }
 }
 
-export function useQuestionsQuery() {
+export function useQuestionsQuery(busy = false) {
   const userId = useUserId()
+  // An approval card waits inside a live run, so the session stays busy rather
+  // than turning waiting_input; without the socket, poll for it while busy.
+  const interval = useChatPollInterval(busy, { online: false, offline: 5_000 })
   return useQuery({
     queryKey: chatKeys.questions(userId),
     queryFn: async ({ signal }) => {
@@ -60,6 +63,7 @@ export function useQuestionsQuery() {
       return { items, read }
     },
     refetchOnMount: "always",
+    refetchInterval: interval,
   })
 }
 

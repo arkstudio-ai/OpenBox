@@ -1,13 +1,12 @@
 // The single WS → store bridge. Mounted once on ChatRoute: every message/part/
 // tool event lands in the stream store; todo.updated invalidates the todo query;
-// permission/question prompts land in the pending store; a reconnect refetches
-// the current session snapshot and the pending lists it may have missed.
+// questions (approval cards included) land in the pending store; a reconnect
+// refetches the current session snapshot and the pending questions it may have missed.
 import { useCallback, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "@/shared/ui/Toast"
 import { useQueryClient } from "@tanstack/react-query"
 import { wsClient } from "@/shared/ws/client"
-import { interactionRequestId } from "@/shared/ws/events"
 import { chatKeys } from "../api/keys"
 import { useUserId } from "../api/messages"
 import { usePendingStore } from "../stores/pending"
@@ -158,8 +157,6 @@ export function useChatEvents(sessionId: string, surface?: "assistant" | "worksp
           "todo.updated",
           (d) => void qc.invalidateQueries({ queryKey: chatKeys.todo(userId, d.sessionId) }),
         ),
-        wsClient.on("permission.asked", (d) => pending.addPermission(d)),
-        wsClient.on("permission.replied", (d) => pending.removePermission(interactionRequestId(d))),
         wsClient.on("question.asked", (d) => {
           pending.addQuestion(d)
           void qc.invalidateQueries({ queryKey: chatKeys.questions(userId) })
@@ -173,10 +170,7 @@ export function useChatEvents(sessionId: string, surface?: "assistant" | "worksp
             if (d.session_id) void qc.invalidateQueries({ queryKey: chatKeys.messages(userId, d.session_id) })
           }),
         ),
-        wsClient.on("__connected", () => {
-          void qc.invalidateQueries({ queryKey: chatKeys.permissions(userId) })
-          void qc.invalidateQueries({ queryKey: chatKeys.questions(userId) })
-        }),
+        wsClient.on("__connected", () => void qc.invalidateQueries({ queryKey: chatKeys.questions(userId) })),
       ]
       return () => {
         for (const off of offs) off()

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { http } from "@/shared/api/http"
+import { useAuthStore } from "@/shared/api/auth-store"
+import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import type { QuestionRequest } from "@/shared/types/api"
 import { usePendingStore } from "../stores/pending"
 import { QuestionDock } from "./QuestionDock"
@@ -142,6 +144,25 @@ describe("an approval card in the question dock", () => {
     fireEvent.click(screen.getByRole("button", { name: "question.submit" }))
     await waitFor(() =>
       expect(http.post).toHaveBeenCalledWith("/api/agent/question/q1", { answers: [["始终允许"]] }),
+    )
+  })
+
+  it("answers an assistant Task's approval card (listed under My tasks) bound to the card shown", async () => {
+    useAuthStore.setState({ user: { id: "u1" } as never })
+    useWorkspaceStore.setState({ currentId: "w1" })
+    const binding = { kind: "question" as const, task_id: "t1", assistant_session_id: "main", workspace_id: "w1",
+      project_id: "p1", run_id: "r1", generation: 1, request_revision: "a".repeat(64), options_hash: "b".repeat(64) }
+    mount({ ...card({}), assistant: binding })
+    expect(screen.getByText("permission.title")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }))
+    fireEvent.click(screen.getByRole("button", { name: "question.submit" }))
+    await waitFor(() =>
+      expect(http.post).toHaveBeenCalledWith(
+        "/api/agent/question/q1",
+        expect.objectContaining({ answers: [["允许一次"]], expected_request_revision: binding.request_revision,
+          options_hash: binding.options_hash, source_ref: { kind: "card" }, reply_id: expect.any(String) }),
+        { headers: { "X-Workspace-Id": "w1" } },
+      ),
     )
   })
 })

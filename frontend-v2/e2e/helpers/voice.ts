@@ -85,7 +85,6 @@ const LISTS = new Set([
   "/api/agent/project",
   "/api/agent/session",
   "/api/agent/agent",
-  "/api/agent/permission",
   "/api/agent/question",
   "/api/agent/skill",
   "/api/agent/command",

@@ -109,16 +109,12 @@
   "permission": {
     "title": "Xin quyền",
     "body": "Agent muốn thực hiện thao tác này:",
-    "allow": "Cho phép",
-    "allowAlways": "Luôn cho phép",
-    "deny": "Từ chối",
     "targets": "Đối tượng lần này: {{targets}}",
     "alwaysScopeProjectAll": "Luôn cho phép sẽ không hỏi lại về {{tool}}, chỉ trong dự án này và cùng loại môi trường (sandbox hoặc máy tính đám mây)",
     "alwaysScopeProject": "Luôn cho phép chỉ ghi nhớ các đối tượng này, chỉ trong dự án này và cùng loại môi trường (sandbox hoặc máy tính đám mây): {{patterns}}",
     "alwaysNotRemembered": "Có đối tượng chứa ký tự đại diện, nên Luôn cho phép chỉ áp dụng cho lần này và lần sau sẽ hỏi lại",
     "details": "Xem đầy đủ chi tiết thao tác",
-    "countdown": "Nếu không có trả lời trong {{time}}, trợ lý sẽ tiếp tục mà không có quyền này",
-    "expired": "Yêu cầu duyệt này đã hết hạn (không có trả lời trong 5 phút). Trợ lý đã tiếp tục mà không có quyền này; bạn không cần làm gì thêm."
+    "countdown": "Nếu không có trả lời trong {{time}}, trợ lý sẽ tiếp tục mà không có quyền này"
   },
   "question": {
     "title": "Agent muốn xác nhận",
@@ -633,7 +629,6 @@
       "review": "Đọc hết rồi trả lời bằng chữ",
       "reviewHint": "Đọc xong toàn bộ phần dưới, bạn có thể trả lời tôi trong ô nhập.",
       "reviewed": "Đã hiện đầy đủ. Bạn có thể trả lời trong ô nhập; \"OK\" chỉ đồng ý cho lần này.",
-      "morePermissions": "Xem thêm yêu cầu duyệt",
       "replyUncertain": "Chưa chắc câu trả lời đã đến — hãy gửi lại đúng lựa chọn đó.",
       "receipts": "Biên nhận trả lời gần đây",
       "questionReceipts": "Trả lời câu hỏi gần đây",

@@ -185,7 +185,7 @@ function safeJson(input: Record<string, unknown>): string {
   }
 }
 
-/** Compact one-line preview of a request input (permission card, etc.). */
+/** Compact one-line preview of a request input (approval card, etc.). */
 export function previewInput(input?: Record<string, unknown>): string {
   if (!input || Object.keys(input).length === 0) return ""
   return safeJson(input)

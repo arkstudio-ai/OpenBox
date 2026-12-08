@@ -121,7 +121,7 @@ function responseFor(path: string): unknown {
       token_usage: {},
     }
   if (path === "/api/agent/session/main-assistant/history") return { messages: [], has_more: false }
-  if (path === "/api/agent/agent" || path === "/api/agent/permission") return []
+  if (path === "/api/agent/agent") return []
   if (path === "/api/agent/question" || path === "/api/agent/skill" || path === "/api/agent/command")
     return []
   if (path.startsWith("/api/admin/trajectories/sessions"))

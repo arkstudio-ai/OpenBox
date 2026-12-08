@@ -96,7 +96,7 @@ test("failed sends restore the full suggestion as a draft", async ({ page }) => 
   await expect(group(page)).toHaveCount(0)
 })
 
-test("running, waiting, error, permissions and read-only hide chips", async ({ page }) => {
+test("running, waiting, error, pending questions and read-only hide chips", async ({ page }) => {
   await fixture(page)
   for (const state of ["busy", "waiting_input", "error"]) {
     await page.getByRole("button", { name: state, exact: true }).click()
@@ -104,7 +104,7 @@ test("running, waiting, error, permissions and read-only hide chips", async ({ p
     await page.getByRole("button", { name: "idle", exact: true }).click()
     await expect(group(page)).toBeVisible()
   }
-  for (const name of ["Toggle permission", "Toggle read only"]) {
+  for (const name of ["Toggle question", "Toggle read only"]) {
     await page.getByRole("button", { name }).click()
     await expect(group(page)).toHaveCount(0)
     await page.getByRole("button", { name }).click()
@@ -242,7 +242,7 @@ test("the loading row leaves drafts usable and follows visibility and reduced-mo
   await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled()
   await page.getByRole("textbox").fill("")
   await expect(loading(page)).toBeVisible()
-  for (const name of ["Toggle permission", "Toggle read only"]) {
+  for (const name of ["Toggle question", "Toggle read only"]) {
     await page.getByRole("button", { name }).click()
     await expect(loading(page)).toHaveCount(0)
     await page.getByRole("button", { name }).click()

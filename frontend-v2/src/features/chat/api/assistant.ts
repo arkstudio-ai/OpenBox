@@ -146,7 +146,7 @@ export const assistantKeys = {
   snapshot: (userId: string, workspaceId: string | null) => ["assistant", userId, workspaceId, "snapshot", "unread"] as const,
   unread: (userId: string, workspaceId: string | null) => ["assistant", userId, workspaceId, "unread"] as const,
   task: (userId: string, workspaceId: string | null, taskId: string) => ["assistant", userId, workspaceId, "task", taskId] as const,
-  /** Pending questions and permission requests, one page set per kind below this prefix. */
+  /** Pending questions: the Tasks' own (approval cards included) and those waiting in other conversations. */
   requests: (userId: string, workspaceId: string | null) => ["assistant", userId, workspaceId, "requests"] as const,
   /** The sidebar's watched conversations. */
   watch: (userId: string, workspaceId: string | null) => ["assistant", userId, workspaceId, "watch"] as const,

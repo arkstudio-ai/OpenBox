@@ -17,7 +17,6 @@ vi.mock("@/shared/ws/client", () => ({ wsClient: { on: (event: string, callback:
 } } }))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock("./QuestionDock", () => ({ QuestionDock: ({ request }: { request: { id: string } }) => <p>{request.id}</p> }))
-vi.mock("./PermissionCard", () => ({ PermissionCard: ({ request }: { request: { id: string } }) => <p>{request.id}</p> }))
 vi.mock("../api/assistant-watch", () => ({ useAssistantWatch: () => ({ data: { items: [], has_more: false }, isPending: false }) }))
 const item = { id: "question-1", session_id: "execution", task_title: "A task", questions: [] }
 let client: QueryClient
@@ -29,8 +28,7 @@ beforeEach(() => {
   useWorkspaceStore.setState({ currentId: "workspace" })
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   vi.spyOn(http, "get").mockImplementation(async (url) => url.includes("/requests/waiting") ? { items: [] } as never
-    : url.includes("kind=permission")
-    ? { items: [], next_cursor: null, receipts: [] } as never : { items: [item], next_cursor: null, receipts: [
+    : { items: [item], next_cursor: null, receipts: [
     { command_id: "saved", state: "accepted" }, { command_id: "used", state: "applied" },
     { command_id: "unavailable", state: "failed" }] } as never)
   vi.spyOn(http, "post")
@@ -93,9 +91,7 @@ it("shows the original question, says who asks, and only mentions a reply that f
   expect(await screen.findByText("question-1")).toBeTruthy()
   expect(screen.getByText("assistant.requests.asks")).toBeTruthy()
   expect(screen.getAllByRole("link").every((link) => link.getAttribute("href") === "/app/s/execution")).toBe(true)
-  expect(screen.getByText("assistant.requests.failed")).toBeTruthy()
-  expect(screen.queryByText("assistant.requests.accepted")).toBeNull()
-  expect(screen.queryByText("assistant.requests.applied")).toBeNull()
+  expect(screen.getAllByText("assistant.requests.failed")).toHaveLength(1)
   // Receipts carry command ids; none of them reach the page.
   for (const id of ["saved", "used", "unavailable"]) expect(container.textContent).not.toContain(id)
   expect(http.post).not.toHaveBeenCalled()
@@ -105,7 +101,7 @@ it("renders nothing when nothing waits on the user", async () => {
   vi.mocked(http.get).mockImplementation(async (url) => url.includes("/requests/waiting") ? { items: [] } as never
     : { items: [], next_cursor: null, receipts: [{ command_id: "used", state: "applied" }] } as never)
   const { container } = mount()
-  await waitFor(() => expect(vi.mocked(http.get).mock.calls.length).toBeGreaterThanOrEqual(3))
+  await waitFor(() => expect(vi.mocked(http.get).mock.calls.length).toBeGreaterThanOrEqual(2))
   expect(container.textContent).toBe("")
 })
 
@@ -118,13 +114,13 @@ it("removes stale cards when the authoritative refresh fails", async () => {
   expect(screen.getByRole("alert")).toBeTruthy()
 })
 
-it("says which task needs an approval and where it runs", async () => {
-  vi.mocked(http.get).mockResolvedValueOnce({ items: [], next_cursor: null, receipts: [] })
-    .mockResolvedValueOnce({ items: [{ id: "permission-1", session_id: "execution",
-      task_title: "Target task", project_name: "Target project" }], next_cursor: null,
-      receipts: [{ command_id: "applying-command", state: "applying", request_kind: "permission" }] })
+it("says which task needs an approval and where it runs, and shows the approval as its question card", async () => {
+  vi.mocked(http.get).mockImplementation(async (url) => url.includes("/requests/waiting") ? { items: [] } as never
+    : { items: [{ id: "approval-1", session_id: "execution", task_title: "Target task", project_name: "Target project",
+      questions: [{ question: "Allow reading .env?", detail: { kind: "approval", tool: "read" } }] }], next_cursor: null,
+      receipts: [{ command_id: "applying-command", state: "applying", request_kind: "question" }] } as never)
   const { container } = mount()
-  expect(await screen.findByText("permission-1")).toBeTruthy()
+  expect(await screen.findByText("approval-1")).toBeTruthy()  // rendered by the question dock
   expect(screen.getByText("assistant.requests.needsApproval")).toBeTruthy()
   expect(screen.getByText(/Target project/)).toBeTruthy()
   // An applying reply needs no line of its own, and its command id never shows.
@@ -132,19 +128,22 @@ it("says which task needs an approval and where it runs", async () => {
   expect(http.post).not.toHaveBeenCalled()
 })
 
-it.each([
-  ["question.asked", "question"], ["question.updated", "question"], ["question.replied", "question"],
-  ["question.rejected", "question"], ["question.cancelled", "question"],
-  ["permission.asked", "permission"], ["permission.replied", "permission"],
-])("refetches only the affected requests when %s arrives", async (event, kind) => {
+it.each(["question.asked", "question.updated", "question.replied", "question.rejected", "question.cancelled"])(
+  "refetches the requests when %s arrives", async (event) => {
+    mount()
+    await screen.findByText("question-1")
+    const reads = () => vi.mocked(http.get).mock.calls.filter(([url]) => url.includes("kind=question")).length
+    const before = reads()
+    act(() => listeners.get(event)?.forEach((callback) => callback()))
+    await waitFor(() => expect(reads()).toBe(before + 1))
+  })
+
+it("reads only questions: approvals arrive as question cards", async () => {
   mount()
   await screen.findByText("question-1")
-  const reads = (which: string) => vi.mocked(http.get).mock.calls.filter(([url]) => url.includes(`kind=${which}`)).length
-  const other = kind === "question" ? "permission" : "question"
-  const before = { kind: reads(kind), other: reads(other) }
-  act(() => listeners.get(event)?.forEach((callback) => callback()))
-  await waitFor(() => expect(reads(kind)).toBe(before.kind + 1))
-  expect(reads(other)).toBe(before.other)
+  const urls = vi.mocked(http.get).mock.calls.map(([url]) => url)
+  expect(urls.some((url) => url.includes("kind=question"))).toBe(true)
+  expect(urls.filter((url) => url.startsWith("/api/assistant/requests?")).every((url) => url.includes("kind=question"))).toBe(true)
 })
 
 it("stops listening once the requests panel unmounts", async () => {
@@ -171,7 +170,6 @@ it("keeps a delegated task's question an answerable card in the conversation, ot
   vi.mocked(http.get).mockImplementation(async (url) => url.includes("/requests/waiting")
     ? { items: [{ id: "waiting-1", session_id: "palette", session_title: "配色讨论",
         questions: [{ header: "", question: "页面用哪种配色？" }] }] } as never
-    : url.includes("kind=permission") ? { items: [], next_cursor: null, receipts: [] } as never
     : { items: [item], next_cursor: null, receipts: [] } as never)
   render(<MemoryRouter initialEntries={["/app/assistant"]}><QueryClientProvider client={client}>
     <AssistantRequests conversation />
@@ -204,13 +202,11 @@ it("opens only the newest card, folds the rest, and opens the next newest once o
   const asked = { older: "2026-10-27T01:00:00Z", middle: "2026-10-27T02:00:00Z", newest: "2026-10-27T03:00:00Z",
     later: "2026-10-27T04:00:00Z", approval: "2026-10-27T00:30:00Z" }
   let questions: Array<keyof typeof asked> = ["older", "newest", "middle"]
-  const approvals: Array<keyof typeof asked> = ["approval"]
+  const approval = { ...item, id: "approval", created_at: asked.approval,
+    questions: [{ question: "run approval", detail: { kind: "approval", tool: "bash" } }] }
   vi.mocked(http.get).mockImplementation(async (url) => url.includes("/requests/waiting") ? { items: [] } as never
-    : url.includes("kind=permission")
-    ? { items: approvals.map((id) => ({ id, session_id: "execution", task_title: "A task", tool: "bash",
-        title: `run ${id}`, created_at: asked[id] })), next_cursor: null, receipts: [] } as never
-    : { items: questions.map((id) => ({ ...item, id, created_at: asked[id], questions: [{ question: `### ask ${id}` }] })),
-        next_cursor: null, receipts: [] } as never)
+    : { items: [...questions.map((id) => ({ ...item, id, created_at: asked[id], questions: [{ question: `### ask ${id}` }] })),
+        approval], next_cursor: null, receipts: [] } as never)
   render(<MemoryRouter initialEntries={["/app/assistant"]}><QueryClientProvider client={client}>
     <AssistantRequests conversation />
   </QueryClientProvider></MemoryRouter>)

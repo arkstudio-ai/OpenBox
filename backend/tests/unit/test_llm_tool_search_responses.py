@@ -781,6 +781,27 @@ def test_replay_preserves_exact_order_and_rejects_orphans():
         build_openai_native_replay_sequence([{"stream_seq": 1, "data": output}])
 
 
+@pytest.mark.parametrize("native", [False, True], ids=["portable", "native-replay"])
+def test_pruned_tool_output_reads_the_same_in_either_projection(native):
+    from agent.context.message_projection import project_messages
+
+    pruned = {"type": "tool", "id": "part_read", "call_id": "call_read", "tool": "read", "status": "completed",
+              "input": {"file_path": "/workspace/notes.txt"}, "output": "the full old file body",
+              "stream_seq": 1, "state": {"time": {"compacted": 1}}}
+    message = SimpleNamespace(id="message_a", role="assistant", parts=[pruned], error=None)
+    search = {"type": "tool_search_call", "call_id": "search-1", "execution": "server", "arguments": {}}
+    projected = project_messages(
+        [message], guard_parts=lambda parts: parts,
+        provider_replay_by_message={"message_a": [{"stream_seq": 0, "item": search}]} if native else None,
+    )
+    if native:
+        outputs = [item["output"] for row in projected for item in row.get("_responses_input_items", ())
+                   if item["type"] == "function_call_output"]
+    else:
+        outputs = [row["content"] for row in projected if row.get("role") == "tool"]
+    assert outputs == ["[Old tool result content cleared]"]
+
+
 class _FakeResponse:
     def __init__(self, status_code: int, *, body: bytes = b"", lines=()):
         self.status_code = status_code

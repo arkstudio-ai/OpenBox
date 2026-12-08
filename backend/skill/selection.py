@@ -9,6 +9,7 @@ from html import escape
 from weakref import WeakKeyDictionary
 
 from agent.extensions import TurnInputRefused, plugin_state, set_plugin_state
+from agent.turn_state import is_compaction_control
 from core.log import create_logger
 from models.message import TextPart
 from skill.provider import ScopeKey, SkillDefinition, skill_registry_for
@@ -28,15 +29,9 @@ def _selected(part):
             and not part.ignored and part.origin_ref.get("selected_skills"))
 
 
-def _compaction_resume(user):
-    return user is not None and any(
-        isinstance(part, TextPart) and part.synthetic and part.origin == "system_recovery"
-        and part.origin_ref.get("entrypoint") in {"compaction_continuation", "stage_summary_continuation"}
-        for part in user.parts)
-
-
 def _needs_turn_inputs(messages, latest):
-    if _compaction_resume(latest):
+    # After a compaction the selection may survive only in the fenced turn's input.
+    if is_compaction_control(latest):
         return True
     if latest is None or not any(isinstance(part, TextPart) and (part.synthetic or part.origin_ref.get("inbox_id"))
                                  for part in latest.parts):
@@ -44,7 +39,7 @@ def _needs_turn_inputs(messages, latest):
     # A steer or system continuation may follow a selection in this turn. The
     # fenced Driver, not the user-role message sequence, identifies the turn.
     return any(message.role == "user" and message is not latest
-               and (_compaction_resume(message) or any(_selected(part) for part in message.parts))
+               and (is_compaction_control(message) or any(_selected(part) for part in message.parts))
                for message in messages)
 
 

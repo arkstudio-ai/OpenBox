@@ -11,6 +11,7 @@ from core.token import token_estimate
 from agent.context.history import to_llm_messages
 from agent.model.stream import iter_until_abort
 from agent.context.budget import RequestPrefix, count_payload, measure_request, summary_output_tokens
+from agent.turn_state import COMPACTION_RESUME_ORIGIN, STAGE_RESUME_ORIGIN
 
 log = create_logger("compaction")
 
@@ -70,7 +71,6 @@ Keep any completed evidence ledger from earlier summaries verbatim.
 
 STAGE_SUMMARY_TAIL_TOKENS = 32_000
 STAGE_EVIDENCE_HEADING = "## Previously reported source evidence (verbatim)"
-STAGE_RESUME_ORIGIN = "stage_summary_continuation"
 _SOURCE_URL = re.compile(r"https?://[^\s<>]+")
 _MEDIA_TIME = re.compile(r"(?<![\d:])(?:\d{1,2}:)?\d{1,2}:[0-5]\d(?![\d:])")
 
@@ -91,14 +91,6 @@ def stage_evidence_text(messages: list) -> str:
             if _SOURCE_URL.search(text) and _MEDIA_TIME.search(text) and text not in evidence:
                 evidence.append(text)
     return "\n\n".join(evidence)
-
-
-def is_stage_summary_continuation(message) -> bool:
-    for part in message.parts or ():
-        origin = part.get("origin_ref") if isinstance(part, dict) else getattr(part, "origin_ref", None)
-        if origin and origin.get("entrypoint") == STAGE_RESUME_ORIGIN:
-            return True
-    return False
 
 
 async def project_compaction_memory_view(messages: list, *, session_id: str, user_id: str) -> list:
@@ -1092,7 +1084,7 @@ async def process_compaction(
             session_id=session_id,
             text="Context was compacted. Continue working on the current task.",
             origin="system_recovery", origin_ref={
-                "entrypoint": STAGE_RESUME_ORIGIN if stage_summary else "compaction_continuation",
+                "entrypoint": STAGE_RESUME_ORIGIN if stage_summary else COMPACTION_RESUME_ORIGIN,
             },
             agent=session.agent if session else "build",
             model=model_id,

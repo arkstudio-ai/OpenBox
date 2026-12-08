@@ -28,13 +28,13 @@ from dataclasses import replace
 from typing import Any
 
 from agent.context.compaction import (
-    STAGE_RESUME_ORIGIN,
     create_compaction,
     process_compaction,
     prune_tool_outputs,
 )
 from agent.context.budget import AttemptMeasurement, ContextBudget, RequestPrefix, measure_request
 from agent.step_result import StepOutcome, StepResult
+from agent.turn_state import STAGE_RESUME_ORIGIN
 from bus import bus
 from bus.events import SESSION_ERROR
 from core.log import create_logger

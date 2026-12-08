@@ -199,24 +199,39 @@ def test_an_all_agent_is_not_treated_as_a_subagent_only(with_config):
 
 # ── what a custom agent is allowed to do ──
 
-BUILD_ONLY_WORKFLOW_TOOLS = {
-    "image_gen",
-    "video_project",
-    "video_generate",
-    "video_transcribe",
-    "video_render",
-    "creator_context",
-    "skill_manage",
-}
+def _declared(tool_id, **declaration):
+    return ToolInfo(id=tool_id, description=f"Use {tool_id}.", parameters=_Args, execute=_execute, **declaration)
 
 
-def test_a_custom_agent_does_not_inherit_build_only_workflows(with_config):
+@pytest.fixture
+def declared_tools(monkeypatch):
+    """Registered tools that name built-in agents instead of being listed in agent/agent.py."""
+    from tool.framework import registry
+    monkeypatch.setattr(registry, "_tools", {})
+    for tool in (_declared("shared_reader", agents={"build", "plan"}), _declared("media_workflow", build_only=True),
+                 _declared("plugin_tool", agents={"build"}, source="custom")):
+        registry.register(tool)
+
+
+def test_built_in_agents_offer_the_tools_that_declare_them(declared_tools, with_config):
+    with_config({})
+    assert mod.get_agent("build").tools[-2:] == ["shared_reader", "media_workflow"]
+    assert mod.get_agent("plan").tools[-1] == "shared_reader"
+    assert "shared_reader" not in mod.get_agent("general").tools
+    # Trust comes from the registration channel: a platform plugin cannot join a built-in agent.
+    assert "plugin_tool" not in mod.get_agent("build").tools
+    assert mod.build_only_tools() == {"media_workflow"}
+    with pytest.raises(ValueError, match="build-only"):
+        _declared("both", agents={"plan"}, build_only=True)
+
+
+def test_a_custom_agent_does_not_inherit_build_only_workflows(declared_tools, with_config):
     with_config({"reviewer": AgentOverride()})
     reviewer = mod.get_agent("reviewer")
 
     assert reviewer.mode == "all"
     assert "reviewer" in {agent.name for agent in mod.list_subagents()}
-    assert BUILD_ONLY_WORKFLOW_TOOLS.isdisjoint(reviewer.tools)
+    assert "shared_reader" in reviewer.tools and "media_workflow" not in reviewer.tools
 
 
 def test_a_custom_agent_may_explicitly_opt_into_a_workflow_tool(with_config):

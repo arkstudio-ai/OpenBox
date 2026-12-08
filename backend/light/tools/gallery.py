@@ -265,7 +265,7 @@ async def execute(args: Plan, ctx: ToolContext) -> ToolResult:
 
 
 gallery_tool = define_tool(
-    TOOL_ID,
+    TOOL_ID, agents={"build"},
     description="Film the five scenes from the App's saved gallery form, then attach an Aliyun IMS edit. Supply the scenes in playback order. Reference choices are constrained to the current template and uploaded product.",
     parameters=Plan,
     execute=execute,

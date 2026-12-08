@@ -16,7 +16,7 @@ import pytest
 
 import core.config as config_mod
 from agent.tools import prompt_visibility as V
-from agent.agent import AGENTS, AgentDef
+from agent.agent import AgentDef, get_agent
 from agent.tools.prompt_visibility import (
     UNMATERIALIZED_TOOL_HINT,
     build_tool_visibility_fragment,
@@ -60,7 +60,7 @@ def build_tools(monkeypatch):
     registry.register_builtin_tools(load_custom=False)
 
     def make(rules=(), *, memory=False, session=None):
-        agent = AGENTS["build"]
+        agent = get_agent("build")
         tools = strip_denied(registry.get_tools_for_agent(agent.tools), list(rules), agent)
         tools = restrict_guided_tools(tools, session or SimpleNamespace(light_production=None), None)
         return tools if memory else {name: tool for name, tool in tools.items() if name not in MEMORY_IDS}
@@ -443,7 +443,7 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
-    tools = {name: tool for name, tool in registry.get_tools_for_agent(AGENTS["build"].tools).items()
+    tools = {name: tool for name, tool in registry.get_tools_for_agent(get_agent("build").tools).items()
              if name not in MEMORY_IDS}
     if tier == "names":
         # Room for the names (about 0.7K) but not the descriptions (about 3K).

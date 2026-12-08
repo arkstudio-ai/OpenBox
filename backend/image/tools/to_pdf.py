@@ -382,7 +382,7 @@ a new asset and attached to this reply next to the image. Needs no sandbox, \
 calls no model and costs no credits. Does not edit the image."""
 
 image_to_pdf_tool = define_tool(
-    "image_to_pdf",
+    "image_to_pdf", build_only=True,
     description=IMAGE_TO_PDF_DESCRIPTION,
     parameters=ImageToPdfArgs,
     execute=execute,

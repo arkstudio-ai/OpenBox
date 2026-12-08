@@ -322,7 +322,7 @@ async def execute_creator_context(args: CreatorContextArgs, ctx: ToolContext) ->
 
 
 creator_context_tool = define_tool(
-    "creator_context",
+    "creator_context", build_only=True,
     description=CREATOR_CONTEXT_DESCRIPTION,
     parameters=CreatorContextArgs,
     execute=execute_creator_context,

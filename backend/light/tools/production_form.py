@@ -62,7 +62,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
 
 
 light_production_form_tool = define_tool(
-    "light_production_form", description=(
+    "light_production_form", agents={"build"}, description=(
         "Save editable copy/dish rows or a requested change to the current production form. Use action=propose "
         "with a user-facing summary for an unapproved proposal. Provide the exact current form revision. "
         "Only include changed fields. This tool changes the draft, and never generates or publishes media."

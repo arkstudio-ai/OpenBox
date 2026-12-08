@@ -380,7 +380,7 @@ the title and hashtags yourself and confirm them with the person before publishi
 publish needs the video's asset_id (share_file with attach=false returns one)."""
 
 douyin_publish_tool = define_tool(
-    "douyin_publish",
+    "douyin_publish", build_only=True,
     description=DOUYIN_PUBLISH_DESCRIPTION,
     parameters=DouyinPublishArgs,
     execute=execute_douyin_publish,

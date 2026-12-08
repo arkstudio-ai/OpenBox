@@ -194,7 +194,11 @@ def test_allowed_composition_is_exact_bounded_and_digest_protected():
         ),
     ],
 )
-def test_unsupported_model_provider_capability_or_tool_fails_loud(overrides, match):
+def test_unsupported_model_provider_capability_or_tool_fails_loud(overrides, match, monkeypatch):
+    # image_gen declares itself build-only on its registered definition.
+    from tool.framework import registry
+    monkeypatch.setattr(registry, "_tools", {})
+    registry.register_builtin_tools(load_custom=False)
     with pytest.raises(SubagentCompositionError, match=match):
         _build(**overrides)
 

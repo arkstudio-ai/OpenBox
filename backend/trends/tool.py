@@ -188,7 +188,7 @@ and active marketing-autopilot runs reserve video credits. A stopped run cannot 
 and links are stored — never the videos. Failures and rate limits are reported, never retried silently."""
 
 hot_trends_tool = define_tool(
-    "hot_trends",
+    "hot_trends", build_only=True,
     description=HOT_TRENDS_DESCRIPTION,
     parameters=HotTrendsArgs,
     execute=execute,

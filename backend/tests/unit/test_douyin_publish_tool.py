@@ -64,12 +64,12 @@ def test_tool_is_registered_build_only_and_identity_free():
     assert douyin_publish_tool.sandbox_required is False
     assert douyin_publish_tool.parallel_safe is False
     assert "user_id" not in DouyinPublishArgs.model_fields and "workspace_id" not in DouyinPublishArgs.model_fields
-    from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
+    from agent.agent import build_only_tools, get_agent
     from tool.registry import get_tool, register_builtin_tools
 
     register_builtin_tools()
     assert get_tool("douyin_publish") is not None
-    assert "douyin_publish" in AGENTS["build"].tools and "douyin_publish" in BUILD_ONLY_WORKFLOW_TOOLS
+    assert "douyin_publish" in get_agent("build").tools and "douyin_publish" in build_only_tools()
 
 
 def test_skill_frontmatter_names_the_tool():

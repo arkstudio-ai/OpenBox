@@ -385,13 +385,13 @@ def test_shell_deadline_terminates_a_hung_browser_process(tmp_path):
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_real_browser_catalogue_budget_keeps_required_children(monkeypatch, memory):
-    from agent.agent import AGENTS
+    from agent.agent import get_agent
     from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
     from agent.tools.exposure_budget import apply_exposure_budget
     from tool import registry
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
-    tools = registry.get_tools_for_agent(AGENTS["build"].tools)
+    tools = registry.get_tools_for_agent(get_agent("build").tools)
     if not memory:
         tools = {name: tool for name, tool in tools.items()
                  if not name.startswith("memory_") and name != "current_task_state"}

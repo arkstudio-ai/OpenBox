@@ -164,34 +164,9 @@ Rules:
 - Use the same language as the conversation"""
 
 
-# These workflows are deliberately confined to the built-in build agent. In
-# particular, a config-defined agent defaults to mode="all" and may therefore
-# run underneath Task; silently copying these tools into that agent would undo
-# the structural no-media-in-subagents guarantee. An explicit config `tools`
-# list remains the platform owner's opt-in escape hatch.
-BUILD_ONLY_WORKFLOW_TOOLS = frozenset({
-    "image_gen",
-    "video_generate",
-    "video_transcribe",
-    "video_compose",
-    "music_search",
-    "video_analyze",
-    "footage_analyze",
-    "hot_trends",
-    "creator_context",
-    "skill_manage",
-    "douyin_publish",
-    "desktop_publish",
-    "autopilot_run",
-    "desktop_login",
-    # Light delivery and the example card: they attach to, or ask on, the
-    # owner's own conversation (tool/image_to_pdf.py, tool/example_pick.py).
-    "image_to_pdf",
-    "example_pick",
-})
-
-
-# Built-in agent definitions
+# Built-in agent definitions. They list the platform's own tools; product and
+# memory tools declare the agents that offer them (``ToolInfo.agents``), and
+# ``get_agent`` adds those after the listed ones.
 AGENTS: dict[str, AgentDef] = {
     "build": AgentDef(
         name="build",
@@ -202,11 +177,6 @@ AGENTS: dict[str, AgentDef] = {
             "plan_enter", "skill", "skill_search", "capability_search",
             "web_fetch", "web_search", "cron", "view_image",
             "share_file", "computer", "browser_mode", "browser_action", "desktop_takeover",
-            "image_gen", "image_to_pdf", "example_pick",
-            "light_production_form", "media_template", "light_remake", "light_wan_story", "light_gallery",
-            "video_generate", "video_transcribe", "video_compose", "music_search", "video_analyze", "footage_analyze", "hot_trends",
-            "creator_context", "skill_manage", "douyin_publish", "desktop_publish", "autopilot_run", "desktop_login",
-            "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state", "memory_forget",
         ],
         max_steps=200,
         # prompt is None — composed for the model and eligible tools
@@ -229,7 +199,6 @@ AGENTS: dict[str, AgentDef] = {
             "bash", "read", "write", "edit", "multiedit", "apply_patch", "glob", "grep",
             "task", "batch", "question", "plan_exit",
             "web_fetch", "web_search", "view_image", "browser_mode",
-            "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state",
         ],
         permission=[
             # Override defaults: plan agent can ask questions and exit plan mode
@@ -274,7 +243,6 @@ AGENTS: dict[str, AgentDef] = {
             # can already run anything a skill would instruct; what it adds is
             # the instructions.
             "skill", "skill_search",
-            "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state",
         ],
         max_steps=100,
         mode="subagent",
@@ -336,6 +304,23 @@ def valid_color(value: str | None) -> bool:
     return value in NAMED_COLORS or bool(_HEX_COLOR.fullmatch(value))
 
 
+def build_only_tools() -> frozenset[str]:
+    """Registered tools that only the built-in build agent offers (``ToolInfo.build_only``)."""
+    from tool.framework.registry import list_tools
+    return frozenset(tool.id for tool in list_tools() if tool.build_only)
+
+
+def _with_declared_tools(agent: AgentDef, registered) -> AgentDef:
+    """``agent`` offering, after its listed tools, the registered built-in tools that name it in ``agents``."""
+    # Trust metadata comes from the registration channel: a platform plugin's
+    # tool (source "custom") cannot add itself to a built-in agent.
+    declared = [tool.id for tool in registered
+                if agent.name in tool.agents and tool.source == "builtin" and tool.id not in agent.tools]
+    if declared:
+        agent.tools = [*agent.tools, *declared]
+    return agent
+
+
 def _merged_registry() -> dict[str, AgentDef]:
     """The built-ins with the user's config folded in.
 
@@ -346,13 +331,19 @@ def _merged_registry() -> dict[str, AgentDef]:
     """
     import copy
 
+    from tool.framework.registry import list_tools
+    registered = list_tools()
+    registry = {name: _with_declared_tools(copy.copy(a), registered) for name, a in AGENTS.items()}
     try:
         from core.config import get_config
         overrides = get_config().agent or {}
     except Exception:  # config not loaded (tests, tooling) — built-ins only
-        return dict(AGENTS)
+        return registry
 
-    registry = {name: copy.copy(a) for name, a in AGENTS.items()}
+    # A config-defined agent defaults to mode="all" and may run under Task, so
+    # it copies the built-in build agent's tools without the build-only ones.
+    build_only = build_only_tools()
+    inherited = [tool for tool in registry["build"].tools if tool not in build_only]
     for name, ov in overrides.items():
         if getattr(ov, "disable", False):
             registry.pop(name, None)
@@ -362,11 +353,7 @@ def _merged_registry() -> dict[str, AgentDef]:
             agent = AgentDef(
                 name=name,
                 description=ov.description or f"{name} agent",
-                tools=[
-                    tool
-                    for tool in AGENTS["build"].tools
-                    if tool not in BUILD_ONLY_WORKFLOW_TOOLS
-                ],
+                tools=list(inherited),
                 mode=DEFAULT_CONFIG_MODE,
                 portable_opt_in=(
                     "capability_search" in (getattr(ov, "tools", None) or ())

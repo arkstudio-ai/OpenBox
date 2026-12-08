@@ -116,13 +116,13 @@ def test_requested_capability_cannot_bypass_single_or_total_hard_limits():
 
 @pytest.mark.parametrize("revealed", [(), ("video_generate", "video_compose")])
 def test_video_primary_tool_survives_real_catalogue_budget_after_discovery(monkeypatch, revealed):
-    from agent.agent import AGENTS
+    from agent.agent import get_agent
     from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
     from tool import registry
 
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
-    tools = registry.get_tools_for_agent(AGENTS["build"].tools)
+    tools = registry.get_tools_for_agent(get_agent("build").tools)
     # Memory tools are feature-gated off in the observed production/dev run.
     tools = {name: tool for name, tool in tools.items()
              if not name.startswith("memory_") and name != "current_task_state"}
@@ -166,7 +166,7 @@ def test_steered_retake_can_load_promised_video_tool_after_other_work():
 
 
 def test_storyboard_image_tool_survives_use_and_todo_bookkeeping(monkeypatch):
-    from agent.agent import AGENTS
+    from agent.agent import get_agent
     from agent.tools.exposure import (
         ExposureSignals,
         build_eligible_catalog,
@@ -177,7 +177,7 @@ def test_storyboard_image_tool_survives_use_and_todo_bookkeeping(monkeypatch):
 
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
-    tools = {name: tool for name, tool in registry.get_tools_for_agent(AGENTS["build"].tools).items()
+    tools = {name: tool for name, tool in registry.get_tools_for_agent(get_agent("build").tools).items()
              if not name.startswith("memory_") and name != "current_task_state"}
     catalog = build_eligible_catalog(tools)
     signals = ExposureSignals(user_task_text="复刻原片，先生成身份锚图，再生成8张分镜首帧和视频",
@@ -677,7 +677,7 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
 
     import core.config as config_mod
     import skill.skill as sk
-    from agent.agent import AGENTS
+    from agent.agent import get_agent
     from agent.tools.prompt_visibility import (
         build_tool_visibility_fragment,
         rendered_listing_chars,
@@ -704,7 +704,7 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
         monkeypatch.setattr(sk, name, value)
 
     resolved = await resolve_step_tools(
-        AGENTS["build"], None, [], user_id="u1", project_id="", workdir="/workspace", include_discovery=True,
+        get_agent("build"), None, [], user_id="u1", project_id="", workdir="/workspace", include_discovery=True,
         return_catalogue_state=True, compact_skills=True, workspace_id=workspace)
     tools = restrict_guided_tools(resolved.tools, SimpleNamespace(light_production=None), None)
     prompts = await resident_prompt_texts(tools, ruleset=[], workspace_id=workspace)

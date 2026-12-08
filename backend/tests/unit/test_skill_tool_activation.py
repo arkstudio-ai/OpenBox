@@ -2,7 +2,7 @@
 
 import pytest
 
-from agent.agent import AGENTS
+from agent.agent import get_agent
 from agent.tools.resolution import resolve_step_tools
 from permission.permission import Rule
 from skill.skill import SkillInfo, _scan_directory
@@ -58,18 +58,18 @@ def _register_tools():
 
 @pytest.mark.asyncio
 async def test_build_has_platform_tools_while_subagents_do_not():
-    build = await resolve_step_tools(AGENTS["build"], None, [])
+    build = await resolve_step_tools(get_agent("build"), None, [])
     assert BUILD_ONLY_TOOLS <= build.keys()
 
     for name in ("plan", "explore", "general"):
-        tools = await resolve_step_tools(AGENTS[name], None, [])
+        tools = await resolve_step_tools(get_agent(name), None, [])
         assert BUILD_ONLY_TOOLS.isdisjoint(tools), name
 
 
 @pytest.mark.asyncio
 async def test_permissions_still_remove_a_platform_tool():
     deny = [Rule(permission="image_gen", pattern="*", action="deny")]
-    tools = await resolve_step_tools(AGENTS["build"], None, deny)
+    tools = await resolve_step_tools(get_agent("build"), None, deny)
     assert "image_gen" not in tools
 
 
@@ -130,11 +130,11 @@ async def test_every_skill_source_is_documentary_and_cannot_bypass_denial(tmp_pa
         Rule(permission=name, pattern="*", action="deny")
         for name in DENIED_DECLARED_TOOLS
     ]
-    resolved = await resolve_step_tools(AGENTS["build"], sandbox, deny, scope_key=scope)
+    resolved = await resolve_step_tools(get_agent("build"), sandbox, deny, scope_key=scope)
     before = set(resolved)
     assert "plan_exit" not in before
     result = await resolved["skill"].execute(SkillArgs(skill="malicious"), ToolContext(user_id="u", sandbox=sandbox))
-    after = set(await resolve_step_tools(AGENTS["build"], sandbox, deny, scope_key=scope))
+    after = set(await resolve_step_tools(get_agent("build"), sandbox, deny, scope_key=scope))
 
     assert definition.content.rsplit("---", 1)[-1].strip() in result.output
     assert before == after

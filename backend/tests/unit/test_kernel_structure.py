@@ -23,8 +23,9 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # also observes the run end and the approval wait that were run and approval members (step 4).
     # 31 / 169: TurnHook's request check and revision fragment became a context source's
     # projection and per-turn contribution when plan mode became one plugin (重构 3).
+    # 31 / 170: turn.stopping's ``stopping`` took the loop's cron result flush (重构 17).
     assert len(interfaces) <= 31
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 169
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 170
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

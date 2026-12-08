@@ -57,7 +57,7 @@ from .runs import (
     chat_route, choose_agent, effect_adapters, follow_through_reminder, handled_claim_kinds, hold_locked, hold_of,
     observe, outcome_of,
     refusal_of, refused, require_handled_claims, require_unheld, require_unheld_locked,
-    run_recovery_hooks,
+    run_recovery_hooks, run_stopping,
 )
 from .sessions import (
     agent_session_kind, evidence_kinds, guard_history_part, owner_only_kinds, reaction_reasons,

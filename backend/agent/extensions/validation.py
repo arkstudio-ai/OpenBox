@@ -116,7 +116,7 @@ _INTERFACES: dict[str, _Interface] = {
         "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked",
         "read_continuation", "claim_kinds")),
     "turn hook": _Interface("TurnHook", ("name",), optional=(
-        "agent_for_turn", "classify", "reminder", "observe")),
+        "agent_for_turn", "classify", "reminder", "stopping", "observe")),
     "chat router": _Interface("ChatRouter", ("name",), ("route",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
         "bind_locked", "waiting_locked", "deadline_changed", "changed_locked", "check_read", "visible", "take_reply",

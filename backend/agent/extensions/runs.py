@@ -165,6 +165,16 @@ async def follow_through_reminder(reply: StoppedReply) -> str | None:
     return None
 
 
+@dispatcher("propagate")
+async def run_stopping(session_id: str, user_id: str) -> None:
+    """turn.stopping: the run's last step is done; each hook's ``stopping`` before the Session goes idle.
+
+    The loop's ``_finalize_run`` handles a failure: it skips the hooks after it.
+    """
+    for _hook, stopping in _defining(extensions().turn_hooks, "stopping"):
+        await stopping(session_id, user_id)
+
+
 @dispatcher("open")
 async def observe(fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None:
     """observe: tell every turn hook a fact that is already durable; a failure is logged, never raised.

@@ -1139,7 +1139,14 @@ class TurnHook(Protocol):
       corrective step, the reminder the next request carries. Asked only when
       the loop would take another step (the reply stopped with text, nothing
       aborted, steps and model requests remain, no reminder yet this run).
-      The first reminder wins.
+      The first reminder wins. ``stopping(session_id, user_id)``: the run's
+      last step is done and it still owns the Session, before its finalizing
+      phase and before the Session goes idle, so a prompt racing the idle
+      Session never meets what it appends (cron/plugin.py: scheduled results
+      queued while the Session was busy). It opens its own transactions. A
+      revoked run calls none; ``RunRevoked`` stops the run, a lost lease
+      reaches its caller, and any other exception is logged and skips the
+      hooks after it: what they would have appended waits for the next run.
     - ``observe``: ``observe(fact)`` is told ``RunFinished``, ``ApprovalWaiting``
       and ``ApprovalResolved`` after the change they report is durable. It opens
       its own transaction; its exception is logged and never raised (a notice
@@ -1155,6 +1162,8 @@ class TurnHook(Protocol):
     def classify(self, error: BaseException) -> Refusal | None: ...
 
     async def reminder(self, reply: StoppedReply) -> str | None: ...
+
+    async def stopping(self, session_id: str, user_id: str) -> None: ...
 
     async def observe(self, fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None: ...
 

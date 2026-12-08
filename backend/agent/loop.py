@@ -2275,26 +2275,23 @@ async def _close_turn_budget(r: _Run):
 
 
 async def _finalize_run(r: _Run):
-    """Flush cron results, clean up, settle the Inbox and the Session status."""
+    """Let turn hooks append what waited for the run, clean up, settle the Inbox and the Session status."""
     from agent.driver import LeaseLostError
+    from agent.extensions import run_stopping
     from question import runtime as question_runtime
-    # Flush pending cron results BEFORE setting IDLE (no race with prompt_async)
+    # Before the Session goes idle, so a racing prompt never meets it
+    # (cron/plugin.py appends the scheduled results queued while it was busy).
     try:
         # A revoked run must not consume callbacks into a turn it no longer owns.
         await question_runtime.assert_current("flush")
-        from cron.injector import flush_pending_cron_results
-        flushed = await flush_pending_cron_results(
-            r.session_id,
-            r.user_id,
-        )
-        if flushed:
-            log.info(f"Flushed {flushed} pending cron result(s) for session {r.session_id}")
+        await run_stopping(r.session_id, r.user_id)
     except question_runtime.RunRevoked:
         r.abort.set()
     except LeaseLostError:
         raise
     except Exception as e:
-        log.debug(f"Cron flush skipped: {e}")
+        # What a hook could not append waits for the next run.
+        log.debug(f"Run stopping skipped: {e}")
 
     await r.lease.set_phase("finalizing")
     bus.publish(SESSION_FINALIZING, {

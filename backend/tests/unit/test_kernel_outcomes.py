@@ -292,5 +292,6 @@ def test_the_assistant_registers_one_of_each_in_the_production_registry(kernel_e
     # One TurnHook interface, in registration order; each method has one implementer.
     from agent.extensions.registry import _entry
     assert [(item.name, _entry("turn_hooks", item.name, item)[2]) for item in registry.turn_hooks] == [
+        ("cron.pending_results", ("stopping",)),
         ("assistant", ("classify",)), ("assistant.plans", ("agent_for_turn",)),
         ("assistant.follow_through", ("reminder",)), ("notifications.turns", ("observe",))]

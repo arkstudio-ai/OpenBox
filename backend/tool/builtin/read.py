@@ -63,6 +63,16 @@ class ReadArgs(BaseModel):
     limit: int = Field(default=2000, description="Maximum number of lines to read")
 
 
+def _stops_run(error: Exception) -> bool:
+    """Whether ``error`` stops the run rather than failing this read (as in bash and MCP)."""
+    from agent.driver import LeaseLostError
+    from agent.extensions import stops_tool_call
+    from question.question import QuestionSuspended
+    from question.runtime import RunRevoked
+
+    return isinstance(error, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(error)
+
+
 async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
     """Read a file from the sandbox with line numbers."""
     try:
@@ -89,6 +99,8 @@ async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
             limit=args.limit,
         )
     except Exception as e:
+        if _stops_run(e):
+            raise
         return ToolResult(title=f"Error reading {args.file_path}", output=str(e), metadata={"error": True})
     if _binary_content(content):
         return _binary_result(args.file_path)
@@ -97,11 +109,7 @@ async def execute(args: ReadArgs, ctx: ToolContext) -> ToolResult:
     try:
         instructions = await instruction_resolve(execution_path, ctx)
     except Exception as exc:
-        from agent.driver import LeaseLostError
-        from agent.extensions import stops_tool_call
-        from question.question import QuestionSuspended
-        from question.runtime import RunRevoked
-        if isinstance(exc, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(exc):
+        if _stops_run(exc):
             raise
         log.debug("Directory instructions unavailable: %s", type(exc).__name__)
         instructions = []

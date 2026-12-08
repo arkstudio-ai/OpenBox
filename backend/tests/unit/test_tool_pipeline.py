@@ -855,3 +855,24 @@ async def test_a_read_failure_ends_the_call_as_failed(failure):
     assert result.title.startswith("Error reading")
     # Set only when the terminal event is the failed one (ToolDispatchOutcome.for_result).
     assert result.metadata["failure_code"] == "tool_reported_error"
+
+
+@pytest.mark.parametrize("stop", ["revoked", "lease_lost"])
+async def test_a_read_reraises_a_stop_signal(stop):
+    """read reported a revoked run or a lost lease during the file read as
+    "Error reading ...", and the run went on to its next fence."""
+    from agent.driver import LeaseLostError
+    from question.runtime import RunRevoked
+    from tool.builtin.read import read_tool
+
+    error = (RunRevoked(SimpleNamespace(run_id="read-stop-signal"), "superseded", "read")
+             if stop == "revoked" else LeaseLostError("lease lost"))
+
+    class Files:
+        async def read_file(self, **_kwargs):
+            raise error
+
+    with pytest.raises(type(error)):
+        await _hooks().wrap_execute("read", read_tool.execute, {"file_path": "/workspace/notes.txt"},
+                                    ToolContext(session_id="s1", user_id="u1", sandbox=Files()),
+                                    part_id="read-call", tool_info=read_tool)

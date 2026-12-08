@@ -1,384 +1,148 @@
-"""Project a human's selected workflows into this turn's model requests."""
+"""A person's /name Skill selection, recorded as completed ``skill`` calls.
+
+The ``skill`` tool declares ``input_calls`` (tool/framework/tool.py): the step
+that first sees a human text part selecting Skills records one ``skill`` call
+per name before the model's request (agent/processor.py
+``record_input_calls``). Its result is the one the loader gives for that name,
+from the same render function with the same metadata (``skill_sha256``), so
+the selection is ordinary tool history: the turn's later requests and later
+turns read it, the loader's size limit and supersede rule apply to it, and
+compaction summarises it.
+
+The selection is checked as an input reference: the person's permission to
+open the Skill, not the model's. A name they may not open now is
+recorded closed, and the conversation's earlier copies of that Skill are
+cleared, so a failed re-selection never leaves an older body in force
+(``agent.context.compaction.clear_tool_copies``). A name whose use needs
+approval records that; the model's own ``skill`` call then asks for it and,
+once approved, may open a Skill the model could not open alone
+(``approval_source``).
+"""
 from __future__ import annotations
 
-import asyncio
 import hashlib
-import json
-from dataclasses import dataclass, replace
-from html import escape
-from weakref import WeakKeyDictionary
 
-from agent.extensions import TurnInputRefused, plugin_state, set_plugin_state
-from agent.turn_state import is_compaction_control
 from core.log import create_logger
+from core.markdown import canonical_skill_name, skill_call_name
 from models.message import TextPart
-from skill.provider import ScopeKey, SkillDefinition, skill_registry_for
-from skill.skill_tool import SkillArgs, SkillContent, load_selected_skill, prepare_skill_content, render_skill, visible_copy_digest, invocation_snapshot
+from skill.provider import ScopeKey, skill_registry_for
+from skill.skill_tool import (SkillArgs, _part_value, invocation_snapshot, load_selected_skill, prepare_skill_content,
+                              render_skill)
 from tool.framework.tool import ToolResult
 
 log = create_logger("skill.selection")
 
-
-def _input_batch(message):
-    return next((part.origin_ref.get("input_batch_id") for part in getattr(message, "parts", ())
-                 if isinstance(part, TextPart) and part.origin_ref.get("inbox_id")), None)
-
-
-def _selected(part):
-    return (isinstance(part, TextPart) and part.origin == "human" and not part.synthetic
-            and not part.ignored and part.origin_ref.get("selected_skills"))
+#: ``skill_selection`` of a recorded selection that is not a body.
+APPROVAL = "approval"
+CLOSED = "closed"
 
 
-def _needs_turn_inputs(messages, latest):
-    # After a compaction the selection may survive only in the fenced turn's input.
-    if is_compaction_control(latest):
-        return True
-    if latest is None or not any(isinstance(part, TextPart) and (part.synthetic or part.origin_ref.get("inbox_id"))
-                                 for part in latest.parts):
-        return False
-    # A steer or system continuation may follow a selection in this turn. The
-    # fenced Driver, not the user-role message sequence, identifies the turn.
-    return any(message.role == "user" and message is not latest
-               and (is_compaction_control(message) or any(_selected(part) for part in message.parts))
-               for message in messages)
+def selected_names(part, user_id: str) -> tuple[str, ...]:
+    """The Skills a person's own text part selects, once each; () for any other part."""
+    if not (isinstance(part, TextPart) and part.origin == "human" and not part.synthetic and not part.ignored):
+        return ()
+    if part.origin_ref.get("actor_user_id") != user_id:
+        return ()
+    names = part.origin_ref.get("selected_skills")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return ()
+    # Named as the loader names it (SkillArgs), so the call and its copies share one key.
+    return tuple(dict.fromkeys(canonical_skill_name(name) for name in names if 0 < len(name) <= 500))
 
 
-def _selected_parts(messages):
-    """The latest user input may contain several messages claimed at the same Inbox boundary."""
-    tail = next((i for i in reversed(range(len(messages))) if getattr(messages[i], "role", None) == "user"), None)
-    if tail is None:
+def source_digest(selected) -> str:
+    """The catalogue entry a selection names, without its stable id (which can be a host path)."""
+    return hashlib.sha256(f"{selected.provider_id}\0{selected.candidate.stable_id}".encode()).hexdigest()
+
+
+async def selection_calls(part, ctx) -> list[tuple[dict, ToolResult]]:
+    """``ToolInfo.input_calls`` of the ``skill`` tool: one ``(arguments, result)`` per selected name."""
+    names = selected_names(part, ctx.user_id)
+    if not names:
         return []
-    start = tail
-    batch = _input_batch(messages[tail])
-    if batch and batch == messages[tail].id:
-        while start and getattr(messages[start - 1], "role", None) == "user" and _input_batch(messages[start - 1]) == batch:
-            start -= 1
-    return [
-        (message, part)
-        for message in messages[start:tail + 1] for part in message.parts
-        if _selected(part)
-    ]
-
-
-async def _pin(ctx, part, pins):
-    """Merge first-use identities under the Session / run fence, without writing Skill bodies."""
-    from db.base import get_db_session
-    from db.models.part import Part
-    from session.agent_event_log import AgentEventPrefixDriftError, prepare_agent_event_write
-    from session.session import record_projection_in_tx, update_part_data_locked
-
-    fence = (ctx.session_id, ctx.run_id, ctx.run_generation)
-    async with get_db_session() as db:
-        owner = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id, run_fence=fence)
-        row = await db.get(Part, part.id)
-        if (row is None or row.user_id != ctx.user_id or row.session_id != ctx.session_id
-                or row.message_id != part.message_id or row.type != "text"):
-            raise AgentEventPrefixDriftError("Selected Skill input is no longer present")
-        data = row.data
-        ref = data.get("origin_ref") or {}
-        if (data.get("origin") != "human" or data.get("synthetic") or data.get("ignored")
-                or ref.get("actor_user_id") != ctx.user_id
-                or ref.get("selected_skills") != part.origin_ref.get("selected_skills")):
-            raise AgentEventPrefixDriftError("Selected Skill input changed before it could be pinned")
-        previous = ref.get("selected_skill_versions", {})
-        if not isinstance(previous, dict):
-            raise AgentEventPrefixDriftError("Invalid persisted Skill version metadata")
-        observed = part.origin_ref.get("selected_skill_versions", {})
-        if any(name in previous and previous[name] != identity and
-               (name not in observed or previous[name] != observed[name]) for name, identity in pins.items()):
-            raise AgentEventPrefixDriftError("The request already selected a different Skill version")
-        merged = {**previous, **pins}
-        if merged != previous:
-            data, message_id = await update_part_data_locked(db, owner, part.id,
-                {**data, "origin_ref": {**ref, "selected_skill_versions": merged}},
-                user_id=ctx.user_id, run_fence=fence)
-            await record_projection_in_tx(db, ctx.session_id, ctx.user_id, "part.committed",
-                {"part": data, "operation": "updated"}, message_id=message_id, part_id=part.id)
-
-
-def _version_digest(fields):
-    return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
-
-
-@dataclass(frozen=True)
-class _SelectedCopy:
-    identity: str
-    source: tuple[str, str]
-    sandbox: object
-    installation: str | None
-    members: dict[str, str] | None
-    skill: SkillDefinition
-    instructions: SkillContent
-
-    async def render(self, ctx, snapshot, cache):
-        key = (self.skill.name, self.identity)
-        if key not in cache:
-            cache[key] = await render_skill(self.skill, SkillArgs(name=self.skill.name), ctx,
-                                            snapshot=snapshot, prepared=self.instructions)
-        return cache[key]
-
-
-# ToolContexts change each step. Their abort event belongs to one live run;
-# releasing the run also releases its already-authorized instruction bytes.
-_turn_copies = WeakKeyDictionary()
-
-
-def _copies(ctx, part):
-    if not ctx.run_fence:
-        return {}
-    scope = (ctx.run_fence, ctx.user_id, ctx.workspace_id, ctx.project_id, ctx.workdir, part.id)
-    return _turn_copies.setdefault(ctx.abort, {}).setdefault(scope, {})
-
-
-def _old_listing_matches(copy, selected, skill, instructions, args):
-    candidate = selected.candidate
-    members = skill.metadata.get("package_members")
-    if copy.source[0] != selected.provider_id:
-        return False
-    if copy.installation:
-        # The desktop installation identity includes a package-wide digest.
-        # Compare the original manifest before accepting its newly added files.
-        if (copy.installation != candidate.metadata.get("install_dir")
-                or not copy.members or not isinstance(members, dict)
-                or len(members) <= len(copy.members) or any(members.get(path) != digest for path, digest in copy.members.items())):
-            return False
-    elif copy.source[1] != candidate.stable_id or not set(copy.instructions.files) < set(instructions.files):
-        return False
-    try:
-        frozen = prepare_skill_content(skill, args, pinned_files=copy.instructions.files)
-    except (OSError, ValueError):
-        return False
-    return _pin_identity(copy.source, candidate, frozen) == copy.identity
-
-
-def _pin_identity(source, candidate, instructions):
-    return "v2:" + _version_digest([*source, candidate.source, candidate.scope.user_id,
-                                    candidate.scope.project_id, candidate.scope.workdir, instructions.digest])
-
-
-async def _load_pinned(ctx, part, names, registry, snapshot):
-    """Revalidate the selected source and preserve the exact authorized instructions."""
-    cached_bodies = plugin_state(ctx, "skill.selection_bodies", {})
-    bodies = {}
-    new_pins = {}
-    pinned = part.origin_ref.get("selected_skill_versions", {})
-    if not isinstance(pinned, dict):
-        return {}
-    copies = _copies(ctx, part)
-    verified = {}
-    for name in names:
-        previous = pinned.get(name)
-        copy = copies.get(name)
-        if copy is not None and (copy.identity != previous or copy.sandbox is not ctx.sandbox):
-            copy = None
-        selected = snapshot.selection(name) if snapshot is not None else None
-        if selected is None:
-            if (copy is not None and snapshot is not None and any(
-                d.provider_id == copy.source[0] and d.code in {"sandbox_catalogue_unavailable", "sandbox_catalogue_stale"}
-                for d in snapshot.diagnostics
-            )):
-                bodies[name] = await copy.render(ctx, snapshot, cached_bodies)
-            else:
-                copies.pop(name, None)
-            continue
-        # Some remote providers version their directory metadata separately from body edits.
-        # Revalidate the selected source before each freeze even when rendering was cached.
-        skill = await load_selected_skill(name, ctx, registry, snapshot, surface="user")
-        if isinstance(skill, ToolResult):
-            if (copy is not None and copy.source == (selected.provider_id, selected.candidate.stable_id)
-                    and skill.metadata.get("temporarily_unavailable")):
-                bodies[name] = await copy.render(ctx, snapshot, cached_bodies)
-            else:
-                copies.pop(name, None)
-            continue
-        # Stable IDs can be absolute filesystem paths. Store only a digest in the public Part.
-        source = (selected.provider_id, selected.candidate.stable_id)
-        args = SkillArgs(name=name)
-        try:
-            instructions = prepare_skill_content(skill, args)
-        except (OSError, ValueError) as exc:
-            log.warning("Selected Skill instructions unavailable error_type=%s", type(exc).__name__)
-            copies.pop(name, None)
-            continue
-        candidate = selected.candidate
-        identity = _pin_identity(source, candidate, instructions)
-        if copy is not None and previous != identity:
-            if _old_listing_matches(copy, selected, skill, instructions, args):
-                bodies[name] = await copy.render(ctx, snapshot, cached_bodies)
-                continue
-            copies.pop(name, None)
-        if name in pinned and previous != identity:
-            # A historical pin can migrate only while its old full proof still matches.
-            # Its old proof covered only SKILL.md, not the bundle listing, included
-            # references or remote resource base. Those require a new selection.
-            if instructions.files or skill.base_dir or previous != _version_digest(
-                    [*source, selected.provider_revision, skill.content]):
-                continue
-        selected_copy = _SelectedCopy(identity, source, ctx.sandbox, candidate.metadata.get("install_dir"),
-                                      skill.metadata.get("package_members"), replace(skill, metadata={}), instructions)
-        bodies[name] = await selected_copy.render(ctx, snapshot, cached_bodies)
-        verified[name] = selected_copy
-        if previous != identity:
-            new_pins[name] = identity
-    if new_pins:
-        await _pin(ctx, part, new_pins)
-        part.origin_ref["selected_skill_versions"] = {**pinned, **new_pins}
-    copies.update(verified)
-    set_plugin_state(ctx, "skill.selection_bodies", cached_bodies)
-    return bodies
-
-
-async def _explicit_snapshot(ctx):
     registry = skill_registry_for(ctx.sandbox)
-    scope = ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id, workdir=ctx.workdir)
     try:
-        return registry, await invocation_snapshot(registry, scope)
+        snapshot = await invocation_snapshot(
+            registry, ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id, workdir=ctx.workdir))
     except Exception as exc:
         log.warning("Selected Skill catalogue unavailable error_type=%s", type(exc).__name__)
-        return registry, None
+        snapshot = None
+    return [({"name": name}, await _selection(name, ctx, registry, snapshot)) for name in names]
 
 
-async def _instructions(ctx, part, loaded, messages):
-    names = part.origin_ref["selected_skills"]
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        return ""
-    names = tuple(dict.fromkeys(names))
-    allowed = []
-    approvals = []
-    already_approved = set()
-    if ctx._authorize_tool is not None:
-        for name in names:
-            refusal = await ctx._authorize_tool("skill", {"name": name}, ctx=ctx, check_only=True, input_reference=True)
-            if refusal is not None:
-                _copies(ctx, part).pop(name, None)
-                if not refusal.metadata.get("approval_required"):
-                    continue
-            if visible_copy_digest(messages, name, after_input=part.message_id or ""):
-                already_approved.add(name)
-            elif refusal is None:
-                allowed.append(name)
-            else:
-                approvals.append(name)
-
-    bodies = {}
-    if allowed or approvals:
-        registry, snapshot = await _explicit_snapshot(ctx)
-        if allowed:
-            bodies = await _load_pinned(ctx, part, allowed, registry, snapshot)
-        if snapshot is not None and snapshot.available:
-            pending = {}
-            for name in approvals:
-                selected = snapshot.selection(name)
-                if selected is not None and selected.candidate.user_invocable:
-                    pending[name] = (selected, part)
-            approvals = list(pending)
-            if pending:
-                previous = plugin_state(ctx, "skill.selection_approvals", {})
-                set_plugin_state(ctx, "skill.selection_approvals", {**previous, **pending})
-        else:
-            approvals = []
-    fragments = []
-    for name, result in bodies.items():
-        if name not in loaded:
-            loaded[name] = result
-            fragments.append(result.output)
-    if fragments:
-        fragments.insert(0, "The user selected the following workflows. Follow the supplied instructions "
-                            "without loading these skills again.")
-    if approvals:
-        prompt = ("Use the skill tool to request approval for the selected workflow(s): "
-                  if "skill" in (ctx.available_tools or ()) else
-                  "The selected workflows require approval and cannot be opened in this mode: ")
-        fragments.append(prompt + ", ".join(escape(name) for name in approvals))
-    missing = [name for name in names if name not in bodies and name not in approvals and name not in already_approved]
-    if missing:
-        fragments.append("Selected workflows unavailable under the current access or version: "
-                         + ", ".join(escape(name) for name in missing) + ". Ask the user to reselect them.")
-    return "\n\n".join(fragments)
+async def _selection(name: str, ctx, registry, snapshot) -> ToolResult:
+    if ctx._authorize_tool is None:
+        return await _closed(name, ctx)
+    refusal = await ctx._authorize_tool("skill", {"name": name}, ctx=ctx, check_only=True, input_reference=True)
+    if refusal is not None:
+        selected = snapshot.selection(name) if snapshot is not None and snapshot.available else None
+        if refusal.metadata.get("approval_required") and selected is not None and selected.candidate.user_invocable:
+            return _approval(name, ctx, selected)
+        return await _closed(name, ctx)
+    if snapshot is None:
+        return await _closed(name, ctx)
+    skill = await load_selected_skill(name, ctx, registry, snapshot, surface="user")
+    if isinstance(skill, ToolResult):
+        return await _closed(name, ctx)
+    args = SkillArgs(name=name)
+    try:
+        # Always the full body, never the unchanged pointer: a person's
+        # selection is the newest copy, which supersedes any earlier one.
+        return await render_skill(skill, args, ctx, snapshot=snapshot, prepared=prepare_skill_content(skill, args))
+    except (OSError, ValueError) as exc:
+        log.warning("Selected Skill instructions unavailable error_type=%s", type(exc).__name__)
+        return await _closed(name, ctx)
 
 
-async def _check_body_budget(ctx, bodies):
-    """An over-budget selection will be injected again after every history summary."""
-    if not ctx.model_id:
-        return
-    from agent.model.profile import get_model_context_limit
-    from agent.model.llm import request_output_tokens
-    from agent.model.tool_payload import proxy_token_count
-    from core.config import get_config
-
-    config = get_config().compaction
-    window = get_model_context_limit(ctx.model_id)
-    output = request_output_tokens(ctx.model_id, getattr(ctx.chat_step, "variant", None))
-    limit = config.input_threshold(window, output) if config.auto else max(1, window - output)
-    # Six bytes per character bounds UTF-8 and JSON escapes in the serialized text.
-    # Most selections fit even this loose bound and never need another tokenization.
-    if 6 * sum(len(body.output) + 2 for body in bodies.values()) < limit:
-        return
-
-    # The callback can project the same authorized bytes more than once while
-    # freezing a request. Only reuse the count for those exact rendered strings.
-    texts = tuple(body.output for body in bodies.values())
-    previous = plugin_state(ctx, "skill.selection_measurement")
-    if previous is not None and previous[0] == texts:
-        tokens = previous[1]
+def _approval(name: str, ctx, selected) -> ToolResult:
+    if "skill" in (ctx.available_tools or ()):
+        output = (f"The user selected the {name} skill. Use the skill tool to request approval for it "
+                  f"(name \"{name}\"), then follow it.")
     else:
-        def count():
-            content = "\n\n".join(texts)
-            return proxy_token_count(json.dumps(content, ensure_ascii=False)[1:-1])
-
-        tokens = await asyncio.to_thread(count)
-        set_plugin_state(ctx, "skill.selection_measurement", (texts, tokens))
-    if tokens >= limit:
-        raise TurnInputRefused("SELECTED_SKILLS_TOO_LARGE",
-            f"所选 Skill 正文合计约 {tokens} tokens，已达到当前模型的输入预算 {limit} tokens。"
-            f"请拆分或缩短以下 Skill 后重新发送：{', '.join(bodies)}。")
+        output = f"The user selected the {name} skill. Selected skills that require approval cannot be opened in this mode."
+    return ToolResult(title=f"Skill approval required: {name}", output=output,
+                      metadata={"skill_selection": APPROVAL, "skill_source": source_digest(selected)})
 
 
-class SelectedSkillProjection:
-    name = "skill.selected"
+async def _closed(name: str, ctx) -> ToolResult:
+    """The person cannot open ``name`` now: say so, and clear the conversation's earlier copies of it."""
+    from agent.context.compaction import clear_tool_copies
 
-    def needs_refresh(self, messages, *, ctx=None):
-        # With the step's ctx: whether its latest projection found selected input,
-        # which may come from the fenced turn's inputs rather than these messages.
-        if ctx is not None:
-            return plugin_state(ctx, "skill.selection_present", False)
-        latest = next((m for m in reversed(messages) if getattr(m, "role", None) == "user"), None)
-        return _needs_turn_inputs(messages, latest) or bool(_selected_parts(messages))
+    if ctx.session_id and ctx.user_id:
+        await clear_tool_copies(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence, tool="skill", key=name)
+    return ToolResult(
+        title=f"Skill unavailable: {name}",
+        output=(f"The user selected the {name} skill, but it is unavailable under the current access or version. "
+                "Do not follow an earlier copy of it from this conversation. Ask the user to reselect it."),
+        metadata={"skill_selection": CLOSED},
+    )
 
-    async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
-        if ctx is None:
-            return messages
-        if plugin_state(ctx, "skill.selection_approvals"):
-            set_plugin_state(ctx, "skill.selection_approvals", {})
-        if for_compaction:
-            set_plugin_state(ctx, "skill.selection_present", False)
-            return messages
-        if plugin_state(ctx, "skill.selected"):
-            set_plugin_state(ctx, "skill.selected", {})
-        loaded = {}
-        additions = {}
-        latest = next((m for m in reversed(messages) if getattr(m, "role", None) == "user"), None)
-        if (_needs_turn_inputs(messages, latest) and latest.session_id == ctx.session_id
-                and ctx.run_id and ctx.run_generation):
-            from agent.inbox import current_run_input_texts
-            inputs = await current_run_input_texts(ctx.session_id, ctx.user_id, ctx.run_id, ctx.run_generation)
-            selected = [(latest, part) for part in inputs if _selected(part)]
-        else:
-            selected = _selected_parts(messages)
-        selected = [(user, part) for user, part in selected
-                    if part.origin_ref.get("actor_user_id") == ctx.user_id and user.session_id == ctx.session_id]
-        # A continuation can recover selected input from its fenced turn. The
-        # continuation marker alone carries no evidence to recheck at dispatch.
-        set_plugin_state(ctx, "skill.selection_present", bool(selected))
-        for user, part in selected:
-            text = await _instructions(ctx, part, loaded, messages)
-            if text:
-                additions.setdefault(user.id, []).append(TextPart(text=text))
-        if loaded:
-            await _check_body_budget(ctx, loaded)
-            set_plugin_state(ctx, "skill.selected", {name: body.metadata["skill_sha256"] for name, body in loaded.items()})
-        if not additions:
-            return messages
-        # Detached parts keep the instructions out of persisted history and summaries.
-        return [message.model_copy(update={"parts": [*message.parts, *additions[message.id]]})
-                if message.id in additions else message for message in messages]
+
+def approval_source(view, name: str) -> str | None:
+    """The entry a person's selection of ``name`` awaits approval for, or None.
+
+    Read from the step's history (``ToolContext._history_view``), back to the
+    newest input that is not synthetic: the selection hands off only within
+    the turn that made it, and only while it is the newest completed
+    ``skill`` result naming ``name`` (a body loaded after it ends the
+    hand-off).
+    """
+    for message in reversed(view or ()):
+        role = getattr(message, "role", None)
+        # A projection may hand parts on as dicts (memory's does).
+        if role == "user" and any(value.get("type") == "text" and not value.get("synthetic")
+                                  for value in map(_part_value, getattr(message, "parts", ()))):
+            return None
+        if role != "assistant":
+            continue
+        for part in reversed(getattr(message, "parts", ())):
+            value = _part_value(part)
+            status = getattr(value.get("status"), "value", value.get("status"))
+            if value.get("type") != "tool" or value.get("tool") != "skill" or status != "completed":
+                continue
+            if skill_call_name(value.get("input") if isinstance(value.get("input"), dict) else {}) != name:
+                continue
+            metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            source = metadata.get("skill_source")
+            return source if metadata.get("skill_selection") == APPROVAL and isinstance(source, str) else None
+    return None

@@ -134,7 +134,7 @@ def _part_value(part) -> dict:
     return {}
 
 
-def visible_copy_digest(view, name: str, *, after_input: str | None = None) -> str | None:
+def visible_copy_digest(view, name: str) -> str | None:
     """Digest of the newest ``name`` body the model can still read this step.
 
     The view is the exact projected history of this provider step, so a copy
@@ -145,13 +145,6 @@ def visible_copy_digest(view, name: str, *, after_input: str | None = None) -> s
     """
     if not view:
         return None
-    if after_input is not None:
-        # A same-turn steer does not invalidate an approved result already in
-        # the model view. Compaction may have removed the original input.
-        start = next((i for i, message in enumerate(view) if message.id == after_input), None)
-        if start is None:
-            start = next((i for i in reversed(range(len(view))) if view[i].role == "user"), len(view))
-        view = view[start + 1:]
     for message in reversed(view):
         if getattr(message, "role", None) != "assistant":
             continue
@@ -220,11 +213,7 @@ def _skill_block_or_unchanged(
     """
     digest = _skill_digest("\n".join(output_parts))
     metadata: dict = {"skill_sha256": digest}
-    from agent.extensions import plugin_state
-    selected = plugin_state(ctx, "skill.selected", {})
-    if not require_full_body and (
-        selected.get(name) == digest or visible_copy_digest(ctx._history_view, name) == digest
-    ):
+    if not require_full_body and visible_copy_digest(ctx._history_view, name) == digest:
         metadata["skill_unchanged"] = True
         escaped = html.escape(name, quote=True)
         output_parts = [
@@ -253,19 +242,19 @@ async def _execute_skill(
     """
     if registry is None or snapshot is None:
         return _unavailable(args.name)
-    from agent.extensions import plugin_state
+    from skill.selection import approval_source, source_digest
 
-    # Only an authenticated selection awaiting this ordinary tool approval
-    # can use the user surface. Model-supplied arguments never grant it.
-    handoff = plugin_state(ctx, "skill.selection_approvals", {}).get(args.name)
-    if handoff is not None and not args.args:
-        requested, part = handoff
-        if snapshot.selection(args.name) != requested:
+    # Only a person's selection awaiting this ordinary tool approval, recorded
+    # in this turn's history, can use the user surface. Model-supplied
+    # arguments never grant it.
+    surface = "model"
+    source = approval_source(ctx._history_view, args.name) if not args.args else None
+    if source is not None:
+        requested = snapshot.selection(args.name)
+        if requested is None or source_digest(requested) != source:
             return _unavailable(args.name)
-        from skill.selection import _load_pinned
-        bodies = await _load_pinned(ctx, part, [args.name], registry, snapshot)
-        return bodies.get(args.name) or _unavailable(args.name)
-    selected = await load_selected_skill(args.name, ctx, registry, snapshot, surface="model")
+        surface = "user"
+    selected = await load_selected_skill(args.name, ctx, registry, snapshot, surface=surface)
     if isinstance(selected, ToolResult):
         return selected
     return await render_skill(selected, args, ctx, snapshot=snapshot)
@@ -466,6 +455,12 @@ def _skill_tool_for_catalogue(
     async def resident(ruleset, workspace_id):
         return await portable_skill_prompt(ruleset, workspace_id, snapshot=snapshot)
 
+    async def selection(part, ctx: ToolContext):
+        # A person's /name selection checks their own access against the
+        # current catalogue, not the step's (skill/selection.py).
+        from skill.selection import selection_calls
+        return await selection_calls(part, ctx)
+
     return define_tool(
         "skill",
         description=_BASE_DESCRIPTION,
@@ -477,9 +472,10 @@ def _skill_tool_for_catalogue(
         resident_prompt=resident,
         # A rule names the Skill (skill/secret-* deny); "*" would never match it.
         permission_subjects=PermissionSubjects(targets=lambda args, workdir: [skill_call_name(args) or ""]),
-        persisted_metadata=frozenset({"skill_sha256", "skill_unchanged"}),
+        persisted_metadata=frozenset({"skill_sha256", "skill_unchanged", "skill_selection", "skill_source"}),
         exposure="loader",
         listed=False,
+        input_calls=selection,
     )
 
 

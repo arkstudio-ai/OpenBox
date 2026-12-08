@@ -119,6 +119,9 @@ catalogs = "products"
 # Writing to a session row from a product transaction: open the write, lock the row
 # and refuse a revoked run.
 "session.internal_parts" = ["begin_session_write", "lock_fenced"]
+# Withdrawing a tool's earlier copies (Supersedes) from a session: a /name Skill
+# selection that closes clears the bodies of that Skill (skill/selection.py).
+"agent.context.compaction" = ["clear_tool_copies"]
 
 # Packages that are one product: imports between them are internal to it, not
 # a dependency between two products. Give each a reason, or pick a direction

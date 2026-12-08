@@ -70,7 +70,7 @@ Assistant 的计划回合钩子 `assistant.plans` 可在请求构造时通过 `v
 <!-- generated:required-registrations 由 backend/scripts/kernel_docs.py 生成，不要手改 -->
 | 插件 | 登记（槽位：名字及实现的可选方法） |
 |---|---|
-| `tool.builtin` | `tool_catalogs`：`builtin`、`mcp`（`scope` `bind` `resource_tool`）、`skill`（`scope` `bind` `deferred_description`）<br>`question_continuations`：`cron_create`<br>`context_sources`：`skill.selected`（`project` `needs_refresh`） |
+| `tool.builtin` | `tool_catalogs`：`builtin`、`mcp`（`scope` `bind` `resource_tool`）、`skill`（`scope` `bind` `deferred_description`）<br>`question_continuations`：`cron_create` |
 | `trajectory` | `recorder`：`TrajectoryRecorder`<br>`call_wrapper`：`TrajectoryCalls`<br>`timing`：`TrajectoryTiming` |
 | `memory.cleanup` | `question_continuations`：`memory_forget`（`asked`）<br>`context_sources`：`memory.isolation`（`isolated`）、`memory.transient_reads`（`operation` `guard`）<br>`settlement_participants`：`memory.extraction_receipt` |
 | `sandbox` | `prompt_sections`：`sandbox.environment`、`sandbox.local_files`、`sandbox.workspace`<br>`tool_hooks`：`sandbox.resource_scope`（`around`）<br>`execution_space`：`sandbox`（`kind`）<br>`evidence_kinds`：`resource.runtime_requested`<br>`effect_adapters`：`sandbox_tool`（`validate_locked`）、`sandbox_preparation`（`validate_locked`）、`sandbox_runtime`（`validate_locked`）、`computer`（`validate_locked`） |

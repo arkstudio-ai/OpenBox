@@ -52,7 +52,6 @@ class BuiltinToolsPlugin:
 
     def register(self, registry) -> None:
         from skill.provider import register_standard_providers
-        from skill.selection import SelectedSkillProjection
         from skill.tool_catalog import SkillToolCatalog
         from mcp.tool_catalog import MCPToolCatalog
 
@@ -64,7 +63,6 @@ class BuiltinToolsPlugin:
         # sandbox's MCP tools come before the Skill search companion.
         registry.add_tool_catalog(MCPToolCatalog())
         registry.add_tool_catalog(SkillToolCatalog())
-        registry.add_context_source(SelectedSkillProjection())
         # The Skill package's own source list (skill/providers), not a kernel
         # registration: the Skill catalogue above is what reads it.
         register_standard_providers()

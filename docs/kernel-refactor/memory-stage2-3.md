@@ -42,7 +42,7 @@
 2026-12-08 起读取范围也写进事件日志（重构 6）：每个请求的 `model.requested` 带 `read_range`，`from` 是请求里第一条消息的 id，`history` 是 `full` 或 `current_turn`，`reason` 是截断的原因，例如 `read_policy:no_history`。压缩请求不带。同一个事件按顺序列出请求时才加的内容（`additions`），每项有名称、位置（`at`）、锚定的消息 id 和摘要。上下文来源的两类内容按来源的 `name` 记：
 
 - 贡献的 `fragment`（`at` 为 `prepend`，记忆是 `memory.recall`）一律不入库，只记摘要；记忆用 `agent.extensions.TransientText` 给出正文和来源（`memory:<id>@<revision>`），系统提示里的 `<user_memory>`（旧路径）也是它，所以同样只记摘要和来源。
-- 历史投影改过的消息（`at` 为 `project`，例如 `skill.selected` 附上的所选 Skill 正文、`memory.tool_projection` 重读的记忆工具结果）记下这条消息投影后的各个片段：原有的片段只记 id，新加的片段去掉生成的 id，所以同一回合各步只存一份。改过的片段里有临时读取（`transient_operation`，即记忆工具的结果）时整项只记摘要和被替换片段的 id（`part:<id>`），正文不入库。
+- 历史投影改过的消息（`at` 为 `project`，例如 `memory.tool_projection` 重读的记忆工具结果）记下这条消息投影后的各个片段：没变的片段只记 id，改过或新加的片段整段记下。改过的片段里有临时读取（`transient_operation`，即记忆工具的结果）时整项只记摘要和被替换片段的 id（`part:<id>`），正文不入库。
 
 `agent.context.request_messages.reconstruct_model_request` 用事件日志和 `model_request_contents` 表把请求逐字节重建出来，不入库的正文要由调用方提供，缺的摘要列在 `missing` 里。会话类型自己的历史视图（助理）不重放。轨迹还没有读这些字段。
 

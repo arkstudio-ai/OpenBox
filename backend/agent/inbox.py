@@ -1637,22 +1637,6 @@ async def latest_turn_input_locked(db, *, session_id, user_id, trigger_message_i
     ).order_by(MessageRow.created_at.desc(), MessageRow.id.desc()).limit(1))
 
 
-async def current_run_input_texts(session_id: str, user_id: str, run_id: str, generation: int):
-    """Text parts from the fenced logical turn, including its trigger and every consumed steer."""
-    from db.models.part import Part
-    from models.message import TextPart
-
-    trigger = select(AgentDriverState.trigger_message_id).where(
-        AgentDriverState.session_id == session_id, AgentDriverState.user_id == user_id,
-        AgentDriverState.run_id == run_id, AgentDriverState.generation == generation).scalar_subquery()
-    inputs = _consumed_inputs(session_id, user_id, trigger)
-    async with get_db_session() as db:
-        rows = await db.scalars(select(Part).where(
-            Part.session_id == session_id, Part.user_id == user_id, Part.type == "text",
-            or_(Part.message_id == trigger, Part.message_id.in_(inputs))).order_by(Part.created_at, Part.id))
-        return [TextPart.model_validate({**row.data, "id": row.id, "message_id": row.message_id}) for row in rows]
-
-
 async def create_delivery_error_locked(db, owner, *, lease, parent_id, turn_id, error, now):
     """Create one fenced terminal error inside the caller's settlement transaction.
 

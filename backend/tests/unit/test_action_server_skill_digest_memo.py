@@ -183,11 +183,10 @@ async def test_invocation_flags_projected_without_skill_body(server):
 
 
 @pytest.mark.asyncio
-async def test_selected_desktop_package_keeps_its_exact_instructions_across_steps(server, monkeypatch):
-    import asyncio
+async def test_a_selected_desktop_package_is_read_from_the_live_catalogue(server, monkeypatch):
     from types import SimpleNamespace
 
-    from models.message import MessageWithParts, TextPart
+    from models.message import TextPart
     from skill import selection
     from skill.provider import SandboxCatalogueSkillProvider, SkillRegistry
     from tool.framework.tool import ToolContext, ToolResult
@@ -213,51 +212,32 @@ async def test_selected_desktop_package_keeps_its_exact_instructions_across_step
     registry = SkillRegistry(ttl_seconds=0)
     registry.register(SandboxCatalogueSkillProvider(desktop))
     monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
+    cleared = []
 
-    async def pin(ctx, part, pins):
-        part.origin_ref["selected_skill_versions"] = pins
+    async def clear(session_id, *, user_id, run_fence, tool, key):
+        cleared.append((tool, key))
+        return 0
 
     async def authorize(*args, **kwargs):
         if not permitted:
             return ToolResult(title="Denied", metadata={"blocked": True})
 
-    monkeypatch.setattr(selection, "_pin", pin)
-    original = TextPart(text="Use sample", origin="human",
-                        origin_ref={"actor_user_id": "alice", "selected_skills": ["sample"]})
-    message = MessageWithParts(id="input", role="user", parts=[original], session_id="session")
-    abort = asyncio.Event()
+    monkeypatch.setattr("agent.context.compaction.clear_tool_copies", clear)
+    part = TextPart(text="Use sample", origin="human", origin_ref={"actor_user_id": "alice", "selected_skills": ["sample"]})
 
-    async def project(*, run="run", generation=1):
-        ctx = ToolContext(session_id="session", run_id=run, run_generation=generation, user_id="alice",
-                          sandbox=desktop, abort=abort, _authorize_tool=authorize)
-        projected = await selection.SelectedSkillProjection().project([message], ctx=ctx)
-        return projected[0].parts[-1].text
+    async def select():
+        ctx = ToolContext(session_id="session", user_id="alice", sandbox=desktop, _authorize_tool=authorize)
+        [(arguments, result)] = await selection.selection_calls(part, ctx)
+        assert arguments == {"name": "sample"}
+        return result
 
-    authorized = await project()
-    assert "script.py" in authorized
-    (package / "work.txt").write_text("output")
-    assert await project() == authorized
-    online = False
-    assert await project() == authorized
-    assert "script.py" not in await project(generation=2)
-    permitted = False
-    assert "script.py" not in await project()
-    permitted = True
-    assert "script.py" not in await project()
-
-    online = True
-    (package / "work.txt").unlink()
-    assert await project() == authorized
-    desktop_refused = True
-    online = False
-    assert "script.py" not in await project()
-    desktop_refused = False
-    assert "script.py" not in await project()
-    online = True
-    assert await project() == authorized
-    # An additional file cannot conceal an edit to a previously selected script.
-    (package / "work.txt").write_text("another output")
-    (package / "script.py").write_text("print('v2')")
-    assert "unavailable" in await project()
-    online = False
-    assert "script.py" not in await project()
+    loaded = await select()
+    assert "script.py" in loaded.output and loaded.metadata["skill_sha256"]
+    # Each selection is checked once, when its step records it: offline,
+    # refused or no longer permitted, it closes.
+    for online, desktop_refused, permitted in ((False, False, True), (False, True, True), (True, False, False)):
+        closed = await select()
+        assert "script.py" not in closed.output and closed.metadata == {"skill_selection": "closed"}
+    assert cleared == [("skill", "sample")] * 3
+    online = permitted = True
+    assert (await select()).output == loaded.output

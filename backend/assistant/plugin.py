@@ -32,6 +32,9 @@ of the kernel used to import:
 - the agent choice of an applied plan decision, the check of every request that
   carries a reviewed plan, a revision request's original proposal on the
   turn's input, and the follow-through reminders.
+
+Its background work warms the cached conversation folds after a restart, so
+the first assistant turn reads one instead of replaying the whole conversation.
 """
 from __future__ import annotations
 
@@ -479,6 +482,7 @@ EVIDENCE_KINDS = frozenset({
 
 class AssistantPlugin:
     name = "assistant"
+    background_services = frozenset({"fold_warmup"})
 
     def register(self, registry) -> None:
         registry.add_evidence_kinds(EVIDENCE_KINDS)
@@ -518,6 +522,14 @@ class AssistantPlugin:
         from assistant.tools import AssistantToolCatalog
         registry.add_tool_catalog(AssistantToolCatalog())
         _register_session_kind(registry)
+
+    async def start_background(self, app) -> None:
+        from assistant.fold_warmup import schedule_fold_warmup
+        schedule_fold_warmup()
+
+    def stop_background(self, app) -> dict:
+        from assistant.fold_warmup import stop_fold_warmup
+        return {"fold_warmup": stop_fold_warmup()}
 
 
 # ---------------------------------------------------------------------------

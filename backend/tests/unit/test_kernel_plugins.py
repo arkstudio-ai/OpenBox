@@ -146,6 +146,14 @@ def test_a_required_plugin_that_registers_nothing_refuses_startup():
         kernel_plugins.verify(registry)
 
 
+def test_a_required_plugin_whose_only_part_is_its_lifecycle_counts():
+    """Like assets/plugin.py: a startup check and a worker, nothing registered."""
+    registry = kernel_plugins.production_extensions()
+    assert "assets" in registry.required_plugins
+    assert not [item for item in registry.registrations if item.plugin == "assets"]
+    assert registry.missing_required() == []
+
+
 @pytest.mark.parametrize("slot, name", [
     ("run_participants", "assistant.control"),
     ("run_participants", "assistant.report_stop"),

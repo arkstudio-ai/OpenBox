@@ -6,6 +6,10 @@ the same functions at the same points, in the same transactions, so the
 notification row locks (``auth.mobile.lock_notification``) are taken where
 they were; only a run's end is told after its transaction committed. Each
 method resolves the function when it is called.
+
+Its background work: the push delivery worker (with the providers it sends
+through, kept on ``app.state.push_providers`` for api/push.py) and the inbox
+janitor that publishes scheduled announcements and applies their retention.
 """
 from __future__ import annotations
 
@@ -64,8 +68,30 @@ class ApprovalNotices:
 
 class NotificationsPlugin:
     name = "notifications"
+    background_services = frozenset({"push", "inbox_janitor"})
+
+    def __init__(self) -> None:
+        self._push = self._janitor = None
 
     def register(self, registry) -> None:
         registry.add_question_interaction(QuestionNotices())
         registry.add_run_participant(RunNotices())
         registry.add_approval_interaction(ApprovalNotices())
+
+    async def start_background(self, app) -> None:
+        from notifications.announcements import InboxJanitor
+        from notifications.providers import PushProviders
+        from notifications.runtime import PushWorker
+        app.state.push_providers = PushProviders.from_env()
+        self._push = PushWorker(app.state.push_providers)
+        self._push.start()
+        self._janitor = InboxJanitor()
+        self._janitor.start()
+
+    def stop_background(self, app) -> dict:
+        stops = {}
+        if self._push is not None:
+            stops["push"] = self._push.stop()
+        if self._janitor is not None:
+            stops["inbox_janitor"] = self._janitor.stop()
+        return stops

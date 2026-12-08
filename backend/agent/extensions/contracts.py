@@ -1474,18 +1474,21 @@ class AuxiliaryContext(Protocol):
 class Plugin(Protocol):
     """A first-party module registered once at startup.
 
-    Optional hooks, each run at a fixed position of the entry point's lifespan:
+    Optional hooks, each run at a fixed position of the entry point's lifespan
+    and, between plugins, in registration order (backend/kernel_plugins.py):
     ``mount(app)`` adds routes; ``startup(app)`` runs once the database engine
-    is ready; ``start_background(app)`` runs after the kernel's own background
-    services started; ``stop_background(app)`` returns named stop operations
-    that the entry point runs together with its own; ``shutdown(app)`` runs
-    last, after agent loops drained. A plugin's ``startup``,
-    ``start_background``, ``stop_background`` or ``shutdown`` that raises is
-    logged and the other plugins' go on.
+    and event bus are ready, before the kernel's own background services
+    (startup checks, schedulers and recovery a later plugin or the kernel's
+    recovery relies on); ``start_background(app)`` runs after the kernel's own
+    background services started; ``stop_background(app)`` returns named stop
+    operations that the entry point runs together with its own;
+    ``shutdown(app)`` runs last, in reverse order, after agent loops drained.
+    A plugin's ``startup``, ``start_background``, ``stop_background`` or
+    ``shutdown`` that raises is logged and the other plugins' go on.
 
     A plugin with ``stop_background`` declares ``background_services``: every
-    name it may return. Names are unique across plugins, and the entry point
-    refuses at startup a name it uses for one of its own services.
+    name it may return. Names are unique across plugins; one that matches a
+    name of the entry point's own services is kept as ``<plugin>.<name>``.
     """
 
     name: str

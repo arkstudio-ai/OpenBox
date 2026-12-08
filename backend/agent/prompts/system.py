@@ -1272,7 +1272,9 @@ def compose_system_prompt(
     must come from the static whitelist after permission filtering, never
     from one step's narrowing, so the text stays stable across steps. When it
     is None the tool-specific text is left as it is. The runtime supplies
-    ``browser_skill_available`` from the current loader before listing truncation.
+    ``browser_skill_available`` from the loader of the run's first step, before
+    listing truncation, and keeps it for the run
+    (``agent.tools.step_catalogue.TurnToolState.skills_for_prompt``).
 
     ``unified`` (B1) replaces the variant with the one base prompt of
     agent/prompts/base.py; it is always relaxed and consistent, so

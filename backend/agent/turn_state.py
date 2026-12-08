@@ -124,6 +124,43 @@ def scan_messages(msgs: list) -> MessageScan:
     return scan
 
 
+#: Entrypoints of the synthetic notes an automatic compaction appends after its
+#: summary (or after a skipped stage summary) to continue the interrupted turn.
+COMPACTION_RESUME_ORIGIN = "compaction_continuation"
+STAGE_RESUME_ORIGIN = "stage_summary_continuation"
+
+
+def _field(part, name: str):
+    return part.get(name) if isinstance(part, dict) else getattr(part, name, None)
+
+
+def is_compaction_control(message) -> bool:
+    """A compaction's request marker, or the note that continues the turn after it."""
+    if getattr(message, "agent", None) == "compaction":
+        return True
+    return any(
+        _field(part, "synthetic") and _field(part, "origin") == "system_recovery"
+        and (_field(part, "origin_ref") or {}).get("entrypoint") in {COMPACTION_RESUME_ORIGIN, STAGE_RESUME_ORIGIN}
+        for part in getattr(message, "parts", None) or ()
+    )
+
+
+def turn_input(msgs: list, previous=None):
+    """The input the turn answers: the newest user message that is not compaction control.
+
+    Every turn-level fact (tools, output format, locale, a product's action,
+    the recall key) is read from it; the newest user message itself stays the
+    anchor of termination and parent links. A compaction can fold the input
+    into its summary, so the run passes the input it resolved before; a steer
+    claimed later replaces it as any newer input does.
+    """
+    for msg in reversed(msgs):
+        role = msg.role if isinstance(msg.role, str) else msg.role.value
+        if role == "user" and not is_compaction_control(msg):
+            return msg
+    return previous
+
+
 def resolve_agent_name(last_user, session, is_child: bool = False) -> str:
     """Which agent runs this step.
 

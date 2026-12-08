@@ -110,7 +110,7 @@ describe("groupSkills", () => {
     expect(group.catalogId).toBe("community-1")
   })
 
-  // unified_skill_registry: a built-in keeps the name and the replaced package
+  // A built-in keeps the name and the replaced package
   // arrives as a row of its own with shadowed_by (backend skill/precedence.py).
   it("keeps a replaced package apart from the built-in of the same name, and says so", () => {
     const groups = groupSkills([

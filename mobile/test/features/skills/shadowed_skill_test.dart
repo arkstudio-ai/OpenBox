@@ -3,7 +3,7 @@ import 'package:bossip_mobile/features/skills/utils/group_skills.dart';
 import 'package:bossip_mobile/shared/models/skill.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// unified_skill_registry: a built-in keeps the name, and the replaced
+/// A built-in keeps the name, and the replaced
 /// package arrives as a row of its own with `shadowed_by`
 /// (backend `skill/precedence.py`). The Skill page showed two rows with one
 /// name and no hint which was inactive, and the mention list named both.

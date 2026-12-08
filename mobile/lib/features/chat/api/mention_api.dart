@@ -16,7 +16,7 @@ class MentionEntry {
 
 /// The rows of a skill or command listing a mention can name. A row with
 /// `shadowed_by` is an installed package a built-in of the same name replaces
-/// (backend switch `unified_skill_registry`): the agent does not load it, and
+/// (backend `skill/precedence.py`): the agent does not load it, and
 /// listing it would show the same name twice.
 List<MentionEntry> parseMentionEntries(List<dynamic>? data) =>
     (data ?? const [])

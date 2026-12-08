@@ -87,7 +87,7 @@ async def test_request_preserves_literal_text_in_its_original_role(state, monkey
     assert any(m["role"] == "tool" and marker in m["content"] for m in messages)
 
 
-# --- A3 (tool_name_listing) in a repair step: nothing can be fetched -------------
+# --- A3 (the tool-name listing) in a repair step: nothing can be fetched ----------
 
 async def test_a_repair_step_never_points_at_capability_search(state, monkeypatch, tmp_path):
     """Repair "correct" offers only question: the listing's fetch sentence would send the model to a tool
@@ -97,7 +97,6 @@ async def test_a_repair_step_never_points_at_capability_search(state, monkeypatc
 
     monkeypatch.setattr("assistant.review_repair.repair_mode", lambda parts: "correct" if parts else None)
     case = _case("读一下 notes.md。", "notes")
-    case["config"]["agent_tuning"] = {"tool_name_listing": True}
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
     first, second = [request["body"]["messages"] for request in observed["requests"]]
     assert _LISTING_HEADER in first[0]["content"]

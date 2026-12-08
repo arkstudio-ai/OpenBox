@@ -13,6 +13,7 @@ from db.base import Base, JSONType
 
 
 class TaskHandoff(Base):
+    # Kept only for existing rows; nothing reads or writes it. Drop it with a migration.
     __tablename__ = "task_handoffs"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

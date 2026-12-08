@@ -24,7 +24,6 @@ class AgentRecoveryResult:
     rejoined_parents: int = 0
     repaired_sessions: int = 0
     resumed_prompts: int = 0
-    resumed_unbound_tasks: int = 0
     resumed_subagent_activations: int = 0
     applied_subagent_interrupts: int = 0
     resumed_inbox_sessions: int = 0
@@ -51,7 +50,6 @@ class AgentRecoveryResult:
             self.rejoined_parents,
             self.repaired_sessions,
             self.resumed_prompts,
-            self.resumed_unbound_tasks,
             self.resumed_subagent_activations,
             self.applied_subagent_interrupts,
             self.resumed_inbox_sessions,
@@ -76,13 +74,11 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
     from agent.extensions.runs import run_recovery_phase
     from agent.driver import recover_expired_driver_records
     from agent.recovery import (
-        reconcile_completed_task_handoffs,
+        rejoin_ready_subagent_outboxes,
         repair_expired_sessions,
         resume_reserved_prompts,
-        resume_unbound_task_children,
         resume_claimable_subagent_activations,
     )
-    from agent.task_handoff import recover_task_handoff_outboxes
     from agent.subagent_runtime import (
         consume_interrupt_requests,
         has_subagent_state,
@@ -99,15 +95,11 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
 
     # Child outboxes must converge before parent-tail repair. This stage also
     # scans bound idle children when ``records`` is empty.
-    completed_outboxes = await recover_task_handoff_outboxes(records)
+    completed_outboxes = 0
+    rejoined_parents: set[str] = set()
     if has_subagents:
-        completed_outboxes += await recover_subagent_outboxes(records)
-    rejoined_parents = set(
-        await reconcile_completed_task_handoffs(
-            records,
-            include_subagents=has_subagents,
-        )
-    )
+        completed_outboxes = await recover_subagent_outboxes(records)
+        rejoined_parents = set(await rejoin_ready_subagent_outboxes(records))
 
     replayable = [
         record
@@ -125,9 +117,6 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
     invalid_repairs = await repair_expired_sessions(invalid)
     all_repairs = [*repair_results, *invalid_repairs]
 
-    # This scan closes descriptor->reserve crashes even when there were no
-    # expired Driver rows in this pass.
-    resumed_unbound = await resume_unbound_task_children()
     # Always scan, even when there were no expired Driver rows. This closes
     # accept->claim crashes and expired activation-claim ownership.
     resumed_subagents = (
@@ -183,7 +172,6 @@ async def recover_agent_work_once() -> AgentRecoveryResult:
         rejoined_parents=len(rejoined_parents),
         repaired_sessions=sum(1 for result in all_repairs if not result.skipped),
         resumed_prompts=len(resumed),
-        resumed_unbound_tasks=len(resumed_unbound),
         resumed_subagent_activations=len(resumed_subagents),
         applied_subagent_interrupts=applied_interrupts,
         resumed_inbox_sessions=len(resumed_inbox),
@@ -232,7 +220,7 @@ class AgentRecoveryService:
         if result.changed:
             log.warning(
                 "Agent recovery converged expired=%s outboxes=%s rejoined=%s "
-                "repaired=%s resumed=%s unbound=%s subagents=%s interrupts=%s "
+                "repaired=%s resumed=%s subagents=%s interrupts=%s "
                 "inbox_resumed=%s inbox_settled=%s effects=%s/%s/%s/%s "
                 "effect_stale=%s stale=%s",
                 result.expired_markers,
@@ -240,7 +228,6 @@ class AgentRecoveryService:
                 result.rejoined_parents,
                 result.repaired_sessions,
                 result.resumed_prompts,
-                result.resumed_unbound_tasks,
                 result.resumed_subagent_activations,
                 result.applied_subagent_interrupts,
                 result.resumed_inbox_sessions,

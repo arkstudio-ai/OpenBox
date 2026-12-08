@@ -513,29 +513,6 @@ async def test_recovery_yields_a_held_subagent_activation(kind, monkeypatch):
     assert caught.value is error and not abandoned
 
 
-@pytest.mark.parametrize("kind", KINDS)
-async def test_recovery_skips_a_held_unbound_task_child(kind, monkeypatch):
-    from agent import recovery
-    error = raised(kind)
-
-    async def handoffs():
-        return [SimpleNamespace(id="handoff", child_session_id="child", user_id="user",
-                                child_trigger_message_id="message")]
-
-    async def bind(*_args, **_kwargs):
-        pytest.fail("a held child is not bound")
-
-    monkeypatch.setattr("agent.task_handoff.unbound_task_handoffs", handoffs)
-    monkeypatch.setattr("agent.task_handoff.bind_task_handoff_child", bind)
-    monkeypatch.setattr(recovery, "reserve_run", _refusing(error))
-    if kind == "hold":
-        assert await recovery.resume_unbound_task_children() == []
-        return
-    with pytest.raises(type(error)) as caught:
-        await recovery.resume_unbound_task_children()
-    assert caught.value is error
-
-
 # ---------------------------------------------------------------------------
 # 9. Preparing the run's sandbox (agent.loop._start_run)
 # ---------------------------------------------------------------------------

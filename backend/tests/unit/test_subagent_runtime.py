@@ -1397,8 +1397,16 @@ async def test_ready_outbox_projects_exact_parent_part_once():
 
 
 @pytest.mark.asyncio
-async def test_live_parent_delivery_is_acknowledged_after_terminal_message():
-    """Exact live delivery remains provable after the Task part is historical."""
+@pytest.mark.parametrize("persisted", ["allowlisted", "before_subagent_keys"])
+async def test_live_parent_delivery_is_acknowledged_after_terminal_message(persisted):
+    """Exact live delivery remains provable after the Task part is historical.
+
+    The Processor persists a tool result's metadata through its allowlist; a
+    part persisted before the subagent keys joined it carries only the former
+    ``task_handoff_id`` pointer and still counts as delivered.
+    """
+    from agent.tools.result_metadata import persisted_tool_metadata
+
     parent = await _parent_tool(user_prefix="subagent-live-ack")
     child_lease = None
     try:
@@ -1418,6 +1426,9 @@ async def test_live_parent_delivery_is_acknowledged_after_terminal_message():
             child_run_id=child_lease.run_id,
             child_generation=child_lease.generation,
         )
+        metadata = persisted_tool_metadata(projected["metadata"])
+        if persisted == "before_subagent_keys":
+            metadata = {"task_handoff_id": ref.id, "task_outbox_completed": True}
         now = datetime.now(timezone.utc)
         async with get_db_session() as db:
             part = await db.get(Part, parent["part_id"])
@@ -1426,7 +1437,7 @@ async def test_live_parent_delivery_is_acknowledged_after_terminal_message():
                 **dict(part.data or {}),
                 "status": "completed",
                 "output": projected["output"],
-                "metadata": projected["metadata"],
+                "metadata": metadata,
             }
             db.add(Message(
                 id=f"subagent-parent-final-{uuid.uuid4().hex[:12]}",
@@ -1856,7 +1867,7 @@ async def test_real_loop_structured_child_closes_and_exports_task_outbox(
         assert completed["metadata"]["structured_result"] == {
             "answer": "finished by real loop",
         }
-        assert completed["metadata"]["task_outbox_completed"] is True
+        assert completed["metadata"]["subagent_outbox_completed"] is True
         async with get_db_session() as db:
             outbox = await db.get(SubagentOutbox, ref.id)
         assert outbox is not None

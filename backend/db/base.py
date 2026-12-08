@@ -988,29 +988,6 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
             "created_at",
         }
     ),
-    "task_handoffs": frozenset(
-        {
-            "id",
-            "user_id",
-            "parent_session_id",
-            "parent_message_id",
-            "parent_part_id",
-            "parent_run_id",
-            "parent_generation",
-            "child_session_id",
-            "child_trigger_message_id",
-            "child_run_id",
-            "child_generation",
-            "state",
-            "task_title",
-            "subagent_type",
-            "result_payload",
-            "completed_at",
-            "rejoined_at",
-            "created_at",
-            "updated_at",
-        }
-    ),
     "subagent_descriptors": frozenset(
         {
             "id",

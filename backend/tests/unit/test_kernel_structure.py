@@ -93,7 +93,7 @@ _RANK = {
     "tools": 3, "structured_output": 3, "subagent_composition": 3,
     "hooks": 4, "attachment_delivery": 4, "effect_ledger": 4, "recovery": 4,
     "recovery_service": 4, "run_boundaries": 4, "session_title": 4,
-    "subagent_runtime": 4, "suggestions": 4, "task_handoff": 4,
+    "subagent_runtime": 4, "suggestions": 4,
     "driver": 4, "inbox": 4, "loop": 4, "processor": 4,
 }
 

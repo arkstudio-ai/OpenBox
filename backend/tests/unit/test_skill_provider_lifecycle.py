@@ -1102,3 +1102,45 @@ async def test_concurrent_desktop_observations_keep_their_own_availability():
         assert not incomplete.complete and incomplete.for_invocation().selection("remote") is None
     finally:
         await registry.dispose()
+
+
+def _desktop_registry(rows, owned=()):
+    """The production pair of desktop providers over a fixed catalogue."""
+    sandbox = ScopedSandbox("alice")
+
+    async def state():
+        return _State("available", {"skills_generation": "g1", "skills": rows})
+
+    async def list_owned(_user_id):
+        return list(owned)
+
+    sandbox.get_catalogue_projection_state = state
+    remote = SandboxCatalogueSkillProvider(sandbox)
+    registry = SkillRegistry()
+    registry.register(remote)
+    registry.register(PersonalLibrarySkillProvider(remote, list_owned=list_owned))
+    return registry
+
+
+@pytest.mark.parametrize("bad_name", ["tools/helper", "a\\b", "block-scalar\n", "x" * 501])
+async def test_one_malformed_desktop_row_is_dropped_without_hiding_the_others(bad_name):
+    """A bad SKILL.md name used to reject the whole desktop snapshot."""
+    registry = _desktop_registry(
+        [
+            {"name": "mine", "description": "Personal", "source": "container", "install_dir": "mine"},
+            {"name": bad_name, "description": "Bad", "source": "container", "install_dir": "broken-pack"},
+            {"name": "remote", "description": "Other", "source": "container", "install_dir": "remote"},
+        ],
+        owned=[{"id": "lib-1", "name": "mine", "install_dir": "mine"}],
+    )
+    try:
+        snapshot = await registry.snapshot(ScopeKey(user_id="alice"))
+        invocable = snapshot.for_invocation()
+        assert snapshot.complete and snapshot.available
+        assert {skill.name for skill in invocable.skills} == {"mine", "remote"}
+        assert invocable.selection("mine").provider_id == "personal-user-library"
+        assert not any(item.code == "provider_snapshot_rejected" for item in snapshot.diagnostics)
+        skipped = [item for item in snapshot.diagnostics if item.code == "sandbox_skill_rejected"]
+        assert skipped and all(item.skill == "broken-pack" and "broken-pack" in item.message for item in skipped)
+    finally:
+        await registry.dispose()

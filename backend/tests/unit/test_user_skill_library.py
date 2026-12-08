@@ -183,6 +183,17 @@ async def test_personal_snapshots_are_private_and_resolve_all_owned_identifiers(
     assert all(item["id"] != bob_created["id"] for item in owned)
 
 
+@pytest.mark.parametrize("name", ["tab\tname", "block-scalar\n", "line\nbreak", "bell\x07"])
+async def test_snapshot_names_with_control_characters_are_refused(library_users, name):
+    """Such a name can never match a desktop row, so it must not own one."""
+    with pytest.raises(ValueError, match="directory-safe"):
+        await upsert_personal_snapshot(
+            library_users["alice_id"], {**_skill_info("unused"), "name": name, "install_dir": "safe"},
+            b"PK\x03\x04control-name")
+    with pytest.raises(ValueError, match="directory-safe"):
+        await get_owned_skill(library_users["alice_id"], name)
+
+
 async def test_published_catalog_is_safe_public_json_and_publish_is_owner_only(library_users):
     users = library_users
     slug, published = await _create_published(users)

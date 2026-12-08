@@ -28,6 +28,7 @@ from sqlalchemy.orm import defer, load_only
 from sqlalchemy.sql import Subquery
 
 from core.identifier import ascending
+from core.markdown import valid_skill_name
 from skill.invocation import catalogue_policy
 from db.base import get_db_session
 from db.models.catalog_override import CatalogOverride
@@ -80,7 +81,9 @@ def _required_text(value: object, field: str, *, limit: int = 64) -> str:
     result = value.strip()
     if len(result) > limit:
         raise ValueError(f"{field} must be at most {limit} characters")
-    if "/" in result or "\\" in result or result in {".", ".."}:
+    # Checked before stripping: a YAML block scalar name ends in a newline on
+    # the desktop, so a stripped copy would own a row no desktop name matches.
+    if not valid_skill_name(result) or any(ord(character) < 32 or ord(character) == 127 for character in value):
         raise ValueError(f"{field} must be a single directory-safe name")
     return result
 

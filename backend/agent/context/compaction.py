@@ -575,171 +575,132 @@ async def _chunked_summarize(
     return summaries
 
 
-async def process_compaction(
-    session_id: str,
-    messages: list,
-    model_id: str,
-    auto: bool = True,
-    user_id: str = "default",
-    run_fence: tuple[str, str, int] | None = None,
-    prefix: RequestPrefix | None = None,
-    build_messages=None,
-    abort: asyncio.Event | None = None,
-    notify: bool = True,
-    instructions: str | None = None,
-) -> str:
-    """Execute compaction: summarize conversation with LLM.
+def _compaction_request(messages: list) -> tuple[str, str | None, bool]:
+    """``(message id, tail_start_id, stage_summary)`` of the compaction request the summary answers.
 
-    Uses the guarded history projection to build proper messages that include
-    tool calls and results — not just text — so the summary is comprehensive.
-
-    Returns "continue" after an automatic compaction, "stop" after a manual
-    one or a failed summary, and "interrupted" when Stop or the turn's budget
-    ended the summary.
+    The summary's parent_id MUST be this message for filter_compacted()
+    boundary detection: the newest user message carrying a compaction part,
+    else the newest message.
     """
-    from session.session import create_assistant_message, update_message_info, save_part, create_user_message
-    from models.message import TextPart
-    from tool.framework.tool import ToolContext
-    from core.identifier import ascending
-    from bus.events import MESSAGE_TEXT_DELTA
-
-    prefix = prefix or RequestPrefix()
-    output_limit = summary_output_tokens(model_id, prefix)
-
-    from agent.recording import context_of, current as current_trace, public_value, record as record_trace
-    import time
-    compaction_id = ascending("compaction")
-    compaction_started = time.monotonic()
-    compaction_trace = current_trace()
-    async def record_failure(summary="", reason=None):
-        await record_trace("compaction.finished", {
-            "compaction_id": compaction_id, "status": "failed", "summary": summary,
-            "applied": False, "reason": reason,
-            "duration_ms": (time.monotonic() - compaction_started) * 1000,
-            "timing_source": "producer_monotonic",
-        }, context=compaction_trace)
-
-    # Find the compaction user message (the one with the compaction part).
-    # parent_id MUST point to this message for filter_compacted() boundary detection.
-    compaction_user_id = ""
-    tail_start_id = None
-    stage_summary = False
     for msg in reversed(messages):
         role = msg.role if isinstance(msg.role, str) else msg.role.value
-        if role == "user":
-            for part in (msg.parts or []):
-                p = part if isinstance(part, dict) else (
-                    part.model_dump() if hasattr(part, "model_dump") else {})
-                if p.get("type") == "compaction":
-                    compaction_user_id = msg.id
-                    tail_start_id = p.get("tail_start_id")
-                    stage_summary = bool(p.get("stage_summary"))
-                    break
-            if compaction_user_id:
-                break
-    if not compaction_user_id:
-        compaction_user_id = messages[-1].id if messages else ""
+        if role != "user":
+            continue
+        for part in (msg.parts or []):
+            p = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else {})
+            if p.get("type") == "compaction":
+                return msg.id, p.get("tail_start_id"), bool(p.get("stage_summary"))
+    return (messages[-1].id if messages else ""), None, False
 
-    await record_trace("compaction.started", {"compaction_id": compaction_id,
-        "auto": auto, "stage_summary": stage_summary, "model": model_id, "input": public_value(messages),
-        "timing_source": "producer_monotonic"}, context=compaction_trace)
-    assistant = await create_assistant_message(
-        session_id=session_id,
-        parent_id=compaction_user_id,
-        model_id=model_id,
-        agent="compaction",
-        user_id=user_id,
-        run_fence=run_fence,
-    )
 
-    # Where the time went. gw2 2026-11-13: fifteen rolling summaries in a row were cut at their deadline after
-    # 220-325 s without one provider call on record, and nothing said which stage had taken it.
-    marks: dict[str, float] = {}
+class _SummaryAttempt:
+    """One compaction's summary message, the usage it spends, its trace and how it ends."""
 
-    def mark(stage: str) -> None:
-        marks[stage] = round(time.monotonic() - compaction_started, 1)
+    def __init__(self, *, session_id: str, user_id: str, run_fence, assistant, trace_id: str, trace,
+                 started: float):
+        self.session_id = session_id
+        self.user_id = user_id
+        self.run_fence = run_fence
+        self.assistant = assistant
+        self.trace_id = trace_id
+        self.trace = trace
+        self.started = started
+        self.spent: list[dict] = []
+        #: The summary streamed so far (kept as diagnostics when it is not used).
+        self.summary_text = ""
+        #: The summary request's context, once it was sent.
+        self.request_context = None
+        # Where the time went. gw2 2026-11-13: fifteen rolling summaries in a row were cut at their deadline
+        # after 220-325 s without one provider call on record, and nothing said which stage had taken it.
+        self.marks: dict[str, float] = {}
 
-    spent: list[dict] = []
-    request_budget = _SummaryRequestBudget()
+    def mark(self, stage: str) -> None:
+        import time
+        self.marks[stage] = round(time.monotonic() - self.started, 1)
 
-    def attach_spent_usage():
-        if usage := _combined_usage(*spent):
-            assistant.tokens = TokenUsage.model_validate(usage)
+    def duration_ms(self) -> float:
+        import time
+        return (time.monotonic() - self.started) * 1000
 
-    async def finish_interrupted():
+    def attach_spent_usage(self) -> None:
+        if usage := _combined_usage(*self.spent):
+            self.assistant.tokens = TokenUsage.model_validate(usage)
+
+    def publish(self, event: str, payload: dict) -> None:
+        if self.run_fence is not None:
+            payload["generation"] = self.run_fence[2]
+        bus.publish(event, payload)
+
+    def publish_complete(self) -> None:
+        self.publish(SESSION_COMPACTION_COMPLETE, {"userId": self.user_id, "sessionId": self.session_id})
+
+    async def finished(self, status: str, **fields) -> None:
+        from agent.recording import record as record_trace
+        await record_trace("compaction.finished", {"compaction_id": self.trace_id, "status": status, **fields},
+                           context=self.trace)
+
+    async def failed(self, error: str, *, reason=None, summary: str = "", text_part=None) -> str:
+        """Settle a summary that is not used: no compaction boundary, the history stays."""
+        from session.session import save_part, update_message_info
+        if text_part is not None:
+            # Partial provider output is useful diagnostics, but without the CAS
+            # replacement event it is never a compaction boundary.
+            text_part.text = summary
+            await save_part(text_part, user_id=self.user_id, run_fence=self.run_fence)
+        # filter_compacted needs both summary=True and finish to see a boundary
+        # (as opencode's filterCompacted): finish deliberately stays unset.
+        self.assistant.summary = True
+        self.assistant.error = {"message": error}
+        self.attach_spent_usage()
+        await update_message_info(self.assistant, user_id=self.user_id, run_fence=self.run_fence)
+        self.publish_complete()
+        await self.finished("failed", summary=summary, applied=False, reason=reason,
+                            duration_ms=self.duration_ms(), timing_source="producer_monotonic")
+        return "stop"
+
+    async def interrupted(self) -> str:
+        """Stop or the turn's budget ended the summary."""
+        from session.session import update_message_info
         log.warning("Compaction interrupted for session %s after %.1fs; stages reached (s since start): %s",
-                    session_id, time.monotonic() - compaction_started, marks)
-        assistant.finish = "aborted"
-        assistant.summary = False
-        attach_spent_usage()
-        await update_message_info(assistant, user_id=user_id, run_fence=run_fence)
-        await record_trace("compaction.finished", {
-            "compaction_id": compaction_id, "status": "cancelled", "applied": False,
-            "duration_ms": (time.monotonic() - compaction_started) * 1000,
-        }, context=compaction_trace)
+                    self.session_id, self.duration_ms() / 1000, self.marks)
+        self.assistant.finish = "aborted"
+        self.assistant.summary = False
+        self.attach_spent_usage()
+        await update_message_info(self.assistant, user_id=self.user_id, run_fence=self.run_fence)
+        await self.finished("cancelled", applied=False, duration_ms=self.duration_ms())
         return "interrupted"
 
-    # Freeze the original immutable source before deriving a compact provider
-    # view. Provider failure or CAS drift must never permanently prune the live
-    # transcript merely because a replacement was attempted.
-    # The requested tail may land inside a long turn. Main can summarize its
-    # settled steps while preserving unfinished tool work in the tail.
-    # No Session lock survives this call into the provider.
-    from session.event_range import (
-        StableEventRangeError,
-        freeze_compaction_event_range,
-    )
-    try:
-        compaction_range = await freeze_compaction_event_range(
-            session_id,
-            user_id=user_id,
-            compaction_user_id=compaction_user_id,
-            requested_tail_start_id=tail_start_id,
-            run_fence=run_fence,
-            allow_partial_turn=True,
-        )
-    except StableEventRangeError as exc:
-        log.warning(f"Compaction has no stable source range: {exc}")
-        assistant.summary = True
-        assistant.error = {"message": f"Compaction source range is unstable: {exc}"}
-        await update_message_info(
-            assistant,
-            user_id=user_id,
-            run_fence=run_fence,
-        )
-        complete_payload = {"userId": user_id, "sessionId": session_id}
-        if run_fence is not None:
-            complete_payload["generation"] = run_fence[2]
-        bus.publish(SESSION_COMPACTION_COMPLETE, complete_payload)
-        await record_failure(reason=str(exc))
-        return "stop"
-    mark("range_frozen")
+
+async def _summary_source(
+    attempt: _SummaryAttempt, compaction_range, *, model_id: str, prefix: RequestPrefix,
+    output_limit: int, stage_summary: bool, summary_prompt: str, build_messages,
+) -> tuple[list[dict], int, int, int, str]:
+    """The frozen range as the summary's provider input.
+
+    Returns ``(messages, estimated input tokens, safe input limit, source
+    tokens, evidence)``.
+    A stage summary keeps the tool output (old results may hold the only
+    source URL or media timestamp) and carries its evidence forward; a full
+    summary reads the range with old tool output pruned.
+    """
+    session_id, user_id = attempt.session_id, attempt.user_id
     messages = compaction_range.source.messages()
-    tail_start_id = compaction_range.tail_start_id
-    if stage_summary:
-        instructions = STAGE_SUMMARY_RULES
-    summary_prompt = COMPACTION_PROMPT + ("\n\n" + instructions if instructions else "")
     messages = await project_compaction_memory_view(messages, session_id=session_id, user_id=user_id)
-    # Old tool results may still hold the only source URL or media timestamp.
-    # Let the stage summary read them before replacing the covered model view.
     evidence = stage_evidence_text(messages) if stage_summary else ""
     if not stage_summary:
         messages = prune_tool_outputs_view(messages, aggressive=True)
     log.info(
         f"Frozen compaction Event range "
         f"{compaction_range.source.start_sequence}..{compaction_range.source.end_sequence} "
-        f"covering {len(messages)} messages; tail={tail_start_id or '(none)'}"
+        f"covering {len(messages)} messages; tail={compaction_range.tail_start_id or '(none)'}"
     )
-
-    # Build messages using the full LLM message builder (includes tool calls/results)
+    # The full LLM message builder includes tool calls and results, not just
+    # text. The shared system prefix carries the platform rules; history,
+    # including tool output, has no platform-owned step block in a summary request.
     compaction_messages = (await build_messages(messages) if build_messages
                            else to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
-    # The shared system prefix carries the platform rules. History, including
-    # tool output, has no platform-owned step block in a summary request.
-
-    mark("messages_built")
-    context_limit = get_model_context_limit(model_id)
-    safe_limit = context_limit - output_limit
+    attempt.mark("messages_built")
+    safe_limit = get_model_context_limit(model_id) - output_limit
     prompt = {"role": "user", "content": summary_prompt}
 
     def input_size(rows):
@@ -770,241 +731,119 @@ async def process_compaction(
         source = _chunk_source(compaction_messages) if with_images else compaction_messages
         return count_payload(source)
 
-    source_token_count = await asyncio.to_thread(source_size)
-    mark("measured")
+    return compaction_messages, estimated_tokens, safe_limit, await asyncio.to_thread(source_size), evidence
 
-    # The summary calls read the session's agent_tuning switches, as its chat turns do.
-    workspace_id = await _session_workspace(session_id, user_id)
 
-    # If messages exceed the safe limit, use CHUNKED compaction:
-    # Split into chunks that each fit within the context, summarize each chunk
-    # independently, then combine summaries for a final pass.
-    if estimated_tokens > safe_limit:
-        log.info(f"Chunked compaction: {estimated_tokens} tokens > {safe_limit} safe limit, splitting into chunks")
-        try:
-            chunk_summaries = await _chunked_summarize(
-                compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort,
-                instructions=instructions or "", usage=spent, workspace_id=workspace_id,
-                final_prompt=summary_prompt, run_fence=run_fence, request_budget=request_budget,
-            )
-        except CompactionInterrupted:
-            return await finish_interrupted()
-        except CompactionPreparationError as exc:
-            # Never turn an empty/failed chunk into a successful replacement.
-            # No source pruning or compaction descriptor has been committed.
-            assistant.summary = True
-            assistant.error = {"message": str(exc)}
-            attach_spent_usage()
-            await update_message_info(assistant, user_id=user_id, run_fence=run_fence)
-            complete_payload = {"userId": user_id, "sessionId": session_id}
-            if run_fence is not None:
-                complete_payload["generation"] = run_fence[2]
-            bus.publish(SESSION_COMPACTION_COMPLETE, complete_payload)
-            await record_failure(reason=str(exc))
-            return "stop"
-        compaction_messages = _summary_messages(chunk_summaries, summary_prompt)
-    else:
-        compaction_messages = [*compaction_messages, {"role": "user", "content": summary_prompt}]
+async def _stream_summary(
+    attempt: _SummaryAttempt, messages: list[dict], *, model_id: str, prefix: RequestPrefix, output_limit: int,
+    safe_limit: int, workspace_id: str, abort: asyncio.Event | None, request_budget: _SummaryRequestBudget,
+    text_part,
+) -> bool:
+    """Stream the summary into ``attempt.summary_text`` and ``text_part``; whether it finished normally.
 
-    # Create text part upfront for streaming (matching opencode's processor pattern)
-    text_part_id = ascending("part")
-    text_part = TextPart(
-        id=text_part_id,
-        text="",
-        session_id=session_id,
-        message_id=assistant.id,
-    )
-    await save_part(
-        text_part,
-        is_new=True,
-        user_id=user_id,
-        run_fence=run_fence,
-    )
+    A summary cut at the output limit is not used: ask once more for a
+    shorter one, and a second cut fails. Raises CompactionInterrupted when
+    the turn stops, CancelledError, RunRevoked and LeaseLostError.
+    """
+    from contextlib import aclosing
+    from bus.events import MESSAGE_TEXT_DELTA
+    from session.session import save_part
+    from tool.framework.tool import ToolContext
 
     # Preserve the request prefix while disabling tool selection/execution.
     ctx = ToolContext(
-        session_id=session_id,
-        run_id=run_fence[1] if run_fence else "",
-        run_generation=run_fence[2] if run_fence else 0,
-        user_id=user_id,
+        session_id=attempt.session_id,
+        run_id=attempt.run_fence[1] if attempt.run_fence else "",
+        run_generation=attempt.run_fence[2] if attempt.run_fence else 0,
+        user_id=attempt.user_id,
         workspace_id=workspace_id,
-        message_id=assistant.id,
+        message_id=attempt.assistant.id,
     )
     ctx._native_tool_plan = prefix.native_plan
-    summary_text = ""
-    llm_error = False
-    finished = False
-
-    try:
-        if (await asyncio.to_thread(measure_request, model_id, compaction_messages, prefix,
-                                    max_output_tokens=output_limit)).input_tokens > safe_limit:
-            raise CompactionPreparationError("Combined summaries and request prefix exceed the input budget")
-        mark("request_sent")
-        from contextlib import aclosing
-        request_messages = compaction_messages
-        for attempt in range(2):
-            request_budget.claim()
-            summary_text, cut = "", False
-            async with aclosing(_summary_stream(
-                spent=spent, abort=abort,
-                agent_def=None,
-                system=prefix.system,
-                messages=request_messages,
-                tools=prefix.tools,
-                model_id=model_id,
-                ctx=ctx,
-                billing_kind="compaction",
-                variant=prefix.variant,
-                cache_key=prefix.cache_key,
-                max_output_tokens=output_limit,
-                tool_choice="none",
-            )) as events:
-                async for event in events:
-                    if event["type"] == "text_delta":
-                        if not summary_text and not attempt:
-                            mark("first_text")
-                        summary_text += event["text"]
-                        # Stream to frontend in real-time
-                        delta_payload = {
-                            "userId": user_id,
-                            "sessionId": session_id,
-                            "messageId": assistant.id,
-                            "partId": text_part_id,
-                            "text": event["text"],
-                        }
-                        if run_fence is not None:
-                            delta_payload["generation"] = run_fence[2]
-                        bus.publish(MESSAGE_TEXT_DELTA, delta_payload)
-                    elif _reached_output_limit(event):
-                        cut = True
-                        break
-                    elif event["type"] == "finish":
-                        if event.get("reason") in {"content_filter", "error"}:
-                            llm_error = True
-                            break
-                        finished = True
-                    elif event["type"] == "error":
-                        log.error(f"Compaction LLM error: {event['error']}")
+    attempt.request_context = ctx
+    llm_error, finished = False, False
+    if (await asyncio.to_thread(measure_request, model_id, messages, prefix,
+                                max_output_tokens=output_limit)).input_tokens > safe_limit:
+        raise CompactionPreparationError("Combined summaries and request prefix exceed the input budget")
+    attempt.mark("request_sent")
+    request_messages = messages
+    for retry in range(2):
+        request_budget.claim()
+        attempt.summary_text, cut = "", False
+        async with aclosing(_summary_stream(
+            spent=attempt.spent, abort=abort,
+            agent_def=None,
+            system=prefix.system,
+            messages=request_messages,
+            tools=prefix.tools,
+            model_id=model_id,
+            ctx=ctx,
+            billing_kind="compaction",
+            variant=prefix.variant,
+            cache_key=prefix.cache_key,
+            max_output_tokens=output_limit,
+            tool_choice="none",
+        )) as events:
+            async for event in events:
+                if event["type"] == "text_delta":
+                    if not attempt.summary_text and not retry:
+                        attempt.mark("first_text")
+                    attempt.summary_text += event["text"]
+                    # Stream to frontend in real-time
+                    attempt.publish(MESSAGE_TEXT_DELTA, {
+                        "userId": attempt.user_id,
+                        "sessionId": attempt.session_id,
+                        "messageId": attempt.assistant.id,
+                        "partId": text_part.id,
+                        "text": event["text"],
+                    })
+                elif _reached_output_limit(event):
+                    cut = True
+                    break
+                elif event["type"] == "finish":
+                    if event.get("reason") in {"content_filter", "error"}:
                         llm_error = True
                         break
-            if not cut:
-                break
-            # A summary cut at the output limit is not used. Ask once more for
-            # a shorter one; a second cut fails as before.
-            retry_messages = _shorter_summary_request(compaction_messages, output_limit)
-            if attempt or (await asyncio.to_thread(
-                    measure_request, model_id, retry_messages, prefix,
-                    max_output_tokens=output_limit)).input_tokens > safe_limit:
-                llm_error = True
-                break
-            log.warning(f"Compaction summary for session {session_id} reached the {output_limit}-token "
-                        "output limit; asking once for a shorter one")
-            request_messages = retry_messages
-            text_part.text = ""
-            await save_part(text_part, user_id=user_id, run_fence=run_fence)
-    except BaseException as e:
-        from question.runtime import RunRevoked
-        from agent.driver import LeaseLostError
-        if isinstance(e, (RunRevoked, LeaseLostError)):
-            raise
-        if isinstance(e, CompactionInterrupted):
-            return await finish_interrupted()
-        if isinstance(e, asyncio.CancelledError):
-            await record_trace("compaction.finished", {"compaction_id": compaction_id,
-                "status": "cancelled", "summary": summary_text, "applied": False,
-                "duration_ms": (time.monotonic() - compaction_started) * 1000}, context=compaction_trace)
-            raise
-        log.error(f"Compaction stream error for session {session_id}: {e}")
-        llm_error = True
+                    finished = True
+                elif event["type"] == "error":
+                    log.error(f"Compaction LLM error: {event['error']}")
+                    llm_error = True
+                    break
+        if not cut:
+            break
+        retry_messages = _shorter_summary_request(messages, output_limit)
+        if retry or (await asyncio.to_thread(
+                measure_request, model_id, retry_messages, prefix,
+                max_output_tokens=output_limit)).input_tokens > safe_limit:
+            llm_error = True
+            break
+        log.warning(f"Compaction summary for session {attempt.session_id} reached the {output_limit}-token "
+                    "output limit; asking once for a shorter one")
+        request_messages = retry_messages
+        text_part.text = ""
+        await save_part(text_part, user_id=attempt.user_id, run_fence=attempt.run_fence)
+    return not llm_error and finished
 
-    if llm_error or not finished or not summary_text.strip() or TOOL_MARKUP.search(summary_text):
-        # Partial provider output is useful diagnostics, but without the CAS
-        # replacement event it is never a compaction boundary.
-        text_part.text = summary_text or ""
-        await save_part(text_part, user_id=user_id, run_fence=run_fence)
-        # Don't create a compaction boundary on failure (matching opencode:
-        # filterCompacted requires both summary=True AND finish to be set).
-        # Leave finish unset so this doesn't become a boundary.
-        log.warning(f"Compaction failed for session {session_id}, not creating boundary; stages (s): {marks}")
-        assistant.summary = True  # Mark as summary attempt
-        # assistant.finish deliberately NOT set — prevents bad boundary
-        assistant.error = {"message": "Compaction failed to produce a complete summary"}
-        attach_spent_usage()
-        await update_message_info(
-            assistant,
-            user_id=user_id,
-            run_fence=run_fence,
-        )
-        complete_payload = {"userId": user_id, "sessionId": session_id}
-        if run_fence is not None:
-            complete_payload["generation"] = run_fence[2]
-        bus.publish(SESSION_COMPACTION_COMPLETE, complete_payload)
-        await record_failure(summary_text, "provider_failed")
-        return "stop"
 
-    # The provider ran without a DB lock. Reacquire the exact owner/fence and
-    # CAS the frozen range before committing the text, summary boundary,
-    # CompactionPart descriptor, and immutable replacement event together.
-    from session.event_range import (
-        StableEventRangeDriftError,
-        SummaryNotCompactError,
-        finalize_compaction_replacement,
-    )
-    if evidence:
-        summary_text = f"{summary_text.rstrip()}\n\n{STAGE_EVIDENCE_HEADING}\n{evidence}"
-    summary_token_count = count_payload([{"role": "assistant", "content": summary_text}])
-    stream_usage = _combined_usage(*spent)
-    try:
-        await finalize_compaction_replacement(
-            frozen=compaction_range.source,
-            user_id=user_id,
-            compaction_user_id=compaction_user_id,
-            assistant_message_id=assistant.id,
-            text_part_id=text_part_id,
-            summary_text=summary_text,
-            tail_start_id=tail_start_id,
-            source_token_count=source_token_count,
-            summary_token_count=summary_token_count,
-            model_id=model_id,
-            usage=stream_usage,
-            run_fence=run_fence,
-        )
-    except Exception as exc:
-        # A plugin's refusal of the replacement (agent.extensions.REFUSALS) is a rejected summary too.
-        from agent.extensions import refused
-        if not isinstance(exc, (StableEventRangeDriftError, SummaryNotCompactError)) and refused(exc) is None:
-            raise
-        log.warning(f"Compaction replacement rejected: {exc}")
-        text_part.text = summary_text
-        await save_part(text_part, user_id=user_id, run_fence=run_fence)
-        assistant.summary = True
-        assistant.error = {"message": str(exc)}
-        attach_spent_usage()
-        # finish deliberately remains unset: filter_compacted cannot mistake
-        # this diagnostic attempt for a committed replacement.
-        await update_message_info(
-            assistant,
-            user_id=user_id,
-            run_fence=run_fence,
-        )
-        complete_payload = {"userId": user_id, "sessionId": session_id}
-        if run_fence is not None:
-            complete_payload["generation"] = run_fence[2]
-        bus.publish(SESSION_COMPACTION_COMPLETE, complete_payload)
-        await record_failure(summary_text, str(exc))
-        return "stop"
+async def _publish_replacement(
+    attempt: _SummaryAttempt, *, model_id: str, prefix: RequestPrefix, build_messages, text_part,
+    summary_text: str, tail_start_id: str | None, stream_usage: dict, auto: bool, stage_summary: bool,
+    notify: bool,
+) -> None:
+    """After the replacement committed: its events, the continuation input and the context size."""
+    from agent.recording import context_of
+    from bus.events import MESSAGE_UPDATED, PART_UPDATED, SESSION_UPDATED
+    from session.agent_event_log import load_canonical_model_surface
+    from session.session import create_user_message, get_session, update_session, update_session_tokens
 
+    session_id, user_id, run_fence, assistant = attempt.session_id, attempt.user_id, attempt.run_fence, attempt.assistant
     # The atomic helper bypasses the convenience writers, so publish the same
     # compatible full text checkpoint and finish after the transaction commits.
-    from bus.events import MESSAGE_UPDATED, PART_UPDATED
     text_part.text = summary_text
-    part_payload = {
+    attempt.publish(PART_UPDATED, {
         "userId": user_id, "sessionId": session_id, "messageId": assistant.id,
         "part": text_part.model_dump(exclude={"session_id", "message_id"}),
-    }
-    if run_fence is not None:
-        part_payload["generation"] = run_fence[2]
-    bus.publish(PART_UPDATED, part_payload)
+    })
     message_payload = {
         "userId": user_id,
         "sessionId": session_id,
@@ -1021,19 +860,15 @@ async def process_compaction(
         # MessageInfo still needs the usage for main's cumulative accounting.
         assistant.tokens = TokenUsage.model_validate(stream_usage)
         message_payload["message"]["tokens"] = assistant.tokens.model_dump()
-    if run_fence is not None:
-        message_payload["generation"] = run_fence[2]
-    bus.publish(MESSAGE_UPDATED, message_payload)
+    attempt.publish(MESSAGE_UPDATED, message_payload)
 
-    await record_trace("compaction.finished", {"compaction_id": compaction_id,
-        "status": "completed", "summary": summary_text, "applied": True,
-        "summary_message_id": assistant.id, "tail_start_id": tail_start_id,
-        "request_id": getattr(context_of(ctx), "request_id", None),
-        "duration_ms": (time.monotonic() - compaction_started) * 1000,
-        "timing_source": "producer_monotonic"}, context=compaction_trace)
+    await attempt.finished(
+        "completed", summary=summary_text, applied=True,
+        summary_message_id=assistant.id, tail_start_id=tail_start_id,
+        request_id=getattr(context_of(attempt.request_context), "request_id", None),
+        duration_ms=attempt.duration_ms(), timing_source="producer_monotonic")
 
     # Compaction changes the context window, never erases lifetime consumption.
-    from session.session import update_session, get_session, update_session_tokens
     if assistant.tokens:
         await update_session_tokens(session_id, assistant.tokens, user_id=user_id, run_fence=run_fence)
     session = await get_session(session_id, user_id=user_id)
@@ -1051,7 +886,6 @@ async def process_compaction(
             user_id=user_id,
             run_fence=run_fence,
         )
-    from session.agent_event_log import load_canonical_model_surface
     current = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=run_fence)
     current_view = await project_compaction_memory_view(list(current.messages), session_id=session_id, user_id=user_id)
     current_messages = (await build_messages(current_view) if build_messages
@@ -1063,20 +897,12 @@ async def process_compaction(
     await update_session(session_id, token_usage=compaction_tokens, user_id=user_id, run_fence=run_fence)
 
     # Broadcast updated token_usage so frontend refreshes
-    from bus.events import SESSION_UPDATED
-    updated_payload = {
+    attempt.publish(SESSION_UPDATED, {
         "userId": user_id,
         "sessionId": session_id,
         "token_usage": compaction_tokens.model_dump(),
-    }
-    if run_fence is not None:
-        updated_payload["generation"] = run_fence[2]
-    bus.publish(SESSION_UPDATED, updated_payload)
-
-    complete_payload = {"userId": user_id, "sessionId": session_id}
-    if run_fence is not None:
-        complete_payload["generation"] = run_fence[2]
-    bus.publish(SESSION_COMPACTION_COMPLETE, complete_payload)
+    })
+    attempt.publish_complete()
 
     # F10: Toast notification (a routine rolling summary stays quiet)
     if notify:
@@ -1086,11 +912,190 @@ async def process_compaction(
         except Exception:
             pass
 
-    if auto:
-        return "continue"
 
-    # Manual trigger: stop so the user can review the summary
-    return "stop"
+async def process_compaction(
+    session_id: str,
+    messages: list,
+    model_id: str,
+    auto: bool = True,
+    user_id: str = "default",
+    run_fence: tuple[str, str, int] | None = None,
+    prefix: RequestPrefix | None = None,
+    build_messages=None,
+    abort: asyncio.Event | None = None,
+    notify: bool = True,
+    instructions: str | None = None,
+) -> str:
+    """Execute compaction: summarize conversation with LLM.
+
+    Uses the guarded history projection to build proper messages that include
+    tool calls and results — not just text — so the summary is comprehensive.
+    In order: freeze the source range (``_summary_source``), stream the summary
+    without any lock (``_stream_summary``), CAS-commit the replacement, then
+    publish it (``_publish_replacement``). A summary that is not used settles
+    through ``_SummaryAttempt.failed``.
+
+    Returns "continue" after an automatic compaction, "stop" after a manual
+    one or a failed summary, and "interrupted" when Stop or the turn's budget
+    ended the summary.
+    """
+    import time
+    from agent.recording import current as current_trace, public_value, record as record_trace
+    from core.identifier import ascending
+    from models.message import TextPart
+    from session.session import create_assistant_message, save_part
+
+    prefix = prefix or RequestPrefix()
+    output_limit = summary_output_tokens(model_id, prefix)
+    compaction_id = ascending("compaction")
+    compaction_started = time.monotonic()
+    compaction_trace = current_trace()
+    compaction_user_id, tail_start_id, stage_summary = _compaction_request(messages)
+
+    await record_trace("compaction.started", {"compaction_id": compaction_id,
+        "auto": auto, "stage_summary": stage_summary, "model": model_id, "input": public_value(messages),
+        "timing_source": "producer_monotonic"}, context=compaction_trace)
+    assistant = await create_assistant_message(
+        session_id=session_id,
+        parent_id=compaction_user_id,
+        model_id=model_id,
+        agent="compaction",
+        user_id=user_id,
+        run_fence=run_fence,
+    )
+    attempt = _SummaryAttempt(session_id=session_id, user_id=user_id, run_fence=run_fence, assistant=assistant,
+                              trace_id=compaction_id, trace=compaction_trace, started=compaction_started)
+    request_budget = _SummaryRequestBudget()
+
+    # Freeze the original immutable source before deriving a compact provider
+    # view. Provider failure or CAS drift must never permanently prune the live
+    # transcript merely because a replacement was attempted.
+    # The requested tail may land inside a long turn. Main can summarize its
+    # settled steps while preserving unfinished tool work in the tail.
+    # No Session lock survives this call into the provider.
+    from session.event_range import (
+        StableEventRangeError,
+        freeze_compaction_event_range,
+    )
+    try:
+        compaction_range = await freeze_compaction_event_range(
+            session_id,
+            user_id=user_id,
+            compaction_user_id=compaction_user_id,
+            requested_tail_start_id=tail_start_id,
+            run_fence=run_fence,
+            allow_partial_turn=True,
+        )
+    except StableEventRangeError as exc:
+        log.warning(f"Compaction has no stable source range: {exc}")
+        return await attempt.failed(f"Compaction source range is unstable: {exc}", reason=str(exc))
+    attempt.mark("range_frozen")
+    tail_start_id = compaction_range.tail_start_id
+    if stage_summary:
+        instructions = STAGE_SUMMARY_RULES
+    summary_prompt = COMPACTION_PROMPT + ("\n\n" + instructions if instructions else "")
+    compaction_messages, estimated_tokens, safe_limit, source_token_count, evidence = await _summary_source(
+        attempt, compaction_range, model_id=model_id, prefix=prefix, output_limit=output_limit,
+        stage_summary=stage_summary, summary_prompt=summary_prompt, build_messages=build_messages,
+    )
+    attempt.mark("measured")
+
+    # The summary calls read the session's agent_tuning switches, as its chat turns do.
+    workspace_id = await _session_workspace(session_id, user_id)
+
+    # A source over the safe limit is summarized in chunks that each fit, then
+    # the chunk summaries are combined in a final pass.
+    if estimated_tokens > safe_limit:
+        log.info(f"Chunked compaction: {estimated_tokens} tokens > {safe_limit} safe limit, splitting into chunks")
+        try:
+            chunk_summaries = await _chunked_summarize(
+                compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort,
+                instructions=instructions or "", usage=attempt.spent, workspace_id=workspace_id,
+                final_prompt=summary_prompt, run_fence=run_fence, request_budget=request_budget,
+            )
+        except CompactionInterrupted:
+            return await attempt.interrupted()
+        except CompactionPreparationError as exc:
+            # Never turn an empty/failed chunk into a successful replacement.
+            # No source pruning or compaction descriptor has been committed.
+            return await attempt.failed(str(exc), reason=str(exc))
+        compaction_messages = _summary_messages(chunk_summaries, summary_prompt)
+    else:
+        compaction_messages = [*compaction_messages, {"role": "user", "content": summary_prompt}]
+
+    # The text part exists before streaming (opencode's processor pattern).
+    text_part = TextPart(id=ascending("part"), text="", session_id=session_id, message_id=assistant.id)
+    await save_part(text_part, is_new=True, user_id=user_id, run_fence=run_fence)
+    usable = False
+    try:
+        usable = await _stream_summary(
+            attempt, compaction_messages, model_id=model_id, prefix=prefix, output_limit=output_limit,
+            safe_limit=safe_limit, workspace_id=workspace_id, abort=abort, request_budget=request_budget,
+            text_part=text_part,
+        )
+    except BaseException as e:
+        from question.runtime import RunRevoked
+        from agent.driver import LeaseLostError
+        if isinstance(e, (RunRevoked, LeaseLostError)):
+            raise
+        if isinstance(e, CompactionInterrupted):
+            return await attempt.interrupted()
+        if isinstance(e, asyncio.CancelledError):
+            await record_trace("compaction.finished", {"compaction_id": compaction_id,
+                "status": "cancelled", "summary": attempt.summary_text, "applied": False,
+                "duration_ms": attempt.duration_ms()}, context=compaction_trace)
+            raise
+        log.error(f"Compaction stream error for session {session_id}: {e}")
+
+    summary_text = attempt.summary_text
+    if not usable or not summary_text.strip() or TOOL_MARKUP.search(summary_text):
+        log.warning(f"Compaction failed for session {session_id}, not creating boundary; "
+                    f"stages (s): {attempt.marks}")
+        return await attempt.failed("Compaction failed to produce a complete summary", reason="provider_failed",
+                                    summary=summary_text or "", text_part=text_part)
+
+    # The provider ran without a DB lock. Reacquire the exact owner/fence and
+    # CAS the frozen range before committing the text, summary boundary,
+    # CompactionPart descriptor, and immutable replacement event together.
+    from session.event_range import (
+        StableEventRangeDriftError,
+        SummaryNotCompactError,
+        finalize_compaction_replacement,
+    )
+    if evidence:
+        summary_text = f"{summary_text.rstrip()}\n\n{STAGE_EVIDENCE_HEADING}\n{evidence}"
+    summary_token_count = count_payload([{"role": "assistant", "content": summary_text}])
+    stream_usage = _combined_usage(*attempt.spent)
+    try:
+        await finalize_compaction_replacement(
+            frozen=compaction_range.source,
+            user_id=user_id,
+            compaction_user_id=compaction_user_id,
+            assistant_message_id=assistant.id,
+            text_part_id=text_part.id,
+            summary_text=summary_text,
+            tail_start_id=tail_start_id,
+            source_token_count=source_token_count,
+            summary_token_count=summary_token_count,
+            model_id=model_id,
+            usage=stream_usage,
+            run_fence=run_fence,
+        )
+    except Exception as exc:
+        # A plugin's refusal of the replacement (agent.extensions.REFUSALS) is a rejected summary too.
+        from agent.extensions import refused
+        if not isinstance(exc, (StableEventRangeDriftError, SummaryNotCompactError)) and refused(exc) is None:
+            raise
+        log.warning(f"Compaction replacement rejected: {exc}")
+        return await attempt.failed(str(exc), reason=str(exc), summary=summary_text, text_part=text_part)
+
+    await _publish_replacement(
+        attempt, model_id=model_id, prefix=prefix, build_messages=build_messages, text_part=text_part,
+        summary_text=summary_text, tail_start_id=tail_start_id, stream_usage=stream_usage, auto=auto,
+        stage_summary=stage_summary, notify=notify,
+    )
+    # A manual compaction stops so the user can review the summary.
+    return "continue" if auto else "stop"
 
 
 def _prune_enabled() -> bool:

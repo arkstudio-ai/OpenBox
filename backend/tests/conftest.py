@@ -122,10 +122,19 @@ async def recall_ahead_isolation():
 
 
 @pytest.fixture(autouse=True)
-def transcript_parity_off(monkeypatch):
-    """No sampled parity check runs behind a test (test_transcript_writer turns it on)."""
+def transcript_parity_off():
+    """No sampled parity check runs behind a test (test_transcript_writer turns it on).
+
+    Plain assignment, not monkeypatch, for the reason trajectory_env_from_shell
+    gives: a module's own autouse fixture would otherwise tear down while the
+    test's patches are still in place (test_desktop_events purges through a
+    patched-out database).
+    """
     from session import transcript_writer
-    monkeypatch.setattr(transcript_writer, "_sampled", lambda rate: False)
+    sampled = transcript_writer._sampled
+    transcript_writer._sampled = lambda rate: False
+    yield
+    transcript_writer._sampled = sampled
 
 
 @pytest.fixture(autouse=True)

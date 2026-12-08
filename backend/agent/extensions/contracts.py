@@ -692,10 +692,10 @@ class ContextStep:
 class Contribution(Protocol):
     """One provider's input to a step's requests. Ephemeral: never persisted as history.
 
-    Optional ``source``: the name of the context source that gave it, which
-    a request checkpoint lists ``fragment`` under (default ``context``). The
-    fragment is recorded as ``TransientText``: its digest, and its
-    ``sources`` when it is one.
+    Optional ``source``: the name a request checkpoint lists ``fragment``
+    under (default ``context``). A ``TransientText`` fragment (recalled
+    memory) is recorded by its digest and ``sources``; any other fragment
+    (the plan mode switch, a revision's baseline) by its text.
     """
 
     #: Prepended to the newest user message of each request the step sends; never to compaction's.
@@ -732,6 +732,9 @@ class ContextRun(Protocol):
 
     async def unavailable(self, step: ContextStep, error: BaseException) -> Contribution | None:
         """What a ``status`` source contributes when ``contribute`` failed or ran out of time."""
+
+    # Optional: ``async step_finished(step, message_id)`` once the step's assistant
+    # message is saved, under the provider's failure policy (plan mode's plan card).
 
     def close(self) -> None: ...
 
@@ -1152,9 +1155,6 @@ class TurnHook(Protocol):
     - ``step.pre``: ``agent_for_turn(session, user_message_id)`` when a step
       resolves its agent (and when a routed conversation asks before its run).
       The first agent wins; None keeps the user's selection.
-    - ``request``: ``validate_request(messages, ctx)`` checks the frozen prefix
-      of every provider request (True asks for a recheck), and
-      ``revision_fragment(last_user, ctx)`` contributes review guidance.
     - ``request.error``: ``classify(error)`` reads a plugin's exception, None
       meaning "not mine"; the first answer wins. It never raises and does no
       I/O, since it runs in exception handlers; one that raises anyway is
@@ -1163,7 +1163,14 @@ class TurnHook(Protocol):
       corrective step, the reminder the next request carries. Asked only when
       the loop would take another step (the reply stopped with text, nothing
       aborted, steps and model requests remain, no reminder yet this run).
-      The first reminder wins.
+      The first reminder wins. ``stopping(session_id, user_id)``: the run's
+      last step is done and it still owns the Session, before its finalizing
+      phase and before the Session goes idle, so a prompt racing the idle
+      Session never meets what it appends (cron/plugin.py: scheduled results
+      queued while the Session was busy). It opens its own transactions. A
+      revoked run calls none; ``RunRevoked`` stops the run, a lost lease
+      reaches its caller, and any other exception is logged and skips the
+      hooks after it: what they would have appended waits for the next run.
     - ``observe``: ``observe(fact)`` is told ``RunFinished``, ``ApprovalWaiting``
       and ``ApprovalResolved`` after the change they report is durable. It opens
       its own transaction; its exception is logged and never raised (a notice
@@ -1176,13 +1183,11 @@ class TurnHook(Protocol):
 
     async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
 
-    async def validate_request(self, messages, ctx) -> bool: ...
-
-    async def revision_fragment(self, last_user, ctx) -> str | None: ...
-
     def classify(self, error: BaseException) -> Refusal | None: ...
 
     async def reminder(self, reply: StoppedReply) -> str | None: ...
+
+    async def stopping(self, session_id: str, user_id: str) -> None: ...
 
     async def observe(self, fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None: ...
 
@@ -1502,18 +1507,21 @@ class AuxiliaryContext(Protocol):
 class Plugin(Protocol):
     """A first-party module registered once at startup.
 
-    Optional hooks, each run at a fixed position of the entry point's lifespan:
+    Optional hooks, each run at a fixed position of the entry point's lifespan
+    and, between plugins, in registration order (backend/kernel_plugins.py):
     ``mount(app)`` adds routes; ``startup(app)`` runs once the database engine
-    is ready; ``start_background(app)`` runs after the kernel's own background
-    services started; ``stop_background(app)`` returns named stop operations
-    that the entry point runs together with its own; ``shutdown(app)`` runs
-    last, after agent loops drained. A plugin's ``startup``,
-    ``start_background``, ``stop_background`` or ``shutdown`` that raises is
-    logged and the other plugins' go on.
+    and event bus are ready, before the kernel's own background services
+    (startup checks, schedulers and recovery a later plugin or the kernel's
+    recovery relies on); ``start_background(app)`` runs after the kernel's own
+    background services started; ``stop_background(app)`` returns named stop
+    operations that the entry point runs together with its own;
+    ``shutdown(app)`` runs last, in reverse order, after agent loops drained.
+    A plugin's ``startup``, ``start_background``, ``stop_background`` or
+    ``shutdown`` that raises is logged and the other plugins' go on.
 
     A plugin with ``stop_background`` declares ``background_services``: every
-    name it may return. Names are unique across plugins, and the entry point
-    refuses at startup a name it uses for one of its own services.
+    name it may return. Names are unique across plugins; one that matches a
+    name of the entry point's own services is kept as ``<plugin>.<name>``.
     """
 
     name: str

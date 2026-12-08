@@ -56,9 +56,6 @@ class BuiltinToolsPlugin:
         from skill.tool_catalog import SkillToolCatalog
         from mcp.tool_catalog import MCPToolCatalog
 
-        from cron.confirmation import ScheduleCreation
-
-        registry.add_question_continuation(ScheduleCreation())
         registry.add_tool_catalog(BuiltinTools())
         # Scoped catalogues bind a step's tools in registration order: the
         # sandbox's MCP tools come before the Skill search companion.

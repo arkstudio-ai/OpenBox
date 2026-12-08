@@ -4,13 +4,20 @@ from functools import partial
 from sqlalchemy import select
 
 from agent.extensions.contracts import InboxSubscription
-from agent.extensions.inbox import BindInput, ClaimBoundary, NewInput, SubmissionChanged, TurnResult, VoiceInput
+from agent.extensions.inbox import BindInput, ClaimBoundary, InputOptions, NewInput, SubmissionChanged, TurnResult
 
 
-async def verify_voice(db, event: VoiceInput):
+async def verify_voice(db, event: InputOptions) -> None:
+    """A recording must be authenticated before its reference enters the request digest."""
+    asset_id = event.pending.pop("voice_asset_id", None)
+    if not asset_id:
+        return
+    if not isinstance(asset_id, str) or event.origin != "human" or not event.client_id or event.attachments:
+        raise ValueError("Voice requires a human client identity and no attachments")
     from assistant.voice_messages import bind_locked
-    return await bind_locked(db, asset_id=event.asset_id, text=event.text,
-                             user_id=event.session.user_id, workspace_id=event.session.workspace_id)
+    reference = await bind_locked(db, asset_id=asset_id, text=event.prompt,
+                                  user_id=event.session.user_id, workspace_id=event.session.workspace_id)
+    event.origin_ref = {**event.origin_ref, "voice_message": reference}
 
 
 async def check_link(db, event: NewInput) -> None:
@@ -56,7 +63,7 @@ async def record_result(db, event: TurnResult) -> None:
 
 # Production verification uses the same transition/name pairs.
 HANDLERS = (
-    (VoiceInput, "assistant.voice", verify_voice),
+    (InputOptions, "assistant.voice", verify_voice),
     (NewInput, "assistant.link", check_link),
     (BindInput, "assistant.review_baseline", bind_review),
     (ClaimBoundary, "assistant.steering", expire_steers),

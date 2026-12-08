@@ -405,9 +405,11 @@ def test_fresh_business_app_loads_the_worker_only_in_embedded_mode(mode, tmp_pat
         assert len(body["routes"]) == ADMIN_ROUTE_COUNT
 
 
-async def test_hosted_startup_requires_the_delivery_watermark_font(monkeypatch, tmp_path):
+async def test_hosted_startup_requires_the_delivery_watermark_font(quiet_backend, monkeypatch, tmp_path):
+    # The check is the required assets plugin's startup (assets/plugin.py).
     config = OpenBoxConfig(jwt_secret="fixture")
     monkeypatch.setattr("core.config.get_config", lambda: config)
+    monkeypatch.setenv("TRAJECTORY_WORKER_MODE", "off")
     monkeypatch.setattr("assets.watermark._WATERMARK_FONT", tmp_path / "absent.ttf")
     with pytest.raises(RuntimeError, match=r"absent\.ttf.*backend/assets/fonts"):
         async with main.lifespan(main.create_app()):

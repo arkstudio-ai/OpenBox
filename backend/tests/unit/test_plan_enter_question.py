@@ -68,8 +68,6 @@ async def test_the_switch_message_belongs_to_the_real_user_too(captured):
 
 
 async def test_saying_no_keeps_build_mode(monkeypatch):
-    from tool.plan import PlanRejectedError
-
     async def say_no(session_id, questions, tool=None, user_id="default", *, continuation=None):
         return [["No"]]
 
@@ -79,8 +77,9 @@ async def test_saying_no_keeps_build_mode(monkeypatch):
         return None
 
     monkeypatch.setattr("session.session.get_session", fake_get_session)
-    with pytest.raises(PlanRejectedError):
-        await execute_enter(PlanEnterArgs(), ToolContext(session_id="s1", user_id=USER))
+    result = await execute_enter(PlanEnterArgs(), ToolContext(session_id="s1", user_id=USER))
+    assert (result.title, result.output, result.metadata) == (
+        "Rejected", "User chose to stay in build mode.", {"rejected": True})
 
 
 async def test_a_missing_users_durable_pending_list_is_empty():

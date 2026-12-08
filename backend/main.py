@@ -79,31 +79,17 @@ async def _cleanup_infrastructure(config):
         log.warning(f"Error closing cache: {e}")
 
 
-#: The names the lifespan stops its own background services under (below). A
-#: plugin's stop operation may not take one (``Plugin.background_services``).
-_BACKGROUND_SERVICES = frozenset({
-    "recovery", "questions", "cron", "desktop_activation", "plugins", "pricing", "fold_warmup",
-    "asset_descriptions", "inbox_janitor", "push",
-})
-
-
 def _build_kernel_extensions(config):
     """The kernel's plugins for this process, checked for what the product needs.
 
     The list is backend/kernel_plugins.py (docs/kernel-refactor/plugin-interfaces.md).
     Built once per app and installed by the lifespan; the kernel reaches it
     through ``agent.extensions.extensions()``. A required registration that is
-    missing, or a plugin background service named like one of the lifespan's own,
-    stops startup here; a required plugin's ``startup`` failing stops it in the
-    lifespan.
+    missing stops startup here; a required plugin's ``startup`` failing stops
+    it in the lifespan.
     """
     from kernel_plugins import production_extensions, verify
-    registry = verify(production_extensions())
-    taken = registry.background_services() & _BACKGROUND_SERVICES
-    if taken:
-        raise RuntimeError("Plugin background services reuse the entry point's own names: "
-                           + ", ".join(sorted(taken)) + ". Rename them in the plugin.")
-    return registry
+    return verify(production_extensions())
 
 
 async def _stop_background_services(**services) -> None:
@@ -147,20 +133,6 @@ async def lifespan(app: FastAPI):
             if config.jwt_secret:
                 raise RuntimeError(detail)
             log.error(detail)
-    from assets.watermark import WatermarkFontUnavailable, check_watermark_font
-
-    try:
-        check_watermark_font()
-    except WatermarkFontUnavailable as error:
-        # Unpaid deliveries cannot be published without it.
-        if config.jwt_secret:
-            raise RuntimeError(f"{error}. Rebuild the backend image with backend/assets/fonts.") from error
-        log.error(str(error))
-    from billing.denomination import check_deployment_denomination
-    from billing.plans import check_deployment_plans
-
-    check_deployment_denomination()
-    check_deployment_plans()
 
     from agent.extensions import install as install_kernel_extensions
     kernel_extensions = getattr(app.state, "kernel_extensions", None) or _build_kernel_extensions(config)
@@ -193,133 +165,38 @@ async def lifespan(app: FastAPI):
     from db.base import ensure_engine
 
     await ensure_engine(config)
-    await kernel_extensions.startup(app)
-
-    # Rebuild process-local routing from the real execution plane. Provider
-    # resources can outlive one web process; deleting them on startup would
-    # kill work that a restarted process still needs to recover.
-    from sandbox import provider
-    await provider.reconcile()
-    log.info(f"OpenBox starting ({config.sandbox_provider} provider, reconciled)")
-
-    # Say, in one place, which desktop each plane means. They drifted apart
-    # once already — the view streamed a per-user desktop while the agent ran
-    # on the shared one — and nothing in the logs put the two side by side, so
-    # it read as "the agent is lying" rather than "these are two machines".
-    # The region belongs here too: a desktop id that is real in another region
-    # fails as NotFindDesktopId, which reads like a missing desktop.
-    if config.sandbox_provider == "wuying":
-        from api.desktop import _per_user
-        from sandbox import get_provider
-
-        view = "the caller's own desktop" if _per_user() else (
-            f"{config.wuying_desktop_id or '(unset)'} in {config.wuying_region_id}")
-        if config.wuying_routing == "per_desktop":
-            log.info(
-                "Cloud desktop — agent and view route to each caller's assigned "
-                "desktop in %s",
-                config.wuying_region_id,
-            )
-        else:
-            log.info(f"Cloud desktop — agent runs on: {get_provider().desktop_id}; view streams: {view}")
-
-    # Per-user ECD fleet patrol (log-only; desktops are subscription-resident)
-    if config.sandbox_provider == "wuying" and config.wuying_mode == "per_user":
-        from sandbox.wuying_desktop_service import wuying_desktop_service
-        wuying_desktop_service.start_patrol(config.wuying_health_interval_sec)
-
     # Initialize Redis event bus for cross-worker broadcasting (if in multi-user mode)
     if config.jwt_secret:
         from bus.bus import init_redis_bus
         await init_redis_bus(config.redis_url)
 
-    # Initialize Cron scheduler
-    try:
-        from cron.internal_tasks import register_builtin_tasks
-        from cron.service import cron_service
-        from cron.executor import execute_cron_job
-        register_builtin_tasks()
-        cron_service.set_executor(execute_cron_job)
-        await cron_service.start()
-        log.info("Cron scheduler initialized")
-    except Exception as e:
-        log.warning(f"Failed to start cron scheduler: {e}")
+    # Product startup, in registration order (backend/kernel_plugins.py): the
+    # deployment checks, the sandbox reconcile, the scheduler and the startup
+    # recoveries that the kernel's run recovery below comes after
+    # (tests/unit/test_startup_order.py).
+    await kernel_extensions.startup(app)
 
-    # Re-drive direct video finalizations stranded by a previous process exit.
-    # The periodic sweep piggybacks on the cron timer tick; this schedules the
-    # startup pass so provider-completed jobs converge promptly after restart.
-    if config.jwt_secret:
-        try:
-            from video.job_recovery import schedule_startup_recovery
-            schedule_startup_recovery()
-        except Exception as e:
-            log.warning(f"Failed to schedule video job recovery: {e}")
-
-    from sandbox.desktop_activation import desktop_activation_service
-    desktop_activation_service.start()
     from question.continuation import question_worker
     question_worker.start()
     from agent.recovery_service import agent_recovery_service
     await agent_recovery_service.start()
-    # The first assistant turn after a restart reads a cached fold instead of
-    # replaying the whole conversation.
-    from assistant.fold_warmup import schedule_fold_warmup, stop_fold_warmup
-    schedule_fold_warmup()
     from tool.framework.registry import platform_plugin_watcher
     await platform_plugin_watcher.start(interval_seconds=5.0)
 
     # Plugins' background workers start after the kernel's own services.
     await kernel_extensions.start_background(app)
-    from assets.descriptions import DescriptionWorker
-    asset_description_worker = DescriptionWorker()
-    asset_description_worker.start()
-
-    from notifications.providers import PushProviders
-    from notifications.runtime import PushWorker
-    app.state.push_providers = PushProviders.from_env()
-    push_worker = PushWorker(app.state.push_providers)
-    push_worker.start()
-    from notifications.announcements import InboxJanitor
-    inbox_janitor = InboxJanitor()
-    inbox_janitor.start()
-
     log.info("OpenBox starting...")
-    # Operator pricing rules: load once so the first quote already sees them,
-    # then keep the process-local cache within REFRESH_SECONDS of the database.
-    from billing import rules as pricing_rules
-    try:
-        await pricing_rules.start()
-    except Exception as e:
-        log.warning(f"Pricing rules unavailable at startup (base rates.json applies): {e}")
-    from video import shot_review
-    shot_review.start()
-    try:
-        yield
-    finally:
-        await shot_review.stop()
+    yield
     log.info("OpenBox shutting down, cleaning up...")
-    if config.sandbox_provider == "wuying" and config.wuying_mode == "per_user":
-        from sandbox.wuying_desktop_service import wuying_desktop_service
-        wuying_desktop_service.stop_patrol()
 
-    from cron.service import cron_service
     own_services = dict(
         recovery=agent_recovery_service.stop(),
         questions=question_worker.stop(),
-        cron=cron_service.stop(),
-        desktop_activation=desktop_activation_service.stop(),
         plugins=platform_plugin_watcher.stop(),
-        pricing=pricing_rules.stop(),
-        fold_warmup=stop_fold_warmup(),
-        asset_descriptions=asset_description_worker.stop(),
-        inbox_janitor=inbox_janitor.stop(),
-        push=push_worker.stop(),
     )
     # A plugin's stop keeps its own name; one that takes another's is renamed, never dropped.
     await _stop_background_services(
-        **own_services,
-        **kernel_extensions.stop_background(app, reserved=frozenset(own_services) | _BACKGROUND_SERVICES),
-    )
+        **own_services, **kernel_extensions.stop_background(app, reserved=frozenset(own_services)))
 
     # Abort active agent loops
     from session.status import abort_all, active_session_ids
@@ -351,20 +228,15 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning(f"Error closing Redis bus: {e}")
 
-    # Container state cleanup
-    from sandbox import sandbox_manager
+    # Plugins' shutdown, in reverse registration order: the sandbox's container
+    # state first, then memory's pooled clients, then recording.
     try:
-        await sandbox_manager.release_all(destroy=False)
-        # Provider resources intentionally outlive the web process. Explicit
-        # owner deletion and the database-guarded idle reaper own cleanup.
+        await kernel_extensions.shutdown(app)
     finally:
         try:
-            await kernel_extensions.shutdown(app)
+            await _cleanup_infrastructure(config)
         finally:
-            try:
-                await _cleanup_infrastructure(config)
-            finally:
-                install_kernel_extensions(previous_kernel_extensions)
+            install_kernel_extensions(previous_kernel_extensions)
 
 
 def create_app() -> FastAPI:

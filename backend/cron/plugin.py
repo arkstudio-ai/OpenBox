@@ -1,0 +1,61 @@
+"""Scheduled tasks' kernel registrations and lifecycle (docs/kernel-refactor/plugin-interfaces.md).
+
+The chat-created schedule's confirmation card (cron/confirmation.py), the
+results queued while their Session was busy (appended when the run that held
+it stops, ``turn.stopping``), and the scheduler. The scheduler starts in
+``startup``: its first pass replays jobs a stopped process missed, so it
+starts after the deployment checks and the sandbox reconcile (plugins
+registered before this one in backend/kernel_plugins.py) and before the
+kernel's run recovery.
+
+Everything is resolved when called, so a test that patches the scheduler
+reaches it.
+"""
+from __future__ import annotations
+
+from core.log import create_logger
+
+log = create_logger("cron.plugin")
+
+
+class PendingResults:
+    """Scheduled results that finished while their Session was busy (``turn.stopping``).
+
+    ``try_inject_result`` leaves them queued in ``cron_runs``; the run that
+    held the Session appends them before it goes idle (cron/injector.py).
+    """
+
+    name = "cron.pending_results"
+
+    async def stopping(self, session_id: str, user_id: str) -> None:
+        from cron.injector import flush_pending_cron_results
+        flushed = await flush_pending_cron_results(session_id, user_id)
+        if flushed:
+            log.info(f"Flushed {flushed} pending cron result(s) for session {session_id}")
+
+
+class CronPlugin:
+    name = "cron"
+    background_services = frozenset({"cron"})
+
+    def register(self, registry) -> None:
+        from cron.confirmation import ScheduleCreation
+        registry.add_question_continuation(ScheduleCreation())
+        registry.add_turn_hook(PendingResults())
+
+    async def startup(self, app) -> None:
+        # A scheduler that cannot start leaves the rest of the product serving.
+        try:
+            from cron.executor import execute_cron_job
+            from cron.internal_tasks import register_builtin_tasks
+            from cron.service import cron_service
+            register_builtin_tasks()
+            cron_service.set_executor(execute_cron_job)
+            await cron_service.start()
+            log.info("Cron scheduler initialized")
+        except Exception as e:
+            log.warning(f"Failed to start cron scheduler: {e}")
+
+    def stop_background(self, app) -> dict:
+        from cron.service import cron_service
+        return {"cron": cron_service.stop()}

@@ -241,7 +241,7 @@ async def test_send_message_accepts_through_the_inbox(default_config, monkeypatc
     assert accepted["delivery"] == "followup"
     assert accepted["attachments"] == ["asset_01A"]
     assert accepted["client_id"] == "t_456-1"
-    assert accepted["video_model"] == "wan3.0-video" and accepted["video_resolution"] == "1080p"
+    assert accepted["options"] == {"video_model": "wan3.0-video", "video_resolution": "1080p"}
     assert accepted["user_id"] == uid
     assert calls["wake"][1] == uid
 

@@ -113,6 +113,36 @@ async def session_state(ctx) -> tuple[Any, str, str]:
         return None, "", ""
 
 
+# The composer's pick travels with its input as Inbox options and becomes the
+# conversation's pick when a run takes that input up.
+PICK = ("video_model", "video_resolution")
+
+
+async def take_composer_pick(db, event) -> None:
+    """Store the pick on the Inbox row; both keys always join the digest, as before options were opaque."""
+    pick = {key: event.pending.pop(key, None) for key in PICK}
+    for key, value in pick.items():
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{key} must be a string")
+    event.digest.update(pick)
+    event.columns.update(pick)
+
+
+async def apply_composer_pick(db, event) -> None:
+    """The newest claimed input's pick becomes the conversation's; an empty value clears it."""
+    row = event.rows[-1]
+    if row.video_model is None and row.video_resolution is None:
+        return
+    session = event.session
+    if row.video_model is not None:
+        session.video_model = row.video_model.strip() or None
+    if row.video_resolution is not None:
+        session.video_resolution = row.video_resolution.strip() or None
+    from core.config import get_config
+    from core.model_tiers import resolve_video_model_for_quality
+    session.video_model = resolve_video_model_for_quality(get_config(), session.video_model, session.video_resolution)
+
+
 def unattended(session, session_id: str) -> bool:
     from autopilot import ledger
     return session is None or session.kind == "cron" or ledger.get(session_id or "") is not None

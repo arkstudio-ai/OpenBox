@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agent import loop
+from tool.builtin.plan_mode import switch_text
 from assistant.policy import AssistantError
 from assistant.scheduling import TaskSchedulingHeld
 from db.base import close_engine, get_engine, init_engine
@@ -22,9 +22,9 @@ from tests.unit.test_assistant_resource_commands import remote, accept  # noqa: 
 async def remind(runtime, *, agent="plan", previous="build", step=0, run_fence=None):
     ctx = runtime[0]
     session = await get_session(ctx.session_id, user_id=ctx.user_id)
-    return await loop._plan_transition_text(agent, previous, session=session,
+    return await switch_text(agent, previous, session=session,
         sandbox=ctx.sandbox, user_id=ctx.user_id,
-        run_fence=ctx.run_fence if run_fence is None else run_fence, preparation_step=step)
+        run_fence=ctx.run_fence if run_fence is None else run_fence, step=step)
 
 
 @pytest.fixture
@@ -157,7 +157,7 @@ async def test_nonphysical_plan_compatibility_quotes_paths_and_keeps_best_effort
         return SimpleNamespace(stdout="missing", exit_code=0)
     monkeypatch.setattr("session.session.plan_path_for", plan_path)
     session = SimpleNamespace(id="ordinary", memory_policy="standard")
-    await loop._plan_transition_text("plan", "build", session=session, sandbox=SimpleNamespace(execute=execute))
+    await switch_text("plan", "build", session=session, sandbox=SimpleNamespace(execute=execute))
     assert len(calls) == 2 and "'" + path + "'" in calls[0]
     assert "$(dirname" not in calls[1]
 

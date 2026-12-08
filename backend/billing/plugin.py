@@ -15,6 +15,11 @@ registered here and reached through ``agent.extensions``:
   applies it, and the plan is stamped confirmed in the transaction that
   accepts it (``billing.plan_quote``).
 
+Its lifecycle: ``startup`` checks the deployment's currency and plans before
+any scheduler or worker starts (startup stops on a bad one);
+``start_background`` loads the operator's pricing rules before the first
+request and keeps them fresh until ``stop_background``.
+
 ``BILLING_MODE`` (off, shadow, enforce) is still read per call by
 ``billing.service``, so the plugin is registered in every mode. Every name is
 looked up when it is called, so ``billing.service.UsageMeter.start`` and the
@@ -77,6 +82,7 @@ class PartnerChatRouter:
 
 class BillingPlugin:
     name = "billing"
+    background_services = frozenset({"pricing"})
 
     def register(self, registry) -> None:
         from billing.image_charges import ImageChargeRecovery
@@ -85,3 +91,24 @@ class BillingPlugin:
         registry.set_file_delivery(CompletionReward())
         registry.add_answer_gate(PlanConfirmationGate())
         registry.set_chat_router(PartnerChatRouter())
+
+    async def startup(self, app) -> None:
+        from billing.denomination import check_deployment_denomination
+        from billing.plans import check_deployment_plans
+        check_deployment_denomination()
+        check_deployment_plans()
+
+    async def start_background(self, app) -> None:
+        # Load once so the first quote already sees the operator's rules, then
+        # keep the process-local cache within REFRESH_SECONDS of the database.
+        from billing import rules
+        try:
+            await rules.start()
+        except Exception as e:
+            from core.log import create_logger
+            create_logger("billing.plugin").warning(
+                f"Pricing rules unavailable at startup (base rates.json applies): {e}")
+
+    def stop_background(self, app) -> dict:
+        from billing import rules
+        return {"pricing": rules.stop()}

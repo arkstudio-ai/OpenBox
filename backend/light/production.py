@@ -1546,7 +1546,7 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                             db, row, delivery="followup", prompt=prompt, attachments=form["asset_ids"],
                             client_id=client_id, agent=row.agent,
                             model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT,
-                            video_model=row.video_model, video_resolution=row.video_resolution,
+                            options={"video_model": row.video_model, "video_resolution": row.video_resolution},
                             origin="human", origin_ref={"actor_user_id": user_id, "entrypoint": "light_production",
                                                         "action": body.action},
                         )

@@ -237,7 +237,7 @@ for that site. Choose the browser workflow that fits the person's request and \
 the site's current page."""
 
 desktop_login_tool = define_tool(
-    "desktop_login",
+    "desktop_login", build_only=True,
     description=DESKTOP_LOGIN_DESCRIPTION,
     parameters=DesktopLoginArgs,
     execute=execute_desktop_login,

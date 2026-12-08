@@ -509,7 +509,7 @@ For an exact usable still, pass frames=[{asset_id, at_sec}] instead of asset_ids
 Captures return owned JPEG asset IDs from the original footage, ready for editing or animation."""
 
 footage_analyze_tool = define_tool(
-    "footage_analyze",
+    "footage_analyze", build_only=True,
     description=FOOTAGE_ANALYZE_DESCRIPTION,
     parameters=FootageAnalyzeArgs,
     execute=execute,

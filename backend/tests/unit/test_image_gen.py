@@ -61,11 +61,13 @@ def test_output_names_are_safe_unique_variants():
 
 
 def test_image_gen_is_a_build_only_agent_tool():
-    from agent.agent import AGENTS
+    from agent.agent import get_agent
+    from tool.framework.registry import register_builtin_tools
 
-    assert "image_gen" in AGENTS["build"].tools
+    register_builtin_tools()
+    assert "image_gen" in get_agent("build").tools
     assert all(
-        "image_gen" not in AGENTS[name].tools
+        "image_gen" not in get_agent(name).tools
         for name in ("plan", "explore", "general")
     )
 

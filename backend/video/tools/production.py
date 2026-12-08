@@ -2999,7 +2999,7 @@ async def _interrupted_generation_receipt(args, ctx, _part_id):
 
 
 video_generate_tool = define_tool(
-    "video_generate",
+    "video_generate", build_only=True,
     description=VIDEO_GENERATE_DESCRIPTION,
     parameters=VideoGenerateArgs,
     execute=execute_generate,
@@ -3012,7 +3012,7 @@ video_generate_tool = define_tool(
 
 
 video_transcribe_tool = define_tool(
-    "video_transcribe",
+    "video_transcribe", build_only=True,
     description=VIDEO_TRANSCRIBE_DESCRIPTION,
     parameters=VideoTranscribeArgs,
     execute=execute_transcribe,

@@ -63,12 +63,12 @@ def _ctx():
 def test_registered_build_only_and_skill_preface():
     assert desktop_login_tool.sandbox_required is False and desktop_login_tool.parallel_safe is False
     assert "user_id" not in DesktopLoginArgs.model_fields and "workspace_id" not in DesktopLoginArgs.model_fields
-    from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
+    from agent.agent import build_only_tools, get_agent
     from tool.registry import get_tool, register_builtin_tools
 
     register_builtin_tools()
     assert get_tool("desktop_login") is not None
-    assert "desktop_login" in AGENTS["build"].tools and "desktop_login" in BUILD_ONLY_WORKFLOW_TOOLS
+    assert "desktop_login" in get_agent("build").tools and "desktop_login" in build_only_tools()
     skill = (Path(__file__).resolve().parents[3] / "container" / "dev-browser" / "SKILL.md").read_text(encoding="utf-8")
     assert 'desktop_login(action="status"' in skill and "DESKTOP_LOGIN_REQUIRED" in skill
 

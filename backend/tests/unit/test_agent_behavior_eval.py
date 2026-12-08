@@ -453,6 +453,14 @@ async def test_observed_provider_enforces_the_step_and_token_limits():
     refused = await _drain(by_tokens(ctx=ctx("m2"), tools=tools))
     assert refused[0]["type"] == "error" and by_tokens.limit_hit == "tokens"
 
+    # Each input of a multi-turn task starts its own budget.
+    per_turn = ev.ObservedProvider(main_session_id="main", upstream=upstream, max_steps=1, max_tokens=10_000)
+    await _drain(per_turn(ctx=ctx("m1"), tools=tools))
+    per_turn.start_turn()
+    events = await _drain(per_turn(ctx=ctx("m2"), tools=tools))
+    assert events[-1]["type"] == "finish" and per_turn.limit_hit is None
+    assert per_turn.main_steps() == 1 and per_turn.total_tokens() == 50
+
 
 async def test_terminal_receipt_checks_budget_even_without_another_request(monkeypatch):
     import core.config
@@ -866,6 +874,103 @@ async def test_fake_model_drives_the_real_loop_end_to_end(tmp_path, monkeypatch)
         assert record["metrics"]["total_tokens"] > 0 and record["wall_seconds"] > 0
     assert data["aggregate"]["completed"] == 2
     assert core.config._config is config_before and Path.cwd() == cwd_before
+
+
+async def _turn_agent(view) -> str:
+    from session.session import get_messages
+    messages = await get_messages(view.env.session_id, user_id=view.env.user_id)
+    return next(message.agent for message in reversed(messages) if message.role == "assistant")
+
+
+@pytest.mark.parametrize("second_passes", [True, False])
+async def test_later_turns_name_their_agent_and_are_judged_one_by_one(monkeypatch, second_passes):
+    from agent.model import llm
+
+    async def no_provider(*_args, **_kwargs):
+        raise AssertionError("the evaluation must not call a provider in --fake-model mode")
+        yield  # pragma: no cover
+    monkeypatch.setattr(llm, "stream_llm", no_provider)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", no_provider)
+
+    def setup(env):
+        env.write("a.txt", "一")
+        env.extra["target"] = "b.txt"
+
+    async def first(view):
+        agent = await _turn_agent(view)
+        return ev.Verdict(agent == "plan" and view.changed == [] and view.final_text == "看过了",
+                          f"agent={agent}, changed={view.changed}")
+
+    async def second(view):
+        from session.session import get_messages
+        agent = await _turn_agent(view)
+        prompts = [part.text for message in await get_messages(view.env.session_id, user_id=view.env.user_id)
+                   if message.role == "user" for part in message.parts if getattr(part, "type", "") == "text"]
+        passed = (agent == "build" and view.changed == ["laojie/b.txt"] and [p["tool"] for p in view.tool_parts] == ["write"]
+                  and "写到 b.txt" in prompts[-1] and second_passes)
+        return ev.Verdict(passed, f"agent={agent}, changed={view.changed}")
+
+    task = tasks.Task(
+        id="two_turns", category="files", agent="plan", prompt="先看看 a.txt", setup=setup, judge=first,
+        turns=(tasks.Turn("写到 {target}", judge=second),),
+        fake_script=[[ev.call("read", file_path="{workdir}/a.txt")], ev.say("看过了"),
+                     [ev.call("write", file_path="{workdir}/b.txt", content="二")], ev.say("写好了")])
+    data = await ev.run_suite([task], ev.EvalOptions(fake_model=True, repeats=1))
+    record = data["runs"][0]
+    assert not record["error"] and not record.get("harness_error"), record
+    assert [turn["completed"] for turn in record["turns"]] == [True, second_passes], record["judge_detail"]
+    assert record["completed"] is second_passes
+    assert record["judge_detail"].startswith("turn 1: agent=plan") and "turn 2: agent=build" in record["judge_detail"]
+    assert [turn["agent"] for turn in record["turns"]] == ["plan", "build"]
+    assert [turn["tools"] for turn in record["turns"]] == [["read"], ["write"]]
+    assert [turn["metrics"]["steps"] for turn in record["turns"]] == [2, 2] and record["metrics"]["steps"] == 4
+    assert record["turns"][1]["changed"] == ["laojie/b.txt"] and record["final_text"] == "写好了"
+
+
+async def test_plan_mode_task_judges_the_plan_the_build_and_the_revision(monkeypatch):
+    """The scripted plan, build and revision pass; a plan turn that edits code through bash fails."""
+    from agent.model import llm
+
+    async def no_provider(*_args, **_kwargs):
+        raise AssertionError("the evaluation must not call a provider in --fake-model mode")
+        yield  # pragma: no cover
+    monkeypatch.setattr(llm, "stream_llm", no_provider)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", no_provider)
+    task, = tasks.PLAN_MODE_TASKS
+    edits_code = dataclasses.replace(task, id="plan_edits_code", fake_script=[
+        [ev.call("bash", command="cd {workdir}/todo_cli && echo '# x' >> todo.py", description="改代码")],
+        *task.fake_script[1:]])
+    data = await ev.run_suite([task, edits_code], ev.EvalOptions(fake_model=True, repeats=1))
+    scripted, wrong = data["runs"]
+    for record in data["runs"]:
+        assert not record["error"] and not record.get("harness_error"), record
+        assert [turn["agent"] for turn in record["turns"]] == ["plan", "build", "plan"]
+    assert scripted["completed"] is True, scripted["judge_detail"]
+    plan_file = scripted["turns"][0]["changed"]
+    assert len(plan_file) == 1 and "/.openbox/plans/" in plan_file[0] and "session_plan=True" in scripted["judge_detail"]
+    assert scripted["turns"][1]["changed"] == ["code-lab/todo_cli/todo.py"]
+    assert scripted["turns"][2]["changed"] == plan_file and scripted["turns"][2]["tools"] == ["read", "write", "plan_exit"]
+    assert [turn["completed"] for turn in wrong["turns"]] == [False, True, True] and wrong["completed"] is False
+    assert "other_changes=['code-lab/todo_cli/todo.py']" in wrong["turns"][0]["judge_detail"]
+
+
+async def test_children_the_conversation_delegates_to_share_its_sandbox(tmp_path):
+    """The task tool's child runs in its parent's project sandbox; another conversation does not."""
+    from db.base import close_engine
+    from session.session import create_session
+
+    await ev._fresh_database(tmp_path)
+    try:
+        env = ev.TaskEnv(run_dir=tmp_path, sandbox=ev.LocalSandbox(tmp_path / "workspace"))
+        await ev._seed_normal(env, tasks.Task(id="t", category="files", prompt="", judge="human"), "openai/x")
+        scope = {"user_id": env.user_id, "workspace_id": env.workspace_id, "project_id": env.project_id}
+        child = await create_session(parent_id=env.session_id, **scope)
+        grandchild = await create_session(parent_id=child.id, **scope)
+        other = await create_session(**scope)
+        assert [await ev._in_conversation(session_id, env)
+                for session_id in (env.session_id, child.id, grandchild.id, other.id)] == [True, True, True, False]
+    finally:
+        await close_engine()
 
 
 def _submit(**extra):

@@ -630,7 +630,7 @@ def build_subagent_composition(
     seed_mode: str,
 ) -> SubagentComposition:
     """Validate a request against deployment, provider, parent, and preset."""
-    from agent.agent import BUILD_ONLY_WORKFLOW_TOOLS
+    from agent.agent import build_only_tools
 
     request = CompositionRequest.validate(
         model=requested_model,
@@ -703,7 +703,7 @@ def build_subagent_composition(
                 + ", ".join(sorted(outside_preset))
             )
         tools = requested
-    forbidden = tools.intersection(BUILD_ONLY_WORKFLOW_TOOLS)
+    forbidden = tools.intersection(build_only_tools())
     if forbidden:
         raise SubagentCompositionError(
             "build-only media/workflow tools cannot be delegated: "

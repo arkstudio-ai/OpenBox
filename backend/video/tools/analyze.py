@@ -899,7 +899,7 @@ Use retry(job_id) after the user retries a failed analysis of an owned asset. \
 It reuses the saved chat model and never submits video generation."""
 
 video_analyze_tool = define_tool(
-    "video_analyze",
+    "video_analyze", build_only=True,
     description=VIDEO_ANALYZE_DESCRIPTION,
     parameters=VideoAnalyzeArgs,
     execute=execute,

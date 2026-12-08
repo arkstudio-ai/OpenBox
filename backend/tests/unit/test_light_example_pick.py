@@ -406,10 +406,12 @@ def test_entries_skills_and_the_registry_carry_the_example_step():
     assert q._tool_continuation("example_pick") == "question"
     # A registered tool the build agent may not use is one the model can neither call nor discover
     # (gw2 2026-11-15: capability_search("example_pick") found nothing; image_to_pdf had the same gap).
-    from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
+    from agent.agent import build_only_tools, get_agent
+    from tool.framework.registry import register_builtin_tools
+    register_builtin_tools()
     from agent.tools.intent_packs import registered_intent_packs
     for tool_id in ("example_pick", "image_to_pdf"):
-        assert tool_id in AGENTS["build"].tools and tool_id in BUILD_ONLY_WORKFLOW_TOOLS
+        assert tool_id in get_agent("build").tools and tool_id in build_only_tools()
         assert tool_id in registered_intent_packs().members("image")
     assert "capability_search" in entry_fragment("menu")
     assert cards.get(ep.KIND).present == "inline"

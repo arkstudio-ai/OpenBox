@@ -153,7 +153,7 @@ Allowed=false means the cap is reached: stop new paid work, publish what is fini
 - report: the run report (markdown) with spend read from this session's billing rows; pass items (one per video)."""
 
 autopilot_run_tool = define_tool(
-    "autopilot_run",
+    "autopilot_run", build_only=True,
     description=AUTOPILOT_RUN_DESCRIPTION,
     parameters=AutopilotRunArgs,
     execute=execute,

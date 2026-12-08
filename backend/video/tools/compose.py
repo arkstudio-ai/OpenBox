@@ -1548,7 +1548,7 @@ For a confirmed fixed template, pass template_stage (final or master); omit the 
 Use retry_delivery(job_id) after a watermark failure to reuse the render."""
 
 video_compose_tool = define_tool(
-    "video_compose",
+    "video_compose", build_only=True,
     description=VIDEO_COMPOSE_DESCRIPTION,
     parameters=VideoComposeArgs,
     execute=execute_compose,

@@ -1756,7 +1756,7 @@ source asset ID when a frame uses a newly generated image."""
 IMAGE_GEN_DESCRIPTION = image_gen_description()
 
 image_gen_tool = define_tool(
-    "image_gen",
+    "image_gen", build_only=True,
     description=IMAGE_GEN_DESCRIPTION,
     parameters=ImageGenArgs,
     execute=execute,

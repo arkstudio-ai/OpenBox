@@ -144,7 +144,11 @@ def render_failure_policies() -> str:
 
 
 def render_required_registrations() -> str:
-    """What each required production plugin registers, by slot, with the optional methods each implements."""
+    """What each required production plugin registers, by slot, with the optional methods each implements.
+
+    Then the lifecycle hooks it defines and the background services it declares.
+    """
+    from agent.extensions.registry import lifecycle_hooks
     from kernel_plugins import production_extensions
 
     registry = production_extensions()
@@ -157,7 +161,12 @@ def render_required_registrations() -> str:
             if item.plugin == plugin.name:
                 members = f"（{_code(item.members)}）" if item.members else ""
                 by_slot.setdefault(item.slot, []).append(f"`{item.name}`{members}")
-        cells = "<br>".join(f"`{slot}`：{'、'.join(names)}" for slot, names in by_slot.items())
+        rows = [f"`{slot}`：{'、'.join(names)}" for slot, names in by_slot.items()]
+        hooks = lifecycle_hooks(plugin)
+        if hooks:
+            services = sorted(getattr(plugin, "background_services", ()))
+            rows.append(f"生命周期：{_code(hooks)}" + (f"（后台服务 {_code(services)}）" if services else ""))
+        cells = "<br>".join(rows)
         lines.append(f"| `{plugin.name}` | {cells} |")
     optional = [plugin.name for plugin in registry.plugins if plugin.name not in registry.required_plugins]
     lines += ["", f"可选插件：{_code(optional) or '无'}。"]

@@ -71,14 +71,23 @@ VIDEO = IntentPack(
 
 
 class VideoToolPacks:
-    """Plugin registering the video tool pack (agent/extensions.py ``Plugin``)."""
+    """Plugin registering the video tool pack (agent/extensions.py ``Plugin``).
+
+    Its lifecycle re-drives direct video finalizations a stopped process left
+    (after the scheduler started, cron/plugin.py) and runs the shot review worker.
+    """
 
     name = "video"
+    background_services = frozenset({"shot_review"})
 
     def register(self, registry) -> None:
-        from video.tools.model_card import CARD
+        from agent.extensions.contracts import InboxSubscription
+        from agent.extensions.inbox import ClaimedInputs, InputOptions
+        from video.tools.model_card import CARD, apply_composer_pick, take_composer_pick
         from video.review_quote import VideoReviewQuote
         registry.add_card_kind(CARD)
+        registry.add_inbox_handler(InputOptions, InboxSubscription("video.composer_pick", take_composer_pick))
+        registry.add_inbox_handler(ClaimedInputs, InboxSubscription("video.composer_pick", apply_composer_pick))
         # Asking for another video model than the conversation's files the switch card.
         registry.add_question_tools({"video_generate"})
         registry.add_spending_tool("video_generate", {"submit"})
@@ -86,6 +95,28 @@ class VideoToolPacks:
         registry.add_question_interaction(VideoReviewQuote())
         registry.add_tool_catalog(VideoToolCatalog())
         registry.add_tool_pack(IntentToolPack("video", CLIP, VIDEO))
+
+    async def startup(self, app) -> None:
+        # Re-drive direct video finalizations stranded by a previous process
+        # exit (multi-user mode). The periodic sweep piggybacks on the cron
+        # timer tick; this pass lets provider-completed jobs converge promptly.
+        from core.config import get_config
+        if not get_config().jwt_secret:
+            return
+        try:
+            from video.job_recovery import schedule_startup_recovery
+            schedule_startup_recovery()
+        except Exception as e:
+            from core.log import create_logger
+            create_logger("video.plugin").warning(f"Failed to schedule video job recovery: {e}")
+
+    async def start_background(self, app) -> None:
+        from video import shot_review
+        shot_review.start()
+
+    def stop_background(self, app) -> dict:
+        from video import shot_review
+        return {"shot_review": shot_review.stop()}
 
 
 class VideoToolCatalog:

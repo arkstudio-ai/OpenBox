@@ -146,6 +146,14 @@ def test_a_required_plugin_that_registers_nothing_refuses_startup():
         kernel_plugins.verify(registry)
 
 
+def test_a_required_plugin_whose_only_part_is_its_lifecycle_counts():
+    """Like assets/plugin.py: a startup check and a worker, nothing registered."""
+    registry = kernel_plugins.production_extensions()
+    assert "assets" in registry.required_plugins
+    assert not [item for item in registry.registrations if item.plugin == "assets"]
+    assert registry.missing_required() == []
+
+
 @pytest.mark.parametrize("slot, name", [
     ("run_participants", "assistant.control"),
     ("run_participants", "assistant.report_stop"),
@@ -201,14 +209,16 @@ def test_missing_transaction_or_misplaced_recovery_registration_refuses_startup(
         kernel_plugins.verify(registry)
 
 
-def test_an_extra_voice_verifier_refuses_production_startup():
-    from agent.extensions.contracts import InboxSubscription
-    from agent.extensions.inbox import VoiceInput
+def test_input_options_are_taken_by_product_handlers():
+    from agent.extensions.inbox import ClaimedInputs, InputOptions
 
     registry = kernel_plugins.production_extensions()
-    verifier, = registry.inbox_handlers[VoiceInput]
-    with pytest.raises(ValueError, match="one recording verifier, 'assistant.voice'"):
-        registry.add_inbox_handler(VoiceInput, InboxSubscription("custom.voice", verifier.apply_locked))
+    assert [handler.name for handler in registry.inbox_handlers[InputOptions]] == [
+        "assistant.voice", "video.composer_pick"]
+    assert [handler.name for handler in registry.inbox_handlers[ClaimedInputs]] == ["video.composer_pick"]
+    del registry.inbox_handlers[InputOptions]
+    with pytest.raises(RuntimeError, match="'InputOptions: video.composer_pick'"):
+        kernel_plugins.verify(registry)
 
 
 def test_settlement_participants_have_one_registration_entry():

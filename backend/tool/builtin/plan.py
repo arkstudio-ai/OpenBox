@@ -23,11 +23,6 @@ Do NOT call this tool:
 """
 
 
-class PlanRejectedError(Exception):
-    """Raised when the user rejects the plan transition."""
-    pass
-
-
 PLAN_ENTER_DESCRIPTION = """\
 Use this tool to suggest switching to plan agent when the user's request would benefit from planning before implementation.
 
@@ -93,7 +88,7 @@ async def execute_enter(args: PlanEnterArgs, ctx: ToolContext) -> ToolResult:
 
     first_answer = answers[0][0] if answers and answers[0] else "No"
     if first_answer == "No":
-        raise PlanRejectedError("User chose to stay in build mode.")
+        return ToolResult(title="Rejected", output="User chose to stay in build mode.", metadata={"rejected": True})
 
     # Create a synthetic user message that switches the agent to plan.
     await create_user_message(
@@ -129,6 +124,115 @@ plan_enter_tool = define_tool(
 )
 
 
+def _part_data(part) -> dict:
+    return part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else part)
+
+
+async def _save_plan_part(plan_part, *, is_new: bool, user_id: str, run_fence) -> None:
+    from session.session import save_part
+    await save_part(plan_part, is_new=is_new, user_id=user_id, run_fence=run_fence)
+
+
+async def upsert_plan_part(
+    session_id: str,
+    message_id: str,
+    session,
+    *,
+    user_id: str,
+    run_fence: tuple[str, str, int] | None = None,
+) -> None:
+    """Create or refresh the plan card after a plan step (tool.builtin.plan_mode).
+
+    A card is created only from a write to the plan directory in this step's
+    message (or, failing that, from its text); a card on another message of
+    the session is refreshed instead of duplicated. A card under review through
+    a question (``review_via_question``) keeps the reviewed content.
+    """
+    from agent.extensions import context_isolated
+    from models.message import PlanPart
+    from session.session import get_messages, plan_path_for
+
+    plan_file = await plan_path_for(session)
+    # A session cut off from the person's context is an assistant Task's
+    # execution: its plan is reviewed through the parent's question.
+    review_via_question = context_isolated(session)
+    content = None
+
+    messages = await get_messages(session_id, user_id=user_id)
+    current = next((message for message in messages if message.id == message_id), None)
+    existing_parts = [_part_data(part) for part in (current.parts if current is not None else [])]
+    existing_plan_part = None
+    for part_data in existing_parts:
+        if not part_data:
+            continue
+        if part_data.get("type") == "plan":
+            existing_plan_part = part_data
+        if (
+            not content
+            and part_data.get("type") == "tool"
+            and part_data.get("tool") == "write"
+            and ".openbox/plans/" in (part_data.get("input") or {}).get("file_path", "")
+        ):
+            write_content = (part_data.get("input") or {}).get("content", "")
+            if write_content:
+                content = write_content
+                log.info(f"[PlanPart] Got {len(content)} chars from write tool part")
+
+    if existing_plan_part:
+        if existing_plan_part.get("review_via_question") and existing_plan_part.get("status") != "writing":
+            return
+        if content:
+            await _save_plan_part(PlanPart(
+                id=existing_plan_part["id"],
+                path=plan_file,
+                status=existing_plan_part.get("status", "writing"),
+                content=content,
+                review_via_question=review_via_question,
+                session_id=session_id,
+                message_id=message_id,
+            ), is_new=False, user_id=user_id, run_fence=run_fence)
+        return
+
+    for msg in reversed(messages):
+        for part in reversed(msg.parts):
+            pd = _part_data(part)
+            if isinstance(pd, dict) and pd.get("type") == "plan":
+                if pd.get("review_via_question") and pd.get("status") != "writing":
+                    continue
+                if content:
+                    await _save_plan_part(PlanPart(
+                        id=pd["id"],
+                        path=plan_file,
+                        status=pd.get("status", "writing"),
+                        content=content,
+                        review_via_question=review_via_question,
+                        session_id=session_id,
+                        message_id=pd.get("message_id", msg.id),
+                    ), is_new=False, user_id=user_id, run_fence=run_fence)
+                return
+
+    # No card anywhere: only this message's own write or, failing that, its
+    # text (the plan file read back could be stale from an earlier step).
+    if not content:
+        text_parts = [part_data["text"] for part_data in existing_parts
+                      if part_data and part_data.get("type") == "text" and part_data.get("text")]
+        if text_parts:
+            content = "\n\n".join(text_parts)
+            log.info(f"[PlanPart] Using {len(content)} chars from text parts")
+    if not content:
+        return
+
+    await _save_plan_part(PlanPart(
+        path=plan_file,
+        status="writing",
+        content=content,
+        review_via_question=review_via_question,
+        session_id=session_id,
+        message_id=message_id,
+    ), is_new=True, user_id=user_id, run_fence=run_fence)
+    log.info(f"[PlanPart] Created PlanPart for message {message_id[:12]}")
+
+
 async def _update_plan_part_status(
     session_id: str,
     status: str,
@@ -142,14 +246,14 @@ async def _update_plan_part_status(
     If no PlanPart exists yet, create one by extracting content from write tool
     parts that wrote to the plan file.
     """
-    from session.session import get_messages, save_part, get_session, plan_path_for
+    from session.session import get_messages, get_session, plan_path_for
     from models.message import PlanPart
 
     messages = await get_messages(session_id, user_id=user_id)
     # Search from most recent message backward for existing PlanPart
     for msg in reversed(messages):
         for part in reversed(msg.parts):
-            part_data = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else part)
+            part_data = _part_data(part)
             if isinstance(part_data, dict) and part_data.get("type") == "plan":
                 plan_part = PlanPart(
                     id=part_data["id"],
@@ -159,12 +263,7 @@ async def _update_plan_part_status(
                     session_id=session_id,
                     message_id=part_data.get("message_id", msg.id),
                 )
-                await save_part(
-                    plan_part,
-                    is_new=False,
-                    user_id=user_id,
-                    run_fence=run_fence,
-                )
+                await _save_plan_part(plan_part, is_new=False, user_id=user_id, run_fence=run_fence)
                 log.info(f"Updated PlanPart {plan_part.id} status to '{status}'")
                 return
 
@@ -176,7 +275,7 @@ async def _update_plan_part_status(
 
     for msg in reversed(messages):
         for part in reversed(msg.parts):
-            part_data = part if isinstance(part, dict) else (part.model_dump() if hasattr(part, "model_dump") else part)
+            part_data = _part_data(part)
             if (
                 isinstance(part_data, dict)
                 and part_data.get("type") == "tool"
@@ -198,12 +297,7 @@ async def _update_plan_part_status(
             session_id=session_id,
             message_id=target_msg_id,
         )
-        await save_part(
-            plan_part,
-            is_new=True,
-            user_id=user_id,
-            run_fence=run_fence,
-        )
+        await _save_plan_part(plan_part, is_new=True, user_id=user_id, run_fence=run_fence)
         log.info(f"Created PlanPart with status '{status}' from write tool content ({len(content)} chars)")
     else:
         log.warning(f"No PlanPart found in session {session_id} to update status to '{status}'")

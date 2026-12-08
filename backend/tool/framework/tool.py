@@ -5,7 +5,7 @@ import asyncio
 import time
 import posixpath
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Awaitable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Awaitable, Collection, Literal
 
 from pydantic import BaseModel, Field
 
@@ -320,9 +320,22 @@ class ToolInfo:
     listed: bool = True
     # Tools whose definitions a call needs in the same request.
     companions: frozenset[str] = frozenset()
+    # Built-in agents that offer the tool besides the ids agent/agent.py lists
+    # for them, after those ids in registration order: product and memory
+    # tools say here which agents carry them, so the kernel names none.
+    agents: frozenset[str] = frozenset()
+    # Offered by the build agent alone: the toolset a config-defined agent
+    # copies from build leaves it out, since such an agent may run under Task
+    # and these workflows stay out of subagents. A config ``tools`` list may
+    # still name it.
+    build_only: bool = False
 
     def __post_init__(self) -> None:
         require_declared(self.id, self.parameters, self.permission_subjects)
+        if self.build_only:
+            if self.agents - {"build"}:
+                raise ValueError(f"tool {self.id!r} is build-only but names other agents")
+            self.agents = frozenset({"build"})
 
 
 def call_interaction(tool: ToolInfo | None, args: dict) -> Interaction:
@@ -405,6 +418,8 @@ def define_tool(
     exposure: Exposure = "default",
     listed: bool = True,
     companions: frozenset[str] = frozenset(),
+    agents: Collection[str] = frozenset(),
+    build_only: bool = False,
 ) -> ToolInfo:
     """A tool whose body receives its validated arguments.
 
@@ -501,6 +516,8 @@ def define_tool(
         exposure=exposure,
         listed=listed,
         companions=frozenset(companions),
+        agents=frozenset(agents),
+        build_only=build_only,
     )
 
 

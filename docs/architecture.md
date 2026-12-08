@@ -11,7 +11,7 @@ Session Driver 为每个回合分配 `run_id` 和 `generation`。Inbox 持久化
 | 模型请求、重试、流读取 | [agent/model/](../backend/agent/model/) 管理通道适配和冻结的请求。单步在大小和预算校验完成后派发。|
 | 历史、上下文压力、压缩与 token 计量 | [agent/context/](../backend/agent/context/) 投影当前可读取的事件，并为聊天、摘要和候选估算提供同一份历史边界。|
 | 工具选择、暴露预算、别名和调度 | [agent/tools/](../backend/agent/tools/) 以本步有效目录构造执行范围。直接调用和 batch 子调用使用同一份绑定和有界调度器。允许并发的执行体可以重叠，结果按调用顺序提交。|
-| 公开协议、注册与分发 | [agent/extensions/](../backend/agent/extensions/) 维护唯一注册表，按能力分发。应用在 [kernel_plugins.py](../backend/kernel_plugins.py) 注册和校验生产必需能力。|
+| 公开协议、注册与分发 | [agent/extensions/](../backend/agent/extensions/) 维护唯一注册表，按能力分发。应用在 [kernel_plugins.py](../backend/kernel_plugins.py) 注册和校验生产必需能力；产品的启动检查、调度器、后台 worker 和关闭也由插件钩子按这里的注册顺序执行，入口只保留内核服务。[启动与关闭顺序](kernel-refactor/plugin-interfaces.md#启动与关闭顺序) |
 | 工具框架、通用实现和平台插件 | [tool/framework/](../backend/tool/framework/) 定义工具和执行规则，[tool/builtin/](../backend/tool/builtin/) 放通用实现，[tool/platform_loader/](../backend/tool/platform_loader/) 发现、加载及退出旧版平台插件。|
 | 产品规则与供应商 | [Light](../backend/light/) 拥有制作流程；[Assistant](../backend/assistant/) 拥有 Task、审批、预算和交付；[图片](../backend/image/)与[视频](../backend/video/)拥有各自的工具和供应商。图片、发布、热点和自动营销各自注册工具目录，生产装配保持工具顺序。|
 

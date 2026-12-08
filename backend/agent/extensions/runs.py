@@ -166,20 +166,13 @@ async def follow_through_reminder(reply: StoppedReply) -> str | None:
 
 
 @dispatcher("propagate")
-async def validate_request_context(messages, ctx) -> bool:
-    """request: recheck each turn hook against this exact provider request prefix."""
-    needs_recheck = False
-    for _hook, check in _defining(extensions().turn_hooks, "validate_request"):
-        if await check(messages, ctx):
-            needs_recheck = True
-    return needs_recheck
+async def run_stopping(session_id: str, user_id: str) -> None:
+    """turn.stopping: the run's last step is done; each hook's ``stopping`` before the Session goes idle.
 
-
-@dispatcher("propagate")
-async def revision_fragments(last_user, ctx):
-    for _hook, render in _defining(extensions().turn_hooks, "revision_fragment"):
-        if fragment := await render(last_user, ctx):
-            yield fragment
+    The loop's ``_finalize_run`` handles a failure: it skips the hooks after it.
+    """
+    for _hook, stopping in _defining(extensions().turn_hooks, "stopping"):
+        await stopping(session_id, user_id)
 
 
 @dispatcher("open")

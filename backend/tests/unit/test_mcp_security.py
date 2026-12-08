@@ -1589,6 +1589,39 @@ async def test_a_null_optional_argument_is_authorized_once_before_the_call_start
     assert sandbox.calls == [("srv", "create_issue", {"title": "t"})]
 
 
+@pytest.mark.parametrize(("names", "rule", "asks"), [
+    (["alpha"], "mcp_srv_alpha", True),
+    # A shared legacy name: an exact ask cannot pick one tool, a wildcard applies to all.
+    (["report.v1", "report/v1"], "mcp_srv_report_v1", False),
+    (["report.v1", "report/v1"], "mcp_srv_report_*", True),
+], ids=["unique", "shared_exact", "shared_wildcard"])
+async def test_a_legacy_name_ask_rule_asks_at_call_time(monkeypatch, processor_spy, names, rule, asks):
+    """Defect 13: the catalogue kept a tool under a legacy-name ask rule, then the
+    call was authorized under its canonical ID only, which the rule never named."""
+    from permission import permission as perm_mod
+    from tests.unit.test_processor_tool_concurrency import run_step, stream_of
+
+    asked = []
+
+    async def ask(*, permission, patterns, config_rules, **_kwargs):
+        if any(perm_mod.evaluate(permission, pattern, config_rules).action == "ask" for pattern in patterns):
+            asked.append(permission)
+            raise perm_mod.PermissionRejectedError()
+
+    monkeypatch.setattr(perm_mod, "ask", ask)
+    rules = [Rule(permission="*", pattern="*", action="allow"), Rule(permission=rule, pattern="*", action="ask")]
+    sandbox = Sandbox([_raw_tool(index, name=name) for index, name in enumerate(names)])
+    tools = await create_mcp_tools(sandbox, rules, agent_id="build")
+    name, info = next((name, info) for name, info in tools.items()
+                      if info.execute._mcp_raw_identity == ("srv", names[0]))
+    await run_step(monkeypatch, tools=tools, hooks=ToolHooks("session", "user", config_rules=rules),
+                   ctx=_ctx(sandbox, session_id="session", user_id="user"), abort=asyncio.Event(),
+                   stream=stream_of(_tool_call(name, {"value": "x"})), **_step_binding(tools))
+
+    assert asked == ([info.canonical_id] if asks else [])
+    assert sandbox.calls == ([] if asks else [("srv", names[0], {"value": "x"})])
+
+
 @pytest.mark.parametrize("meta", [False, True], ids=["direct", "discovered"])
 async def test_an_mcp_failure_ends_the_call_as_failed(meta):
     """Defect 14: a timed-out or missing-sandbox MCP call ended as completed."""

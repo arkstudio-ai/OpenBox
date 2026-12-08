@@ -12,7 +12,7 @@ Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性�
 
 `read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。路径无效和读取失败都是失败的调用。[目录指令](../../backend/session/instruction.py)
 
-MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_tool` 定义，只提供三样：参数模型、权限目标（规范 ID 和发出的参数），以及把结果渲染成文本的函数（工具结果是原样的 JSON，资源只取正文字段）。校验、授权、限长和溢出文件都走下文的统一流程：超长结果按 `bound_tool_output` 截断，开关 `agent_tuning.tool_output_overflow_in_sandbox` 打开时整份写成会话目录里的 `tool_<ULID>.txt`，由同一处定期清理。调用超时、服务端失败和没有沙箱都是失败的调用；运行被撤销、租约丢失或阶段拒绝时，异常原样抛出。[MCP 工具](../../backend/mcp/mcp_tool.py) · [MCP 回归](../../backend/tests/unit/test_mcp_security.py)
+MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_tool` 定义，只提供三样：参数模型、权限目标（规范 ID 和发出的参数，另带旧名字作别名），以及把结果渲染成文本的函数（工具结果是原样的 JSON，资源只取正文字段）。校验、授权、限长和溢出文件都走下文的统一流程：超长结果按 `bound_tool_output` 截断，开关 `agent_tuning.tool_output_overflow_in_sandbox` 打开时整份写成会话目录里的 `tool_<ULID>.txt`，由同一处定期清理。调用超时、服务端失败和没有沙箱都是失败的调用；运行被撤销、租约丢失或阶段拒绝时，异常原样抛出。[MCP 工具](../../backend/mcp/mcp_tool.py) · [MCP 回归](../../backend/tests/unit/test_mcp_security.py)
 
 ### 同一响应中的调用边界
 
@@ -26,7 +26,7 @@ MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_too
 
 显式 `batch` 只经持久化调度执行，每批只检查一次子项；没有持久化调度的调用（没有会话或消息）得到「Batch unavailable」。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py)
 
-MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、搜索索引与参数模型。每次调用由调度器按规范 ID 授权。搜索后调用在校验参数时就核对该作用域中的发现记录，未发现的调用不会询问任何人。[目录和缓存](../../backend/mcp/catalogue.py) · [工具执行](../../backend/mcp/mcp_tool.py)
+MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、搜索索引与参数模型。目录过滤和每次调用的授权用同一条规则（`agent.tools.permission.aliased_rules`）：规则既可写规范 ID，也可写旧名字；几个工具共用的旧名字只认 deny 和通配规则。搜索后调用在校验参数时就核对该作用域中的发现记录，未发现的调用不会询问任何人。[目录和缓存](../../backend/mcp/catalogue.py) · [工具执行](../../backend/mcp/mcp_tool.py)
 
 ## 审批和实际执行
 
@@ -38,7 +38,7 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 |---|---|---|
 | 1 | 执行守卫、提问跳过、桌面准备 | `prepare_execute` |
 | 2 | 按工具定义的参数模型校验（含修复）；失败即结束，不询问、不发布 `TOOL_RUNNING` | `prepare_execute` |
-| 3 | 授权：工具本身，以及委托参数的实际目标（`DelegatedToolArguments.permission_target`），用校验后的参数各一次 | `prepare_execute` |
+| 3 | 授权：工具本身，以及委托参数的实际目标（`DelegatedToolArguments.permission_target` 和 `permission_aliases`），用校验后的参数各一次 | `prepare_execute` |
 | 4 | 守卫、准入（`ToolAdmission`） | `dispatch_execute` |
 | 5 | `TOOL_RUNNING`、`tool.started`（记录校验后的参数）、工具体计时开始 | `dispatch_execute` |
 | 6 | 包装（`ToolWrapper`）里的工具体，工具体之后的 `ToolFinisher` | `dispatch_execute` |

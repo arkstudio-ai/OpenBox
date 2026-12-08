@@ -53,6 +53,15 @@ class DelegatedToolArguments(BaseModel):
     def permission_target(self) -> tuple[str, dict]:
         raise NotImplementedError
 
+    def permission_aliases(self) -> tuple[tuple[str, bool], ...]:
+        """Other names a permission rule may use for the target, each with whether several tools share it.
+
+        A rule naming an alias applies to the target as if it named the target;
+        for a shared alias only deny and wildcard rules do
+        (``agent.tools.permission.aliased_rules``).
+        """
+        return ()
+
 
 class ToolResult(BaseModel):
     """Result returned by a tool execution."""

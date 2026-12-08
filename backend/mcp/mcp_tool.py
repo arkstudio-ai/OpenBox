@@ -80,47 +80,54 @@ def _resource_text(contents: object) -> str:
     return "\n".join(chunks) or "(empty)"
 
 
+def _legacy_aliases(bindings: list[McpBinding]) -> dict[str, tuple[tuple[str, bool], ...]]:
+    """Each binding's legacy name as a permission alias, marked shared when other bindings have it too.
+
+    Keyed by canonical ID. Count over the whole catalogue, before permission
+    filtering: whether a name is shared must not depend on which rules apply.
+    """
+    counts: dict[str, int] = {}
+    for binding in bindings:
+        counts[binding.legacy_name] = counts.get(binding.legacy_name, 0) + 1
+    return {
+        binding.canonical_id: ((binding.legacy_name, counts[binding.legacy_name] > 1),)
+        for binding in bindings
+    }
+
+
 def _binding_rule_action(
     binding: McpBinding,
     ruleset: list | None,
-    legacy_name_count: int,
+    aliases: tuple[tuple[str, bool], ...],
 ) -> str:
     """Compile canonical and legacy whole-tool rules with last-match-wins.
 
     A unique legacy alias keeps its old meaning. For a colliding exact alias,
     deny applies to every candidate but allow/ask cannot pick an arbitrary
-    winner. Wildcard rules retain their intentionally broad meaning.
+    winner. Wildcard rules retain their intentionally broad meaning. The
+    dispatcher applies the same rule (``aliased_rules``) when it authorizes a
+    call, so an ``ask`` that keeps a tool in this catalogue also asks then.
     """
+    from agent.tools.permission import aliased_rules
     from core.wildcard import match as wildcard_match
 
+    whole_tool = [rule for rule in ruleset or [] if getattr(rule, "pattern", None) == "*"]
     action = "ask"
-    for rule in ruleset or []:
-        if getattr(rule, "pattern", None) != "*":
-            continue
-        permission = str(getattr(rule, "permission", ""))
-        rule_action = str(getattr(rule, "action", "ask"))
-        if wildcard_match(binding.canonical_id, permission):
-            action = rule_action
-            continue
-        if not wildcard_match(binding.legacy_name, permission):
-            continue
-        is_broad = "*" in permission
-        if legacy_name_count > 1 and not is_broad and rule_action != "deny":
-            continue
-        action = rule_action
+    for rule in aliased_rules(whole_tool, binding.canonical_id, aliases):
+        if wildcard_match(binding.canonical_id, rule.permission):
+            action = rule.action
     return action
 
 
 def _filter_permitted_bindings(
-    bindings: list[McpBinding], ruleset: list | None
+    bindings: list[McpBinding],
+    ruleset: list | None,
+    aliases: dict[str, tuple[tuple[str, bool], ...]],
 ) -> list[McpBinding]:
-    alias_counts: dict[str, int] = {}
-    for binding in bindings:
-        alias_counts[binding.legacy_name] = alias_counts.get(binding.legacy_name, 0) + 1
     return [
         binding
         for binding in bindings
-        if _binding_rule_action(binding, ruleset, alias_counts[binding.legacy_name]) != "deny"
+        if _binding_rule_action(binding, ruleset, aliases[binding.canonical_id]) != "deny"
     ]
 
 
@@ -425,6 +432,7 @@ MCP_META_TOOL_THRESHOLD = 40
 def _create_direct_tools(
     bindings: list[McpBinding],
     schema_models: dict[str, type[BaseModel]] | None,
+    aliases: dict[str, tuple[tuple[str, bool], ...]],
 ) -> dict[str, ToolInfo]:
     """Materialize permission-filtered bindings without editing their schemas."""
     tools: dict[str, ToolInfo] = {}
@@ -432,7 +440,8 @@ def _create_direct_tools(
         try:
             param_model = (schema_models or {}).get(binding.canonical_id)
             if param_model is None:
-                param_model = make_raw_schema_model(binding.input_schema, binding.canonical_id)
+                param_model = make_raw_schema_model(
+                    binding.input_schema, binding.canonical_id, aliases[binding.canonical_id])
         except Exception as exc:
             log.warning(
                 "Failed to create MCP schema %s error_type=%s",
@@ -479,6 +488,7 @@ def _create_meta_tools(
     *,
     agent_id: str,
     generation: str,
+    aliases: dict[str, tuple[tuple[str, bool], ...]],
     search_index: tuple[McpMetaIndexEntry, ...] | None = None,
 ) -> dict[str, ToolInfo]:
     """Create two meta-tools (find + call) that replace hundreds of individual tools.
@@ -700,6 +710,9 @@ def _create_meta_tools(
         def permission_target(self):
             return self.canonical_id, self.arguments
 
+        def permission_aliases(self):
+            return aliases.get(self.canonical_id, ())
+
         @model_validator(mode="after")
         def validate_discovered_arguments(self):
             from agent.hooks import current_tool_context
@@ -801,7 +814,8 @@ async def create_mcp_tools(
 
     # Permission conclusions are deliberately absent from the cache. Resolve
     # policy for every call, then select only permitted normalized artifacts.
-    bindings = _filter_permitted_bindings(all_bindings, ruleset)
+    aliases = _legacy_aliases(all_bindings)
+    bindings = _filter_permitted_bindings(all_bindings, ruleset, aliases)
     permitted_ids = {binding.canonical_id for binding in bindings}
     search_index = (
         tuple(
@@ -830,14 +844,15 @@ async def create_mcp_tools(
             sandbox,
             agent_id=agent_id,
             generation=generation,
+            aliases=aliases,
             search_index=search_index,
         )
 
     # Small tool sets are direct only while their exact provider serialization
     # is within the same immutable schema budgets as built-ins.
     if cache_key is not None:
-        cached_schema_models = get_cached_schema_models(cache_key, bindings)
-    tools = _create_direct_tools(bindings, cached_schema_models)
+        cached_schema_models = get_cached_schema_models(cache_key, bindings, aliases)
+    tools = _create_direct_tools(bindings, cached_schema_models, aliases)
     requires_meta, reason = _direct_payload_requires_meta(tools)
     if requires_meta:
         log.info(
@@ -850,6 +865,7 @@ async def create_mcp_tools(
             sandbox,
             agent_id=agent_id,
             generation=generation,
+            aliases=aliases,
             search_index=search_index,
         )
 

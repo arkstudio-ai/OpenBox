@@ -303,13 +303,13 @@ class ToolHooks(ToolPermissionPolicy):
             authorization_ctx = copy.copy(ctx)
             authorization_ctx.part_id = part_id
             with _bind_tool_context(authorization_ctx), using_execution_space(authorization_ctx) as space:
-                async def authorize(identity, arguments):
+                async def authorize(identity, arguments, aliases=()):
                     callback = self.authorize_tool
                     if callback is None:
                         return ToolResult(title="Permission unavailable", metadata={"blocked": True},
                                           output="The underlying tool permission could not be checked.")
                     if getattr(callback, "__func__", None) is ToolHooks.authorize_tool:
-                        return await callback(identity, arguments, ctx=authorization_ctx)
+                        return await callback(identity, arguments, ctx=authorization_ctx, aliases=aliases)
                     return await callback(identity, arguments)
 
                 # Validation precedes permission: an invalid call never asks
@@ -323,7 +323,7 @@ class ToolHooks(ToolPermissionPolicy):
                 if blocked is None and (target is None or target[0] != tool_id):
                     blocked = await authorize(tool_id, args)
                 if blocked is None and target is not None:
-                    blocked = await authorize(*target)
+                    blocked = await authorize(*target, validated.permission_aliases())
         await ctx.assert_run_current()
         if blocked is not None:
             return PreparedToolExecution(

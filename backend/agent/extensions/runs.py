@@ -5,11 +5,12 @@ from typing import Any
 
 from core.log import create_logger
 from .contracts import HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim
-from .registry import extensions
+from .registry import dispatcher, extensions
 
 log = create_logger("agent.extensions")
 
 
+@dispatcher("open")
 async def run_recovery_phase(phase: RecoveryPhase) -> dict[str, int]:
     """Keep each scanner's committed progress and isolate failures within the phase."""
     counts: dict[str, int] = {}
@@ -25,6 +26,7 @@ async def run_recovery_phase(phase: RecoveryPhase) -> dict[str, int]:
     return counts
 
 
+@dispatcher("open")
 async def run_recovery_hooks() -> int:
     """Existing recovery hooks run after the Inbox wake and before external effects."""
     return sum((await run_recovery_phase(RecoveryPhase.BEFORE_EFFECTS)).values())
@@ -37,6 +39,7 @@ async def run_recovery_hooks() -> int:
 # ---------------------------------------------------------------------------
 
 
+@dispatcher("open")
 def refusal_of(error: BaseException) -> Refusal | None:
     """How the kernel reads ``error``: the kernel's own refusal, else the first classifier's answer.
 
@@ -59,17 +62,20 @@ def refusal_of(error: BaseException) -> Refusal | None:
     return None
 
 
+@dispatcher("open")
 def outcome_of(error: BaseException) -> Outcome | None:
     refusal = refusal_of(error)
     return None if refusal is None else refusal.outcome
 
 
+@dispatcher("open")
 def refused(error: BaseException) -> Refusal | None:
     """``error`` as a refusal a site closes its own operation on (``REFUSALS``), else None."""
     refusal = refusal_of(error)
     return refusal if refusal is not None and refusal.outcome in REFUSALS else None
 
 
+@dispatcher("propagate")
 def handled_claim_kinds() -> frozenset[tuple[str, str]]:
     """The ``(plugin, kind)`` of every claim a registered hold check or run participant carries out."""
     registry = extensions()
@@ -77,6 +83,7 @@ def handled_claim_kinds() -> frozenset[tuple[str, str]]:
                      for kind in getattr(item, "claim_kinds", ()))
 
 
+@dispatcher("propagate")
 def require_handled_claims(claims) -> None:
     """UnhandledClaim when a claim's ``(plugin, kind)`` is carried out by no registered check or participant."""
     handled = handled_claim_kinds()
@@ -87,6 +94,7 @@ def require_handled_claims(claims) -> None:
                              + "; nothing would act on it (agent.extensions.Claim)")
 
 
+@dispatcher("propagate")
 async def hold_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> Any:
     """The first registered hold of ``session`` at ``point``, inside the caller's transaction; None when free."""
     for check in extensions().hold_checks:
@@ -96,12 +104,14 @@ async def hold_locked(db, session, point: HoldPoint, *, lock: bool = False, clai
     return None
 
 
+@dispatcher("propagate")
 async def require_unheld_locked(db, session, point: HoldPoint, *, lock: bool = False, claims=()) -> None:
     """Every hold check at ``point`` in the caller's transaction; a held one raises its plugin's exception."""
     for check in extensions().hold_checks:
         await check.require_locked(db, session, point, lock=lock, claims=tuple(claims))
 
 
+@dispatcher("propagate")
 async def hold_of(session_id: str, user_id: str, point: HoldPoint) -> Any:
     """The first registered hold at ``point``, each check in its own transaction; None when free."""
     for check in extensions().hold_checks:
@@ -111,12 +121,14 @@ async def hold_of(session_id: str, user_id: str, point: HoldPoint) -> Any:
     return None
 
 
+@dispatcher("propagate")
 async def require_unheld(session_id: str, user_id: str, point: HoldPoint, *, abort=None) -> None:
     """Every hold check at ``point`` in its own transaction; a held one sets ``abort`` and raises."""
     for check in extensions().hold_checks:
         await check.require(session_id, user_id, point, abort=abort)
 
 
+@dispatcher("propagate")
 async def choose_agent(session, user_message_id: str) -> str | None:
     """The first registered agent choice for this turn, or None to keep the turn's own agent."""
     for choice in extensions().agent_choices:
@@ -126,6 +138,7 @@ async def choose_agent(session, user_message_id: str) -> str | None:
     return None
 
 
+@dispatcher("propagate")
 async def follow_through_reminder(reply: StoppedReply) -> str | None:
     """The first registered follow-through reminder for this stopped reply, or None."""
     for policy in extensions().follow_throughs:
@@ -135,6 +148,7 @@ async def follow_through_reminder(reply: StoppedReply) -> str | None:
     return None
 
 
+@dispatcher("propagate")
 async def validate_request_context(messages, ctx) -> bool:
     """Recheck each turn policy against this exact provider request prefix."""
     needs_recheck = False
@@ -145,6 +159,7 @@ async def validate_request_context(messages, ctx) -> bool:
     return needs_recheck
 
 
+@dispatcher("propagate")
 async def revision_fragments(last_user, ctx):
     for policy in extensions().agent_choices:
         render = getattr(policy, "revision_fragment", None)

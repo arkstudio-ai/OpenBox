@@ -9,7 +9,7 @@ from .contracts import (
     RunContinuation,
 )
 from .validation import _defining, _label
-from .registry import extensions, require_installed
+from .registry import dispatcher, extensions, require_installed
 
 log = create_logger("agent.extensions")
 
@@ -19,10 +19,12 @@ log = create_logger("agent.extensions")
 # ---------------------------------------------------------------------------
 
 
+@dispatcher("propagate")
 def question_continuation(kind: str | None) -> ContinuationHandler | None:
     return extensions().question_continuations.get(kind or "")
 
 
+@dispatcher("propagate")
 def continuation_asked_from(tool: str | None) -> str | None:
     """The registered kind whose ``tools`` name this tool (its own call asks it), or None."""
     for kind, handler in extensions().question_continuations.items():
@@ -31,19 +33,23 @@ def continuation_asked_from(tool: str | None) -> str | None:
     return None
 
 
+@dispatcher("propagate")
 def answer_interpreters() -> tuple[AnswerInterpreter, ...]:
     return extensions().answer_interpreters
 
 
+@dispatcher("propagate")
 def card_kinds() -> Mapping[str, Any]:
     return extensions().card_kinds
 
 
+@dispatcher("propagate")
 async def check_answer_gates(session_id: str, questions: list, answers: list) -> None:
     for gate in extensions().answer_gates:
         await gate.check(session_id, questions, answers)
 
 
+@dispatcher("propagate")
 def accept_answer_locked(session, questions: list, answers: list) -> None:
     for gate in extensions().answer_gates:
         gate.accepted_locked(session, questions, answers)
@@ -62,32 +68,38 @@ def _merge_continuation(row, changes: Mapping[str, Any] | None) -> None:
         row.continuation = {**row.continuation, **changes}
 
 
+@dispatcher("propagate")
 async def bind_question_locked(db, session, execution, row) -> None:
     """``question.ask``, right after the row is inserted (``QuestionInteraction.bind_locked``)."""
     for _item, bind in _defining(extensions().question_interactions, "bind_locked"):
         _merge_continuation(row, await bind(db, session, execution, row))
 
 
+@dispatcher("propagate")
 async def question_waiting_locked(db, session, row) -> None:
     for _item, waiting in _defining(extensions().question_interactions, "waiting_locked"):
         await waiting(db, session, row)
 
 
+@dispatcher("propagate")
 def question_deadline_changed(row) -> None:
     for _item, changed in _defining(extensions().question_interactions, "deadline_changed"):
         _merge_continuation(row, changed(row))
 
 
+@dispatcher("propagate")
 async def question_changed_locked(db, row, event: str) -> None:
     for _item, changed in _defining(extensions().question_interactions, "changed_locked"):
         await changed(db, row, event)
 
 
+@dispatcher("propagate")
 async def check_question_read(db, row) -> None:
     for _item, check in _defining(extensions().question_interactions, "check_read"):
         await check(db, row)
 
 
+@dispatcher("propagate")
 async def question_visible(db, row) -> bool:
     for _item, visible in _defining(extensions().question_interactions, "visible"):
         if not await visible(db, row):
@@ -95,6 +107,7 @@ async def question_visible(db, row) -> bool:
     return True
 
 
+@dispatcher("propagate")
 async def take_question_reply(row, *, answers, attachments, **binding) -> dict | None:
     """The first receipt of an interaction that took the reply over, or None for the kernel's own reply."""
     for _item, take in _defining(extensions().question_interactions, "take_reply"):
@@ -104,6 +117,7 @@ async def take_question_reply(row, *, answers, attachments, **binding) -> dict |
     return None
 
 
+@dispatcher("propagate")
 async def question_reply_owned_locked(db, row) -> bool:
     for _item, owns in _defining(extensions().question_interactions, "owns_reply_locked"):
         if await owns(db, row):
@@ -111,11 +125,13 @@ async def question_reply_owned_locked(db, row) -> bool:
     return False
 
 
+@dispatcher("propagate")
 async def question_resolved_locked(db, row) -> None:
     for _item, resolved in _defining(extensions().question_interactions, "resolved_locked"):
         await resolved(db, row)
 
 
+@dispatcher("propagate")
 def detached_keeper(row, session) -> QuestionInteraction | None:
     """The interaction that keeps this decision across a new turn, or None."""
     for item, detachable in _defining(extensions().question_interactions, "detachable"):
@@ -124,6 +140,7 @@ def detached_keeper(row, session) -> QuestionInteraction | None:
     return None
 
 
+@dispatcher("propagate")
 async def question_superseded_locked(db, session, execution, row) -> bool:
     """Whether an interaction kept the row a new turn supersedes (the first that did stops the rest)."""
     for _item, superseded in _defining(extensions().question_interactions, "superseded_locked"):
@@ -132,11 +149,13 @@ async def question_superseded_locked(db, session, execution, row) -> bool:
     return False
 
 
+@dispatcher("propagate")
 async def question_invalidated_locked(db, row) -> None:
     for _item, invalidated in _defining(extensions().question_interactions, "invalidated_locked"):
         await invalidated(db, row)
 
 
+@dispatcher("propagate")
 async def verify_decisions_locked(db, session, execution, row) -> tuple[tuple[Any, RecordedDecision], ...]:
     """``(interaction, decision)`` for every interaction that verified a decision for this row."""
     found = []
@@ -147,6 +166,7 @@ async def verify_decisions_locked(db, session, execution, row) -> tuple[tuple[An
     return tuple(found)
 
 
+@dispatcher("propagate")
 async def decision_failed_locked(db, row, error_code: str, *, announce: str | None = None) -> tuple[Any, ...]:
     """The interactions that had a decision for this row and settled it as failed.
 
@@ -162,11 +182,13 @@ async def decision_failed_locked(db, row, error_code: str, *, announce: str | No
     return tuple(failed)
 
 
+@dispatcher("propagate")
 async def decisions_applied_locked(db, row, decisions: Sequence[tuple[Any, RecordedDecision]]) -> None:
     for item, decision in decisions:
         await item.applied_locked(db, row, decision)
 
 
+@dispatcher("propagate")
 def inbox_resumer(session) -> QuestionInteraction | None:
     """The interaction whose sessions resume an answered turn through an Inbox input, or None."""
     for item, resumes in _defining(extensions().question_interactions, "resumes_through_inbox"):
@@ -175,10 +197,12 @@ def inbox_resumer(session) -> QuestionInteraction | None:
     return None
 
 
+@dispatcher("propagate")
 def answer_extras() -> tuple[AnswerExtra, ...]:
     return extensions().answer_extras
 
 
+@dispatcher("propagate")
 async def read_run_continuation(db, session_id: str, run_id: str, generation: int) -> RunContinuation | None:
     binding = None
     for participant, read in require_installed("Run continuation lookup").continuation_readers():
@@ -191,21 +215,25 @@ async def read_run_continuation(db, session_id: str, run_id: str, generation: in
     return binding
 
 
+@dispatcher("propagate")
 async def run_reserved_locked(db, session, state, claims=()) -> None:
     for _item, reserved in _defining(extensions().run_participants, "reserved_locked"):
         await reserved(db, session, state, tuple(claims))
 
 
+@dispatcher("propagate")
 async def run_recovered_locked(db, session, state, record) -> None:
     for _item, recovered in _defining(extensions().run_participants, "recovered_locked"):
         await recovered(db, session, state, record)
 
 
+@dispatcher("propagate")
 async def run_released_locked(db, session, ending_run: Mapping[str, Any]) -> None:
     for _item, released in _defining(extensions().run_participants, "released_locked"):
         await released(db, session, ending_run)
 
 
+@dispatcher("propagate")
 async def run_cancel_requested_locked(db, session, *, expected_run_id: str | None) -> str | None:
     """Every participant hears the stop; the first run id one of them closed itself, or None."""
     closed = None
@@ -216,6 +244,7 @@ async def run_cancel_requested_locked(db, session, *, expected_run_id: str | Non
     return closed
 
 
+@dispatcher("open")
 async def run_finished(ticket, *, failed: bool) -> None:
     """After a run's end committed: each participant's failure is logged, never raised.
 
@@ -230,6 +259,7 @@ async def run_finished(ticket, *, failed: bool) -> None:
                           _label(item), ticket.session_id)
 
 
+@dispatcher("propagate")
 async def register_approval(request):
     """The request to wait on after every interaction registered it."""
     for _item, register in _defining(extensions().approval_interactions, "register"):
@@ -239,16 +269,19 @@ async def register_approval(request):
     return request
 
 
+@dispatcher("propagate")
 async def approval_waiting(request, ticket) -> None:
     for _item, waiting in _defining(extensions().approval_interactions, "waiting"):
         await waiting(request, ticket)
 
 
+@dispatcher("propagate")
 async def approval_resolved(request_id: str, user_id: str) -> None:
     for _item, resolved in _defining(extensions().approval_interactions, "resolved"):
         await resolved(request_id, user_id)
 
 
+@dispatcher("propagate")
 async def take_approval_reply(request_id: str, action: str, message: str | None, user_id: str,
                               **binding) -> dict | None:
     for _item, take in _defining(extensions().approval_interactions, "take_reply"):
@@ -258,11 +291,13 @@ async def take_approval_reply(request_id: str, action: str, message: str | None,
     return None
 
 
+@dispatcher("propagate")
 async def refuse_approval_reply(request) -> None:
     for _item, refuse in _defining(extensions().approval_interactions, "refuse_reply"):
         await refuse(request)
 
 
+@dispatcher("propagate")
 async def consume_approval(request) -> dict | None:
     for _item, consume in _defining(extensions().approval_interactions, "consume"):
         decision = await consume(request)
@@ -271,11 +306,13 @@ async def consume_approval(request) -> dict | None:
     return None
 
 
+@dispatcher("propagate")
 async def approval_application_failed(request) -> None:
     for _item, failed in _defining(extensions().approval_interactions, "application_failed"):
         await failed(request)
 
 
+@dispatcher("propagate")
 async def close_approval(request) -> None:
     for _item, close in _defining(extensions().approval_interactions, "close"):
         await close(request)

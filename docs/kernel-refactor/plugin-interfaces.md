@@ -19,6 +19,31 @@
 
 Assistant 的计划选择器可在请求构造时通过 `validate_request` 复核计划来源，通过 `revision_fragment` 提供复查提示。会话类型可实现 `authorize_tool`，用持久化归属判定工具调用能否继续进入权限流程。预算可用 `final_reply_prompt` 提供收尾提示。[请求分发](../../backend/agent/extensions/runs.py) · [工具准入](../../backend/agent/hooks.py) · [Assistant 会话策略](../../backend/assistant/session_kind.py)
 
+内核按名字或 `getattr` 读取的可选成员也登记在[注册校验](../../backend/agent/extensions/validation.py)的接口表里，接口数和成员数的上限在[结构检查](../../backend/tests/unit/test_kernel_structure.py)里，只减不增。
+
+## 分发点的失败策略
+
+内核经[扩展包](../../backend/agent/extensions/)的分发函数调用插件。每个分发函数用 `@dispatcher(failure)` 声明插件抛错时怎么办，函数体按声明实现。下表由 `cd backend && uv run python scripts/kernel_docs.py --write` 从声明生成；[结构检查](../../backend/tests/unit/test_kernel_structure.py)要求扩展包里读取注册表的函数都有声明，本表过期时失败。
+
+<!-- generated:failure-policies 由 backend/scripts/kernel_docs.py 生成，不要手改 -->
+| 策略 | 含义 |
+|---|---|
+| `propagate` | 异常原样到调用方，不吞、不换类型；`_locked` 的随调用方事务回滚 |
+| `open` | 记日志，跳过出错的这一个，其余照常，当作它没有意见 |
+| `closed` | 记日志，按拒绝或收窄处理（失败即关闭） |
+| `declared` | 每个注册自己声明（上下文提供者的 `failure`、提示段的 `required`） |
+
+| 模块 | `propagate` | `open` | `closed` | `declared` |
+|---|---|---|---|---|
+| [`context`](../../backend/agent/extensions/context.py) | `open_context_runs`、`context_read_scope`、`context_isolated`、`withheld_tools`、`guard_transient_part`、`project_history`、`history_needs_refresh`、`settle_participants_locked`、`start_model_meter`、`long_context_cutoff` | `claim_context`、`close_context_runs` | `transient_operation` | `render_prompt_sections`、`prefetch_context`、`gather_context` |
+| [`inbox`](../../backend/agent/extensions/inbox.py) | `apply_inbox_locked`、`bind_voice_locked` |  |  |  |
+| [`interactions`](../../backend/agent/extensions/interactions.py) | `question_continuation`、`continuation_asked_from`、`answer_interpreters`、`card_kinds`、`check_answer_gates`、`accept_answer_locked`、`bind_question_locked`、`question_waiting_locked`、`question_deadline_changed`、`question_changed_locked`、`check_question_read`、`question_visible`、`take_question_reply`、`question_reply_owned_locked`、`question_resolved_locked`、`detached_keeper`、`question_superseded_locked`、`question_invalidated_locked`、`verify_decisions_locked`、`decision_failed_locked`、`decisions_applied_locked`、`inbox_resumer`、`answer_extras`、`read_run_continuation`、`run_reserved_locked`、`run_recovered_locked`、`run_released_locked`、`run_cancel_requested_locked`、`register_approval`、`approval_waiting`、`approval_resolved`、`take_approval_reply`、`refuse_approval_reply`、`consume_approval`、`approval_application_failed`、`close_approval` | `run_finished` |  |  |
+| [`registry`](../../backend/agent/extensions/registry.py) | `KernelExtensions.mount` | `KernelExtensions.startup`、`KernelExtensions.start_background`、`KernelExtensions.stop_background`、`KernelExtensions.shutdown` |  |  |
+| [`runs`](../../backend/agent/extensions/runs.py) | `handled_claim_kinds`、`require_handled_claims`、`hold_locked`、`require_unheld_locked`、`hold_of`、`require_unheld`、`choose_agent`、`follow_through_reminder`、`validate_request_context`、`revision_fragments` | `run_recovery_phase`、`run_recovery_hooks`、`refusal_of`、`outcome_of`、`refused` |  |  |
+| [`sessions`](../../backend/agent/extensions/sessions.py) | `session_kind`、`agent_session_kind`、`reserved_agents`、`owner_only_kinds`、`reserved_tools`、`guard_history_part`、`session_created_locked`、`tool_restrictions`、`suggestion_context`、`reaction_reasons` |  |  |  |
+| [`tools`](../../backend/agent/extensions/tools.py) | `catalog_tools`、`pack_tools`、`check_before_call`、`check_tool_guards`、`admit_tool_call`、`run_tool_call`、`tool_control_exceptions` | `stops_tool_call` | `admit_pack_tools` |  |
+<!-- /generated:failure-policies -->
+
 ## 回合预算与请求复用
 
 会话类型通过 `open_turn_budget` 返回本轮预算。主循环绑定到 `current_turn_budget`。摘要读取公开的 `session_id`，每个分块、重试和最终摘要均在发送前调用一次 `admit("request", identity)`。预算只记录本会话的调用。Assistant 的工具额度、运行围栏和超时由其工具插件在自己的预算上执行。[预算协议](../../backend/agent/extensions/contracts.py) · [摘要入口](../../backend/agent/context/compaction.py)

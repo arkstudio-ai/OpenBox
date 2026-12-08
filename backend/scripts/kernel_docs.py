@@ -3,19 +3,25 @@
     cd backend && uv run python scripts/kernel_docs.py            # exit 1 when a page is stale
     cd backend && uv run python scripts/kernel_docs.py --write    # rewrite them
 
-docs/kernel-refactor/layers.md is generated whole from backend/layers.toml.
-tests/unit/test_kernel_import_direction.py fails while a committed page differs
-from what this script renders.
+docs/kernel-refactor/layers.md is generated whole from backend/layers.toml
+(standard library only). The marked tables in docs/kernel-refactor/plugin-interfaces.md
+come from the code: each dispatcher's declared failure policy
+(agent.extensions.DISPATCHERS); rendering them imports the backend, so they need
+the project environment. tests/unit/test_kernel_import_direction.py and
+tests/unit/test_kernel_structure.py fail while a committed page differs from
+what this script renders.
 """
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
 REPOSITORY = BACKEND.parent
 LAYER_PAGE = REPOSITORY / "docs/kernel-refactor/layers.md"
+PLUGIN_PAGE = REPOSITORY / "docs/kernel-refactor/plugin-interfaces.md"
 sys.path.insert(0, str(BACKEND))
 
 COMMAND = "cd backend && uv run python scripts/kernel_docs.py --write"
@@ -107,14 +113,75 @@ def render_layer_page() -> str:
     return "\n".join(lines) + "\n"
 
 
-#: (page, render) for every generated page.
-PAGES = ((LAYER_PAGE, render_layer_page),)
+def _dispatchers():
+    import importlib
+    import pkgutil
+
+    import agent.extensions as package
+    from agent.extensions.registry import DISPATCHERS
+
+    for module in pkgutil.iter_modules(package.__path__):
+        importlib.import_module(f"{package.__name__}.{module.name}")
+    return DISPATCHERS
+
+
+def render_failure_policies() -> str:
+    """The failure policy table: each module's dispatchers under their declared policy, in source order."""
+    from agent.extensions.registry import FAILURES
+
+    by_module: dict[str, dict[str, list[str]]] = {}
+    for item in sorted(_dispatchers().values(), key=lambda item: (item.module, item.line)):
+        by_module.setdefault(item.module, {}).setdefault(item.failure, []).append(item.name)
+    lines = ["| 策略 | 含义 |", "|---|---|", *(f"| `{name}` | {meaning} |" for name, meaning in FAILURES.items()), "",
+             "| 模块 | " + " | ".join(f"`{name}`" for name in FAILURES) + " |",
+             "|---|" + "---|" * len(FAILURES)]
+    for module, policies in by_module.items():
+        source = f"../../backend/{module.replace('.', '/')}.py"
+        cells = ["、".join(f"`{name}`" for name in policies.get(failure, ())) for failure in FAILURES]
+        lines.append(f"| [`{module.rpartition('.')[2]}`]({source}) | " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def _section(key: str) -> re.Pattern:
+    """A generated section: from its opening marker comment to ``<!-- /generated:key -->``."""
+    return re.compile(rf"(<!-- generated:{key} .*?-->\n)(.*?)(<!-- /generated:{key} -->)", re.S)
+
+
+#: (page, section key or None for the whole page, render) for every generated text.
+GENERATED = (
+    (LAYER_PAGE, None, render_layer_page),
+    (PLUGIN_PAGE, "failure-policies", render_failure_policies),
+)
+
+
+def rendered(page: Path) -> str:
+    """``page`` as this script would write it."""
+    text = None
+    for target, key, render in GENERATED:
+        if target != page:
+            continue
+        if key is None:
+            text = render()
+        else:
+            current = text if text is not None else page.read_text(encoding="utf-8")
+            found = _section(key).search(current)
+            if found is None:
+                raise ValueError(f"{page.relative_to(REPOSITORY)} lacks the markers of the generated section {key!r}")
+            text = current[:found.start(2)] + render() + current[found.end(2):]
+    return text
+
+
+def pages() -> list[Path]:
+    return list(dict.fromkeys(page for page, _key, _render in GENERATED))
+
+
+def is_current(page: Path) -> bool:
+    return page.exists() and page.read_text(encoding="utf-8") == rendered(page)
 
 
 def stale() -> list[Path]:
     """The generated pages whose committed text differs from what is rendered now."""
-    return [page for page, render in PAGES
-            if not page.exists() or page.read_text(encoding="utf-8") != render()]
+    return [page for page in pages() if not is_current(page)]
 
 
 def main(argv=None) -> int:
@@ -124,8 +191,7 @@ def main(argv=None) -> int:
     outdated = stale()
     for page in outdated:
         if args.write:
-            render = dict(PAGES)[page]
-            page.write_text(render(), encoding="utf-8")
+            page.write_text(rendered(page), encoding="utf-8")
             print(f"Wrote {page.relative_to(REPOSITORY)}")
         else:
             print(f"Stale: {page.relative_to(REPOSITORY)} (run `{COMMAND}`)")

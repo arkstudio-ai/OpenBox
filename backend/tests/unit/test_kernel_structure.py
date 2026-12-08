@@ -26,6 +26,50 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     assert len(_Step.__slots__) <= 44
 
 
+def _declares_failure(node) -> bool:
+    return any(isinstance(item, ast.Call) and getattr(item.func, "id", None) == "dispatcher"
+               for item in node.decorator_list)
+
+
+def _reads(node, *names) -> bool:
+    return any(isinstance(child, ast.Call) and getattr(child.func, "id", None) in names for child in ast.walk(node))
+
+
+def _loops_over_plugins(node) -> bool:
+    return any(isinstance(child, ast.For) and "self.plugins" in ast.unparse(child.iter) for child in ast.walk(node))
+
+
+def test_every_dispatcher_declares_its_failure_policy():
+    """A function of agent/extensions that reads the registry, or a lifecycle loop over the plugins,
+    states what it does when a plugin raises (``@dispatcher``); the table in plugin-interfaces.md is built from it."""
+    package = BACKEND / "agent/extensions"
+    undeclared = []
+    for path in sorted(package.glob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in tree.body:
+            functions = [node] if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else []
+            if path.name == "registry.py":  # the accessors are not dispatchers; the lifecycle methods are
+                functions = [item for item in getattr(node, "body", ()) if isinstance(node, ast.ClassDef)
+                             and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and _loops_over_plugins(item)]
+                undeclared += [f"{path.name}:{node.name}.{item.name}" for item in functions
+                               if not _declares_failure(item)]
+                continue
+            undeclared += [f"{path.name}:{item.name}" for item in functions
+                           if _reads(item, "extensions", "require_installed") and not _declares_failure(item)]
+    assert not undeclared, (
+        "These read the plugin registry without declaring a failure policy: " + ", ".join(undeclared)
+        + ". Decorate each with @dispatcher(...) (agent/extensions/registry.py, FAILURES) as the body behaves, "
+        "then run `cd backend && uv run python scripts/kernel_docs.py --write`.")
+
+
+def test_the_failure_policy_table_is_current():
+    from scripts import kernel_docs
+
+    assert kernel_docs.is_current(kernel_docs.PLUGIN_PAGE), (
+        "The generated tables in docs/kernel-refactor/plugin-interfaces.md are stale. "
+        f"Run `{kernel_docs.COMMAND}` and commit the page.")
+
+
 def test_compatibility_imports_use_one_registry():
     from agent import extensions as public
     from agent.extensions import contracts, registry

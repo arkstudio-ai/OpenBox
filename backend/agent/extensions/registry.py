@@ -21,6 +21,56 @@ log = create_logger("agent.extensions")
 
 
 # ---------------------------------------------------------------------------
+# Dispatchers and their failure policies
+# ---------------------------------------------------------------------------
+
+#: What a dispatcher does when a registration it calls raises. Rendered, with
+#: every dispatcher, into docs/kernel-refactor/plugin-interfaces.md
+#: (backend/scripts/kernel_docs.py).
+FAILURES = {
+    "propagate": "异常原样到调用方，不吞、不换类型；`_locked` 的随调用方事务回滚",
+    "open": "记日志，跳过出错的这一个，其余照常，当作它没有意见",
+    "closed": "记日志，按拒绝或收窄处理（失败即关闭）",
+    "declared": "每个注册自己声明（上下文提供者的 `failure`、提示段的 `required`）",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Dispatcher:
+    """One call point that calls registered plugins, and what it does when one raises."""
+
+    module: str
+    name: str
+    failure: str
+    line: int
+    summary: str
+
+
+#: Every dispatcher, by qualified name (agent.extensions.<module>.<name>).
+DISPATCHERS: dict[str, Dispatcher] = {}
+
+
+def dispatcher(failure: str):
+    """Declare a function as a dispatcher with ``failure`` (a key of ``FAILURES``) as its policy.
+
+    The declaration describes the body, which implements the policy itself;
+    tests/unit/test_kernel_structure.py requires one on every function of this
+    package that reads the registry.
+    """
+    if failure not in FAILURES:
+        raise ValueError(f"unknown failure policy {failure!r}; one of {', '.join(FAILURES)}")
+
+    def declare(function):
+        doc = (function.__doc__ or "").strip().splitlines()
+        DISPATCHERS[f"{function.__module__}.{function.__qualname__}"] = Dispatcher(
+            function.__module__, function.__qualname__, failure, function.__code__.co_firstlineno,
+            doc[0] if doc else "")
+        function.failure = failure
+        return function
+    return declare
+
+
+# ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
 
@@ -348,6 +398,7 @@ class KernelExtensions:
         """Every name a plugin declared for a background stop operation (``Plugin.background_services``)."""
         return frozenset(name for plugin in self.plugins for name in _background_services(plugin))
 
+    @dispatcher("propagate")
     def mount(self, app) -> None:
         """Let plugins add their routes, at the position the entry point calls this."""
         for plugin in self.plugins:
@@ -355,11 +406,13 @@ class KernelExtensions:
             if mount is not None:
                 mount(app)
 
+    @dispatcher("open")
     async def startup(self, app) -> None:
         """Each plugin's ``startup``, in registration order; one that fails is logged and the rest go on."""
         for plugin in self.plugins:
             await _lifecycle(plugin, "startup", app)
 
+    @dispatcher("open")
     async def start_background(self, app) -> None:
         """Plugins' background workers, after the kernel's own background services started.
 
@@ -368,6 +421,7 @@ class KernelExtensions:
         for plugin in self.plugins:
             await _lifecycle(plugin, "start_background", app)
 
+    @dispatcher("open")
     def stop_background(self, app, *, reserved: frozenset[str] = frozenset()) -> dict[str, Any]:
         """Plugins' named stop operations, for the entry point to run alongside its own.
 
@@ -395,6 +449,7 @@ class KernelExtensions:
                 stops[name] = operation
         return stops
 
+    @dispatcher("open")
     async def shutdown(self, app) -> None:
         """Each plugin's ``shutdown``, in reverse registration order; one that fails is logged and the rest go on."""
         for plugin in reversed(self.plugins):

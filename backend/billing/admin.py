@@ -14,7 +14,7 @@ from billing.subscriptions import add_months, ensure_period_allowance, utc
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.audit_log import AuditLog
-from db.models.billing import BillingSubscription
+from db.models.billing import BillingSubscription, CreativeTeamWorkspace
 from db.models.user import User
 from db.models.workspace import Workspace
 
@@ -34,6 +34,12 @@ class CreditGrant(AdminAction):
         if isinstance(value, (float, bool)):
             raise ValueError("Send credits as a decimal string")
         return value
+
+
+class CreativeTeamChange(AdminAction):
+    """Add the workspace to, or remove it from, the creative team (no quota, no debit)."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
 
 
 class SubscriptionGrant(AdminAction):
@@ -100,7 +106,16 @@ async def manage_billing(
         at = now()
         before = {"balance": str(account.balance)}
         term = None
-        if isinstance(payload, CreditGrant):
+        creative = None
+        if isinstance(payload, CreativeTeamChange):
+            member = await db.get(CreativeTeamWorkspace, workspace_id)
+            before["creative_team"] = member is not None
+            if payload.enabled and member is None:
+                db.add(CreativeTeamWorkspace(workspace_id=workspace_id, granted_by=actor_id, created_at=at))
+            elif not payload.enabled and member is not None:
+                await db.delete(member)
+            creative = payload.enabled
+        elif isinstance(payload, CreditGrant):
             post_ledger(db, account, amount=payload.credits, kind="admin_grant",
                         reference_id=receipt_id, key=f"admin-credit:{receipt_id}")
         elif isinstance(payload, SubscriptionGrant):
@@ -160,9 +175,12 @@ async def manage_billing(
             await enqueue_subscription_activation(db, term, owner.id)
         result = {"operation_id": receipt_id, "action": action, "workspace_id": workspace_id,
                   "balance": str(account.balance), "subscription": subscription_record(term) if term else None}
+        if creative is not None:
+            result["creative_team"] = creative
         db.add(AuditLog(
             id=receipt_id, user_id=actor_id, workspace_id=workspace_id,
-            action=f"admin.{action}", resource_type="billing_subscription" if term else "credit_balance",
+            action=f"admin.{action}",
+            resource_type="billing_subscription" if term else "workspace" if creative is not None else "credit_balance",
             resource_id=term.id if term else workspace_id,
             details={"request": intent, "before": before, "result": result},
             ip_address=request.client.host if request.client else None,

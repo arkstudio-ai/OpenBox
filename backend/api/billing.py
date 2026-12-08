@@ -109,8 +109,9 @@ async def balance(workspace: dict = Depends(get_workspace)):
         await ensure_period_allowance(db, account, at)
         await grant_if_complete(db, account)
         quota = await quota_for_workspace(db, workspace["id"], at)
+        # Creative team workspaces are metered without a limit; clients show that instead of a balance.
         return {"workspace_id": workspace["id"], "balance": str(account.balance),
-                "mode": billing_mode(), "gpt_quota": quota.public()}
+                "mode": billing_mode(), "gpt_quota": quota.public(), "unlimited": quota.unlimited}
 
 
 @router.get("/plans")

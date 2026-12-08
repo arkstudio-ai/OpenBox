@@ -31,6 +31,10 @@ class WatermarkOriginalUnavailable(RuntimeError):
 
 
 async def has_paid(db: AsyncSession, workspace_id: str) -> bool:
+    from billing.creative_team import is_creative_team
+
+    if await is_creative_team(db, workspace_id):
+        return True
     return bool(await db.scalar(select(PaymentOrder.id).where(
         PaymentOrder.workspace_id == workspace_id,
         or_(PaymentOrder.status == "paid", PaymentOrder.paid_at.is_not(None)),

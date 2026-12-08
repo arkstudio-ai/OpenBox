@@ -101,6 +101,7 @@
     "error": "Không tải được thông tin không gian làm việc. Hãy thử lại.",
     "notFound": "Không tìm thấy không gian làm việc.",
     "deleted": "Đã xóa",
+    "creativeTeam": "Nhóm sáng tạo · không giới hạn",
     "readOnly": "Không thể chỉnh sửa tài khoản hoặc không gian làm việc này. Bạn vẫn có thể xem lịch sử thanh toán.",
     "fields": {
       "kind": "Loại",
@@ -163,6 +164,10 @@
     "grant": "Cấp / Gia hạn",
     "change": "Sửa gói đăng ký",
     "cancel": "Kết thúc gói đăng ký",
+    "creativeOn": "Thêm vào nhóm sáng tạo",
+    "creativeOff": "Xóa khỏi nhóm sáng tạo",
+    "creativeOnHint": "Thành viên nhóm sáng tạo không bị giới hạn hạn mức trò chuyện hay điểm: mức sử dụng vẫn được tính giá và ghi lại, nhưng không trừ số dư và sản phẩm không gắn watermark. Gói đăng ký không thay đổi.",
+    "creativeOffHint": "Việc tính theo hạn mức và số dư được áp dụng lại ngay. Lịch sử sử dụng được giữ nguyên và mức trò chuyện đã dùng trong tuần vẫn được tính vào hạn mức.",
     "currentBalance": "Số dư hiện tại: {{balance}} điểm",
     "creditsAmount": "Số điểm cần cộng",
     "creditsLimit": "Lớn hơn 0 và tối đa 1.000.000 điểm, với tối đa 6 chữ số thập phân.",
@@ -213,6 +218,9 @@
     "result": "Kết quả",
     "empty": "Chưa có thao tác quản trị.",
     "grant_credits": "Cộng điểm",
+    "set_creative_team": "Nhóm sáng tạo",
+    "creativeOn": "Đã thêm vào nhóm sáng tạo (không giới hạn)",
+    "creativeOff": "Đã xóa khỏi nhóm sáng tạo",
     "grant_subscription": "Cấp / Gia hạn",
     "change_subscription": "Sửa gói đăng ký",
     "cancel_subscription": "Kết thúc gói đăng ký"

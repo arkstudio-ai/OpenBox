@@ -101,6 +101,7 @@
     "error": "The workspace details could not be loaded. Please try again.",
     "notFound": "No such workspace.",
     "deleted": "Deleted",
+    "creativeTeam": "Creative team · unlimited",
     "readOnly": "This account or workspace cannot be changed. Billing history remains available.",
     "fields": {
       "kind": "Kind",
@@ -163,6 +164,10 @@
     "grant": "Grant / renew",
     "change": "Edit subscription",
     "cancel": "End subscription",
+    "creativeOn": "Add to creative team",
+    "creativeOff": "Remove from creative team",
+    "creativeOnHint": "Creative team members have no chat quota and no credit limit: usage is still priced and recorded, but the balance is not debited and deliveries carry no watermark. The subscription is unchanged.",
+    "creativeOffHint": "Normal quota and balance billing resume immediately. Past usage records stay, and chat usage from this week counts toward the quota.",
     "currentBalance": "Current balance: {{balance}} credits",
     "creditsAmount": "Credits to add",
     "creditsLimit": "More than 0, up to 1,000,000 credits; up to 6 decimal places.",
@@ -213,6 +218,9 @@
     "result": "Result",
     "empty": "No admin operations yet.",
     "grant_credits": "Add credits",
+    "set_creative_team": "Creative team",
+    "creativeOn": "Added to creative team (unlimited)",
+    "creativeOff": "Removed from creative team",
     "grant_subscription": "Grant / renew",
     "change_subscription": "Edit subscription",
     "cancel_subscription": "End subscription"

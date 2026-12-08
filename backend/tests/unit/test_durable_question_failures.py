@@ -283,10 +283,10 @@ async def test_unknown_continuation_kind_waits_for_a_process_that_knows_it(state
     started = []
 
     async def run_once(session_id, user_id, expected_generation):
-        ticket = await runtime.start_run(session_id, user_id, expected_generation=expected_generation)
+        ticket = await runs.start_run(session_id, user_id, expected_generation=expected_generation)
         if ticket:
             started.append(ticket.run_id)
-            await runtime.finish_run(ticket)
+            await runs.finish_run(ticket)
 
     monkeypatch.setattr("agent.loop.run_loop", run_once)
     logger = logging.getLogger("openbox.question.continuation")

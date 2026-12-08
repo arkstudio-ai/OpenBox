@@ -552,10 +552,11 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
                        "native_model_allowlist": ["gpt-5.*"]})
     monkeypatch.setattr("core.config.get_config", lambda: config)
     monkeypatch.setattr("session.internal_parts.get_provider_fallback_status", AsyncMock(return_value=None))
-    monkeypatch.setattr("skill.skill.list_skills", AsyncMock(return_value=[
-        SimpleNamespace(name=name, description="guide", source="project") for name in ("studio-kit", "private-kit")
-    ]))
-    catalogue = await portable_skill_prompt([Rule(permission="skill", pattern="private-kit", action="deny")], None)
+    snapshot = SimpleNamespace(skills=[
+        SimpleNamespace(name=name, description="guide", trust="host", model_invocable=True)
+        for name in ("studio-kit", "private-kit")])
+    catalogue = await portable_skill_prompt(
+        [Rule(permission="skill", pattern="private-kit", action="deny")], None, snapshot=snapshot)
     resident = (("skill", catalogue),)
     tools = {name: _tool(name) for name in ("skill", "capability_search", "lookup_optional", "review_optional")}
     portable = build_tool_visibility_fragment(tools, strategy="portable", deferred_count=2, resident_prompts=resident)

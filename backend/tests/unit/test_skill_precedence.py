@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from skill.precedence import merge_listing
 from skill.provider import ScopeKey, SkillCandidate, SkillDefinition, SkillProviderSnapshot, SkillRegistry
 from tool.skill_tool import build_skill_tools_with_listing
 
@@ -29,7 +28,7 @@ class Provider:
     def _candidates(self, scope):
         candidate_scope = self._scope(scope)
         return tuple(SkillCandidate(name=name, description=f"{name} from {self.id}", source=self.id,
-                                    scope=candidate_scope, locator=name, stable_id=f"{self.id}:{name}")
+                                    scope=candidate_scope, locator=f"{self.id}:{name}", stable_id=f"{self.id}:{name}")
                      for name in self._names)
 
     async def revision(self, scope):
@@ -129,36 +128,79 @@ async def test_the_skill_tool_lists_and_loads_the_selected_copy():
     assert "shared from project-layer" not in loader.description
 
 
-def test_the_app_listing_follows_the_same_rule():
-    container = [
-        {"name": "dev-browser", "description": "user copy", "source": "container", "install_dir": "dev-browser"},
-        {"name": "mine", "description": "mine", "source": "container"},
-    ]
-    host = [
-        SimpleNamespace(name="dev-browser", description="built-in", source="project"),
-        SimpleNamespace(name="mine", description="operator copy", source="global"),
-        SimpleNamespace(name="ops", description="operator only", source="global"),
-    ]
-    merged = merge_listing(container, host)
-    assert [(row["name"], row["description"], row.get("shadowed_by")) for row in merged] == [
-        ("dev-browser", "built-in", None), ("mine", "mine", None), ("ops", "operator only", None),
-        ("dev-browser", "user copy", "builtin")]
+async def test_the_skill_page_lists_the_built_in_and_the_shadowed_package(tmp_path, monkeypatch):
+    """api/metadata.list_skills: the agent's winner first, then the packages it shadows.
 
-
-async def test_the_skill_page_lists_the_built_in_and_the_shadowed_package(monkeypatch):
-    """api/metadata.list_skills: a built-in replaces the container row of its name; the package stays listed."""
+    A desktop package a built-in shadows stays listed so the user can remove
+    it; an operator copy that loses is not listed (it is not the user's).
+    """
     from unittest.mock import AsyncMock
 
     from api import metadata
+
+    def write(root, name, description):
+        (root / name).mkdir(parents=True)
+        (root / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {description}\n---\nbody")
+
+    checkout, operator = tmp_path / "checkout", tmp_path / "operator"
+    write(checkout, "dev-browser", "built-in")
+    write(operator, "ops", "operator only")
+    write(operator, "mine", "operator copy")
     client = SimpleNamespace(list_skills=AsyncMock(return_value=[
-        {"name": "dev-browser", "description": "user copy", "source": "container"}]))
+        {"name": "dev-browser", "description": "user copy", "source": "container", "install_dir": "dev-browser"},
+        {"name": "mine", "description": "mine", "source": "container", "install_dir": "mine"}]))
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((operator,), (checkout,)))
     monkeypatch.setattr("light.video_templates.legacy_skill_names", AsyncMock(return_value=set()))
-    monkeypatch.setattr("skill.user_library.list_owned_skills", AsyncMock(side_effect=RuntimeError("no db")))
+    monkeypatch.setattr("skill.user_library.list_owned_skills", AsyncMock(return_value=[]))
+    monkeypatch.setattr("skill.user_library.annotate_installed_skills",
+                        AsyncMock(side_effect=lambda _user, rows, _workspace: rows))
     monkeypatch.setattr("sandbox.manager.sandbox_manager.get_client_any", AsyncMock(return_value=client))
-    monkeypatch.setattr("skill.skill.list_skills", AsyncMock(return_value=[
-        SimpleNamespace(name="dev-browser", description="built-in", source="project"),
-        SimpleNamespace(name="ops", description="operator only", source="global")]))
     listed = await metadata.list_skills({"user_id": "u1", "workspace_id": "ws_1"}, surface="workspace")
-    assert [(row["name"], row["description"], row.get("shadowed_by")) for row in listed] == [
-        ("dev-browser", "built-in", None), ("ops", "operator only", None),
-        ("dev-browser", "user copy", "builtin")]
+    assert [(row["name"], row["description"], row["provider"], row.get("shadowed_by")) for row in listed] == [
+        ("dev-browser", "built-in", "host-builtin", None),
+        ("dev-browser", "user copy", "wuying-scoped", "builtin"),
+        ("mine", "mine", "wuying-scoped", None),
+        ("ops", "operator only", "host-global", None)]
+    # Reading the page never writes to the desktop.
+    assert not hasattr(client, "install_skill_archive") or not client.install_skill_archive.await_count
+
+
+@pytest.mark.asyncio
+async def test_the_management_view_lists_every_package_once_with_its_owner():
+    """The Skill page and status reports read the same snapshot as the agent, shadowed copies included."""
+    from dataclasses import replace
+
+    registry = _registry()
+    # The personal library relabels a desktop row: one package, two providers.
+    personal, desktop = registry._providers["personal-user-library"], registry._providers["wuying-scoped"]
+    for provider in (personal, desktop):
+        original = provider._candidates
+
+        def same_package(scope, original=original):
+            return tuple(replace(row, locator={"install_dir": row.name}, model_invocable=row.name != "shared")
+                         for row in original(scope))
+        provider._candidates = same_package
+    personal.owner, desktop.owner = "personal", "desktop"
+    snapshot = await registry.snapshot(ALICE)
+    rows = [(row.skill.name, row.skill.provider_id, row.owner, row.shadowed_by, row.reserved)
+            for row in snapshot.for_management()]
+    assert rows == [
+        ("builtin-and-global", "host-builtin", "platform", "", True),
+        ("builtin-and-global", "host-global", "operator", "host-builtin", True),
+        ("builtin-and-user", "host-builtin", "platform", "", True),
+        ("builtin-and-user", "personal-user-library", "personal", "host-builtin", True),
+        ("container-and-global", "wuying-scoped", "desktop", "", False),
+        ("container-and-global", "host-global", "operator", "wuying-scoped", False),
+        ("library-and-container", "personal-user-library", "personal", "", False),
+        ("project-only", "project-layer", "desktop", "", False),
+        ("shared", "host-builtin", "platform", "", True),
+        ("shared", "project-layer", "desktop", "host-builtin", True),
+        ("shared", "personal-user-library", "personal", "host-builtin", True),
+        ("shared", "host-global", "operator", "host-builtin", True),
+    ]
+    # Rows neither surface may invoke stay listed for management.
+    shared = next(row for row in snapshot.for_management()
+                  if row.skill.provider_id == "personal-user-library" and row.skill.name == "shared")
+    assert not shared.skill.model_invocable
+    # Shadowed copies are not selections: the agent still loads only winners.
+    assert snapshot.selection("shared").provider_id == "host-builtin"

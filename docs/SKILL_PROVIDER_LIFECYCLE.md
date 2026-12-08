@@ -60,9 +60,45 @@ Override rule (`skill/precedence.py`): built-in names are reserved
 the nearest scope wins, then the lower rank, the provider id and the provider
 candidate stable id. A project-directory Skill named like a built-in therefore
 does not replace the built-in. The agent's listing, `skill_search` and the
-loader read the same snapshot, so all three follow the rule;
-`skill.precedence.merge_listing` gives the app's Skill page the same rule.
-Every discarded duplicate is reported as a deterministic conflict diagnostic.
+loader read the same snapshot, so all three follow the rule. Every discarded
+duplicate is reported as a deterministic conflict diagnostic.
+
+## Management view and the Skill page
+
+`SkillCatalogSnapshot.for_management()` lists every package of the same
+snapshot, the rows neither surface may invoke included. Each name's winner
+comes first, followed by the copies it shadows, each with the winner's
+provider id in `shadowed_by`. Every row names its provider and owner:
+`platform` (a reserved built-in), `operator` (another backend host directory),
+`personal` (the user's library) or `desktop` (installed without a library
+record). `for_invocation()` stays the agent's view: winners that may be
+invoked.
+
+The Skill page (`GET /api/agent/skill`) and the Assistant status tool read
+the management view. The page lists rows by name, each name's winner before
+the copies it shadows. A desktop package that a built-in shadows keeps its own
+row marked `shadowed_by: "builtin"`, so the user can still remove it. Host
+copies that lose are left out because they are not the user's to manage.
+Library rows that never reached the desktop come first. Each row carries its
+`provider`. Reading the page does not write to the desktop.
+
+`POST /api/agent/skill/sync` restores personal packages whose durable archive
+is restorable and whose directory and name are free on the desktop. It then
+removes experience copies whose grant was retired or revoked, and returns
+`{"restored": [...], "removed": [...]}`. Web and mobile call it before each
+listing, so a replaced desktop recovers when the page opens. A failed sync
+still lists, and a lost package then shows as a library-only row. The sync is
+an explicit request, not a desktop-ready hook, because the local Docker, WUYING
+and pool backends share no ready event. Running it on every activation would
+also upload archives on runs that never open the page. [Page and
+sync](../backend/api/metadata.py)
+
+One ownership rule, `skill/ownership.py`, decides which record owns a desktop
+package. The personal provider and the page annotation that publish, download
+and uninstall rely on both use it. The install directory is the identity;
+only a row reported without a directory is matched by name. Only a user
+install (desktop source `container`) can be owned, and a recorded store
+install beats a library row for its directory.
 
 ## Snapshot and loading invariant
 
@@ -110,7 +146,7 @@ task. Each request can reuse its complete scoped snapshot. For fixed host instal
 
 The desktop provider validates each catalogue row on its own. A row whose name or installation directory the registry would reject is dropped with a `sandbox_skill_rejected` diagnostic naming the package, and the other rows stay listed. The Action Server refuses such names at install time. [Desktop provider](../backend/skill/providers/sandbox.py)
 
-The personal library reads ownership, invocation policy and linked experience grants in one metadata query. Each observation rechecks the evidence for enabled experience-backed Skills. Experience Skills (`experience-<id>`) reach the Agent only through the personal provider while their grant is live; the desktop provider omits those directories, so a retired or revoked copy left on a desktop is not loadable. Retiring an experience uninstalls its desktop copy in the background, and the Skill page sync removes copies whose grant was revoked. [Experiences](../backend/memory/experiences.py) Saving a new or changed draft records its effective invocation flags. For an older draft missing those flags, the reader fetches the matching draft ZIP on demand and caches only the flags by digest and installation directory. [Personal library](../backend/skill/user_library.py)
+The personal library reads ownership, invocation policy and linked experience grants in one metadata query. Each observation rechecks the evidence for enabled experience-backed Skills. Experience Skills (`experience-<id>`) reach the Agent only through the personal provider while their grant is live; the desktop provider omits those directories, so a retired or revoked copy left on a desktop is not loadable. Retiring an experience uninstalls its desktop copy in the background, and the Skill page sync (`POST /api/agent/skill/sync`) removes copies whose grant was revoked. [Experiences](../backend/memory/experiences.py) Saving a new or changed draft records its effective invocation flags. For an older draft missing those flags, the reader fetches the matching draft ZIP on demand and caches only the flags by digest and installation directory. [Personal library](../backend/skill/user_library.py)
 
 Simultaneous revision checks share work for the same scope, registry generation and supplied desktop observation. A subsequent check reads current revisions again. Disposal cancels and joins pending revision and catalogue reads before releasing the providers. [Lifecycle regressions](../backend/tests/unit/test_skill_provider_lifecycle.py)
 
@@ -132,12 +168,12 @@ Each tenant-scoped `SandboxClient` carries its own registry
 (`skill_registry_for`), and host-only callers share one process registry;
 there is no process-global tenant map. A client's registry lives as long as
 that client object. No runtime client teardown disposes it:
-`dispose_skill_registry_for` and `SkillRegistry.dispose()` serve test teardown
-and the per-call registries of the scoped `skill.skill.get_skill()` /
-`list_skills()` forms. The unscoped host-only `skill.skill.list_skills()`
-remains for management integrations (the Skill page and the Assistant status
-tool). Agent resolution always uses the scoped provider API; a `skill` tool
-resolved without a scope offers no Skills and loads none.
+`dispose_skill_registry_for` and `SkillRegistry.dispose()` serve test teardown.
+The resident built-in catalogue reads the step snapshot's `host` rows; a
+deferred step without a snapshot reads the host-only registry. The former
+process cache of host Skills (`skill/skill.py`) was removed on 2026-12-08.
+Agent resolution always uses the scoped provider API; a `skill` tool resolved
+without a scope offers no Skills and loads none.
 
 ## 工具和技能的维护边界
 

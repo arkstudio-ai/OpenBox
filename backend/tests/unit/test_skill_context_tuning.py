@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import pytest
 
 import core.config as config_mod
-import skill.skill as sk
 from agent.context import compaction
 from agent.agent import AgentDef
 from agent.processor import persisted_tool_metadata
@@ -38,16 +37,8 @@ def default_config(monkeypatch):
     monkeypatch.setattr(config_mod, "_config", OpenBoxConfig())
 
 
-def _reset_skill_cache(monkeypatch):
-    monkeypatch.setattr(sk, "_skills", {})
-    monkeypatch.setattr(sk, "_loaded", False)
-    monkeypatch.setattr(sk, "_fingerprint", ())
-    monkeypatch.setattr(sk, "_last_check", 0.0)
-    monkeypatch.setattr(sk, "_CHECK_INTERVAL_SECONDS", 0.0)
-
-
 @pytest.fixture
-def project(monkeypatch):
+def project():
     """A throwaway backend checkout with two built-in Skills."""
     root = Path(tempfile.mkdtemp()).resolve()
     base = root / ".openbox" / "skills"
@@ -58,7 +49,6 @@ def project(monkeypatch):
         )
     cwd = os.getcwd()
     os.chdir(root)
-    _reset_skill_cache(monkeypatch)
     yield base
     os.chdir(cwd)
     shutil.rmtree(root, ignore_errors=True)
@@ -171,7 +161,6 @@ def test_catalogue_stays_inside_the_listing_budget(count):
 
 
 async def test_the_shipped_built_in_catalogue_fits_the_budget(monkeypatch):
-    _reset_skill_cache(monkeypatch)
     backend = Path(st.__file__).resolve().parents[1]
     monkeypatch.chdir(backend)
     catalogue = await st.resident_skill_catalogue([])
@@ -479,7 +468,6 @@ async def test_resident_directory_applies_model_policy_to_the_builtin(project, m
     directory = Path.cwd() / ".openbox" / "skills" / "manual"
     directory.mkdir(parents=True)
     (directory / "SKILL.md").write_text("---\nname: manual\ndescription: SECRET_HINT\ndisable-model-invocation: true\n---\nbody")
-    await sk.load_skills()
     tool = (await _deferred(monkeypatch=monkeypatch)).tools["skill"]
     rendered = await tool.resident_prompt([], None)
     assert "alpha" in rendered and "manual" not in rendered and "SECRET_HINT" not in rendered

@@ -816,25 +816,22 @@ def _render_resident_catalogue(
 
 
 async def resident_skill_catalogue(ruleset: CataloguePermissions, *, snapshot=None) -> str:
-    """The permission-filtered catalogue of host built-in Skills.
+    """The permission-filtered catalogue of the backend host's own Skills.
 
-    Reads only the backend's own checkout (``skill.skill``'s cached host
-    scan, the ``host-builtin`` roots). Skills installed in the sandbox stay
-    out: their text is untrusted and listing them would mean a tunnel read
-    on every step. Returns "" when nothing is permitted or the scan fails, so
-    the caller can still advertise skill_search.
+    Reads the step's snapshot rows whose trust is "host" (the checkout's
+    built-ins and the operator's directories); a deferred step that has no
+    snapshot yet reads the host-only registry. Skills installed in the sandbox
+    stay out: their text is untrusted and listing them would mean a tunnel
+    read on every step. Returns "" when nothing is permitted or the scan
+    fails, so the caller can still advertise skill_search.
     """
     try:
-        from skill.skill import list_skills
+        if snapshot is None:
+            from skill.provider import ScopeKey, skill_registry_for
 
-        winners = (None if snapshot is None else
-                   {(row.name, row.path) for row in snapshot.skills if row.model_invocable})
-        host = [
-            {"name": skill.name, "description": skill.description}
-            for skill in await list_skills()
-            if skill.source == "project" and getattr(skill, "model_invocable", True)
-            and (winners is None or (skill.name, skill.path) in winners)
-        ]
+            snapshot = (await skill_registry_for(None).snapshot(ScopeKey())).for_invocation()
+        host = [{"name": row.name, "description": row.description}
+                for row in snapshot.skills if row.trust == "host" and row.model_invocable]
     except Exception as exc:
         log.debug("Built-in Skill catalogue unavailable error_type=%s", type(exc).__name__)
         return ""

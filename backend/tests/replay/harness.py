@@ -313,10 +313,6 @@ def install_environment(monkeypatch, case: dict, workdir: Path, model: ScriptedM
         path.write_text(text, encoding="utf-8")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(workdir / "config"))
     monkeypatch.chdir(workdir)
-    # The host Skill cache must neither leak another test's scan in nor this case's out.
-    monkeypatch.setattr("skill.skill._skills", {})
-    monkeypatch.setattr("skill.skill._loaded", False)
-    monkeypatch.setattr("skill.skill._fingerprint", ())
     monkeypatch.delenv("TRAJECTORY_RECORD_USER_IDS", raising=False)
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "false")
     # Step costs are persisted; price them from a fixed list, not the product's.

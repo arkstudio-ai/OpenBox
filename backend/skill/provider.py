@@ -7,13 +7,13 @@ from skill.providers.host import HostFilesystemSkillProvider, host_file_digest, 
 from skill.providers.personal import PersonalLibrarySkillProvider
 from skill.providers.sandbox import SandboxCatalogueSkillProvider
 from skill.registry import (
-    ScopeKey, SkillCandidate, SkillCatalogSnapshot, SkillCatalogueUnavailable, SkillDefinition,
+    ManagedSkill, ScopeKey, SkillCandidate, SkillCatalogSnapshot, SkillCatalogueUnavailable, SkillDefinition,
     SkillDiagnostic, SkillProvider, SkillProviderSnapshot, SkillRegistry, SkillScopeMismatch,
     SkillSnapshotStale, _CACHE_TTL_SECONDS, catalogue_observation,
 )
 
 __all__ = [
-    "HostFilesystemSkillProvider", "PersonalLibrarySkillProvider", "SandboxCatalogueSkillProvider",
+    "HostFilesystemSkillProvider", "ManagedSkill", "PersonalLibrarySkillProvider", "SandboxCatalogueSkillProvider",
     "ScopeKey", "SkillCandidate", "SkillCatalogSnapshot", "SkillCatalogueUnavailable", "SkillDefinition",
     "SkillDiagnostic", "SkillProvider", "SkillProviderSnapshot", "SkillRegistry", "SkillScopeMismatch",
     "SkillSnapshotStale", "catalogue_observation", "create_default_skill_registry",

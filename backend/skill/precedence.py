@@ -25,7 +25,7 @@ provider id and the candidate's stable id, so the choice is deterministic.
 """
 from __future__ import annotations
 
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Literal, Mapping
 
 Layer = Literal["platform", "project", "user", "global"]
 
@@ -62,35 +62,3 @@ def shadow_reason(*, winner_layer: str, loser_layer: str, same_scope: bool) -> s
         return "reserved built-in name" if winner_layer == "platform" else "higher layer"
     return "rank/provider-id" if same_scope else "nearer scope"
 
-
-def merge_listing(
-    container: Sequence[Mapping[str, Any]],
-    host: Sequence[Any],
-) -> list[dict]:
-    """The app's Skill page listing (``api/metadata.py``) under the same rule.
-
-    ``container`` are the sandbox rows, ``host`` the backend host Skills
-    (``skill.skill.list_skills``; ``source`` "project" for the checkout's
-    built-ins, "global" for operator directories). A built-in replaces the
-    container row of the same name, in its place, and the replaced package is
-    marked ``shadowed_by: "builtin"`` on a row of its own so the user still
-    sees and can remove it. Operator (global) copies only fill absent names.
-    """
-    merged = [dict(row) for row in container]
-    positions = {row.get("name"): index for index, row in enumerate(merged) if row.get("name")}
-    shadowed: list[dict] = []
-    for skill in host:
-        name = getattr(skill, "name", None)
-        entry = {"name": name, "description": getattr(skill, "description", ""),
-                 "source": getattr(skill, "source", ""),
-                 "model_invocable": getattr(skill, "model_invocable", True),
-                 "user_invocable": getattr(skill, "user_invocable", True)}
-        position = positions.get(name)
-        if position is None:
-            positions[name] = len(merged)
-            merged.append(entry)
-            continue
-        if entry["source"] == "project" and merged[position].get("source") != "project":
-            shadowed.append({**merged[position], "shadowed_by": "builtin"})
-            merged[position] = entry
-    return merged + shadowed

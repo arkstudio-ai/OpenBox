@@ -47,7 +47,7 @@ async def test_passive_skill_catalogue_only_lists_workflows_its_loader_can_read(
 
 async def test_workspace_mention_excludes_disabled_winners_and_keeps_management_rows(tmp_path, monkeypatch):
     from sandbox.manager import sandbox_manager
-    from skill import skill, user_library
+    from skill import user_library
 
     desktop = SimpleNamespace(list_skills=AsyncMock(return_value=[
         {"name": "reserved", "source": "container"},
@@ -58,15 +58,8 @@ async def test_workspace_mention_excludes_disabled_winners_and_keeps_management_
     monkeypatch.setattr(sandbox_manager, "get_client_any", AsyncMock(return_value=desktop))
     monkeypatch.setattr(user_library, "list_owned_skills", AsyncMock(return_value=[]))
     monkeypatch.setattr(user_library, "annotate_installed_skills", AsyncMock(side_effect=lambda _, rows, __: rows))
-    # The workspace management view still owns a process-local host scan cache.
-    # Keep this temporary checkout out of subsequent real-checkout tests.
-    monkeypatch.setattr(skill, "_skills", {})
-    monkeypatch.setattr(skill, "_loaded", False)
-    monkeypatch.setattr(skill, "_fingerprint", ())
-    monkeypatch.setattr(skill, "_last_check", 0)
     root = tmp_path / "builtin"
     write_workflow(root, "reserved", "Host winner", "user-invocable: false\n")
-    monkeypatch.setattr(skill, "_skill_dirs", lambda: [tmp_path/"global1", tmp_path/"global2", root])
     monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), (root,)))
     user = {"user_id": "owner"}
     assert await list_skills(user, surface="mention") == [

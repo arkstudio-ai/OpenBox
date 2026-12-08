@@ -245,10 +245,14 @@ def test_error_codes_follow_the_retry_classification():
     }
     assert {code: classify_model_error(error) for code, error in cases.items()} == {code: code for code in cases}
     assert classify_model_error(ContextOverflowError("x")) == "context_overflow"
-    assert classify_model_error(RuntimeError("模型回复未完整结束（length）。请重试")) == "interrupted"
+    incomplete = RuntimeError("模型回复未完整结束（length）。请重试")
+    assert classify_model_error(incomplete) == "incomplete"
     # A transient code is exactly one the retry policy retries.
-    for code in ("rate_limit", "unavailable", "network", "timeout"):
+    for code in ("rate_limit", "unavailable", "network", "timeout", "interrupted"):
         assert is_retryable(cases[code])
+    for code in ("output_limit", "deadline", "context_overflow", "auth", "invalid_request", "provider_error"):
+        assert is_retryable(cases[code]) is None
+    assert is_retryable(incomplete) is None
     assert isinstance(cases["rate_limit"], RetryableError)
     assert not isinstance(cases["provider_error"], RetryableError)
 

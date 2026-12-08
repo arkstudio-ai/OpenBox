@@ -1,5 +1,5 @@
 """Owner-only experience review. No model can mark its own work verified."""
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
@@ -57,5 +57,9 @@ async def enable(identity: str, body: Version, user=Depends(get_current_user)):
 
 
 @router.post("/{identity}/retire")
-async def retire(identity: str, body: Version, user=Depends(get_current_user)):
-    return await call(experiences.retire, user, identity=identity, **body.model_dump())
+async def retire(identity: str, body: Version, background: BackgroundTasks, user=Depends(get_current_user)):
+    retired = await call(experiences.retire, user, identity=identity, **body.model_dump())
+    # The desktop provider already hides the copy from the agent, so its
+    # removal runs after the answer and never waits on a desktop.
+    background.add_task(experiences.remove_retired_copies, user["user_id"], user["workspace_id"])
+    return retired

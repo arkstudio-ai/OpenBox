@@ -16,8 +16,12 @@ run looks at its context size, which used to be spread over ``run_loop``:
   at the end of every run (``prune_after_run``).
 
 ``ContextPressure`` keeps the counters these decisions share across the
-steps of one run. Behaviour is unchanged from the inline code it replaces
-(4bb0d546:docs/kernel-refactor/core-split.md).
+steps of one run (4bb0d546:docs/kernel-refactor/core-split.md). The three
+sizing points ask for a compaction through ``maybe_compact``, and
+``compact_for_step`` runs every compaction with one failure policy: a failed
+pressure compaction whose request still fits the window is logged and the turn
+goes on with its original context; one the provider's overflow asked for ends
+the turn.
 """
 from __future__ import annotations
 
@@ -28,13 +32,13 @@ from dataclasses import replace
 from typing import Any
 
 from agent.context.compaction import (
-    STAGE_RESUME_ORIGIN,
     create_compaction,
     process_compaction,
     prune_tool_outputs,
 )
 from agent.context.budget import AttemptMeasurement, ContextBudget, RequestPrefix, measure_request
 from agent.step_result import StepOutcome, StepResult
+from agent.turn_state import COMPACTION_RESUME_ORIGIN, STAGE_RESUME_ORIGIN
 from bus import bus
 from bus.events import SESSION_ERROR
 from core.log import create_logger
@@ -67,6 +71,15 @@ COMPACTION_EXHAUSTED = "exhausted"       # the run fails; SESSION_ERROR is publi
 COMPACTION_NEXT_STEP = "next_step"       # measure the next request again
 COMPACTION_STOP = "stop"                 # the turn ends (aborted, or compaction finished it)
 
+#: ``maybe_compact`` results.
+COMPACT_NOT_NEEDED = "not_needed"        # send the request as it is
+COMPACT_REQUESTED = "requested"          # a compaction request was written; the next step runs it
+COMPACT_EXHAUSTED = "exhausted"          # still over budget after the allowed compactions
+COMPACT_UNAVAILABLE = "unavailable"      # nothing to compact, and the request does not fit the window
+
+PRESSURE_FAILED_NOTE = "Context compaction failed. Continue the current task using the original context."
+STAGE_SKIPPED_NOTE = "The optional stage summary was skipped. Continue the current task using the original context."
+
 
 class ContextPressure:
     """The compaction state of one run, shared by its steps.
@@ -84,6 +97,12 @@ class ContextPressure:
         self.compact_fail_count = 0          # consecutive proactive compaction failures
         self.provider_compact_fail_count = 0
         self.stage_summary_paused = False
+        # A pressure compaction failed while the request still fit the window:
+        # for the rest of the run only a request over the window compacts.
+        self.pressure_paused = False
+        # The sized request that asked for the pending compaction; None when a
+        # provider overflow (compact_after_overflow) or a manual request did.
+        self.pressure_requested: ContextBudget | None = None
         self.stage_threshold: int | None = None
         # The request one step sizes while it freezes it (size_candidate).
         self.candidate_pruned = False
@@ -120,7 +139,11 @@ class ContextPressure:
 
     def wants_compaction(self, sized) -> bool:
         """Automatic compaction is on and the request is under pressure or in the band."""
-        return self.config.auto and (sized.under_pressure or self.needs_stage_summary(sized))
+        if not self.config.auto:
+            return False
+        if self.pressure_paused:
+            return not sized.fits_window
+        return sized.under_pressure or self.needs_stage_summary(sized)
 
     def retries_exhausted(self, stage_summary: bool) -> bool:
         """Proactive compaction failed more often than the configuration allows."""
@@ -138,6 +161,35 @@ class ContextPressure:
             return self.provider_compact_fail_count >= MAX_PROVIDER_COMPACTIONS
         self.provider_compact_fail_count = 0
         return False
+
+    async def maybe_compact(self, sized, *, reason: str, model_id: str, messages: list) -> str:
+        """Ask for a compaction when a sized request needs one: the decision of all three sizing points.
+
+        ``reason`` names the sizing point for the log. A compaction that cannot
+        even be requested (nothing to summarize) is a failed one: the request
+        goes as it is while it fits the window.
+        """
+        if not self.wants_compaction(sized):
+            return COMPACT_NOT_NEEDED
+        stage_summary = self.needs_stage_summary(sized)
+        if self.retries_exhausted(stage_summary):
+            return COMPACT_EXHAUSTED
+        request = await create_compaction(
+            self.session_id, auto=True, user_id=self.user_id, messages=messages,
+            model_id=model_id, run_fence=self.run_fence, stage_summary=stage_summary,
+        )
+        if request is not None:
+            self.pressure_requested = sized
+            return COMPACT_REQUESTED
+        if stage_summary:
+            self.stage_summary_paused = True
+            return COMPACT_NOT_NEEDED
+        if not sized.fits_window:
+            return COMPACT_UNAVAILABLE
+        log.warning("Session %s: no compaction could be requested at %s sizing (%s of %s tokens); "
+                    "continuing without one", self.session_id, reason, sized.input_tokens, sized.context_limit)
+        self.pressure_paused = True
+        return COMPACT_NOT_NEEDED
 
     # -- before a step: the request sized up front -------------------------
 
@@ -194,6 +246,10 @@ class ContextPressure:
         compaction request; ``load_messages`` reads the surface the summary
         produced, for remeasuring; ``after_compaction`` runs once the Session
         is busy again (the loop's step trace).
+
+        A failed pressure compaction whose request still fits the window is
+        logged and the turn goes on with its original context; a failed one
+        the provider asked for (it reported an overflow) ends the turn.
         """
         auto = True
         stage_summary = budget is not None and self.needs_stage_summary(budget)
@@ -207,20 +263,16 @@ class ContextPressure:
                 "error": {"code": "COMPACTION_FAILED", "message": "Context remains above the configured budget after compaction."},
             })
             return COMPACTION_EXHAUSTED
+        if not pending:
+            requested = await self.maybe_compact(budget, reason="preflight", model_id=model_id, messages=msgs)
+            if requested == COMPACT_UNAVAILABLE:
+                raise RuntimeError("Could not create compaction request")
+            if requested != COMPACT_REQUESTED:
+                return COMPACTION_NEXT_STEP
+            msgs = await reload_messages()
+        sized, self.pressure_requested = self.pressure_requested, None
         if not stage_summary:
             self.compact_fail_count += 1
-        if not pending:
-            request = await create_compaction(
-                self.session_id, auto=auto, user_id=self.user_id, messages=msgs,
-                model_id=model_id, run_fence=self.run_fence,
-                stage_summary=stage_summary,
-            )
-            if request is None:
-                if stage_summary:
-                    self.stage_summary_paused = True
-                    return COMPACTION_NEXT_STEP
-                raise RuntimeError("Could not create compaction request")
-            msgs = await reload_messages()
         await set_session_status(self.session_id, SessionStatus.COMPACTING, user_id=self.user_id,
                                  generation=self.generation, run_fence=self.run_fence)
         compact_result = await process_compaction(
@@ -238,19 +290,30 @@ class ContextPressure:
         await set_session_status(self.session_id, SessionStatus.BUSY, user_id=self.user_id,
                                  generation=self.generation, run_fence=self.run_fence)
         await after_compaction()
+
+        async def resume(text: str, entrypoint: str) -> None:
+            await create_user_message(
+                session_id=self.session_id, user_id=self.user_id, agent=resume_agent, text=text,
+                model=model_id, variant=resume_variant, synthetic=True,
+                origin="system_recovery", origin_ref={"entrypoint": entrypoint}, run_fence=self.run_fence,
+            )
+
         if stage_summary and (compact_result != "continue"
                               or self.stage_threshold is not None and after_budget.input_tokens >= self.stage_threshold):
             self.stage_summary_paused = True
             if compact_result != "continue":
-                await create_user_message(
-                    session_id=self.session_id, user_id=self.user_id, agent=resume_agent,
-                    text="The optional stage summary was skipped. Continue the current task using the original context.",
-                    model=model_id, variant=resume_variant, synthetic=True,
-                    origin="system_recovery", origin_ref={"entrypoint": STAGE_RESUME_ORIGIN},
-                    run_fence=self.run_fence,
-                )
+                await resume(STAGE_SKIPPED_NOTE, STAGE_RESUME_ORIGIN)
         if compact_result == "continue" or stage_summary:
             return COMPACTION_NEXT_STEP  # Next iteration remeasures the actual next request.
+        # "stop" from an automatic compaction is a failed summary; an
+        # interrupted one ("interrupted") ends the turn as Stop does. A failed
+        # summary leaves the context as the sizing that asked for it saw it.
+        if auto and sized is not None and compact_result == "stop" and sized.fits_window:
+            log.warning("Session %s: compaction failed with the request at %s of %s tokens; "
+                        "continuing the turn without it", self.session_id, sized.input_tokens, sized.context_limit)
+            self.pressure_paused = True
+            await resume(PRESSURE_FAILED_NOTE, COMPACTION_RESUME_ORIGIN)
+            return COMPACTION_NEXT_STEP
         return COMPACTION_STOP
 
     # -- while the step's request is frozen --------------------------------
@@ -276,18 +339,14 @@ class ContextPressure:
             return CANDIDATE_PRUNED
         await update_session_context(self.session_id, context=sized.input_tokens,
             limit=sized.context_limit, user_id=self.user_id)
-        stage_summary = self.needs_stage_summary(sized)
-        if self.config.auto and (sized.under_pressure or stage_summary):
-            if self.retries_exhausted(stage_summary):
-                return CANDIDATE_EXHAUSTED
-            request = await create_compaction(self.session_id, auto=True, user_id=self.user_id,
-                messages=surface_messages, model_id=model_id, run_fence=self.run_fence,
-                stage_summary=stage_summary)
-            if request is not None:
-                return CANDIDATE_COMPACT
-            if not stage_summary:
-                raise RuntimeError("Could not create compaction request")
-            self.stage_summary_paused = True
+        requested = await self.maybe_compact(sized, reason="candidate", model_id=model_id,
+                                             messages=surface_messages)
+        if requested == COMPACT_EXHAUSTED:
+            return CANDIDATE_EXHAUSTED
+        if requested == COMPACT_REQUESTED:
+            return CANDIDATE_COMPACT
+        if requested == COMPACT_UNAVAILABLE:
+            raise RuntimeError("Could not create compaction request")
         self.compact_fail_count = 0
         return CANDIDATE_READY
 
@@ -315,19 +374,19 @@ class ContextPressure:
         )
         self.measurement.last = None  # A transport retry has its own admission and estimate.
         stage_summary = self.needs_stage_summary(final_budget)
-        if self.config.auto and (final_budget.under_pressure or stage_summary):
-            request = await create_compaction(
-                self.session_id, auto=True, user_id=self.user_id,
-                messages=list(await load_messages()), model_id=prepared.model_id, run_fence=self.run_fence,
-                stage_summary=stage_summary,
-            )
-            if request is not None:
-                return final_budget, StepResult(outcome=StepOutcome.COMPACT, finish_reason="compact"), stage_summary
-            if not stage_summary:
-                return final_budget, StepResult(outcome=StepOutcome.ERROR, error="Could not create compaction request",
-                                                error_code="COMPACTION_FAILED"), stage_summary
-            self.stage_summary_paused = True
-        return final_budget, None, stage_summary
+        if not self.wants_compaction(final_budget):
+            return final_budget, None, stage_summary
+        requested = await self.maybe_compact(final_budget, reason="dispatch", model_id=prepared.model_id,
+                                             messages=list(await load_messages()))
+        if requested == COMPACT_REQUESTED:
+            return final_budget, StepResult(outcome=StepOutcome.COMPACT, finish_reason="compact"), stage_summary
+        if requested == COMPACT_NOT_NEEDED:
+            return final_budget, None, stage_summary
+        if requested == COMPACT_EXHAUSTED:
+            return final_budget, StepResult(outcome=StepOutcome.ERROR, error_code="COMPACTION_FAILED",
+                error="Context remains above the configured budget after compaction."), stage_summary
+        return final_budget, StepResult(outcome=StepOutcome.ERROR, error="Could not create compaction request",
+                                        error_code="COMPACTION_FAILED"), stage_summary
 
     # -- after the run -----------------------------------------------------
 

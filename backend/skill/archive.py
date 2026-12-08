@@ -1,15 +1,18 @@
-"""Bounded validation for durable personal-Skill ZIP snapshots.
+"""The one bounded validation policy for Skill ZIPs the backend stores or replays.
 
-The database copy of a personal Skill is an executable supply-chain artifact:
-it is downloaded from one sandbox generation and can later be restored into a
-different generation.  Treat its central directory as untrusted even when the
-bytes came from an OpenBox Action Server.  This module deliberately performs
-no extraction; callers use it before persisting, forwarding, or publishing the
-archive.
+A stored Skill archive is an executable supply-chain artifact: a personal
+snapshot is downloaded from one sandbox generation and later restored into
+another, and a store package is installed into other users' desktops.  Treat
+its central directory as untrusted even when the bytes came from an OpenBox
+Action Server.  This module performs no extraction.  Every persisting write
+(``user_library.upsert_personal_snapshot`` and the operator upload through
+``package_validation``) and every forward of stored bytes to a desktop runs
+``validate_skill_zip`` first.
 
-The Action Server mirrors this policy at the execution boundary.  Keep the
-public constants stable so the two implementations can be regression-tested
-against the same resource envelope.
+The limits are the stricter of the two validators this module replaced, and
+fit what the Action Server's own archive export produces (at most 1,000 files).
+A user's direct upload to their own desktop is not a stored archive; the
+Action Server applies its extraction checks to it.
 """
 
 from __future__ import annotations
@@ -24,8 +27,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
-SKILL_ARCHIVE_POLICY_VERSION = "bounded-zip-v1"
-SKILL_ARCHIVE_MAX_COMPRESSED_BYTES = 50 * 1024 * 1024
+SKILL_ARCHIVE_MAX_COMPRESSED_BYTES = 32 * 1024 * 1024
 SKILL_ARCHIVE_MAX_ENTRIES = 1_000
 SKILL_ARCHIVE_MAX_FILE_BYTES = 10 * 1024 * 1024
 SKILL_ARCHIVE_MAX_TOTAL_BYTES = 50 * 1024 * 1024
@@ -151,8 +153,9 @@ def _safe_member_parts(name: str) -> tuple[str, ...]:
         _reject("unsafe_path", "Skill ZIP contains an ambiguous path")
     if len(raw_parts) > SKILL_ARCHIVE_MAX_DEPTH:
         _reject("path_too_deep", "Skill ZIP path nesting exceeds the safety limit")
-    if raw_parts[0].endswith(":"):
-        _reject("unsafe_path", "Skill ZIP contains a drive-qualified path")
+    # Covers drive-qualified paths and names that cannot be extracted on Windows.
+    if any(":" in part for part in raw_parts):
+        _reject("unsafe_path", "Skill ZIP paths must not contain ':'")
 
     normalized = tuple(unicodedata.normalize("NFC", part) for part in raw_parts)
     if tuple(raw_parts) != normalized:

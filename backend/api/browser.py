@@ -64,10 +64,9 @@ async def _existing_client(current_user: dict):
             await require_sandbox_subscription(owner)
         except SandboxSubscriptionRequired:
             return None
-    for key, client in sandbox_manager._clients.items():
-        sandbox = sandbox_manager._project_map.get(key)
-        if sandbox and sandbox.user_id == owner:
-            return client
+    client = sandbox_manager.cached_client(owner, user_id=current_user["user_id"])
+    if client is not None:
+        return client
 
     try:
         from sandbox import provider

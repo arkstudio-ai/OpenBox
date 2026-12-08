@@ -17,8 +17,13 @@ from agent.processor import persisted_tool_metadata
 from agent.tool_resolution import resolve_step_tools
 from core.config import AgentTuningConfig, OpenBoxConfig
 from permission.permission import Rule
+from skill.provider import ScopeKey
 from tool import skill_tool as st
 from tool.tool import ToolContext, ToolInfo
+from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
+
+# Pruning counts tool output as the request does; " x" is one token in o200k.
+pytestmark = pytest.mark.usefixtures("production_tokenizer")
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +70,7 @@ def project(monkeypatch):
     shutil.rmtree(root, ignore_errors=True)
 
 
+OWNER = ScopeKey(user_id="owner")
 AGENT = AgentDef(name="build", description="test",
                  tools=["capability_search", "skill", "skill_search", "bash"])
 
@@ -132,7 +138,8 @@ async def test_discovery_respects_guard_exceptions_and_independent_inherited_den
 
     catalogue = await st.resident_skill_catalogue(hooks.permission_planes)
     assert "alpha" in catalogue and "beta" not in catalogue
-    _, search = await st.build_skill_tools_with_listing(Sandbox(), hooks.permission_planes, compact=True)
+    _, search = await st.build_skill_tools_with_listing(Sandbox(), hooks.permission_planes, compact=True,
+                                                        scope_key=OWNER)
     for name in ("alpha", "beta", "remote-secret", "remote-visible", "other"):
         ctx = ToolContext()
         refusal = await hooks.authorize_tool("skill", {"skill": name}, ctx=ctx, check_only=True)
@@ -149,7 +156,7 @@ async def test_resolved_portable_step_lists_the_same_built_ins_and_no_sandbox_ro
     deferred = (await _deferred()).tools["skill"].description
 
     loader, search = await st.build_skill_tools_with_listing(
-        Sandbox(), [], enable_search=True, compact=True,
+        Sandbox(), [], enable_search=True, compact=True, scope_key=OWNER,
     )
     assert loader.description == deferred
     assert "sandbox-only" not in loader.description
@@ -198,9 +205,17 @@ def _view(*parts):
 
 
 async def _load(name="alpha", view=None, workspace_id="ws"):
-    ctx = ToolContext(session_id="s", workspace_id=workspace_id)
-    ctx._history_view = view
-    return await st.execute(st.SkillArgs(skill=name), ctx)
+    """Load through a fresh host registry, as a scoped Agent step does."""
+    from skill.provider import create_default_skill_registry
+
+    registry = create_default_skill_registry(None)
+    try:
+        snapshot = await st.workspace_snapshot(registry, OWNER, workspace_id)
+        ctx = ToolContext(session_id="s", user_id=OWNER.user_id, workspace_id=workspace_id)
+        ctx._history_view = view
+        return await st._execute_skill(st.SkillArgs(skill=name), ctx, registry=registry, snapshot=snapshot)
+    finally:
+        await registry.dispose()
 
 
 async def test_digest_is_always_reported_and_off_never_drops_the_body(tuning, project):
@@ -220,7 +235,8 @@ async def test_unchanged_body_still_in_view_is_not_sent_twice(tuning, project, a
     again = await _load(view=_view(part))
     assert "Do alpha things." not in again.output
     assert "<skill_unchanged" in again.output and "load the skill again" in again.output
-    assert again.metadata == {"skill_sha256": digest, "skill_unchanged": True}
+    assert {key: again.metadata.get(key) for key in ("skill_sha256", "skill_unchanged")} == {
+        "skill_sha256": digest, "skill_unchanged": True}
     # The Light gate recognises a load by this prefix.
     assert again.title.startswith("Loaded skill")
 
@@ -281,7 +297,7 @@ class Msg:
 
 def _tool(part_id, tool, output_tokens, **extra):
     part = {"type": "tool", "id": part_id, "message_id": f"m-{part_id}", "tool": tool,
-            "status": "completed", "output": "x" * (output_tokens * 4), "state": {"time": {}}}
+            "status": "completed", "output": " x" * output_tokens, "state": {"time": {}}}
     part.update(extra)
     return part
 

@@ -1,4 +1,5 @@
 """Persistent main turn fairness through real Inbox/Driver claim transactions."""
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -115,3 +116,39 @@ async def test_new_engine_keeps_the_committed_turn_budget():
     await close_engine()
     init_engine(url)
     assert await take(owner, main) == ("task_result", report)
+
+
+async def test_stop_mid_reply_leaves_no_claim_that_blocks_the_next_main_turn(monkeypatch):
+    """A main turn stopped while streaming settles its claim, so the next message is claimed and answered."""
+    from agent import processor
+    from api import sessions as api
+    from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
+
+    config = _loop_config()
+    _patch_real_loop_runtime(monkeypatch, config=config, process_step=processor.process_step)
+    streamed, prompts = asyncio.Event(), []
+
+    async def provider(**kwargs):
+        prompts.append(str(kwargs["messages"]))
+        if len(prompts) == 1:
+            yield {"type": "text_delta", "text": "Partial answer"}
+            streamed.set()
+            await asyncio.Event().wait()
+        yield {"type": "text_delta", "text": "Second answer"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(processor, "stream_llm", provider)
+    owner, _, workspace = await accounts()
+    main = await ensure_main_session(user_id=owner, workspace_id=workspace, model=config.model)
+    first = await enqueue(owner, workspace, main, "ordinary", 1)
+    await inbox.wake_inbox_session(main.id, owner)
+    await asyncio.wait_for(streamed.wait(), timeout=5)
+
+    await api.abort_session(main.id, {"user_id": owner, "workspace_id": workspace})
+    second = await enqueue(owner, workspace, main, "ordinary", 2)
+    await inbox.wake_inbox_session(main.id, owner)
+    await inbox.quiesce_inbox_tasks(timeout=5)
+
+    async with get_db_session() as db:
+        rows = [await db.get(AgentInboxItem, item_id) for item_id in (first, second)]
+        assert [(row.state, row.outcome) for row in rows] == [("settled", "aborted"), ("settled", "succeeded")]
+    assert len(prompts) == 2 and "Human question 2" in prompts[1]

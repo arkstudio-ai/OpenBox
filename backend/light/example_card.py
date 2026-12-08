@@ -238,6 +238,7 @@ def _facts(row) -> list[str]:
 async def read(row, ctx, *, edit_sheet: dict | None = None) -> dict:
     """Have the model look at the piece and the recipe: ``{card, meta}``; raises when it cannot."""
     from agent.model.llm import reasoning_profile, stream_llm
+    from agent.model.provider_retry import stream_with_policy
     from light import example_look, examples
     what = kind(row)
     output = examples._shown_output(row)
@@ -271,9 +272,9 @@ async def read(row, ctx, *, edit_sheet: dict | None = None) -> dict:
                     **({"edit": edit, "edit_lines": sheet_lines} if edit else {}))
     pieces, finished = [], False
     async with asyncio.timeout(READ_SECONDS):
-        async with aclosing(stream_llm(None, [system], [{"role": "user", "content": "\n".join(lines), "_images": images}],
-                                       {}, model, ctx, billing_kind=BILLING_KIND, variant=variant,
-                                       max_output_tokens=12_000)) as stream:
+        async with aclosing(stream_with_policy(lambda: stream_llm(
+                None, [system], [{"role": "user", "content": "\n".join(lines), "_images": images}],
+                {}, model, ctx, billing_kind=BILLING_KIND, variant=variant, max_output_tokens=12_000))) as stream:
             async for event in stream:
                 if event["type"] == "text_delta":
                     pieces.append(event["text"])

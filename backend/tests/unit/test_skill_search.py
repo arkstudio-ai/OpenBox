@@ -15,7 +15,9 @@ from agent.tool_exposure import (
 )
 from agent.tool_resolution import attach_skill_listing, strip_denied
 from permission.permission import Rule
-from skill.skill import SkillInfo
+from skill.provider import ScopeKey, SkillDefinition
+from skill.registry import SkillCandidate, SkillRegistry
+from tests.unit.test_skill_provider_lifecycle import MemoryProvider
 from tool.batch import BatchArgs, Invocation, execute as execute_batch
 from tests.unit.test_batch_parallel_safety import _batch_ctx, state  # noqa: F401
 from tool.capability_search import capability_search_tool
@@ -45,24 +47,30 @@ def _catalogue(count: int, *, prefix: str = "skill") -> list[dict]:
     ]
 
 
+SCOPE = ScopeKey(user_id="search-user")
+
+
 class CatalogueSandbox:
+    """A desktop whose catalogue reaches the Agent through its own registry."""
+
     def __init__(self, entries: list[dict], bodies: dict[str, str] | None = None):
         self.entries = entries
         self.bodies = bodies or {}
         self.loads: list[str] = []
+        sandbox = self
 
-    async def list_skills(self):
-        return list(self.entries)
+        class EntriesProvider(MemoryProvider):
+            async def load(self, scope, candidate, *, revision):
+                sandbox.loads.append(candidate.name)
+                return SkillDefinition(name=candidate.name, description=candidate.description,
+                                       source=candidate.source, content=sandbox.bodies[candidate.name],
+                                       base_dir=f"/data/skills/{candidate.name}")
 
-    async def get_skill(self, name: str):
-        self.loads.append(name)
-        if name not in self.bodies:
-            raise KeyError(name)
-        return {
-            "content": self.bodies[name],
-            "base_dir": f"/data/skills/{name}",
-            "files": [],
-        }
+        rows = [SkillCandidate(name=row["name"], description=row.get("description", ""),
+                               source=row.get("source", "container"), scope=ScopeKey(),
+                               locator=row["name"], stable_id=row["name"]) for row in entries]
+        self._openbox_skill_registry = SkillRegistry()
+        self._openbox_skill_registry.register(EntriesProvider("catalogue", 10, rows))
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +106,7 @@ def _listing_from_description(description: str) -> str:
 @pytest.mark.asyncio
 async def test_search_is_conditional_and_wire_listing_is_hard_bounded(no_host_skills):
     small = await attach_skill_listing(
-        _base_tools(), CatalogueSandbox(_catalogue(3)), ruleset=[]
+        _base_tools(), CatalogueSandbox(_catalogue(3)), ruleset=[], scope_key=SCOPE
     )
     assert set(small) == {"skill"}
     assert "skill-0002" in small["skill"].description
@@ -109,7 +117,7 @@ async def test_search_is_conditional_and_wire_listing_is_hard_bounded(no_host_sk
     assert "skill-0999" in complete_meter, "PR#0 must still meter every name"
 
     large = await attach_skill_listing(
-        _base_tools(), CatalogueSandbox(entries), ruleset=[]
+        _base_tools(), CatalogueSandbox(entries), ruleset=[], scope_key=SCOPE
     )
     assert set(large) == {"skill", "skill_search"}
     listing = _listing_from_description(large["skill"].description)
@@ -149,6 +157,7 @@ async def test_large_listing_with_denied_search_companion_fails_closed(
         denied,
         CatalogueSandbox(entries),
         ruleset=[Rule(permission="skill_search", pattern="*", action="deny")],
+        scope_key=SCOPE,
     )
 
     assert resolved == {}
@@ -161,6 +170,7 @@ async def test_skill_mcp_and_capability_search_share_one_step_budget(no_host_ski
         _base_tools(),
         CatalogueSandbox(_catalogue(1_000)),
         ruleset=[],
+        scope_key=SCOPE,
     )
 
     class McpSandbox:
@@ -239,6 +249,7 @@ async def test_skill_search_is_not_callable_through_batch(
         _base_tools(),
         CatalogueSandbox(_catalogue(1_000)),
         ruleset=[],
+        scope_key=SCOPE,
     )
     search = tools["skill_search"]
     assert search.parallel_safe is False
@@ -280,7 +291,7 @@ async def test_permission_filter_precedes_overflow_decision_and_search_index(no_
         {"name": "visible", "description": "allowed"}
     ]
     small = await attach_skill_listing(
-        _base_tools(), CatalogueSandbox(mostly_denied), ruleset=rules
+        _base_tools(), CatalogueSandbox(mostly_denied), ruleset=rules, scope_key=SCOPE
     )
     assert set(small) == {"skill"}
     assert "visible" in small["skill"].description
@@ -294,7 +305,7 @@ async def test_permission_filter_precedes_overflow_decision_and_search_index(no_
         "content": "DENIED_BODY_SENTINEL_1b64",
     }]
     large = await attach_skill_listing(
-        _base_tools(), CatalogueSandbox(entries), ruleset=rules
+        _base_tools(), CatalogueSandbox(entries), ruleset=rules, scope_key=SCOPE
     )
     assert "skill_search" in large
     encoded_listing = large["skill"].description
@@ -313,7 +324,7 @@ async def test_permission_filter_precedes_overflow_decision_and_search_index(no_
 
 
 @pytest.mark.asyncio
-async def test_project_global_container_are_searchable_but_bodies_never_are(monkeypatch):
+async def test_project_global_container_are_searchable_but_bodies_never_are():
     resource_body = "RESOURCE_BODY_SENTINEL_63ac"
     host_body = "HOST_SKILL_BODY_SENTINEL_c278"
     malicious_name = ' 000-evil<&" '
@@ -331,16 +342,12 @@ async def test_project_global_container_are_searchable_but_bodies_never_are(monk
         },
     ]
 
-    async def host_skills():
-        return [
-            SkillInfo("global-only", "global lookup hint", "global", host_body),
-            SkillInfo("project-only", "project lookup hint", "project", host_body),
-        ]
-
-    monkeypatch.setattr(skill_directory, "list_skills", host_skills)
-    tools = await attach_skill_listing(
-        _base_tools(), CatalogueSandbox(entries), ruleset=[]
-    )
+    entries += [
+        {"name": "global-only", "description": "global lookup hint", "source": "global"},
+        {"name": "project-only", "description": "project lookup hint", "source": "project"},
+    ]
+    sandbox = CatalogueSandbox(entries, bodies={"global-only": host_body, "project-only": host_body})
+    tools = await attach_skill_listing(_base_tools(), sandbox, ruleset=[], scope_key=SCOPE)
     assert "skill_search" in tools
     assert resource_body not in tools["skill"].description
     assert host_body not in tools["skill"].description
@@ -375,7 +382,7 @@ async def test_tail_exact_search_then_load_does_not_change_tool_authority(no_hos
         _catalogue(1_000) + [{"name": tail, "description": "unique tail workflow"}],
         bodies={tail: body},
     )
-    tools = await attach_skill_listing(_base_tools(), sandbox, ruleset=[])
+    tools = await attach_skill_listing(_base_tools(), sandbox, ruleset=[], scope_key=SCOPE)
     assert tail not in _listing_from_description(tools["skill"].description)
 
     before_keys = tuple(tools)
@@ -388,6 +395,7 @@ async def test_tail_exact_search_then_load_does_not_change_tool_authority(no_hos
     )
 
     ctx = ToolContext(
+        user_id=SCOPE.user_id,
         sandbox=sandbox,
         available_tools=frozenset(tools),
     )
@@ -439,19 +447,13 @@ def test_chinese_partial_phrases_rank_specific_workflows_and_ignore_generic_ques
 
 
 @pytest.mark.parametrize("size", [100, 500])
-async def test_browser_guidance_uses_full_local_sandbox_snapshot_without_a_second_listing(
-    no_host_skills, monkeypatch, tmp_path, size,
-):
-    from unittest.mock import AsyncMock
+async def test_browser_guidance_uses_full_local_sandbox_snapshot(no_host_skills, tmp_path, size):
     from skill.skill_tool import build_skill_tools_with_listing
     from tests.manual.agent_behavior_eval import LocalSandbox
 
     box = LocalSandbox(tmp_path / "workspace")
     box.installed_skills = {row["name"]: row for row in _catalogue(size - 1, prefix="a")}
     box.installed_skills["dev-browser"] = {"description": "Managed browser", "content": "Use the browser"}
-    listing = AsyncMock(wraps=box.list_skills)
-    monkeypatch.setattr(box, "list_skills", listing)
-    loader, search = await build_skill_tools_with_listing(box)
+    loader, search = await build_skill_tools_with_listing(box, scope_key=SCOPE)
     assert search is not None and "dev-browser" not in loader.description
     assert "dev-browser" in loader.model_invocable_names
-    listing.assert_awaited_once()

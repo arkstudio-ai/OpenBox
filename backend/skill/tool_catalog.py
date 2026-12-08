@@ -76,18 +76,14 @@ async def attach_skill_listing(
             tools.pop("skill_search", None)
             log.error("Skill capability unavailable: %s", str(e)[:300])
             return tools
-        if scope_key is not None:
-            # Malformed provider output is also non-authoritative. Scoped
-            # Agent resolution must not fall back to the static legacy loader,
-            # which would make unadvertised/guessable names loadable.
-            tools.pop("skill", None)
-            tools.pop("skill_search", None)
-            log.error(
-                "Skill capability rejected malformed provider output error_type=%s",
-                type(e).__name__,
-            )
-            return tools
-        log.debug(f"Failed to enrich skill tool: {e}")
+        # Malformed provider output is also non-authoritative. Keeping the
+        # unbound loader would advertise a capability with no catalogue.
+        tools.pop("skill", None)
+        tools.pop("skill_search", None)
+        log.error(
+            "Skill capability rejected malformed provider output error_type=%s",
+            type(e).__name__,
+        )
     return tools
 
 
@@ -141,5 +137,5 @@ class SkillToolCatalog:
         registry = skill_registry_for(sandbox) if scope_key is not None else None
         skill_availability = "available" if getattr(view, "skills_confirmed", False) is True else availability
         with catalogue_observation(sandbox, skill_availability, getattr(view, "_snapshot", None)):
-            return await self.listing(tools, sandbox if scope_key is not None else view, ruleset,
+            return await self.listing(tools, sandbox, ruleset,
                 scope_key=scope_key, skill_registry=registry, compact=compact, workspace_id=workspace_id)

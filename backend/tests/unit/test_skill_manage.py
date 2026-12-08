@@ -8,6 +8,7 @@ from tool.skill_manage import SkillManageArgs, SkillResource, _validation_error
 from tool.skill_manage import execute
 from tool.tool import ToolContext
 from skill.skill import _scan_directory
+from tests.unit.test_user_skill_library import snapshot_zip
 
 
 def package(name: str = "greeting-helper") -> str:
@@ -64,7 +65,7 @@ async def test_creator_tool_registers_the_private_snapshot():
             }
 
         async def download_skill_archive(self, name):
-            return b"PK\x03\x04creator-snapshot"
+            return snapshot_zip("creator-snapshot")
 
     result = await execute(
         SkillManageArgs(action="create", name=name, skill_md=package(name), files=[]),
@@ -91,7 +92,7 @@ async def test_creator_rolls_back_new_directory_when_snapshot_fails(monkeypatch)
             }
 
         async def download_skill_archive(self, name):
-            return b"PK\x03\x04temporary"
+            return snapshot_zip("temporary")
 
         async def uninstall_skill(self, name):
             self.removed.append(name)
@@ -109,3 +110,31 @@ async def test_creator_rolls_back_new_directory_when_snapshot_fails(monkeypatch)
     assert sandbox.removed == [name]
     assert "rolled back" in result.output
     assert "can be retried" in result.output
+
+
+@pytest.mark.asyncio
+async def test_export_hands_over_a_zip_without_claiming_the_package():
+    """An installed copy is not proof of authorship, so export must not mint an owner row."""
+    from skill.user_library import get_owned_skill
+
+    suffix = uuid.uuid4().hex[:8]
+    user_id = f"skill_export_user_{suffix}"
+    name = f"store-copy-{suffix}"
+    await PgUserRepo().create(id=user_id, username=f"exporter-{suffix}", password_hash="unused")
+
+    class Sandbox:
+        async def get_skill(self, requested):
+            return {"name": name, "install_dir": name, "description": "Someone else's", "source": "container"}
+
+        async def download_skill_archive(self, requested):
+            return snapshot_zip("someone-elses-package")
+
+        async def export_skill_archive(self, requested):
+            assert requested == name
+            return {"path": f"/workspace/exports/{name}.zip", "filename": f"{name}.zip", "size": 321}
+
+    result = await execute(SkillManageArgs(action="export", name=name), ToolContext(user_id=user_id, sandbox=Sandbox()))
+
+    assert result.metadata == {"name": name, "path": f"/workspace/exports/{name}.zip", "size": 321}
+    assert "share_file" in result.output
+    assert await get_owned_skill(user_id, name) is None

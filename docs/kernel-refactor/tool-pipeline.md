@@ -6,7 +6,7 @@
 
 Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性以及具体资源的权限对象。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
 
-批量调用按本步绑定解析模型传来的子调用。付费计数、运行环境准备和超时计算采用同一套参数解析规则。每个子调用通过授权后校验本地参数模型，整批通过后才派发。如果授权期间工具改为独占，调度器先等待在途工具提交结果，再使用已取得的授权执行该工具。控制异常会停止派发并取消在途任务，已取得回执、未开始和结果未知分别落库；媒体工具按当前输入和持久化业务记录确认已提交的作业，接管运行可以继续核对作业。批次分别报告已返回的调用、已完成、失败、等待供应商完成和结果未知的数量。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
+批量调用按本步绑定解析模型传来的子调用。付费计数、运行环境准备和超时计算采用同一套参数解析规则。每个子调用先校验本地参数模型再授权，整批通过后才派发。如果授权期间工具改为独占，调度器先等待在途工具提交结果，再使用已取得的授权执行该工具。控制异常会停止派发并取消在途任务，已取得回执、未开始和结果未知分别落库；媒体工具按当前输入和持久化业务记录确认已提交的作业，接管运行可以继续核对作业。批次分别报告已返回的调用、已完成、失败、等待供应商完成和结果未知的数量。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
 
 图片插件负责付费调用的计数规则和模型可见上限。生产启动校验图片目录提供的 `check_batch` 与 `batch_guidance`，独立装配的图片工具也携带同一计数规则。顶层调用和 `batch` 子调用先按本步绑定解析别名，再校验整个响应。模型查询和参数预检不占付费额度。批量子调用共用预检规则，按模型顺序发布终态，已超时的调用保留结果未知标记。[图片策略](../../backend/image/batch_policy.py) · [批量回归](../../backend/tests/unit/test_batch_parallel_safety.py)
 
@@ -46,6 +46,12 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 | 8 | `TOOL_COMPLETED` 或 `TOOL_ERROR`：结果带 `error` 或 `blocked` 即为失败 | `finalize_execute` |
 
 `define_tool` 只提供工具体：调度器把校验后的参数经 `staged_tool_call` 交给它。延迟目录和 Light 的包装器把原始参数转交给内层工具时，内层不再记录 `tool.started`、不再限长；内层的参数模型不同时只重新校验。没有调度器的直接调用（测试、工具体自己发起的调用）由 `define_tool` 自己走第 2、4 至 7 步，委托参数经 `ctx._authorize_tool` 授权。[工具框架](../../backend/tool/framework/tool.py) · [流水线回归](../../backend/tests/unit/test_tool_pipeline.py)
+
+`read_file` 是给模型看的显示投影：带行号，每行截到 2,000 字符，无法解码的字节变成替换字符。`edit`、`multiedit`、`apply_patch` 改用 `read_text` 取得文件原文，改完整体写回，CRLF 文件保持 CRLF。Action Server 的 `/read_text` 拒绝非 UTF-8 和超过 10 MiB 的文件；含 NUL 的文件由工具按二进制拒绝。没有这个路由的旧镜像上，客户端退回显示读取，只要出现被截断的行、行数达到上限或替换字符就拒绝编辑，文件保持不变。[Action Server](../../container/action_server.py) · [精确读取](../../backend/sandbox/client.py) · [编辑回归](../../backend/tests/unit/test_edit_tools_exact_text.py)
+
+`apply_patch` 写入之前先核对全部目标：更新和删除的文件必须存在，更新的文件必须是文本，每个补丁块按上下文行和 `-` 行在文件中定位。没有 `@@` 定位行的补丁块必须恰好匹配一处；带定位行的取该行之后的第一处。任何一项不通过就返回错误，一个文件都不写。同一补丁里对同一路径的后续操作看到前面操作的结果。[补丁回归](../../backend/tests/unit/test_apply_patch.py)
+
+`read` 记下文件的修改时间。之后 `edit`、`multiedit`、`write` 发现文件已被改过时照常写入，在结果里提醒重读，不拒绝；工具描述按此说明。这份记录只在当前进程内，按最近使用保留 512 个会话、每个会话 1,024 个路径，多 worker 时提醒取决于先前的 `read` 落在哪个进程。[修改时间](../../backend/tool/framework/filetime.py)
 
 新增平台工具通过[加载器](../../backend/tool/platform_loader/)接入；产品工具在各自的包中维护定义。[生产装配](../../backend/kernel_plugins.py)
 

@@ -5,17 +5,15 @@ is asserted directly. `rand` is injected everywhere to keep these deterministic.
 """
 import pytest
 
-from agent.retry import (
-    MAX_RETRIES,
-    RETRY_BACKOFF_FACTOR,
-    RETRY_INITIAL_DELAY,
-    RETRY_JITTER_FACTOR,
-    RETRY_MAX_DELAY,
-    RetryableError,
-    retry_delay,
-)
+from agent.retry import PROVIDER_RETRY_POLICY as POLICY, RetryableError
 
 MID = 0.5  # jitter midpoint — yields exactly the nominal delay
+FAR = 10  # an attempt far enough out that the uncapped delay is very large
+retry_delay = POLICY.delay
+RETRY_INITIAL_DELAY = POLICY.initial_delay
+RETRY_BACKOFF_FACTOR = POLICY.backoff_factor
+RETRY_MAX_DELAY = POLICY.max_delay
+RETRY_JITTER_FACTOR = POLICY.jitter
 
 
 # ── exponential growth ──
@@ -31,8 +29,7 @@ def test_delay_doubles_each_attempt(attempt, expected):
 
 
 def test_delay_is_capped_without_headers():
-    # Far enough out that the uncapped value would be astronomically large.
-    assert retry_delay(MAX_RETRIES, rand=MID) == pytest.approx(RETRY_MAX_DELAY)
+    assert retry_delay(FAR, rand=MID) == pytest.approx(RETRY_MAX_DELAY)
 
 
 # ── jitter ──
@@ -73,7 +70,7 @@ def test_retry_after_seconds_is_honoured_verbatim():
 
 def test_retry_after_is_not_capped():
     """A server asking for two minutes means two minutes; capping it at
-    RETRY_MAX_DELAY would hammer a provider that just told us to back off."""
+    the invented-delay cap would hammer a provider that just told us to back off."""
     err = RetryableError("429", 429, {"retry-after": "120"})
     assert retry_delay(1, err, rand=MID) == pytest.approx(120.0)
 
@@ -94,7 +91,7 @@ def test_headers_without_retry_after_are_uncapped():
     """Having headers at all means we are talking to a real API; let the
     backoff grow past the no-information cap."""
     err = RetryableError("429", 429, {"x-request-id": "abc"})
-    assert retry_delay(MAX_RETRIES, err, rand=MID) > RETRY_MAX_DELAY
+    assert retry_delay(FAR, err, rand=MID) > RETRY_MAX_DELAY
 
 
 def test_non_retryable_error_uses_plain_backoff():

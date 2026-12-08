@@ -1571,15 +1571,6 @@ class EventFold:
         # their contents once below, after discarded messages have been removed.
         model_states = self.public_messages()
         for replacement in self.replacements:
-            visible_ids = {str(item.get("id")) for item in model_states}
-            boundary_id = str(replacement.get("boundary_user_message_id") or "")
-            summary_id = str(replacement.get("summary_message_id") or "")
-            if boundary_id not in visible_ids and summary_id not in visible_ids:
-                # A later regenerate/dismiss removed the whole compaction attempt;
-                # immutable provenance stays in history but no longer shadows rows.
-                continue
-            if (boundary_id in visible_ids) != (summary_id in visible_ids):
-                raise AgentEventProjectionError("partial compaction replacement Surface")
             model_states = _apply_replacement_projection(model_states, replacement)
 
         model_states = [
@@ -1836,6 +1827,15 @@ def _apply_replacement_projection(
     messages: list[dict[str, Any]],
     replacement: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
+    visible_ids = {str(item.get("id")) for item in messages}
+    if str(replacement.get("summary_message_id") or "") not in visible_ids:
+        # A later regenerate/dismiss removed the summary: either the whole
+        # compaction attempt, or (before regenerate refused summary ids) the
+        # summary alone. Immutable provenance stays in history but no longer
+        # shadows rows; a boundary left behind reads like a failed attempt.
+        return list(messages)
+    if str(replacement.get("boundary_user_message_id") or "") not in visible_ids:
+        raise AgentEventProjectionError("partial compaction replacement Surface")
     source = replacement.get("source")
     if not isinstance(source, Mapping):
         raise AgentEventProjectionError("compaction replacement has no source")
@@ -1890,8 +1890,19 @@ def _apply_replacement_projection(
          if str(item.get("id")) == tail_start_id),
         -1,
     )
-    if tail_index < 0 or original_boundary < 0 or tail_index >= original_boundary:
+    if original_boundary < 0 or tail_index >= original_boundary:
         raise AgentEventProjectionError("compaction replacement tail is invalid")
+    if tail_index < 0:
+        # Dismissing a failed turn removes its Messages after the replacement
+        # was committed, and that turn may be where the tail began. The tail
+        # still begins right after the summarised range, so it now starts at
+        # the first Message after the last surviving covered one. Stored
+        # events stay as they are; Sessions dismissed this way read again.
+        tail_index = 1 + max(
+            (index for index, item in enumerate(original[:original_boundary])
+             if str(item.get("id")) in covered_ids),
+            default=-1,
+        )
     tail = [
         item for item in original[tail_index:original_boundary]
         if str(item.get("id")) not in covered_ids

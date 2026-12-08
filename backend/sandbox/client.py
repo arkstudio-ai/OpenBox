@@ -191,6 +191,39 @@ def _safe_json(response) -> dict | str | None:
         return (getattr(response, "text", "") or "")[:200] or None
 
 
+#: How /read_file presents a file (container/action_server.py): lines numbered
+#: "<n>\t", each clipped to 2,000 characters plus the marker, at most the
+#: requested number of lines, bytes decoded with errors="replace".
+_DISPLAY_READ_LINES = 100_000
+_DISPLAY_LINE_CHARS = 2000
+_DISPLAY_CLIP_MARKER = "... (truncated)"
+
+
+def _exact_text_from_display(display: str, path: str) -> str:
+    """The file's text from an older server's display read, refused where the display altered it.
+
+    Line endings cannot be checked: that server already turned CRLF into LF.
+    """
+    lines = display.split("\n")
+    if len(lines) >= _DISPLAY_READ_LINES:
+        raise ValueError(f"{path} has {_DISPLAY_READ_LINES:,} or more lines and this desktop can only return "
+                         "part of it, so it cannot be edited safely. Change it with a command instead.")
+    text = []
+    for number, line in enumerate(lines, 1):
+        _, tab, content = line.partition("\t")
+        content = content if tab else line
+        if len(content) == _DISPLAY_LINE_CHARS + len(_DISPLAY_CLIP_MARKER) and content.endswith(_DISPLAY_CLIP_MARKER):
+            raise ValueError(f"Line {number} of {path} is longer than 2,000 characters and this desktop can only "
+                             "return it clipped, so the file cannot be edited safely. Change it with a command "
+                             "instead.")
+        text.append(content)
+    text = "\n".join(text)
+    if "�" in text:
+        raise ValueError(f"{path} is not UTF-8 text (or contains U+FFFD) and this desktop returns replacement "
+                         "characters for it, so it cannot be edited safely. Change it with a command instead.")
+    return text
+
+
 _REFUSED_BEFORE_SEND = "_openbox_refused_before_send"
 
 
@@ -204,6 +237,11 @@ def refused_before_send(exc: BaseException) -> str | None:
     """
     refused = getattr(exc, _REFUSED_BEFORE_SEND, None)
     return refused if isinstance(refused, str) else None
+
+
+def stops_command(request: httpx.Request) -> bool:
+    """Whether ``request`` stops a running command (``kill_command``): cleanup, never input."""
+    return request.method == "POST" and request.url.path == "/kill"
 
 
 @dataclass
@@ -531,13 +569,18 @@ class SandboxClient:
         from question.runtime import assert_current
         from agent.driver import _current_lease
 
-        await assert_current("tool")
-        lease = _current_lease.get()
-        if lease is not None:
-            await lease.assert_current()
-            if request.url.path != "/desktop/lease/release":
-                from assistant.scheduling import require_runnable
-                await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)
+        # Stopping a command is cleanup, not a new effect: it must still reach
+        # the sandbox after Stop or a takeover revoked the run that started the
+        # command, so the run fence is skipped. Tenant and resource checks below
+        # still apply.
+        if not stops_command(request):
+            await assert_current("tool")
+            lease = _current_lease.get()
+            if lease is not None:
+                await lease.assert_current()
+                if request.url.path != "/desktop/lease/release":
+                    from assistant.scheduling import require_runnable
+                    await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)
         # Direct platform clients and cached clients can bypass the manager.
         # The persisted Driver/trace Session, not a workspace scope header,
         # decides: the assistant's own conversation never uses this runtime.
@@ -840,6 +883,35 @@ print(json.dumps(out))
             resp.raise_for_status()
             return resp.json()["content"]
 
+    async def read_text(self, path: str) -> str:
+        """The file's exact text (``/read_text``), for tools that write it back.
+
+        A missing file, a refusal (not a regular file, too large, not UTF-8)
+        and the 404 or 405 of an Action Server built before ``/read_text`` are
+        received answers: like ``read_file_if_exists`` they are raised after
+        the request, so they do not latch the call's resource operation as
+        uncertain. On such an older server the display read stands in, and
+        :func:`_exact_text_from_display` refuses it wherever it is not the
+        file's exact text.
+        """
+        async with self._client() as client:
+            resp = await client.post("/read_text", json={"path": path})
+            if resp.status_code == 200:
+                return resp.json()["content"]
+            if resp.status_code not in (400, 404, 405, 413, 415):
+                resp.raise_for_status()
+            body = _safe_json(resp)
+            detail = body.get("detail") if isinstance(body, dict) else None
+            detail = detail if isinstance(detail, str) else ""
+        if resp.status_code in (400, 413, 415):
+            raise ValueError(detail or f"Cannot read {path} as text")
+        if resp.status_code == 404 and detail.startswith("File not found: "):
+            raise FileNotFoundError(detail)
+        display = await self.read_file_if_exists(path, offset=0, limit=_DISPLAY_READ_LINES)
+        if display is None:
+            raise FileNotFoundError(f"File not found: {path}")
+        return _exact_text_from_display(display, path)
+
     async def write_file(self, path: str, content: str) -> None:
         """Write content to a file in the sandbox."""
         async with self._client() as client:
@@ -933,13 +1005,14 @@ print(json.dumps(out))
         return result.stdout
 
     async def kill_command(self, pid: int) -> None:
-        """Kill a running command by PID via the action server."""
-        try:
-            async with self._client(timeout=5) as client:
-                resp = await client.post("/kill", json={"pid": pid})
-                resp.raise_for_status()
-        except Exception as e:
-            log.warning(f"Failed to kill process {pid}: {e}")
+        """Kill a running command by PID via the action server; raises when that fails.
+
+        Sent even after the run that started the command was revoked (see
+        ``_authorize_request``).
+        """
+        async with self._client(timeout=5) as client:
+            resp = await client.post("/kill", json={"pid": pid})
+            resp.raise_for_status()
 
     async def alive(self) -> bool:
         """Check if the sandbox is alive."""
@@ -1364,22 +1437,40 @@ print(json.dumps(out))
             raise RuntimeError("WUYING skill export returned an invalid response") from exc
 
     async def download_skill_archive(self, name: str) -> bytes:
-        """Download a user skill as a ZIP archive."""
+        """Download a user skill as a ZIP archive, at most the stored-archive limit.
+
+        The desktop is user-controlled and every caller persists the bytes,
+        so reading stops as soon as they exceed what the archive policy
+        (skill/archive.py) would accept.
+        """
         encoded_name = quote(name, safe="")
         try:
-            async with self._client(timeout=60.0) as client:
-                resp = await client.get(f"/skills/{encoded_name}/archive")
-                resp.raise_for_status()
-                return resp.content
+            return await self._bounded_skill_archive(f"/skills/{encoded_name}/archive")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in {404, 405}:
                 raise
 
         exported = await self._legacy_export_skill_archive(name)
+        return await self._bounded_skill_archive("/download", params={"path": exported["path"]})
+
+    async def _bounded_skill_archive(self, path: str, *, params: dict | None = None) -> bytes:
+        from skill import archive as skill_archive
+
+        limit = skill_archive.SKILL_ARCHIVE_MAX_COMPRESSED_BYTES
+        too_large = skill_archive.SkillArchiveValidationError(
+            "compressed_too_large", "Skill ZIP exceeds the compressed size limit")
         async with self._client(timeout=60.0) as client:
-            resp = await client.get("/download", params={"path": exported["path"]})
-            resp.raise_for_status()
-            return resp.content
+            async with client.stream("GET", path, params=params) as resp:
+                resp.raise_for_status()
+                declared = resp.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > limit:
+                    raise too_large
+                body = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > limit:
+                        raise too_large
+                return bytes(body)
 
     async def export_skill_archive(self, name: str) -> dict:
         """Export a user skill ZIP into the sandbox workspace."""

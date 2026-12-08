@@ -94,7 +94,7 @@ it("rejects too many or oversized files before calling the server", () => {
   const large = file("large.zip")
   Object.defineProperty(large, "size", { value: 33 * 1024 * 1024 })
   pick([large])
-  expect(screen.getByRole("alert").textContent).toContain("单个不超过 32 MB")
+  expect(screen.getByRole("alert").textContent).toContain("单个不超过 32 兆")
   expect(upload).not.toHaveBeenCalled()
 })
 

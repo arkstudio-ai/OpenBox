@@ -23,12 +23,15 @@ async def _execute(_args, _ctx):
 
 
 def _runtime_tools() -> dict[str, ToolInfo]:
+    # capability_search declares its discovery slot as the real tool does
+    # (tool/framework/capability_search.py); exposure reads the declaration.
     return {
         tool_id: ToolInfo(
             id=tool_id,
             description=f"Use {tool_id}.",
             parameters=_Args,
             execute=_execute,
+            **({"exposure": "discovery"} if tool_id == "capability_search" else {}),
         )
         for tool_id in ("capability_search", "read")
     }

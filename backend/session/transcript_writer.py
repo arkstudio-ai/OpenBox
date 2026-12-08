@@ -335,8 +335,11 @@ def _announce_message(db, session_row, operation: str, message: Mapping[str, Any
 
 
 def _clean_part_data(data: Mapping[str, Any]) -> dict[str, Any]:
-    """The Part body as its event carries it: public, sanitized, JSON-safe."""
-    return json_safe_copy(sanitize_public_part_data(public_part_data(deepcopy(dict(data)))))
+    """The Part body as its event carries it: public, sanitized, JSON-safe.
+
+    The row keeps the caller's key order (the event's copy is canonical).
+    """
+    return json_safe_copy(sanitize_public_part_data(public_part_data(deepcopy(dict(data)))), sort_keys=False)
 
 
 def _new_part_row(session_row: Session, spec: PartCreated, message: Message, *, created_at: datetime) -> Part:

@@ -151,8 +151,11 @@ def _without_nul(value: Any) -> Any:
     return value
 
 
-def json_safe_copy(value: Any) -> Any:
-    """Return a detached JSON value while preserving ordinary Unicode text."""
+def json_safe_copy(value: Any, *, sort_keys: bool = True) -> Any:
+    """Return a detached JSON value while preserving ordinary Unicode text.
+
+    ``sort_keys=False`` keeps each object's key order (a stored row body).
+    """
     # Fail before appending if a supposedly canonical payload is not JSON.
     # PostgreSQL JSONB also rejects NUL bytes, so canonicalization strips them
     # before encoding. Replacing the encoded ``\\u0000`` spelling would also
@@ -160,7 +163,7 @@ def json_safe_copy(value: Any) -> Any:
     encoded = json.dumps(
         _without_nul(value),
         ensure_ascii=False,
-        sort_keys=True,
+        sort_keys=sort_keys,
         separators=(",", ":"),
     )
     return json.loads(encoded)

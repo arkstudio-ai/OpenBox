@@ -1483,6 +1483,7 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
     """Persist under prepare_agent_event_write's owned fence and publish on commit."""
     from question.runtime import after_commit
     from session import transcript_writer
+    from session.event_fold import json_safe_copy
     from session.tool_part_identity import tool_part_identity_values
 
     if session_row.id != part.session_id or session_row.user_id != user_id:
@@ -1518,6 +1519,8 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
     message_row, row = found
     if retry_create and row is not None and row.id != part.id:
         part.id = row.id
+    # A streamed Part's body is stored with sorted keys, as it always was.
+    data = json_safe_copy(part.model_dump())
     if is_new:
         if row is None and part.type == "retry" and part.usage is not None:
             # This attempt and its receipt commit together, even if backoff is interrupted.
@@ -1526,12 +1529,12 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
             after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
         # A repeated create of the same stable Part is an idempotent retry,
         # while a later update that returns A -> B -> A is three real events.
-        change = transcript_writer.PartCreated(part.model_dump(), message=message_row, identity=identity_values,
+        change = transcript_writer.PartCreated(data, message=message_row, identity=identity_values,
                                                stored=row, record=True, announce=True)
     else:
         if row is None:
             raise LookupError("part not found")
-        change = transcript_writer.PartUpdated(row, part.model_dump(), message=message_row,
+        change = transcript_writer.PartUpdated(row, data, message=message_row,
                                                identity=identity_values, record=True, announce=True)
     written = await transcript_writer.append(db, session_row, change, run_fence=run_fence)
     if part.type == "file" and message_row.role == "assistant":

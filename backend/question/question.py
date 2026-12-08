@@ -309,15 +309,14 @@ async def ask(
                 row.continuation = {**row.continuation, "question_source_digest": _question_digest(requested)}
             trace = await record_checkpoint(db, row, execution, "question.asked")
             if part:
-                from question import surface
-                await surface.prepare(db, session)
-                part.data = {**part.data, "status": "waiting_input", "title": "Waiting for your answer",
-                             "metadata": {**(part.data.get("metadata") or {}),
-                                 "question_id": row.id, "question_status": "pending",
-                                 "questions": ["确认是否忘记这条记忆。"
-                                     if (q.detail or {}).get("kind") == "memory_forget" else q.question
-                                     for q in questions]}}
-                await surface.part_updated(db, session, part)
+                from session import transcript_writer
+                await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+                    **part.data, "status": "waiting_input", "title": "Waiting for your answer",
+                    "metadata": {**(part.data.get("metadata") or {}),
+                        "question_id": row.id, "question_status": "pending",
+                        "questions": ["确认是否忘记这条记忆。"
+                            if (q.detail or {}).get("kind") == "memory_forget" else q.question
+                            for q in questions]}}))
                 if trace:
                     from agent.recording import record
                     await record("part.committed", {"part": part.data}, db=db, context=trace)

@@ -116,9 +116,9 @@ async def apply_review(db, session, row):
     """Apply only a checked decision; a mutable remote path is not approval."""
     proposal = await validate_review(db, row, pending=True)
     approved = row.status == "answered" and row.answers == [["Approve"]]
-    from question import surface
-    proposal.data = {**proposal.data, "status": "accepted" if approved else "rejected"}
-    await surface.part_updated(db, session, proposal)
+    from session import transcript_writer
+    await transcript_writer.append(db, session, transcript_writer.PartUpdated(
+        proposal, {**proposal.data, "status": "accepted" if approved else "rejected"}))
     events = [{"type": "part.updated", "data": {"userId": row.user_id, "sessionId": session.id,
         "messageId": proposal.message_id, "part": proposal.data}}]
     return approved, review_instruction(row, proposal), events

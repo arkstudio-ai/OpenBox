@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 
 from agent import inbox, loop, processor
 from agent.driver import reserve_run
+from agent.model.retry import RetryPolicy
 from agent.tool_resolution import ResolvedStepTools
 from assistant import budget
 from assistant.inputs import accept_turn
@@ -321,7 +322,7 @@ async def test_deadline_interrupts_retry_after_without_starting_another_attempt(
     monkeypatch.setattr(loop, "process_step", unavailable)
     real = loop._run_provider_attempts
     async def retry(*args, **kwargs):
-        return await real(*args, **kwargs, delay_for=lambda *_: 30)
+        return await real(*args, **kwargs, policy=RetryPolicy(initial_delay=30, jitter=0))
     monkeypatch.setattr(loop, "_run_provider_attempts", retry)
     await run(main, owner)
     assert len(attempts) == 1
@@ -503,7 +504,7 @@ async def test_recovered_legacy_main_trigger_closes_without_an_infinite_retry(mo
 @pytest.mark.parametrize("request_limit", [1, 2])
 async def test_partial_stream_replay_uses_a_fresh_budget_and_checkpoint(monkeypatch, request_limit):
     _, owner, _, main, first = await runtime(monkeypatch, model_requests=request_limit)
-    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "delay_for", lambda *_: 0)
+    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "policy", RetryPolicy(initial_delay=0))
     sent = []
 
     async def stream(**request):

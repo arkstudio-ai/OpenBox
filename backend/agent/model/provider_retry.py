@@ -1,4 +1,8 @@
-"""Attempt and time budgets for all transport retries of one persisted step."""
+"""The retry policy (``agent.model.retry.RetryPolicy``) applied to model calls.
+
+``run_provider_attempts`` retries one persisted step. It is the only place a
+model request is sent again: the adapters and the transport never retry.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -7,17 +11,10 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import replace
 
-from agent.model.retry import is_context_overflow, is_retryable, retry_delay
+from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy, is_context_overflow, is_retryable
 from agent.step_result import StepOutcome, StepResult
 from agent.timing import span as latency_span
 
-# A provider can accept a request, stream part of the answer and then fail
-# with a transient error (measured 2026-11-17 on MiniMax via Bailian: HTTP 200,
-# 2-4k output tokens, then "Internal server error. Please retry your request.").
-# Tools only run after the stream has finished, so such a response has caused
-# no side effects yet: the step withdraws its partial output and asks again,
-# at most this many times, before the failure is allowed to end the run.
-MAX_STREAM_REPLAYS = 2
 #: Provider events that persist provider-side state the moment they arrive.
 #: A response that carried one is never replayed.
 _REPLAY_UNSAFE_EVENTS = frozenset({
@@ -29,12 +26,10 @@ async def run_provider_attempts(
     attempt,
     on_retry,
     *,
-    max_retries: int,
+    policy: RetryPolicy = PROVIDER_RETRY_POLICY,
     sleep=asyncio.sleep,
-    delay_for=retry_delay,
     abort: asyncio.Event | None = None,
     before_attempt=None,
-    retry_window_seconds: float = 180.0,
     stop_for: Callable[[Exception], StepResult | None] | None = None,
 ):
     """Retry one *persisted* Assistant step without creating retry ghosts.
@@ -64,22 +59,21 @@ async def run_provider_attempts(
             if stopped is None:
                 raise
             return stopped, retries
-        if result.interrupted and interrupted_retries >= MAX_STREAM_REPLAYS:
+        if result.interrupted and interrupted_retries >= policy.stream_replays:
             return replace(result, outcome=StepOutcome.ERROR), retries
-        if result.outcome is not StepOutcome.RETRY or retries >= max_retries:
+        if result.outcome is not StepOutcome.RETRY or retries >= policy.attempts:
             return result, retries
         if result.interrupted:
             # A productive stream is eligible for bounded replay even when it ran longer than the outage budget.
             started += time.monotonic() - attempt_started
-        delay = delay_for(retries + 1, getattr(result, "retry_error", None))
-        # An unreachable gateway must not keep a step retrying for many
-        # minutes. Preserve its failure and completed tools for a later retry.
-        if time.monotonic() - started + delay >= retry_window_seconds:
+        delay = policy.delay(retries + 1, getattr(result, "retry_error", None))
+        # Preserve the failure and completed tools for a later retry.
+        if time.monotonic() - started + delay >= policy.window_seconds:
             return result, retries
         retries += 1
         if result.interrupted:
             interrupted_retries += 1
-        await on_retry(retries, max_retries, delay, result)
+        await on_retry(retries, policy.attempts, delay, result)
         # Backoff is application-controlled waiting, not model/network IO.
         # Keep it in internal_ms, but expose it separately from active work.
         with latency_span("provider.retry_backoff"):

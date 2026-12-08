@@ -6,23 +6,27 @@ transcript said nothing, and the next turn's model had no way to know the
 previous one had been cut short. The card went on animating a task that had
 been dead for an hour.
 
-This module is the single place a turn is ended deliberately. It does three
+This module is the single place a turn is ended deliberately. It does four
 things, in an order that matters:
 
 1. Persists a stop request and waits for the owning driver generation to
    finish.  Only that owner may publish the final status.
-2. Writes an interruption marker into the transcript, so the *model* learns
+2. Closes what that generation left open: a run revoked mid-step cannot
+   write again, so its reply, tool cards and claimed input are settled as
+   aborted here (``agent.recovery.settle_stopped_generation``).
+3. Writes an interruption marker into the transcript, so the *model* learns
    in-band what happened — the same shape codex uses, where an interrupted
    turn leaves a note in history rather than relying on out-of-band state.
-3. Settles the stored todo list, because after a stop nothing is in progress.
+4. Settles the stored todo list, because after a stop nothing is in progress.
 
-Only step 1 is required for the stop itself. Steps 2 and 3 are about not
+Only step 1 is required for the stop itself. Steps 2 to 4 are about not
 lying afterwards, and each is written so that failing leaves the stop intact.
 """
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Literal
 
 from core.log import create_logger
@@ -248,6 +252,17 @@ async def abort_session_turn(
             return False
 
         try:
+            try:
+                # A run revoked mid-step released without settling. Close its
+                # reply and claimed input first, so the marker follows a closed
+                # turn. On failure the orphan scan settles them later.
+                from agent.recovery import settle_stopped_generation
+                await settle_stopped_generation(SimpleNamespace(
+                    session_id=session_id, user_id=user_id,
+                    run_id=target_run_id, generation=target_generation,
+                ), maintenance)
+            except Exception:
+                log.warning(f"Could not settle the stopped generation of {session_id}", exc_info=True)
             if await _already_marked(session_id, user_id):
                 return False
             subject, ordinal, total = await settle_running_todos(

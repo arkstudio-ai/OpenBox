@@ -2364,17 +2364,17 @@ async def _settle_orphaned_generation(item: AgentInboxItem) -> int:
         trigger_ids = triggers.all()
         if not trigger_ids:
             return 0
-        terminal = await db.scalar(select(MessageRow).where(
+        latest = await db.scalar(select(MessageRow).where(
             MessageRow.session_id == item.session_id, MessageRow.user_id == item.user_id,
             MessageRow.role == "assistant", MessageRow.parent_id.in_(trigger_ids),
-            or_(MessageRow.finish.is_not(None), MessageRow.error.is_not(None)),
         ).order_by(MessageRow.created_at.desc(), MessageRow.id.desc()).limit(1))
-    if terminal is None:
+    if latest is None:
         # A generation that start_run refused (a pending card owned the
         # turn) was released without settling what it claimed. Nothing ran,
         # so close it under its own fence; a maintenance generation would
         # only move the generation cards and steering are bound to.
         return await _settle_unstarted_claims(item)
+    finished = latest.error is not None or latest.finish not in (None, "tool_calls", "tool-calls", "compact")
     # There is no live fence left, so settle through a short exact
     # maintenance generation instead of writing lifecycle evidence unfenced.
     from agent.driver import (
@@ -2390,13 +2390,20 @@ async def _settle_orphaned_generation(item: AgentInboxItem) -> int:
     except (DriverBusyError, DriverRecoveryRequiredError, LookupError):
         return 0
     try:
-        # Rebind the old logical claim to the maintenance generation before
-        # the ordinary settle helper records its exact new fence.
-        await rebind_recovered_claims(item, lease)
-        ids = await settle_claimed_inbox_items(
-            lease, result_message_id=terminal.id, outcome="recovered",
-            turn_completed=terminal.finish == "stop" and terminal.error is None,
-        )
+        if finished:
+            # The run crashed after its answer and before settling: rebind the
+            # old logical claim to the maintenance generation before the
+            # ordinary settle helper records its exact new fence.
+            await rebind_recovered_claims(item, lease)
+            ids = await settle_claimed_inbox_items(
+                lease, result_message_id=latest.id, outcome="recovered",
+                turn_completed=latest.finish == "stop" and latest.error is None,
+            )
+        else:
+            # A run revoked mid-reply (a Stop whose own settlement failed, or
+            # a build before it settled) left its turn open.
+            from agent.recovery import settle_stopped_generation
+            ids = await settle_stopped_generation(item, lease)
         await lease.release(session_status="idle")
         return len(ids)
     except BaseException:

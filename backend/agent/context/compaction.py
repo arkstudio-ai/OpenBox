@@ -17,9 +17,6 @@ log = create_logger("compaction")
 
 PRUNE_MINIMUM = 20_000  # tokens
 PRUNE_PROTECT = 40_000  # tokens
-# Kept from pruning when the tool registry is not loaded in this process; with
-# it, each tool's own never_prune/supersede_key decides (_tool_prune_policy).
-PRUNE_PROTECTED_TOOLS = ["skill"]
 
 COMPACTION_PROMPT = """Provide a detailed prompt for continuing our conversation above.
 Focus on information that would be helpful for continuing the conversation, including what we did, what we're doing, which files we're working on, and what we're going to do next.
@@ -1123,24 +1120,20 @@ async def _session_workspace(session_id: str, user_id: str | None) -> str:
     return getattr(session, "workspace_id", None) or ""
 
 
-def _tool_prune_policy(tool_name: str) -> tuple[str | None, str | None]:
-    """``("latest", key)``, ``("never", None)`` or ``(None, None)`` from the definition.
+def _tool_prune_policy(tool_name: str):
+    """``("latest", supersedes)``, ``("never", None)`` or ``(None, None)`` from the definition.
 
     Parts store only the tool name, so the definition comes from the tool
     registry. Tools built per run or per sandbox (StructuredOutput,
-    mcp_find_tool) are not registered and stay prunable. If the registry is
-    not loaded in this process at all, a tool on PRUNE_PROTECTED_TOOLS stays
-    protected instead of becoming prunable.
+    mcp_find_tool) are not registered and stay prunable.
     """
-    from tool.framework.registry import get_tool, list_tools
+    from tool.framework.registry import get_tool
 
     info = get_tool(tool_name)
     if info is None:
-        if tool_name in PRUNE_PROTECTED_TOOLS and not list_tools():
-            return "never", None
         return None, None
-    if info.supersede_key:
-        return "latest", info.supersede_key
+    if info.supersedes is not None:
+        return "latest", info.supersedes
     if info.never_prune:
         return "never", None
     return None, None
@@ -1170,48 +1163,40 @@ class _PrunePolicies:
     """Per-scan cache of tool policies and the identity of superseding copies."""
 
     def __init__(self) -> None:
-        self._policies: dict[str, tuple[str | None, str | None]] = {}
+        self._policies: dict[str, tuple] = {}
 
-    def of(self, tool_name: str) -> tuple[str | None, str | None]:
+    def of(self, tool_name: str) -> tuple:
         if tool_name not in self._policies:
             self._policies[tool_name] = _tool_prune_policy(tool_name)
         return self._policies[tool_name]
 
     def copy_key(self, value: dict) -> tuple[str, str] | None:
-        """``(tool, key)`` when this completed part is a supersedable body copy.
+        """``(tool, key)`` when this completed part is a copy a later one supersedes.
 
-        A copy is a load that returned the body, which the Skill tool marks
-        with its digest (``skill_sha256``). An unchanged-reload reply
-        (``skill_unchanged``) only points at a body, and a failed load (stale
-        catalogue, unreachable provider, unknown name) is also a completed
-        result without a digest: neither may be the newest copy that lets an
-        older real body go.
+        The tool's ``Supersedes.key`` names the copy from the call's
+        arguments and result metadata; outputs it does not name (a pointer,
+        a failed load) are not copies.
         """
         if not _completed_tool(value):
             return None
         tool_name = str(value.get("tool", "") or "")
-        kind, argument = self.of(tool_name)
-        if kind != "latest" or not argument:
+        kind, supersedes = self.of(tool_name)
+        if kind != "latest":
             return None
         metadata = value.get("metadata")
-        metadata = metadata if isinstance(metadata, dict) else {}
-        if metadata.get("skill_unchanged"):
-            return None
-        digest = metadata.get("skill_sha256")
-        if not isinstance(digest, str) or not digest:
-            return None
         arguments = value.get("input")
         if not isinstance(arguments, dict):
             state = value.get("state")
             arguments = state.get("input") if isinstance(state, dict) else None
-        if tool_name == "skill":
-            from core.markdown import skill_call_name
-            key = skill_call_name(arguments)
-        else:
-            key = arguments.get(argument) if isinstance(arguments, dict) else None
+        key = supersedes.key(arguments if isinstance(arguments, dict) else {},
+                             metadata if isinstance(metadata, dict) else {})
         if not isinstance(key, str) or not key:
             return None
         return tool_name, key
+
+    def note(self, key: tuple[str, str]) -> str:
+        """What the kept copy ``key`` becomes in a summary's input."""
+        return self.of(key[0])[1].note(key[1])
 
 
 def _select_prunable_tool_outputs(
@@ -1224,17 +1209,17 @@ def _select_prunable_tool_outputs(
 
     The walk skips the compaction tail and the last two user turns, stops at
     a compaction summary or an already compacted output, and keeps the newest
-    PRUNE_PROTECT tokens (10K when ``aggressive``). Two tool policies (A6 and
-    ``never_prune``):
+    PRUNE_PROTECT tokens (10K when ``aggressive``). Two policies the tool
+    definitions declare (A6 and ``never_prune``):
 
-    - ``supersede_key`` (the Skill tool): the newest completed copy per key,
-      wherever it sits (tail and recent turns included), is kept and not
+    - ``supersedes`` (the Skill tool's bodies): the newest completed copy per
+      key, wherever it sits (tail and recent turns included), is kept and not
       counted. Every older copy with the same key is superseded. It is
       selected outside the recent turns and the tail whatever the protected
-      window holds, because a newer copy of the same Skill is in context.
+      window holds, because a newer copy of the same content is in context.
     - ``never_prune`` (registry definitions only): never selected, not counted.
-      A ``supersede_key`` part that is not a body copy (``_PrunePolicies.copy_key``)
-      is treated the same way.
+      An output of a ``supersedes`` tool that is not a copy
+      (``_PrunePolicies.copy_key``) is treated the same way.
     """
     total = 0
     pruned = 0
@@ -1282,9 +1267,9 @@ def _select_prunable_tool_outputs(
                 to_prune.append((value.get("message_id", "") or msg.id, value.get("id", ""), value))
                 continue
             if policies.of(str(value.get("tool", "") or ""))[0] in ("never", "latest"):
-                # "latest" here is a part that is not a body copy: a pointer, a
+                # "latest" here is an output that is not a copy: a pointer, a
                 # failed load, or a body saved before digests were recorded. It
-                # stays protected, as Skill output always was.
+                # stays protected.
                 continue
             if _is_compacted(value):
                 break
@@ -1298,11 +1283,11 @@ def _select_prunable_tool_outputs(
 
 
 def _summary_input_placeholders(messages: list) -> None:
-    """A6: in the summary's input, a kept Skill body becomes a reload note.
+    """A6: in the summary's input, a kept copy becomes its tool's ``Supersedes.note``.
 
     Whole-range compaction replaces these messages with the summary, so the
-    body cannot survive it; the note makes the summary say which Skill was in
-    use and how to load it again. Detached view only, never persisted.
+    copy cannot survive it; the note makes the summary say what was in use and
+    how to load it again. Detached view only, never persisted.
     """
     policies = _PrunePolicies()
     for message in messages:
@@ -1312,12 +1297,7 @@ def _summary_input_placeholders(messages: list) -> None:
             key = policies.copy_key(value)
             if key is None:
                 continue
-            tool_name, name = key[0], key[1][:120]
-            note = (
-                f"[The {name} skill was loaded here. Its instructions are not kept in this "
-                f"summary: note in the summary that the {name} skill was in use and must be "
-                f"loaded again with the {tool_name} tool before continuing its workflow.]"
-            )
+            note = policies.note(key)
             value["output"] = note
             state = value.get("state")
             if isinstance(state, dict) and "output" in state:
@@ -1345,8 +1325,8 @@ def prune_tool_outputs_view(
 ) -> list:
     """Return a detached, model-only pruned view without persistence/events.
 
-    This view is the summary's input. Superseded Skill copies are pruned and
-    the kept ones become reload notes (``_summary_input_placeholders``).
+    This view is the summary's input. Superseded copies are pruned and the
+    kept ones become reload notes (``_summary_input_placeholders``).
     """
     from copy import deepcopy
     import time as time_mod

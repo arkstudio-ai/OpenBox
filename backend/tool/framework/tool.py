@@ -303,6 +303,23 @@ def needs_sandbox(requirement: SandboxRequirement, arguments) -> bool:
     return requirement
 
 
+@dataclass(frozen=True, slots=True)
+class Supersedes:
+    """How a later output of a tool replaces an earlier one (agent/context/compaction.py).
+
+    ``key(arguments, metadata)`` names what a completed call loaded, from its
+    arguments and result metadata; None when that output is not a copy a later
+    one may replace (a pointer to an earlier copy, a failed load). The pruner
+    keeps the newest copy per key and may clear the older ones, even when
+    ``never_prune`` is set; outputs without a key stay protected. In a
+    summary's input a kept copy becomes ``note(key)``: the summary replaces the
+    copy, so it should say what to load again.
+    """
+
+    key: Callable[[dict, dict], str | None]
+    note: Callable[[str], str]
+
+
 @dataclass
 class ToolInfo:
     """Definition of a tool."""
@@ -314,11 +331,8 @@ class ToolInfo:
     sandbox_required: SandboxRequirement = True
     # Whether output should never be pruned (agent/context/compaction.py).
     never_prune: bool = False
-    # Input argument naming what a call loads (``skill`` for the Skill tool).
-    # A later completed call with the same value supersedes an earlier one:
-    # the pruner keeps the newest output and may clear older ones, even when
-    # ``never_prune`` is set.
-    supersede_key: str | None = None
+    # Whether a later output replaces an earlier one (the Skill tool's bodies).
+    supersedes: Supersedes | None = None
     # Optional coroutine ``(ruleset, workspace_id) -> str`` giving prompt text
     # the tool adds beside the A3 tool-name listing in portable mode (the
     # Skill tool's built-in catalogue, A4); "" adds none. The text counts
@@ -415,7 +429,7 @@ def define_tool(
     sandbox_required: SandboxRequirement = True,
     execution_service: Literal["files", "processes"] | None = None,
     never_prune: bool = False,
-    supersede_key: str | None = None,
+    supersedes: Supersedes | None = None,
     deferred_description: Callable[[CataloguePermissions, str | None], Awaitable[str | None]] | None = None,
     resident_prompt: Callable[[CataloguePermissions, str | None], Awaitable[str]] | None = None,
     parallel_safe: bool | None = None,
@@ -504,7 +518,7 @@ def define_tool(
         execute=wrapped_execute,
         sandbox_required=sandbox_required,
         never_prune=never_prune,
-        supersede_key=supersede_key,
+        supersedes=supersedes,
         deferred_description=deferred_description,
         resident_prompt=resident_prompt,
         parallel_safe=parallel_safe,

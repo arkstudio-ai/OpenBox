@@ -358,6 +358,29 @@ async def test_never_prune_is_honoured(monkeypatch):
     assert await _prune(monkeypatch, msgs, aggressive=True) == set()
 
 
+async def test_a_tool_declares_how_its_copies_supersede(monkeypatch):
+    """The pruner names no tool: a definition's ``Supersedes`` picks the copies and their notes."""
+    from tool import registry
+    from tool.framework.tool import Supersedes
+
+    async def run(args, ctx):
+        raise AssertionError
+
+    pages = Supersedes(key=lambda arguments, metadata: arguments.get("page") if metadata.get("full") else None,
+                       note=lambda page: f"[page {page} was open here]")
+    reader = ToolInfo(id="page_reader", description="d", parameters=st.SkillArgs, execute=run, supersedes=pages)
+    monkeypatch.setattr(registry, "_tools", {**registry._tools, "page_reader": reader})
+    msgs = []
+    for index, page in enumerate(["a", "a", "b", "a"]):
+        part = _tool(f"p{index}", "page_reader", 15_000, input={"page": page}, metadata={"full": True})
+        msgs += [Msg(f"u{index}", "user", []), Msg(f"a{index}", "assistant", [part])]
+    msgs += [Msg("u9", "user", []), Msg("a9", "assistant", [_tool("r9", "read", 10)])]
+    assert await _prune(monkeypatch, msgs, aggressive=True) == {"p0", "p1"}
+    view = compaction.prune_tool_outputs_view(msgs, aggressive=True)
+    outputs = {part["id"]: part["output"] for message in view for part in message.parts}
+    assert (outputs["p2"], outputs["p3"]) == ("[page b was open here]", "[page a was open here]")
+
+
 @pytest.mark.parametrize("tool_name", ["StructuredOutput", "mcp_find_tool"])
 async def test_tools_built_per_run_stay_prunable(monkeypatch, tool_name):
     """Their never_prune lives on a per-run definition the pruner cannot see."""

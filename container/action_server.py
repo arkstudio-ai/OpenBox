@@ -707,6 +707,20 @@ def _exec_env() -> dict[str, str]:
     return env
 
 
+async def _until_disconnected(request: Request) -> None:
+    """Return once the client of ``request`` has gone away.
+
+    Uvicorn does not cancel a handler whose client disconnects; it answers the
+    next ``receive()`` after the body with ``http.disconnect`` instead.
+    """
+    try:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+    except Exception:
+        # No way to observe this client: only cancellation ends the request.
+        await asyncio.Event().wait()
+
+
 @app.post("/execute", response_model=ExecuteResponse)
 async def execute(req: ExecuteRequest, request: Request):
     started = time.monotonic()
@@ -729,19 +743,31 @@ async def execute(req: ExecuteRequest, request: Request):
             env=env,
             start_new_session=True,
         )
+        output = asyncio.ensure_future(process.communicate())
+        disconnected = asyncio.ensure_future(_until_disconnected(request))
         try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=req.timeout
-            )
-        except asyncio.TimeoutError:
+            done, _ = await asyncio.wait({output, disconnected}, timeout=req.timeout,
+                                         return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            # The request itself was cancelled (Stop on the backend, shutdown):
+            # nobody will read the result, so the command must not keep running.
+            _kill_process_tree(process)
+            output.cancel()
+            raise
+        finally:
+            disconnected.cancel()
+        if output not in done:
             _kill_process_tree(process)
             try:
-                await asyncio.wait_for(process.communicate(), timeout=2)
+                await asyncio.wait_for(output, timeout=2)
             except asyncio.TimeoutError:
                 pass
             exit_code = -1
             _emit_execute_trace(request, req.command, started=started, exit_code=exit_code)
-            return ExecuteResponse(exit_code=exit_code, stdout="", stderr=f"Command timed out after {req.timeout}s")
+            reason = ("Client disconnected; command killed" if disconnected in done
+                      else f"Command timed out after {req.timeout}s")
+            return ExecuteResponse(exit_code=exit_code, stdout="", stderr=reason)
+        stdout, stderr = output.result()
         exit_code = process.returncode or 0
         response = ExecuteResponse(
             exit_code=exit_code,
@@ -1032,9 +1058,6 @@ async def execute_stream(req: ExecuteRequest, request: Request):
 
         import json as json_mod
 
-        # Emit started event with PID so the client can kill the process later
-        yield {"event": "started", "data": json_mod.dumps({"pid": process.pid})}
-
         # Global timeout killer: runs in parallel with the reader.
         # If the process exceeds the timeout, kill it so the reader can finish.
         timeout_seconds = req.timeout or 120
@@ -1135,6 +1158,8 @@ async def execute_stream(req: ExecuteRequest, request: Request):
             await asyncio.gather(*pending, return_exceptions=True)
 
         try:
+            # Emit started event with PID so the client can kill the process later
+            yield {"event": "started", "data": json_mod.dumps({"pid": process.pid})}
             async for event in reader():
                 yield event
 
@@ -1151,6 +1176,11 @@ async def execute_stream(req: ExecuteRequest, request: Request):
             exit_code = -1
         finally:
             timeout_task.cancel()
+            if process.returncode is None:
+                # The client went away and sse-starlette closed this generator:
+                # nobody reads the command any more. After a normal exit the
+                # shell has a returncode, so its background jobs keep running.
+                _kill_process_tree(process)
 
         if timed_out_flag:
             exit_code = -1

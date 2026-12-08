@@ -116,6 +116,7 @@ async def describe(ctx, *, asset_id=None, asset_ids=None, question):
         raise AssistantError(503, "ASSISTANT_IMAGE_UNAVAILABLE", "Image could not be read; do not guess its contents") from exc
     from agent.model.llm import stream_llm, vision_reasoning_variant
     from agent.model.gateway import GatewayTimeout
+    from agent.model.provider_retry import stream_with_policy
     variant = vision_reasoning_variant(model)
     instruction = ("Describe the supplied image's visible contents for a user choosing video material. "
         "Answer naturally in their language, leading with visible details relevant to their question and expanding as needed. "
@@ -126,9 +127,9 @@ async def describe(ctx, *, asset_id=None, asset_ids=None, question):
     pieces, finished = [], False
     try:
         async with asyncio.timeout(60):
-            async with aclosing(stream_llm(None, [instruction], [{"role": "user", "content": question,
+            async with aclosing(stream_with_policy(lambda: stream_llm(None, [instruction], [{"role": "user", "content": question,
                     "_images": data}], {}, model, ctx, billing_kind="chat", variant=variant,
-                    max_output_tokens=1000, visual_inspection=True)) as stream:
+                    max_output_tokens=1000, visual_inspection=True))) as stream:
                 async for event in stream:
                     if event["type"] == "text_delta":
                         pieces.append(event["text"])

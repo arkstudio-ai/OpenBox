@@ -164,8 +164,8 @@
      "Performs exact string replacements in files.",
      "",
      "Usage:",
-     "- Read the file with your Read tool before editing it, so that old_string matches its current content. If the file changed since your last read, the edit is still applied and the result warns you to re-read it.",
-     "- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that tab is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.",
+     "- Read the file before editing so old_string matches its current text. If it changed since that read, the edit still applies and the result warns you to re-read it.",
+     "- Read output prefixes each line with its number and a tab. Match only the text after that tab, with its exact indentation; never include the prefix in old_string or new_string.",
      "- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.",
      "- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.",
      "- The edit will FAIL if `old_string` is not found in the file.",
@@ -579,62 +579,205 @@
  {
   "type": "function",
   "function": {
-   "name": "todo_write",
-   "description": {
-    "$lines": [
-     "Track progress for a non-trivial, multi-step task. Skip this tool for a single",
-     "straightforward action or a purely conversational request.",
-     "",
-     "Full-replacement contract: every call must supply the complete current list,",
-     "including unchanged and newly added items. Omitted items are removed. Keep",
-     "items marked \"(added by user)\", and never revive an item the user cancelled.",
-     "",
-     "Exactly one task may be `in_progress` while work is underway. Mark a task",
-     "`in_progress` before starting it, mark it `completed` immediately after it",
-     "finishes, then start the next task. Do not complete several tasks together at",
-     "the end, and never finish a run with an `in_progress` item.",
-     "",
-     "Statuses are `pending`, `in_progress`, `completed`, and `cancelled`. Keep items",
-     "specific and actionable; split complex work into independently verifiable",
-     "steps, and cancel work that is no longer needed."
-    ]
-   },
+   "name": "video_generate",
+   "description": "models lists capabilities; validate checks a shot without rendering. prepare_template loads a storyboard and frames. Submit each confirmed shot once with an idempotency_key. Clarify ambiguous asset roles. Use spoken_line or native H3 <d>[Chinese] …</d> for dialogue. status without job_id lists chat jobs; await_ready returns receipts, including requested reviews. retry_rejected(job_id) resends a refused shot the App lists. fetch materializes an owned video; attach delivers its playable card.",
    "parameters": {
     "properties": {
-     "todos": {
-      "description": "The complete, updated todo list",
+     "action": {
+      "enum": [
+       "models",
+       "prepare_template",
+       "validate",
+       "submit",
+       "retry_rejected",
+       "status",
+       "await_ready",
+       "wait",
+       "cancel",
+       "fetch",
+       "attach"
+      ],
+      "type": "string"
+     },
+     "template_id": {
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+     },
+     "job_id": {
+      "maxLength": 96,
+      "type": "string"
+     },
+     "job_ids": {
+      "description": "await_ready: omit to wait for this run’s entire batch.",
       "items": {
-       "description": "A single todo item provided by the LLM.",
+       "maxLength": 96,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 200,
+      "type": "array"
+     },
+     "template_slot": {
+      "maxLength": 16,
+      "type": "string"
+     },
+     "template_retry": {
+      "type": "boolean"
+     },
+     "idempotency_key": {
+      "maxLength": 180,
+      "minLength": 3,
+      "type": "string",
+      "description": "Reuse on retry; change only for a requested fresh take."
+     },
+     "model_scope": {
+      "default": "available",
+      "description": "models only: selected narrows to this conversation.",
+      "enum": [
+       "selected",
+       "available"
+      ],
+      "type": "string"
+     },
+     "prompt": {
+      "maxLength": 32000,
+      "minLength": 1,
+      "type": "string"
+     },
+     "model": {
+      "maxLength": 160,
+      "type": "string",
+      "description": "Defaults to the selected model. Request a switch only at the user’s direction."
+     },
+     "resolution": {
+      "enum": [
+       "480p",
+       "512p",
+       "544p",
+       "720p",
+       "768p",
+       "1080p",
+       "2k"
+      ],
+      "type": "string",
+      "description": "Use the selected resolution supported by models."
+     },
+     "ratio": {
+      "maxLength": 16,
+      "type": "string",
+      "description": "RunningHub Turbo: adaptive with images, explicit ratio otherwise."
+     },
+     "duration": {
+      "maximum": 300,
+      "minimum": -1,
+      "type": "integer"
+     },
+     "generate_audio": {
+      "type": "boolean"
+     },
+     "h3_profile": {
+      "enum": [
+       "standard",
+       "poster"
+      ],
+      "type": "string",
+      "description": "Direct H3: poster animates approved lettering artwork; omit for ordinary shots."
+     },
+     "poster_motion_region": {
+      "items": {
+       "type": "number"
+      },
+      "maxItems": 4,
+      "minItems": 4,
+      "type": "array",
+      "description": "Direct H3 poster, identical endpoints: normalized [left, top, width, height] to animate; keep text outside."
+     },
+     "spoken_line": {
+      "maxLength": 600,
+      "type": "string",
+      "description": "Verbatim dialogue for a speaking shot. On MiniMax H3 use native <d> tags in prompt; keep directions outside. Avoid @."
+     },
+     "no_speech": {
+      "default": false,
+      "description": "True for a silent or ambience-only shot.",
+      "type": "boolean"
+     },
+     "watermark": {
+      "type": "boolean"
+     },
+     "seed": {
+      "maximum": 2147483647,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "shot": {
+      "maximum": 200,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "final_clip": {
+      "default": false,
+      "description": "Submit: true for a finished single clip. Omit for editing, overlay or assembly.",
+      "type": "boolean"
+     },
+     "input_assets": {
+      "description": "Owned references and frames; models lists supported combinations.",
+      "items": {
        "properties": {
-        "content": {
-         "description": "Brief description of the task",
+        "asset_id": {
+         "description": "Exact owned ID or unique conversation filename; verify suggested matches.",
+         "maxLength": 512,
          "type": "string"
         },
-        "status": {
-         "default": "pending",
-         "description": "Current status of the task: pending, in_progress, completed, cancelled",
-         "type": "string"
-        },
-        "priority": {
-         "default": "medium",
-         "description": "Priority level of the task: high, medium, low",
-         "type": "string"
-        },
-        "active_form": {
+        "role": {
+         "enum": [
+          "reference_image",
+          "reference_video",
+          "reference_audio",
+          "first_frame",
+          "last_frame"
+         ],
          "type": "string",
-         "description": "Present-tense wording for this task while it runs, e.g. 'Computing the year-on-year split'. Shown as the heading while the task is in progress."
+         "description": "Follow intent: first/last frames pin endpoints; references supply subject or style. Always specify frame roles for RunningHub Turbo."
         }
        },
        "required": [
-        "content"
+        "asset_id"
        ],
        "type": "object"
       },
+      "maxItems": 8,
       "type": "array"
+     },
+     "allow_duplicate": {
+      "default": false,
+      "description": "Allow a requested new take before identical work finishes. Requires a new key.",
+      "type": "boolean"
+     },
+     "asset_id": {
+      "maxLength": 512,
+      "type": "string"
+     },
+     "wait_seconds": {
+      "maximum": 25.0,
+      "minimum": 0,
+      "type": "number",
+      "description": "wait defaults to 25s. For await_ready omit to wait for a result, or set a shorter limit."
+     },
+     "after_version": {
+      "default": 0,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "wait_iteration": {
+      "default": 0,
+      "minimum": 0,
+      "type": "integer"
      }
     },
     "required": [
-     "todos"
+     "action"
     ],
     "type": "object"
    }
@@ -764,7 +907,7 @@
      "",
      "Usage:",
      "- This tool will overwrite the existing file if there is one at the provided path.",
-     "- If this is an existing file, read it with the Read tool first. If the file changed since your last read, it is still overwritten and the result warns you to re-read it.",
+     "- For an existing file, Read it first. If it changed since that read, it is still overwritten and the result warns you to re-read it.",
      "- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.",
      "- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the user.",
      "- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked."

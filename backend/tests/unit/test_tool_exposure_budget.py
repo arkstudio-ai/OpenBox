@@ -676,6 +676,10 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     listing = tool_name_listing(tools, agent_name="build", model_id=model,
                                 exposure_config=cfg.tool_exposure, prompt_chars=rendered_prompt_chars(prompts))
     resident_prompt_chars = rendered_listing_chars(listing) + rendered_prompt_chars(prompts)
+    # Found 2026-12-08: 83 more chars in the edit and write descriptions pushed the resident definitions
+    # and the full listing past resident_hard_chars. The listing fell back to bare names, B4 promoted
+    # web_search into the freed room, and the headroom below dropped under 4,000.
+    assert listing and all(purpose for _name, purpose in listing), "the A3 listing lost its purposes"
     fragment = build_tool_visibility_fragment(["capability_search", "skill"], strategy="portable",
                                               deferred_count=3, listing=listing, resident_prompts=prompts)
     assert prompts[0][1] in fragment

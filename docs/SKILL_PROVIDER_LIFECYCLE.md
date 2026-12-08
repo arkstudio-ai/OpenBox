@@ -6,7 +6,7 @@ session state; providers never infer a project from the backend process cwd.
 
 ## Provider contract
 
-The public `skill.provider` entry point assembles the default sources. The registry defines the `SkillProvider` contract. [Assembly](../backend/skill/provider.py) · [Registry](../backend/skill/registry.py)
+The public `skill.provider` entry point assembles a registry from the registered sources. The registry defines the `SkillProvider` contract. [Assembly](../backend/skill/provider.py) · [Registry](../backend/skill/registry.py)
 
 - stable `id` and integer `rank`;
 - `revision(scope)` and `observe(scope)` for body-free discovery;
@@ -35,7 +35,21 @@ retain their own visibility rules. [Prompt assembly](../backend/agent/prompts/sy
 
 The provider implementations own their source reads and revisions. The registry owns selection, scope checks and invalidation. [Host filesystem](../backend/skill/providers/host.py) · [Sandbox catalogue](../backend/skill/providers/sandbox.py) · [Personal library](../backend/skill/providers/personal.py)
 
-The standard registry (`create_default_skill_registry`) mounts four sources:
+A source is registered with `skill.providers.register_provider(create)`.
+`create_default_skill_registry` calls every registered factory in
+registration order for each registry it builds, the host registry
+(`sandbox=None`) and each sandbox's. A factory gets the sandbox and the
+providers made before it for that registry, and returns a provider or `None`.
+Registering the same factory again keeps its place, and the returned call
+removes it. A registration reaches registries built after it; a registry
+already cached on a sandbox keeps its providers. The Skill package keeps this
+list itself: it is not a kernel extension point. [Source list](../backend/skill/providers/__init__.py)
+
+The production plugins register four standard sources, in this order
+(`register_standard_providers`, called by `BuiltinToolsPlugin` in
+[tool/catalogs/builtin.py](../backend/tool/catalogs/builtin.py)): `host-global`,
+`host-builtin`, then, for a sandbox's registry only, `wuying-scoped` and
+`personal-user-library`, which reads through that sandbox provider:
 
 | Provider | What | Candidate scope | Rank | Layer | Trust |
 |---|---|---|---:|---|---|

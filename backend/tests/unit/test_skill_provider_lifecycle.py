@@ -636,6 +636,65 @@ async def test_the_default_registry_does_not_scan_a_session_workdir_on_the_host(
 
 
 @pytest.mark.asyncio
+async def test_registered_sources_are_assembled_in_registration_order(monkeypatch):
+    """The production plugins' standard sources come first, in their order; a later registration follows them."""
+    from types import SimpleNamespace
+
+    from skill.provider import create_default_skill_registry, register_standard_providers
+    from skill.providers import provider_factories, register_provider
+
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), ()))
+    seen = []
+
+    def recorder(sandbox, made):
+        seen.append((sandbox, tuple(provider.id for provider in made)))
+
+    unregister = register_provider(recorder)
+    sandbox = SimpleNamespace()
+    try:
+        # Every assembly of the production plugins repeats the standard
+        # registration; that keeps each factory where it was.
+        register_standard_providers()
+        assert provider_factories()[-1] is recorder
+        registries = [create_default_skill_registry(sandbox), create_default_skill_registry(None)]
+    finally:
+        unregister()
+    for registry in registries:
+        await registry.dispose()
+    assert seen == [
+        (sandbox, ("host-global", "host-builtin", "wuying-scoped", "personal-user-library")),
+        (None, ("host-global", "host-builtin")),
+    ]
+    assert recorder not in provider_factories()
+
+
+@pytest.mark.asyncio
+async def test_a_registered_source_reaches_the_snapshot_and_the_management_view(monkeypatch):
+    from skill.provider import skill_registry_for
+    from skill.providers import register_provider
+
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), ()))
+    scope = ScopeKey(user_id="u")
+    templates = MemoryProvider("video-templates", 300, [candidate("intro-cut", scope.user_scope())])
+    unregister = register_provider(lambda sandbox, made: templates)
+    try:
+        registry = skill_registry_for(None)
+    finally:
+        unregister()
+    try:
+        snapshot = await registry.snapshot(scope)
+        loaded = await registry.load(snapshot, "intro-cut", scope=scope)
+    finally:
+        await registry.dispose()
+    assert [(row.name, row.provider_id) for row in snapshot.for_invocation().skills] == [
+        ("intro-cut", "video-templates")]
+    assert [(row.skill.name, row.skill.provider_id, row.owner) for row in snapshot.for_management()] == [
+        ("intro-cut", "video-templates", "desktop")]
+    assert loaded.content == "body:video-templates:intro-cut"
+    assert templates.disposed
+
+
+@pytest.mark.asyncio
 async def test_host_load_checks_revision_once_on_both_sides_and_refuses_a_race(tmp_path, monkeypatch):
     import threading
 

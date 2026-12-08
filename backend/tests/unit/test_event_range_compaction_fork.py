@@ -168,6 +168,20 @@ async def _closed_tool_turn(
     return user.id, assistant.id, tool.id
 
 
+@pytest.fixture
+def bytes_token_estimate(monkeypatch):
+    """Count tool output with the bytes/3 fallback these 41,000-character outputs are sized for.
+
+    With the o200k vocabulary a run of one repeated character is a few thousand
+    tokens, under aggressive prune's 10,000-token protection, so the oldest output
+    would stay. ``_proxy_encoding`` is process-cached and other tests load the
+    vocabulary, so without this pin the result depended on test order.
+    """
+    from agent.model import tool_payload
+
+    monkeypatch.setattr(tool_payload, "_proxy_encoding", lambda: None)
+
+
 @pytest.mark.asyncio
 async def test_dangling_late_user_is_not_a_closed_fork_or_compaction_boundary():
     from agent.driver import reserve_run
@@ -650,6 +664,7 @@ async def test_process_compaction_uses_frozen_event_input_end_to_end(monkeypatch
 @pytest.mark.asyncio
 async def test_provider_failure_keeps_original_tool_output_while_using_detached_prune(
     monkeypatch,
+    bytes_token_estimate,
 ):
     from agent.context.compaction import process_compaction
 
@@ -702,7 +717,7 @@ async def test_provider_failure_keeps_original_tool_output_while_using_detached_
 
 
 @pytest.mark.asyncio
-async def test_compaction_cas_drift_keeps_original_tool_output(monkeypatch):
+async def test_compaction_cas_drift_keeps_original_tool_output(monkeypatch, bytes_token_estimate):
     from agent.context.compaction import process_compaction
 
     user_id, session_id = await _seed_session()

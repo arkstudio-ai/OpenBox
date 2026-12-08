@@ -21,4 +21,4 @@ class LightPromptPlugin:
         registry.add_tool_catalog(LightToolCatalog())
         registry.add_prompt_section(ProductPersona())
         from light.fixed_template import SingleClipSkillProjection
-        registry.add_history_projection(SingleClipSkillProjection())
+        registry.add_context_source(SingleClipSkillProjection())

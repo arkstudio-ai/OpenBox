@@ -7,16 +7,17 @@ from typing import Any, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import (
-    AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
-    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectAdapter, FileDelivery,
-    FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
+    AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
+    CONTEXT_FAILURES, CallWrapper, ContextSource, ContinuationHandler, EffectAdapter, FileDelivery,
+    HoldCheck, ModelMeter, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
-    SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
-    ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
+    SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort,
+    ToolCatalog, ToolHook, ToolPack, TurnHook,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
 from .validation import (
-    _INTERFACES, IncompleteRegistration, _background_services, _checked, _defining, _implements, _label, _member,
+    _ABSENT, _INTERFACES, IncompleteRegistration, _background_services, _checked, _defining, _implements, _label,
+    _member,
 )
 
 log = create_logger("agent.extensions")
@@ -33,7 +34,7 @@ FAILURES = {
     "propagate": "异常原样到调用方，不吞、不换类型；`_locked` 的随调用方事务回滚",
     "open": "记日志，跳过出错的这一个，其余照常，当作它没有意见",
     "closed": "记日志，按拒绝或收窄处理（失败即关闭）",
-    "declared": "每个注册自己声明（上下文提供者的 `failure`、提示段的 `required`、插件加入时的 `required`）",
+    "declared": "每个注册自己声明（上下文来源的 `failure`、提示段的 `required`、插件加入时的 `required`）",
 }
 
 
@@ -98,7 +99,7 @@ _EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "t
                 "execution_space": None, "model_meter": None, "file_delivery": None,
                 "chat_router": None}
 #: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
-_SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
+_SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port",
                     "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None,
                     "question_tools": None, "spending_tools": None}
 #: Slots that hold names (a frozenset of strings), each name one registration.
@@ -135,10 +136,8 @@ class KernelExtensions:
     tool_catalogs: tuple[ToolCatalog, ...] = ()
     tool_packs: tuple[ToolPack, ...] = ()
     recovery_hooks: tuple[RecoveryHook, ...] = ()
-    tool_guards: tuple[ToolGuard, ...] = ()
-    tool_admissions: tuple[ToolAdmission, ...] = ()
-    #: Outermost first (sorted by ``order`` at registration).
-    tool_wrappers: tuple[ToolWrapper, ...] = ()
+    #: Registration order (``tool.around`` nests them by ``order``).
+    tool_hooks: tuple[ToolHook, ...] = ()
     question_continuations: Mapping[str, ContinuationHandler] = field(default_factory=dict)
     #: Sorted by ``order`` at registration.
     answer_interpreters: tuple[AnswerInterpreter, ...] = ()
@@ -146,30 +145,25 @@ class KernelExtensions:
     card_kinds: Mapping[str, Any] = field(default_factory=dict)
     #: ``agent.execution_space.ExecutionSpace``; None means every call uses ``ctx.sandbox``.
     execution_space: Any = None
-    context_providers: tuple[ContextProvider, ...] = ()
-    context_isolations: tuple[ContextIsolation, ...] = ()
-    transient_outputs: tuple[TransientOutput, ...] = ()
-    history_projections: tuple[HistoryProjection, ...] = ()
+    context_sources: tuple[ContextSource, ...] = ()
     settlement_participants: tuple[SettlementParticipant, ...] = ()
     #: None: model calls are neither admitted by credit nor metered.
     model_meter: ModelMeter | None = None
     file_delivery: FileDelivery | None = None
     answer_gates: tuple[AnswerGate, ...] = ()
-    outcome_classifiers: tuple[OutcomeClassifier, ...] = ()
     hold_checks: tuple[HoldCheck, ...] = ()
-    #: The driver's reservation hooks and the question runtime's run ends (one interface).
+    #: The driver's reservation hooks, the run read and the stop of a run (one interface).
     run_participants: tuple[RunParticipant, ...] = ()
-    agent_choices: tuple[AgentChoice, ...] = ()
+    #: Registration order: step.pre, request, request.error, turn.stopping and observe.
+    turn_hooks: tuple[TurnHook, ...] = ()
     #: None: every conversation stays on the product chat route.
     chat_router: ChatRouter | None = None
-    follow_throughs: tuple[FollowThrough, ...] = ()
     question_interactions: tuple[QuestionInteraction, ...] = ()
     answer_extras: tuple[AnswerExtra, ...] = ()
     approval_interactions: tuple[ApprovalInteraction, ...] = ()
     #: ``SessionKindPolicy`` by ``Session.kind``; an unregistered kind is ``PLAIN_SESSION_KIND``.
     session_kinds: Mapping[str, SessionKindPolicy] = field(default_factory=dict)
     session_creations: tuple[SessionCreation, ...] = ()
-    tool_restrictions: tuple[ToolRestriction, ...] = ()
     auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
     #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
     reaction_reasons: frozenset[str] = frozenset()
@@ -332,18 +326,9 @@ class KernelExtensions:
             raise ValueError(f"tool pack {pack.name!r} is already registered")
         self.tool_packs = (*self.tool_packs, pack)
 
-    def add_tool_guard(self, guard: ToolGuard) -> None:
+    def add_tool_hook(self, hook: ToolHook) -> None:
         self._open()
-        self.tool_guards = (*self.tool_guards, _unique(self.tool_guards, guard, "tool guard"))
-
-    def add_tool_admission(self, admission: ToolAdmission) -> None:
-        self._open()
-        self.tool_admissions = (*self.tool_admissions, _unique(self.tool_admissions, admission, "tool admission"))
-
-    def add_tool_wrapper(self, wrapper: ToolWrapper) -> None:
-        self._open()
-        added = (*self.tool_wrappers, _unique(self.tool_wrappers, wrapper, "tool wrapper"))
-        self.tool_wrappers = tuple(sorted(added, key=lambda item: item.order))  # stable: ties keep registration
+        self.tool_hooks = (*self.tool_hooks, _unique(self.tool_hooks, hook, "tool hook"))
 
     def add_question_continuation(self, handler: ContinuationHandler) -> None:
         self._open()
@@ -412,28 +397,18 @@ class KernelExtensions:
             raise ValueError("one execution space is supported")
         self.execution_space = _checked(space, "execution space")
 
-    def add_context_provider(self, provider: ContextProvider) -> None:
+    def add_context_source(self, source: ContextSource) -> None:
         self._open()
-        _checked(provider, "context provider")
-        if provider.failure not in CONTEXT_FAILURES:
-            raise ValueError(f"context provider {provider.name!r} declares an unknown failure policy")
-        self.context_providers = (*self.context_providers,
-                                  _unique(self.context_providers, provider, "context provider"))
-
-    def add_context_isolation(self, isolation: ContextIsolation) -> None:
-        self._open()
-        self.context_isolations = (*self.context_isolations,
-                                   _unique(self.context_isolations, isolation, "context isolation"))
-
-    def add_transient_output(self, declaration: TransientOutput) -> None:
-        self._open()
-        self.transient_outputs = (*self.transient_outputs,
-                                  _unique(self.transient_outputs, declaration, "transient output"))
-
-    def add_history_projection(self, projection: HistoryProjection) -> None:
-        self._open()
-        self.history_projections = (*self.history_projections,
-                                    _unique(self.history_projections, projection, "history projection"))
+        _unique(self.context_sources, source, "context source")
+        for method, attributes in (("open_run", ("failure", "time_limit")), ("isolated", ("withheld",)),
+                                   ("operation", ("tool_ids",))):
+            absent = [name for name in attributes if _member(source, name) is _ABSENT]
+            if _implements(source, method) and absent:
+                raise IncompleteRegistration(f"context source {source.name!r} defines {method} without "
+                                             f"{', '.join(absent)} (agent.extensions.ContextSource)")
+        if _implements(source, "open_run") and source.failure not in CONTEXT_FAILURES:
+            raise ValueError(f"context source {source.name!r} declares an unknown failure policy")
+        self.context_sources = (*self.context_sources, source)
 
     def add_inbox_handler(self, transition: type, handler: InboxSubscription) -> None:
         self._open()
@@ -476,11 +451,6 @@ class KernelExtensions:
         self._open()
         self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
 
-    def add_outcome_classifier(self, classifier: OutcomeClassifier) -> None:
-        self._open()
-        self.outcome_classifiers = (*self.outcome_classifiers,
-                                    _unique(self.outcome_classifiers, classifier, "outcome classifier"))
-
     def add_hold_check(self, check: HoldCheck) -> None:
         self._open()
         self.hold_checks = (*self.hold_checks, _unique(self.hold_checks, check, "hold check"))
@@ -493,19 +463,15 @@ class KernelExtensions:
     def continuation_readers(self) -> list[tuple[RunParticipant, Callable]]:
         return _defining(self.run_participants, "read_continuation")
 
-    def add_agent_choice(self, choice: AgentChoice) -> None:
+    def add_turn_hook(self, hook: TurnHook) -> None:
         self._open()
-        self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
+        self.turn_hooks = (*self.turn_hooks, _unique(self.turn_hooks, hook, "turn hook"))
 
     def set_chat_router(self, router: ChatRouter) -> None:
         self._open()
         if self.chat_router is not None:
             raise ValueError("one chat router is supported")
         self.chat_router = _checked(router, "chat router")
-
-    def add_follow_through(self, policy: FollowThrough) -> None:
-        self._open()
-        self.follow_throughs = (*self.follow_throughs, _unique(self.follow_throughs, policy, "follow-through"))
 
     def add_question_interaction(self, interaction: QuestionInteraction) -> None:
         self._open()
@@ -538,11 +504,6 @@ class KernelExtensions:
         self._open()
         self.session_creations = (*self.session_creations,
                                   _unique(self.session_creations, participant, "session creation"))
-
-    def add_tool_restriction(self, restriction: ToolRestriction) -> None:
-        self._open()
-        self.tool_restrictions = (*self.tool_restrictions,
-                                  _unique(self.tool_restrictions, restriction, "tool restriction"))
 
     def add_auxiliary_context(self, context: AuxiliaryContext) -> None:
         self._open()

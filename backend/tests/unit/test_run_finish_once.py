@@ -50,9 +50,9 @@ async def test_a_run_that_fails_before_settling_is_finished_when_it_closes(state
     assert (await read(SessionExecution, "s1")).run_id is None
 
 
-async def test_a_run_participant_lookup_error_does_not_leave_the_run_unfinished(state, no_network, monkeypatch,
-                                                                                finishes):
-    """A ``KeyError`` from a run-end participant is not the "session deleted" that closing a run tolerates."""
+async def test_a_run_end_observer_lookup_error_does_not_leave_the_run_unfinished(state, no_network, monkeypatch,
+                                                                                   finishes):
+    """A ``KeyError`` from a run-end observer is not the "session deleted" that closing a run tolerates."""
     from agent.extensions import extensions
     from db.models.question import SessionExecution
     from tests.unit.test_durable_questions import read
@@ -61,9 +61,9 @@ async def test_a_run_participant_lookup_error_does_not_leave_the_run_unfinished(
     class _Broken:
         name = "broken"
 
-        async def finished(self, ticket, *, failed):
+        async def observe(self, fact):
             raise KeyError("missing")
-    monkeypatch.setattr(extensions(), "run_participants", (*extensions().run_participants, _Broken()))
+    monkeypatch.setattr(extensions(), "turn_hooks", (*extensions().turn_hooks, _Broken()))
     assert await harness.loop.run_loop("s1", user_id="u1") is not None
     assert (await read(SessionExecution, "s1")).run_id is None
 

@@ -14,7 +14,7 @@ depends on the session's kind.
 """
 from __future__ import annotations
 
-from agent.extensions import PlainSessionKind, SessionDefaults
+from agent.extensions import PlainSessionKind, RollingSummary, SessionDefaults
 from core.log import create_logger
 
 log = create_logger("assistant.session_kind")
@@ -30,6 +30,15 @@ SUMMARY_RULES = """This is the user's long-running conversation with their perso
 - Keep what the user wants and decided, the conversations and tasks being followed with their latest outcomes, open questions, and what the assistant promised to do.
 - Leave out personal sensitive details (health, money, relationships, identity or contact data). Never carry over something the user declined to have remembered; at most note that it was declined.
 - Long-term memories and decision notes are stored separately and arrive with every request; do not copy them here."""
+
+# One conversation for good (V2 8.6): after an ordinary turn has answered, history
+# beyond 120 model-visible messages is folded, keeping the newest 8 turns verbatim,
+# so the surface each step projects stays bounded. The summary holds the run, so
+# whatever the user says meanwhile waits behind it: gw2 2026-11-13 cut it at its
+# deadline after every turn of a call, fifteen times, each one keeping the caller's
+# next sentence waiting four minutes or more. Input already waiting goes first, and
+# an attempt cut short is not repeated for half an hour.
+ROLLING_SUMMARY = RollingSummary(messages=120, tail_turns=8, tail_tokens=16_000, seconds=180, retry_minutes=30)
 
 _REFUSALS = {
     "delete": "The fixed personal assistant cannot be deleted through session deletion",
@@ -67,7 +76,7 @@ class AssistantSessionKind(PlainSessionKind):
     uses_sandbox = False
     auto_title = False
     turn_budget = True
-    rolling_summary = True
+    rolling_summary = ROLLING_SUMMARY
     protects_current_input = True
     interruption_note_opens_turn = False
     summary_instructions = SUMMARY_RULES

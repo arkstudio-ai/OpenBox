@@ -17,7 +17,7 @@ from .contracts import (
     Meter, ModelCall, ModelMeter, Outcome, OutcomeClassifier, PLAIN_SESSION_KIND,
     PROMPT_ORDER_PROJECT_BRIEF, PlainSessionKind, Plugin, PromptRequest, PromptSection,
     QuestionInteraction, REFUSALS, ReadScope, ReasoningProfile, RecordedDecision, Recorder, RecordingIdentity,
-    RecoveryHook, Refusal, RunContinuation, RunParticipant, SessionCreation, SessionDefaults,
+    RecoveryHook, Refusal, RollingSummary, RunContinuation, RunParticipant, SessionCreation, SessionDefaults,
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
     SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolAdmission, ToolBody,
     ToolCall, ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper,

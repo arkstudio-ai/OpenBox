@@ -41,7 +41,7 @@ from agent.context.pressure import (
     COMPACTION_NEXT_STEP,
     ContextPressure,
     _find_pending_compaction,
-    roll_assistant_history,
+    roll_history,
 )
 from agent.context.stall import CONTEXT_STALLED_MESSAGE, ContextStallDetector
 from agent.extensions import KindStep, agent_session_kind, context_isolated, session_kind
@@ -684,21 +684,21 @@ def _context_turn(r: _Run, user_message, history):
                        model_id=r.model_id, user_message=user_message, history=history, config=r.config)
 
 
-async def _roll_assistant_history(r: _Run) -> None:
-    """After a settled, answered ordinary assistant turn, fold old history.
+async def _roll_history(r: _Run) -> None:
+    """After a settled, answered ordinary turn of a kind that rolls its history, fold old history.
 
     Runs once the turn's outcome is recorded, so stopping the summary or
     any failure in it never changes that outcome. The summary has its
     own deadline; the user's Stop ends it early. Only a lost lease,
     revocation or cancellation propagates. The summary itself is
-    ``agent.context.pressure.roll_assistant_history``.
+    ``agent.context.pressure.roll_history``.
     """
     from agent.driver import LeaseLostError
     from agent.extensions import current_turn_budget
     from question import runtime as question_runtime
     try:
-        await roll_assistant_history(
-            session_id=r.session_id, user_id=r.user_id, run_fence=r.run_fence,
+        await roll_history(
+            r.kind_policy.rolling_summary, session_id=r.session_id, user_id=r.user_id, run_fence=r.run_fence,
             generation=r.lease.generation, model_id=r.model_id, prefix=r.request_prefix,
             build_messages=functools.partial(_compaction_messages, r),
             load_messages=functools.partial(_load_rolling_messages, r),
@@ -2442,7 +2442,7 @@ async def _finalize_run(r: _Run):
     if (outcome == "succeeded" and not r.failed and last_finish == "stop"
             and r.kind_policy.rolling_summary and r.main_budget is not None
             and r.main_budget.mode == "ordinary" and r.config.compaction.auto):
-        await _roll_assistant_history(r)
+        await _roll_history(r)
         await r.lease.assert_current()
     await question_runtime.finish_run(r.ticket, failed=r.failed, completed=r.completed, aborted=run_aborted)
     r.run_finished = True

@@ -272,26 +272,27 @@ async def test_a_status_after_only_failed_handovers_gets_one_corrective_step(mon
 
 async def test_the_rolling_summary_waits_after_being_cut_short_and_yields_to_input():
     from agent import inbox
-    from agent.context.compaction import ROLLING_RETRY_MINUTES, rolling_summary_due
+    from agent.context.pressure import rolling_summary_due
+    from assistant.session_kind import ROLLING_SUMMARY
     from db.models.message import Message
     from session.session import create_assistant_message
     owner, _, workspace, main = await assistant()
-    assert await rolling_summary_due(main.id, owner)
+    assert await rolling_summary_due(main.id, owner, retry_minutes=ROLLING_SUMMARY.retry_minutes)
     cut = await create_assistant_message(session_id=main.id, parent_id="", model_id="m", agent="compaction",
                                          user_id=owner)
     async with get_db_session() as db:
         (await db.get(Message, cut.id)).finish = "aborted"
-    assert not await rolling_summary_due(main.id, owner)
+    assert not await rolling_summary_due(main.id, owner, retry_minutes=ROLLING_SUMMARY.retry_minutes)
     async with get_db_session() as db:
         row = await db.get(Message, cut.id)
-        row.created_at = row.created_at - timedelta(minutes=ROLLING_RETRY_MINUTES + 1)
-    assert await rolling_summary_due(main.id, owner)
+        row.created_at = row.created_at - timedelta(minutes=ROLLING_SUMMARY.retry_minutes + 1)
+    assert await rolling_summary_due(main.id, owner, retry_minutes=ROLLING_SUMMARY.retry_minutes)
     async with get_db_session() as db:
         (await db.get(Message, cut.id)).finish = "stop"
-    assert await rolling_summary_due(main.id, owner)
+    assert await rolling_summary_due(main.id, owner, retry_minutes=ROLLING_SUMMARY.retry_minutes)
     await inbox.accept_inbox_item(session_id=main.id, user_id=owner, delivery="followup", prompt="菜单上要有价格",
                                   client_id="waiting-words", origin="human", origin_ref={"actor_user_id": owner})
-    assert not await rolling_summary_due(main.id, owner)
+    assert not await rolling_summary_due(main.id, owner, retry_minutes=ROLLING_SUMMARY.retry_minutes)
 
 
 async def test_paid_confirmation_is_checked_by_shared_preparation():

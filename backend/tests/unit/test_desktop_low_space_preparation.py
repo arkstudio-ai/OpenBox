@@ -62,7 +62,7 @@ async def test_low_space_project_directory_settles_failed_with_the_user_message(
     ctx, sent, transport, manager = runtime
     _answer_with(ctx, transport, "/execute", 507, "DESKTOP_LOW_SPACE")
     with pytest.raises(DesktopLowSpace) as raised:
-        await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+        await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert raised.value.code == "DESKTOP_LOW_SPACE" and raised.value.user_message == LOW_SPACE_MESSAGE
     row, = await rows(ctx)
     assert row.operation == "project_directory" and row.state == "failed"
@@ -71,7 +71,7 @@ async def test_low_space_project_directory_settles_failed_with_the_user_message(
     assert len(sent) == 1
     # The same run reads the settled answer back instead of an uncertain send.
     with pytest.raises(DesktopLowSpace):
-        await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+        await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert len(sent) == 1 and (await rows(ctx))[0].id == row.id
 
 
@@ -91,7 +91,7 @@ async def test_another_insufficient_storage_answer_stays_uncertain(runtime):
     ctx, _, transport, manager = runtime
     _answer_with(ctx, transport, "/execute", 507, "INSUFFICIENT_STORAGE")
     with pytest.raises(RuntimePreparationUncertain):
-        await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+        await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     row, = await rows(ctx)
     assert row.state == "outcome_unknown" and row.provider_receipt != {"code": "DESKTOP_LOW_SPACE"}
 

@@ -330,8 +330,7 @@ async def _fixed_template_timeline(raw: dict, ctx: ToolContext) -> Timeline:
 
     template = ctx.fixed_video_template
     jobs = await shot_jobs(ctx, template)
-    pending = [f"cut-{n}" for n in template.generation_slots
-               if n not in jobs or jobs[n][1].status != "completed" or not jobs[n][1].output_asset_id]
+    pending = [f"cut-{n}" for n in template.missing_completed_slots(jobs)]
     if pending:
         raise ComposeRefusal("Wait for the confirmed template slots before assembling: " + ", ".join(pending))
     hints = {shot.get("asset"): shot for shot in raw.get("shots", []) if isinstance(shot, dict)
@@ -1219,8 +1218,7 @@ idempotency_key to preserve all cuts of a completed composition in this chat. \
 job_id may be omitted to use the latest completed cut. Shots \
 reference asset_ids from video_generate or share_file; assets never leave the \
 account. Use action="validate" first: it is free and reports duration and \
-warnings. Then submit and use await_ready(job_id) once for the finished playable cut. For a confirmed fixed template, \
-pass template_stage (final or master); omit the key, shot list and wait job ID. \
+warnings. Then submit and use await_ready(job_id) for the finished cut. For fixed templates use template_stage. \
 Use retry_delivery(job_id) after a watermark failure to reuse the render."""
 
 video_compose_tool = define_tool(

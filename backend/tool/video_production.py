@@ -122,14 +122,9 @@ class VideoGenerateArgs(BaseModel):
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
-        default_factory=list, max_length=200, description=(
-            "await_ready: omit for a fixed template; otherwise pass this conversation's outstanding jobs."))
-    template_slot: str | None = Field(default=None, max_length=16, description=(
-        "Select a cut slot from the confirmed template plan. The server assigns its shot number and task key."
-    ))
-    template_retry: bool = Field(default=False, description=(
-        "Retry a fixed slot after confirmed technical failure, or retake a rejected cut after Perfect Film review."
-    ))
+        default_factory=list, max_length=200, description="Outstanding jobs for await_ready.")
+    template_slot: str | None = Field(default=None, max_length=16, description="Approved template cut slot.")
+    template_retry: bool = Field(default=False, description="Retry this template cut.")
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180, description=(
         "Stable per take: reuse on retry; change only for a requested fresh take."
     ))
@@ -4239,16 +4234,12 @@ async def execute_transcribe(args: VideoTranscribeArgs, ctx: ToolContext) -> Too
 # Keep shared rules here and parameter-specific rules on their fields: both
 # are sent on every request, so repeating the workflow inflates the schema.
 VIDEO_GENERATE_DESCRIPTION = """\
-Generate video. models lists capabilities; validate checks the shot and owned inputs without rendering. \
-prepare_template loads a reusable storyboard and its reference frames. Submit a confirmed shot with a stable idempotency_key. \
-Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech=true for shots without speech. \
-Honor the selected model and asset roles. Clarify ambiguous asset intent; do not add a separate fee confirmation. \
-status without job_id recovers chat jobs. Submit each shot as soon as its frames are ready. When blocked, \
-await_ready(job_ids=[all outstanding IDs]) returns background_review shots together with picture, transcript and timings; ordinary shots return as ready. \
-retry_rejected(job_id) replays an unaccepted shot only when the App explicitly authorizes its retry. \
-For ordinary generation, use a new key for a requested fresh take. For a confirmed fixed template, select \
-template_slot and omit shot and idempotency_key; await_ready takes no IDs. \
-fetch materializes an owned video; attach shows its playable card."""
+Generate video. Use models for capabilities, validate for a free check, and prepare_template for reference frames. \
+Submit approved shots with stable keys, without a separate fee confirmation. Honor the selected model and input roles. \
+Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech for silent shots. Status without job_id recovers chat jobs. \
+Use await_ready for all outstanding jobs and reviews. A requested fresh take uses a new key. \
+retry_rejected requires explicit App authorization. fetch materializes an owned video; attach displays it. \
+For fixed templates follow the active workflow skill."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\
 Transcribe owned audio/video directly using asset_id and idempotency_key. \

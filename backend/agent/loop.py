@@ -3,7 +3,7 @@ import asyncio
 import copy
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -1584,12 +1584,17 @@ async def run_loop(
                 inherited_authority,
             )
             from light.production_form import refresh_copy_check, restrict_guided_tools, turn_action, turn_instruction
-            from light.fixed_template import for_form as fixed_template_for_form
+            from light import fixed_template
             guided_action = turn_action(session, last_user)
             copy_check_pending = await refresh_copy_check(session, guided_action)
-            fixed_video_template = (fixed_template_for_form(session.light_production)
+            fixed_video_template = (fixed_template.for_form(session.light_production)
                                     if guided_action == "render" and session.light_entry == "video" else None)
-            eligible_tools = restrict_guided_tools(eligible_tools, session, guided_action)
+            fixed_stage = None
+            required_tools = frozenset()
+            if fixed_video_template and session.light_production["run"].get("copy_fit") not in {"pending", "review"}:
+                fixed_stage = await fixed_template.tool_stage(fixed_video_template, user_id=user_id, session_id=session_id)
+                required_tools = frozenset({"video_generate" if fixed_stage == "generate" else "video_compose"})
+            eligible_tools = restrict_guided_tools(eligible_tools, session, guided_action, fixed_stage=fixed_stage)
             assistant_view = None
             if session.kind == "assistant":
                 from assistant.runtime import runtime_view
@@ -1648,6 +1653,8 @@ async def run_loop(
                     session_id=session_id,
                     user_id=user_id,
                 )
+                if required_tools:
+                    exposure_signals = replace(exposure_signals, required_tool_ids=required_tools)
             tool_scope = ((exposure_user.id, model_id)
                           if session.kind == "normal" and agent_name == "build" and exposure_mode == "portable"
                           else None)
@@ -1795,7 +1802,7 @@ async def run_loop(
                 # Same static authority as initial resolution. Never add a
                 # newly found tool to this response's execution lookup.
                 permitted = restrict_tools(resolved.tools, inherited_authority)
-                permitted = restrict_guided_tools(permitted, session, guided_action)
+                permitted = restrict_guided_tools(permitted, session, guided_action, fixed_stage=fixed_stage)
                 permitted = {name: info for name, info in permitted.items()
                              if info.id not in ASSISTANT_TOOLS | COORDINATION_TOOLS}
                 if isolated_memory:
@@ -1927,7 +1934,6 @@ async def run_loop(
                             log.debug("memory usage not recorded (%s)", type(recall_exc).__name__)
                     ctx.memory_debug_run_id = memory_bundle.get("run_id")
                     if memory_bundle.get("_semantic_packet"):
-                        from dataclasses import replace
                         from memory.packet import ReadBudget
                         ctx.memory_read_budget = memory_bundle.setdefault("_read_budget", ReadBudget())
                         if memory_bundle["_turn"].deferred_read and ctx.memory_read_budget.prepared is not None:
@@ -2393,7 +2399,10 @@ async def run_loop(
                 else payload_metrics.tool_count
             )
             exposure_config = config.tool_exposure
+            unavailable_required_tools = required_tools - runtime.step_executable_ids
             try:
+                if unavailable_required_tools:
+                    raise RuntimeError(f"Required workflow tools are unavailable: {', '.join(sorted(unavailable_required_tools))}")
                 enforce_serialized_payload_limits(
                     exposure_mode=exposure_mode,
                     catalogue_wire_chars=catalogue_wire_chars,
@@ -2406,7 +2415,7 @@ async def run_loop(
                 # step, fail identically and finally leave the turn "aborted"
                 # with no explanation. Close it once, visibly, before any
                 # provider request or tool execution.
-                log.error("Tool definition budget refused session=%s agent=%s: %s",
+                log.error("Tool exposure refused session=%s agent=%s: %s",
                           session_id, agent_name, budget_error)
                 failed = True
                 last_step_info = await create_assistant_message(session_id, last_user.id,
@@ -2417,9 +2426,11 @@ async def run_loop(
                     is_new=True, user_id=user_id, run_fence=run_fence)
                 public_error = await _close_failed_provider_step(last_step_info, session_id=session_id,
                     user_id=user_id, run_fence=run_fence, step=step, start_snapshot=None, duration=0,
-                    code="TOOL_DEFINITION_BUDGET",
-                    message="这一步需要的工具说明超出了当前模型请求的上限，尚未发送给模型，也没有执行任何工具。"
-                            "已完成的成果不受影响；请稍后继续，或联系管理员调整工具配置。")
+                    code="REQUIRED_WORKFLOW_TOOL_UNAVAILABLE" if unavailable_required_tools else "TOOL_DEFINITION_BUDGET",
+                    message=("当前制作所需的工具暂时不可用。已保存的素材和制作进度可以在恢复后继续使用。"
+                             if unavailable_required_tools else
+                             "这一步需要的工具说明超出了当前模型请求的上限，尚未发送给模型，也没有执行任何工具。"
+                             "已完成的成果不受影响；请稍后继续，或联系管理员调整工具配置。"))
                 bus.publish(SESSION_ERROR, {"userId": user_id, "sessionId": session_id,
                     "generation": lease.generation, "error": public_error})
                 last_assistant_msg = last_step_info
@@ -2478,7 +2489,6 @@ async def run_loop(
                 session_id=session_id,
             )
 
-            from dataclasses import replace
             from agent.context_budget import RequestPrefix, count_payload, measure_request, stage_summary_threshold
 
             stage_threshold = (

@@ -191,6 +191,7 @@ class ExposureSignals:
     browser_workflow_active: bool = False
     deliverable_asset_ids: tuple[str, ...] = ()
     signal_errors: tuple[str, ...] = ()
+    required_tool_ids: frozenset[str] = frozenset()
 
 
 def _normalized_schema(tool: ToolInfo) -> dict:
@@ -546,6 +547,13 @@ def portable_plan(
         if entry and entry.source == "builtin" and entry.plane == "platform" and tool_id not in direct:
             direct.add(tool_id)
             reasons[tool_id] = "turn_reuse"
+
+    # Only trusted workflow state can require a tool already allowed for this step.
+    for tool_id in signals.required_tool_ids & eligible:
+        entry = catalog.entries[tool_id]
+        if entry.source == "builtin" and entry.plane == "platform":
+            direct.add(tool_id)
+            reasons[tool_id] = "required"
 
     direct_ids = tuple(sorted(direct))
     deferred_ids = tuple(sorted(eligible - direct))

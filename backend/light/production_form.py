@@ -318,7 +318,7 @@ async def refresh_copy_check(session, action):
     return fresh.get("copy_fit") == "pending"
 
 
-def restrict_guided_tools(tools, session, action):
+def restrict_guided_tools(tools, session, action, *, fixed_stage: Literal["generate", "compose"] | None = None):
     bound = {"light_remake", "light_wan_story", "light_gallery"}
     if not getattr(session, "light_production", None):
         return {name: tool for name, tool in tools.items() if tool.id not in bound | {"light_production_form"}}
@@ -357,6 +357,8 @@ def restrict_guided_tools(tools, session, action):
         if session.light_entry == "video" and fixed_template.for_form(session.light_production):
             # The bound skill and model-specific guidance are already in the request.
             allowed.discard("skill")
+            if fixed_stage == "generate":
+                allowed.discard("video_compose")
     else:
         return {name: tool for name, tool in tools.items() if tool.id not in bound}
     return {name: tool for name, tool in tools.items() if tool.id in allowed}

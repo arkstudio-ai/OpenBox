@@ -107,6 +107,7 @@ class ToolPermissionPolicy:
         input_reference: bool = False,
         aliases: tuple[tuple[str, bool], ...] = (),
         tool: ToolInfo | None = None,
+        nested: bool = False,
     ) -> ToolResult | None:
         """Apply doom-loop and permission policy to direct and nested calls.
 
@@ -114,7 +115,8 @@ class ToolPermissionPolicy:
         tool's legacy name, ``DelegatedToolArguments.permission_aliases``).
         ``tool`` is the called definition, whose declared subjects the rules
         match; without it the step's or the registered one is used
-        (``declared_tool``).
+        (``declared_tool``). ``nested`` marks a call made inside a running
+        call's body: its approval card binds no part and only lives with the run.
         """
         if input_reference:
             if not check_only:
@@ -208,22 +210,36 @@ class ToolPermissionPolicy:
         space_kind = execution_space_kind(ctx)
 
         try:
+            # Every plane is decided before anyone is asked: a later deny is
+            # never hidden behind an earlier ask, and the planes that ask share
+            # one card (question.approvals).
+            asks = []
             for permission_name, patterns in checks:
-                await perm_mod.ask(
-                    session_id=self.session_id,
-                    permission=permission_name,
-                    patterns=patterns,
-                    input_data=args,
-                    config_rules=planes.trusted,
-                    guard_rules=planes.guards,
-                    authority_rulesets=planes.inherited,
-                    authority_guard_rulesets=planes.inherited_guards,
-                    always=self._always_patterns(patterns),
-                    user_id=self.user_id,
-                    project_id=project_id,
-                    execution_space_kind=space_kind,
-                    **({"allow_prompt": False} if check_only else {}),
-                )
+                try:
+                    await perm_mod.ask(
+                        session_id=self.session_id,
+                        permission=permission_name,
+                        patterns=patterns,
+                        input_data=args,
+                        config_rules=planes.trusted,
+                        guard_rules=planes.guards,
+                        authority_rulesets=planes.inherited,
+                        authority_guard_rulesets=planes.inherited_guards,
+                        user_id=self.user_id,
+                        project_id=project_id,
+                        execution_space_kind=space_kind,
+                        allow_prompt=False,
+                    )
+                except perm_mod.PermissionApprovalRequiredError:
+                    asks.append({"permission": permission_name, "patterns": list(patterns),
+                                 "always": self._always_patterns(patterns)})
+            if asks:
+                if check_only:
+                    raise perm_mod.PermissionApprovalRequiredError(tool_id)
+                from question import approvals
+                await approvals.authorize(ctx, session_id=self.session_id, user_id=self.user_id, tool=tool_id,
+                                          args=args, checks=asks, project_id=project_id,
+                                          execution_space_kind=space_kind, nested=nested)
         except perm_mod.PermissionApprovalRequiredError:
             return ToolResult(title="Permission required",
                 output=f"Approval is required before running {tool_id}.",

@@ -9,7 +9,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from bus import bus
-from bus.events import PERMISSION_ASKED, PERMISSION_REPLIED
+from bus.events import PERMISSION_ASKED, PERMISSION_GRANTED, PERMISSION_REPLIED
 from core.identifier import generate_id
 from core.log import create_logger
 from core.wildcard import match as wildcard_match
@@ -827,6 +827,40 @@ async def reply(
     })
 
 
+async def record_grant_locked(db, user_id: str, rules: list[Rule], project_id: str | None,
+                              execution_space_kind: str | None) -> list[Rule]:
+    """Store an "always" answer's rules in the caller's transaction; the rules it granted.
+
+    A rule already stored with the same scope is not stored twice. The caller
+    merges the result into the caches once it commits (``remember_grant``).
+    """
+    from sqlalchemy import select
+    from db.models.permission import PermissionRule
+    scope = (PermissionRule.project_id.is_(None) if not project_id else PermissionRule.project_id == project_id,
+             PermissionRule.execution_space_kind.is_(None) if not execution_space_kind
+             else PermissionRule.execution_space_kind == execution_space_kind)
+    stored = set((await db.execute(select(PermissionRule.permission, PermissionRule.pattern).where(
+        PermissionRule.user_id == user_id, PermissionRule.action == "allow", *scope))).all())
+    now = datetime.now(timezone.utc)
+    for rule in rules:
+        if (rule.permission, rule.pattern) not in stored:
+            stored.add((rule.permission, rule.pattern))
+            db.add(PermissionRule(id=generate_id(), user_id=user_id, project_id=project_id or None,
+                                  execution_space_kind=execution_space_kind or None, permission=rule.permission,
+                                  pattern=rule.pattern, action=rule.action, created_at=now))
+    return rules
+
+
+def remember_grant(user_id: str, rules: list[Rule], project_id: str | None,
+                   execution_space_kind: str | None) -> None:
+    """After the grant committed: cache it here, and tell every other worker (``permission.granted``)."""
+    for rule in rules:
+        _cache_rule(user_id, rule, project_id, execution_space_kind)
+    bus.publish(PERMISSION_GRANTED, {"userId": user_id, "project_id": project_id,
+                                     "execution_space_kind": execution_space_kind,
+                                     "granted_rules": [rule.model_dump() for rule in rules]})
+
+
 def _sync_grants_from_bus(event: dict[str, Any]) -> None:
     """Keep already-warm worker caches coherent with durable Always replies."""
     data = event.get("data") or {}
@@ -837,7 +871,7 @@ def _sync_grants_from_bus(event: dict[str, Any]) -> None:
         _cache_rule(user_id, rule, *_reply_scope(data))
 
 
-bus.subscribe(PERMISSION_REPLIED, _sync_grants_from_bus)
+bus.subscribe(PERMISSION_GRANTED, _sync_grants_from_bus)
 
 
 def list_pending(user_id: str | None = None) -> list[PermissionRequest]:

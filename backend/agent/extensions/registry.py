@@ -609,8 +609,8 @@ def lifecycle_hooks(plugin) -> tuple[str, ...]:
     return tuple(hook for hook in LIFECYCLE_HOOKS if getattr(plugin, hook, None) is not None)
 
 
-#: Continuation kinds the kernel applies itself (question/continuation.py).
-KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter"})
+#: Continuation kinds the kernel applies itself (question/continuation.py; ``approval``: question/approvals.py).
+KERNEL_CONTINUATIONS = frozenset({"question", "plan_enter", "approval"})
 
 
 async def _lifecycle(plugin, hook: str, app, *, propagate: bool = False) -> None:

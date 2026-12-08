@@ -272,13 +272,13 @@ async def test_permanent_continuation_error_preserves_answer_and_rolls_back_appr
 
 
 async def test_unknown_continuation_kind_waits_for_a_process_that_knows_it(state, monkeypatch, caplog):
-    # A newer release files a kind this worker has no handler for (durable approval
-    # cards while old and new processes overlap): the answer and the resume intent
+    # A newer release files a kind this worker has no handler for (a new card
+    # kind while old and new processes overlap): the answer and the resume intent
     # stay for a process that knows the kind, instead of ending the session in error.
     request_id = await checkpoint()
     async with database.get_db_session() as db:
         row = await db.get(QuestionCheckpoint, request_id)
-        row.continuation = {**row.continuation, "kind": "approval"}
+        row.continuation = {**row.continuation, "kind": "survey"}
     await q.reply(request_id, [["Yes"]], "u1")
     started = []
 
@@ -305,17 +305,17 @@ async def test_unknown_continuation_kind_waits_for_a_process_that_knows_it(state
             async with database.get_db_session() as db:
                 (await db.get(SessionExecution, "s1")).next_attempt_at = runtime.now() - timedelta(seconds=1)
         assert not [e for e in state if e[0] == "session.error"]
-        assert any("'approval'" in record.getMessage() for record in caplog.records)
+        assert any("'survey'" in record.getMessage() for record in caplog.records)
 
-        class Approval:
-            kind = "approval"
+        class Survey:
+            kind = "survey"
 
             async def apply_locked(self, db, session, row, answer):
-                return {"title": "Allowed", "output": "allowed", "metadata": answer.metadata}, []
+                return {"title": "Answered", "output": "answered", "metadata": answer.metadata}, []
 
         from kernel_plugins import production_extensions
         newer = production_extensions()
-        newer.add_question_continuation(Approval())
+        newer.add_question_continuation(Survey())
         with ext.use(newer):
             await worker.tick()
             await asyncio.gather(*worker.runs.values())

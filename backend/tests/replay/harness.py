@@ -23,7 +23,7 @@ are served in request order, including compaction requests. A tool entry is
 entry with its name and arguments (calls from one reply run concurrently, and
 their bodies may start in either order; the loop still persists them in call
 order) and a call with no entry fails the case. ``answers`` reply to question cards,
-``approvals`` to permission requests. A turn may also carry the user
+``approvals`` to approval cards (by option). A turn may also carry the user
 message's ``format`` (structured output) and ``origin_ref`` (a human input's
 reference, e.g. its device locale). Optional: ``config`` (``permission``,
 ``tool_exposure``, ``memory``), ``skills`` (name -> SKILL.md text),
@@ -420,20 +420,22 @@ async def _run_turn(turn: dict, permissions: list[dict]) -> None:
 
 
 async def _approve(run: asyncio.Future, action: str) -> dict:
-    """Reply to the permission request the running loop is waiting on; return what was asked."""
-    from permission import permission
+    """Answer the approval card the running loop is waiting on by its option text; return what was asked."""
+    from question import approvals, question
 
     deadline = asyncio.get_running_loop().time() + RUN_TIMEOUT_SECONDS
-    while not (pending := permission.list_pending(USER)):
+    while not (pending := [request for request in await question.list_pending(USER)
+                           if (request.questions[0].detail or {}).get("kind") == approvals.KIND]):
         if run.done():
             raise ScriptMismatch("the run finished without asking for the scripted permission")
         if asyncio.get_running_loop().time() > deadline:
             raise ScriptMismatch("no permission request appeared")
         await asyncio.sleep(0.005)
-    assert len(pending) == 1, f"expected one pending permission request, found {len(pending)}"
+    assert len(pending) == 1, f"expected one pending approval card, found {len(pending)}"
     asked = pending[0]
-    await permission.reply(asked.id, action, user_id=USER)
-    return {"tool": asked.tool, "patterns": list(asked.patterns), "input": asked.input, "reply": action}
+    detail = asked.questions[0].detail
+    await question.reply(asked.id, [[dict(approvals.OPTIONS)[action]]], user_id=USER)
+    return {"tool": detail["tool"], "patterns": list(detail["patterns"]), "input": detail["input"], "reply": action}
 
 
 async def _answer_question(answers: list[list[str]]) -> None:

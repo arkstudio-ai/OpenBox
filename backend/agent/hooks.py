@@ -368,7 +368,8 @@ class ToolHooks(ToolPermissionPolicy):
         ):
             async def _authorize_nested(nested_tool_id: str, nested_args: dict, *, check_only: bool = False):
                 return await self.authorize_tool(
-                    nested_tool_id, nested_args, ctx=current_tool_context() or run_ctx, check_only=check_only
+                    nested_tool_id, nested_args, ctx=current_tool_context() or run_ctx, check_only=check_only,
+                    nested=True,
                 )
 
             run_ctx._authorize_tool = _authorize_nested

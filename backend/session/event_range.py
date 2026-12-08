@@ -646,7 +646,6 @@ async def finalize_compaction_replacement(
     model_id: str,
     usage: Mapping[str, Any] | None,
     run_fence: RunFence | None,
-    assistant_manifest: dict | None = None,
 ) -> int:
     """CAS and atomically commit summary, descriptor, and provenance event."""
     if source_token_count <= 0 or summary_token_count >= source_token_count:

@@ -33,7 +33,7 @@
 | `uses_sandbox` | `_start_run` 准备沙箱；`inbox.deliver_claimed_attachments`（不用沙箱时附件只留资产引用） | 是 | 否 |
 | `auto_title` | `_resolve_step_agent` 起标题任务 | 是 | 否 |
 | `turn_budget` | `_resolve_step_agent` 开回合预算（预算本身仍是结局组的事） | 否 | 是 |
-| `rolling_summary`、`summary_instructions` | `_finalize_run` 之后的滚动摘要；`_size_step_request` 和 `_roll_assistant_history` 的摘要规则 | 否 / 无 | 是 / `SUMMARY_RULES`（原 `agent/compaction.py` 的 `ASSISTANT_SUMMARY_RULES`，逐字搬到 `assistant/session_kind.py`） |
+| `rolling_summary`、`summary_instructions` | `_finalize_run` 之后的滚动摘要（`agent/context/pressure.py` 的 `roll_history` 按策略给的 `RollingSummary` 决定何时折叠、保留几轮、截止时间和被截断后的冷却）；`_size_step_request` 和 `_roll_history` 的摘要规则 | `None` / 无 | `ROLLING_SUMMARY`（超过 120 条折叠，保留最近 8 轮、至多 16,000 token，180 秒截止，被截断后 30 分钟内不重试）/ `SUMMARY_RULES`（原 `agent/compaction.py` 的 `ASSISTANT_SUMMARY_RULES`，逐字搬到 `assistant/session_kind.py`） |
 | `protects_current_input` | `session/event_range.py` 压缩时保护本次运行的人工输入 | 否 | 是 |
 | `interruption_note_opens_turn`、`interruption_marker()` | `agent_event_log` 判断服务端的"上次被停止"说明算不算一个回合；`session/abort.py` 写这条说明时的消息字段 | 是 / `{}` | 否 / 以 `assistant` 身份、`system_recovery` 来源写 |
 | `reserved_tools` | `_assemble_step_tools` 的可用工具和提示词工具名单、`_activate_tool_catalog`（`reserved_tools(kind)`：别的类型保留的工具） | 空 | `ASSISTANT_TOOLS | COORDINATION_TOOLS` |

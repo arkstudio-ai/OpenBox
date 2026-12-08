@@ -4,7 +4,8 @@ The tool wrapper that fences every sandbox request a tool body makes
 (``sandbox.resource_operation.run_tool_resource_scope``), the outermost
 wrapper around the body, as ``define_tool`` called it before; the execution
 space; the effect adapters of the desktop requests it sends; the evidence
-kind its runtime operations append.
+kind its runtime operations append; and the system prompt's sections about
+the workspace (sandbox/prompt.py).
 
 The method resolves the sandbox function when it is called, so the same
 function runs with the same arguments and a test that patches it still
@@ -73,9 +74,12 @@ class SandboxPlugin:
     name = "sandbox"
 
     def register(self, registry) -> None:
+        from sandbox.prompt import SECTIONS
         registry.set_execution_space(SandboxExecutionSpace())
         registry.add_tool_wrapper(ToolResourceScope())
         for adapter in DESKTOP_ADAPTERS:
             registry.add_effect_adapter(DesktopEffects(adapter))
         # The runtime request a desktop operation recorded (sandbox/runtime_operation.py).
         registry.add_evidence_kinds({"resource.runtime_requested"})
+        for section in SECTIONS:
+            registry.add_prompt_section(section)

@@ -241,6 +241,11 @@ class PromptRequest:
     #: The kernel's calendar line (date, time zone, accepted time) and the device language.
     calendar: str = ""
     language: str | None = None
+    #: The sandbox working directory of the run.
+    workdir: str = "/workspace"
+    #: The agent's prompt is the base prompt (agent/prompts/system.py): build and
+    #: plan, not a Task preset that carries its own accepted prompt.
+    base_prompt: bool = False
 
 
 class PromptSection(Protocol):
@@ -1144,6 +1149,24 @@ class SessionDefaults:
     memory_policy: str
 
 
+@dataclass(frozen=True, slots=True)
+class RollingSummary:
+    """How a kind folds old history after an answered ordinary turn (``agent.context.pressure.roll_history``).
+
+    Once the model surface holds more than ``messages`` messages, the history
+    is summarized with the kind's ``summary_instructions``, keeping the newest
+    ``tail_turns`` turns (at most ``tail_tokens``) verbatim. The summary has
+    its own ``seconds`` deadline and yields to input that arrives meanwhile;
+    one that was cut short is not tried again for ``retry_minutes``.
+    """
+
+    messages: int
+    tail_turns: int
+    tail_tokens: int
+    seconds: float
+    retry_minutes: int
+
+
 class TurnBudget(Protocol):
     """What the agent loop uses of a run's turn budget (``SessionKindPolicy.open_turn_budget``).
 
@@ -1273,7 +1296,8 @@ class SessionKindPolicy(SessionStepPolicy, SessionTransactionPolicy, Protocol):
       ``TurnInputRefused`` to close the turn without dispatch. A kind that
       sets ``turn_budget`` implements it; ``PlainSessionKind`` opens none.
     - ``rolling_summary``: an answered ordinary turn folds old history afterwards
-      with ``summary_instructions``, which compaction also uses.
+      as this ``RollingSummary`` says (None: never), with ``summary_instructions``,
+      which compaction also uses.
     - ``protects_current_input``: compaction keeps this run's human input verbatim.
     - ``interruption_note_opens_turn``: the server's note about an earlier stop
       starts a turn; ``interruption_marker`` adds the note's message fields.
@@ -1303,7 +1327,7 @@ class SessionKindPolicy(SessionStepPolicy, SessionTransactionPolicy, Protocol):
     uses_sandbox: bool
     auto_title: bool
     turn_budget: bool
-    rolling_summary: bool
+    rolling_summary: RollingSummary | None
     protects_current_input: bool
     interruption_note_opens_turn: bool
     reserved_tools: frozenset[str]
@@ -1329,7 +1353,7 @@ class PlainSessionKind:
     uses_sandbox = True
     auto_title = True
     turn_budget = False
-    rolling_summary = False
+    rolling_summary: RollingSummary | None = None
     protects_current_input = False
     interruption_note_opens_turn = True
     reserved_tools: frozenset[str] = frozenset()

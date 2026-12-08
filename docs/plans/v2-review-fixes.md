@@ -1,6 +1,6 @@
 # 修复 v2 审查发现的缺陷并收敛剩余的内核耦合
 
-- 状态：实施中（第 0 至 3 批已合入 v2，第 4 批进行中，见[实施记录](#实施记录)）
+- 状态：实施中（第 0 至 3 批已合入 v2，第 4、5 批进行中，见[实施记录](#实施记录)）
 - 负责模块：Agent 内核（`backend/agent/`、`backend/session/`、`backend/question/`、`backend/permission/`、`backend/snapshot/`、`backend/tool/framework/`）、Skill、MCP、计费、沙箱与无影桌面的接入层
 - 基于：`v2@3edb4bf8`，对照 `main@22e77932` 与 DSH `0.2.3-alpha.2` · 关联：[计划 2](agent-kernel-refactor.md)、[计划 3](agent-media-refactor.md)、[计划 4](agent-step-context-refactor.md)、[停止时把排队消息退回输入框](stop-returns-queued-input.md)
 
@@ -434,7 +434,7 @@ v2 当前的结构规模：`_Run` 74 个槽位，`_Step` 43 个，`ToolContext` 
   3. 合并记忆上下文，中。`ContextProvider`、`ContextRun`、`ContextIsolation`、`TransientOutput`、`HistoryProjection` 合成一个上下文来源契约。实现者只有记忆和 Skill 的投影。
   4. 其余可以合并的：`step.pre`（`AgentChoice`、`HoldCheck` 的步骤点、`ToolPack.admit`）、`request` 与 `request.error`（`OutcomeClassifier`、`CallWrapper` 的模型部分）、`turn.stopping`（`FollowThrough`）、`observe`（记录、计时，以及提问、审批、运行参与者里只做通知的那一半，改到提交之后触发）。
   5. 拆分交互接口，大，风险高，涉及 `backend/question/runtime.py` 的事务。等第二个产品需要卡片归属时再做。在此之前在插件契约里记一笔：这两个接口按决定保持为助理的镜像。
-- 保留专用契约的：Inbox 的带类型事件和 `SettlementParticipant`、`RunParticipant`、`ModelMeter` 与 `FileDelivery`、带准入回执的 `TurnBudget`（[ADR 0001](../decisions/0001-budget-admission-receipt.md)）、`EffectReconciler`、`ExecutionSpace`、`SessionKindPolicy`。它们在内核事务里执行、有锁顺序，或者涉及扣费。
+- 保留专用契约的：Inbox 的带类型事件和 `SettlementParticipant`、`RunParticipant`、`ModelMeter` 与 `FileDelivery`、带准入回执的 `TurnBudget`（[ADR 0001](../decisions/0001-budget-admission-receipt.md)）、`EffectAdapter`（原 `EffectReconciler`，#337 改名）、`ExecutionSpace`、`SessionKindPolicy`。它们在内核事务里执行、有锁顺序，或者涉及扣费。
 
 **重构 16 · 产品的后台服务由各自的插件启动和停止**
 
@@ -628,7 +628,7 @@ v2 当前的结构规模：`_Run` 74 个槽位，`_Step` 43 个，`ToolContext` 
 |---|---|---|
 | 1 | 核对手工移植后记录 `merge -s ours 8f22ffc2`。核对出的 9 处遗漏和 3 处差异在同一个 PR 里补齐 | PR #325 |
 | 2 | 保留 main 的合作方推理档位合同 | PR #325 |
-| 3 | 「始终允许」只对会话所在项目生效，敏感路径按确切目标记忆。按执行空间区分需要新列，随第 6 批的[持久审批](durable-approvals.md)一起做 | PR #320；其余见第 6 批 |
+| 3 | 「始终允许」只对会话所在项目生效，敏感路径按确切目标记忆，并按执行空间区分（`permission_rules.execution_space_kind`，存量规则为空、对所有执行空间生效） | PR #320、#342 |
 | 4 | 不看 gw2 配置，缺陷 21 照样留在第 1 批修 | PR #314 |
 | 5 | 平台加载器和 `tool.*` 别名都保留。重启条件：运维清点出各主机的插件目录 | 已搁置 |
 | 6 | 固定模型继续走 Chat Completions，改由 `ModelProfile.channel` 明示 | PR #330 |
@@ -698,7 +698,8 @@ v2 当前的结构规模：`_Run` 74 个槽位，`_Step` 43 个，`ToolContext` 
 | 1 | #314：缺陷 21、26、27、29。#315：缺陷 11、12。#316：缺陷 1、2、3 |
 | 2 | #317：缺陷 22 至 25，重构 21。#318：缺陷 7 至 10。#319：缺陷 4、5（随重构 4）、6，重构 7 的第 1、3 步。#320：缺陷 17 至 20、28、30。#323：重构 11，缺陷 13 至 16。补漏：#321、#322 |
 | 3 | #324：重构 14，重构 15 的第 1 步。#329：重构 18，开关去留 |
-| 4（进行中） | #330：重构 19。#333：重构 5 的第 3、4 步，重构 7。未合：重构 24 与重构 25 除持久审批以外的部分，重构 12、13，重构 5 的第 2 步和评测，重构 8、9、10，重构 15 的第 2 至 4 步，重构 3、16、17 |
-| 5、6 | 未开始。第 6 批的两份设计由 #328 合入，待拍板各项已经定稿 |
+| 4（进行中） | #330：重构 19。#333：重构 5 的第 3、4 步，重构 7。#337：重构 24，重构 25 除持久审批以外的部分。#338、#341：重构 5 的第 2 步和评测。#342：重构 12、13，缺陷 28 的执行空间区分；#343 是它的跟进。#345：重构 15 的第 2 至 4 步。#347：重构 8、10，重构 9 第 2 步里 Light 示例门改读正文摘要的部分。未合：重构 9 第 2 步的合成工具片段，重构 3、16、17 |
+| 5（进行中） | #344：重构 23。#348：重构 6，新表 `model_request_contents`（迁移 `mr6d2b9e4a17`）。未合：重构 2、20、22 |
+| 6 | 未开始。两份设计由 #328 合入，待拍板各项由 #336 定稿 |
 
-批次之外的修补：#326（Web 测试）、#327（Action Server 版本号）、#331（7 个过时测试和 SQLite 迁移）、#334（测试依赖 psutil）、#335（合作方会话视频理解的积分）。
+批次之外的修补：#326（Web 测试）、#327（Action Server 版本号）、#331（7 个过时测试和 SQLite 迁移）、#334（测试依赖 psutil）、#335（合作方会话视频理解的积分）、#336（本稿的决定和实施记录）、#346（4 个过时或依赖执行顺序的测试）。

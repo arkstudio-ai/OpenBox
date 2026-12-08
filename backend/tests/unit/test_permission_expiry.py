@@ -69,6 +69,7 @@ def request_data(expires_in):
 @pytest.fixture(autouse=True)
 def isolated_state(monkeypatch):
     permission_mod._approved.clear()
+    permission_mod._project_approved.clear()
     permission_mod._loaded_users.clear()
     permission_mod._pending.clear()
     monkeypatch.setattr(permission_mod.bus, "publish", lambda *_a, **_k: None)
@@ -81,6 +82,7 @@ def isolated_state(monkeypatch):
     monkeypatch.setattr(permission_mod, "_push_resolved", quiet)
     yield
     permission_mod._approved.clear()
+    permission_mod._project_approved.clear()
     permission_mod._loaded_users.clear()
     permission_mod._pending.clear()
 

@@ -102,7 +102,7 @@ async def test_ordinary_model_projection_already_has_directory_without_a_lookup_
 async def test_current_directory_survives_old_chat_but_never_displaces_current_input(monkeypatch):
     from types import SimpleNamespace
     from assistant.projection import project_main_messages
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     owner, _, workspace, main = await assistant()
     ctx, lease, human = await main_turn(owner, workspace, main, "把刚才的方案补上预算")

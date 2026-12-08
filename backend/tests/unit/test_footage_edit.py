@@ -388,7 +388,7 @@ async def test_a_delivered_cut_leaves_the_conversation_loadable_after_an_agent_t
     """2026-11-04 QWH: the owner's 「就这么剪」 ran an agent turn; the cut was delivered under it as a bare
     assistant message, and every later turn failed to load (assistant tail has no User turn anchor)."""
     from agent.driver import reserve_run
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     from session.session import create_user_message
     from video import compose_recovery as cr
     user, session, ids = await _owner_with_clips([15], audio=[False])

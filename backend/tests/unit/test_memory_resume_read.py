@@ -92,7 +92,7 @@ async def test_canonical_storage_roundtrip_restores_plan_but_revoked_session_sti
     from db.models.session import Session
     from memory.policy import MemoryAccessDenied
     from session.session import create_user_message, create_assistant_message, save_part
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     config, original = await context(monkeypatch)
     config.lazy_read_planning = True
     human = await create_user_message(original.session_id, original.query, user_id=original.user_id,

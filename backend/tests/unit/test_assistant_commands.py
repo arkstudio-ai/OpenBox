@@ -19,7 +19,7 @@ from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantCommand, AssistantTask, TaskSubmission
 from db.models.session import Session
 from db.models.workspace import WorkspaceMember
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
 

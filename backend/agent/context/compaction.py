@@ -833,7 +833,7 @@ async def _publish_replacement(
     """After the replacement committed: its events, the continuation input and the context size."""
     from agent.recording import context_of
     from bus.events import MESSAGE_UPDATED, PART_UPDATED, SESSION_UPDATED
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     from session.session import create_user_message, get_session, update_session, update_session_tokens
 
     session_id, user_id, run_fence, assistant = attempt.session_id, attempt.user_id, attempt.run_fence, attempt.assistant
@@ -1386,7 +1386,7 @@ async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggres
     if not _prune_enabled():
         return
 
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     # Cleanup must inspect the same canonical transcript authority as the
     # provider loop. SQL Parts are the mutation target, never a context
@@ -1395,7 +1395,6 @@ async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggres
         session_id,
         user_id=user_id or "default",
         run_fence=run_fence,
-        repair_tail=False,
     )
     msgs = list(surface.messages)
 

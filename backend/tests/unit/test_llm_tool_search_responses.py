@@ -604,8 +604,8 @@ async def test_native_rebuild_refreshes_both_system_prompts_from_their_original_
 
     surface = SimpleNamespace(event_sequence=2, event_digest="b" * 64)
     checkpoint = AsyncMock()
-    monkeypatch.setattr("session.agent_event_log.load_canonical_model_surface", AsyncMock(return_value=surface))
-    monkeypatch.setattr("session.agent_event_log.checkpoint_model_request", checkpoint)
+    monkeypatch.setattr("session.request_checkpoint.load_canonical_model_surface", AsyncMock(return_value=surface))
+    monkeypatch.setattr("session.request_checkpoint.checkpoint_model_request", checkpoint)
     monkeypatch.setattr("question.runtime.assert_current", AsyncMock())
     _, plan = _native_plan()
     provider = loop._ProviderStep(native_plan=plan,
@@ -1080,7 +1080,7 @@ async def test_real_responses_adapter_pre_stream_fallback_is_one_portable_reques
     from agent.model.request import _prepare_checkpointed_provider_attempt
     from agent.model.retry import ContextOverflowError, is_context_overflow
     from core.config import ModelConfig
-    from session.agent_event_log import model_tool_definition_digest
+    from session.request_checkpoint import model_tool_definition_digest
 
     config = OpenBoxConfig(models=[ModelConfig(id="openai/gpt-5.4", context_limit=16_000, max_tokens=1024)])
     config.compaction.auto = auto

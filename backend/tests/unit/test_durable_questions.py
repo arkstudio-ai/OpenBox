@@ -118,8 +118,11 @@ async def state(tmp_path, monkeypatch):
 
 
 async def checkpoint(*, part_id="p1", questions=None, continuation=None, tool="question", expires_at=None):
-    from session.agent_event_log import (ensure_surface_seed_locked,
-        append_message_events_locked, append_part_event_locked)
+    from session.event_append import (
+        append_message_events_locked,
+        append_part_event_locked,
+        ensure_surface_seed_locked,
+    )
     async with database.get_db_session() as db:
         owner = await db.get(Session, "s1")
         await ensure_surface_seed_locked(db, owner)
@@ -417,7 +420,7 @@ async def test_forget_tool_asks_on_a_card_and_refuses_unknown_memories(state, de
     assert '"not_found"' in missing.output
     async with database.get_db_session() as db:
         owner = await db.get(Session, "s1")
-        from session.agent_event_log import ensure_surface_seed_locked
+        from session.event_append import ensure_surface_seed_locked
         await ensure_surface_seed_locked(db, owner)
         db.add(Message(id="m-p9", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
         await db.flush()
@@ -792,7 +795,7 @@ async def test_a_fork_taken_while_a_question_waits_leaves_no_unanswerable_questi
     assert tools[0]["metadata"]["question_status"] == "cancelled"
     assert tools[0]["metadata"]["recovery_code"] == "question_not_answered"
     assert tools[0]["metadata"]["question_id"] == request_id
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     await load_canonical_model_surface(child.id, user_id="u1")  # the child still reads for a run
     assert (await read(Part, "p1")).data["status"] == "waiting_input"
     assert [item.id for item in await q.list_pending("u1")] == [request_id]

@@ -10,11 +10,17 @@ import pytest
 import db.base as database
 from agent.extensions import KernelExtensions, use
 from db.models.agent_event import AgentEvent
-from session import agent_event_log as log
-from session.agent_event_log import (
-    EVENT_SCHEMA_VERSION, AgentEventProjectionError, EventFold, append_agent_event_locked,
-    load_canonical_model_surface, prepare_agent_event_write,
+from session import event_append, event_fold, fold_cache
+from session.event_append import (
+    append_agent_event_locked,
+    prepare_agent_event_write,
 )
+from session.event_fold import (
+    EVENT_SCHEMA_VERSION,
+    AgentEventProjectionError,
+    EventFold,
+)
+from session.request_checkpoint import load_canonical_model_surface
 from tests.unit.event_fold_oracle import oracle_model, oracle_public
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_event_fold import stored_events, turn
@@ -45,10 +51,10 @@ def test_the_kernel_lists_only_its_own_evidence_kinds():
     from kernel_plugins import production_extensions
 
     products = production_extensions().evidence_kinds
-    assert not {kind for kind in log._EVIDENCE_EVENT_KINDS if kind.split(".")[0] in {"assistant", "resource"}}
+    assert not {kind for kind in event_fold._EVIDENCE_EVENT_KINDS if kind.split(".")[0] in {"assistant", "resource"}}
     assert {"assistant.task.linked", "assistant.compaction.committed", "resource.observed",
             "resource.runtime_requested"} <= products
-    assert not products & log._KERNEL_EVENT_KINDS
+    assert not products & event_fold._KERNEL_EVENT_KINDS
 
 
 async def test_a_product_evidence_kind_folds_only_where_its_product_registered_it(state):
@@ -101,7 +107,7 @@ async def test_evidence_written_by_a_newer_release_loads_after_a_rollback(state)
     with use(newer):
         written = await _append("assistant.plan.drafted", {"plan": "p1"})
     assert written.payload == {"plan": "p1", "version": EVENT_SCHEMA_VERSION, "ignorable": True}
-    log.clear_event_fold_cache()
+    fold_cache.clear_event_fold_cache()
     surface = await load_canonical_model_surface("s1", user_id="u1")
     assert surface.event_sequence == written.sequence
     assert len(surface.messages) == 2
@@ -110,7 +116,7 @@ async def test_evidence_written_by_a_newer_release_loads_after_a_rollback(state)
     async with database.get_db_session() as db:
         row = await db.get(AgentEvent, written.id)
         row.payload = {"plan": "p1", "version": EVENT_SCHEMA_VERSION}
-    log.clear_event_fold_cache()
+    fold_cache.clear_event_fold_cache()
     with pytest.raises(AgentEventProjectionError, match="unsupported Agent event kind"):
         await load_canonical_model_surface("s1", user_id="u1")
 
@@ -127,7 +133,7 @@ async def test_append_marks_evidence_and_never_what_a_projection_reads(state):
     marked = {event["kind"] for event in events if event["payload"].get("ignorable")}
     assert {"assistant.task.linked", "session.forked", "turn.finished"} <= marked
     assert {event["kind"] for event in events} - marked >= {"message.created", "part.created", "turn.started"}
-    assert not marked & (log._PROJECTED_EVIDENCE_KINDS | log._PART_EVENT_KINDS | log._MODEL_SEED_KINDS
+    assert not marked & (event_fold._PROJECTED_EVIDENCE_KINDS | event_fold._PART_EVENT_KINDS | event_fold._MODEL_SEED_KINDS
                          | {"message.created", "message.updated"})
 
 
@@ -147,21 +153,21 @@ async def test_an_idempotent_retry_across_the_release_that_marked_evidence_is_th
 
 
 def _bump(monkeypatch, format, upgrades, current):
-    monkeypatch.setitem(log.FORMAT_VERSIONS, format, current)
-    monkeypatch.setitem(log.FORMAT_UPGRADES, format, upgrades)
+    monkeypatch.setitem(event_fold.FORMAT_VERSIONS, format, current)
+    monkeypatch.setitem(event_fold.FORMAT_UPGRADES, format, upgrades)
 
 
 def test_each_format_reads_what_its_writers_write_and_refuses_anything_newer():
-    writers = {"event": EVENT_SCHEMA_VERSION, "surface": log.SURFACE_SCHEMA_VERSION,
-               "model_surface": log.MODEL_SURFACE_SCHEMA_VERSION}
-    assert set(log.FORMAT_VERSIONS) == set(log.FORMAT_UPGRADES) == set(writers)
+    writers = {"event": EVENT_SCHEMA_VERSION, "surface": event_fold.SURFACE_SCHEMA_VERSION,
+               "model_surface": event_fold.MODEL_SURFACE_SCHEMA_VERSION}
+    assert set(event_fold.FORMAT_VERSIONS) == set(event_fold.FORMAT_UPGRADES) == set(writers)
     for format, written in writers.items():
-        current = log.FORMAT_VERSIONS[format]
-        assert written in log.readable_versions(format)
+        current = event_fold.FORMAT_VERSIONS[format]
+        assert written in event_fold.readable_versions(format)
         assert current - written in (0, 1)  # writers trail readers by at most the step being released
-        assert all(step < current for step in log.FORMAT_UPGRADES[format])
+        assert all(step < current for step in event_fold.FORMAT_UPGRADES[format])
         for unreadable in (current + 1, str(current), None):
-            assert log._current_format(format, "x", {"version": unreadable}) is None
+            assert event_fold._current_format(format, "x", {"version": unreadable}) is None
 
 
 def test_an_older_value_goes_through_each_kept_step_in_order(monkeypatch):
@@ -174,17 +180,17 @@ def test_an_older_value_goes_through_each_kept_step_in_order(monkeypatch):
         return upgrade
 
     _bump(monkeypatch, "surface", {1: step(1), 2: step(2)}, 3)
-    assert log.readable_versions("surface") == {1, 2, 3}
+    assert event_fold.readable_versions("surface") == {1, 2, 3}
     stored = {"version": 1}
-    assert log._current_format("surface", "surface.seed", stored) == {"version": 3, "to2": True, "to3": True}
+    assert event_fold._current_format("surface", "surface.seed", stored) == {"version": 3, "to2": True, "to3": True}
     assert steps == [("surface.seed", 1), ("surface.seed", 2)] and stored == {"version": 1}
 
     _bump(monkeypatch, "surface", {2: step(2)}, 3)  # the step from 1 was dropped
-    assert log.readable_versions("surface") == {2, 3}
-    assert log._current_format("surface", "surface.seed", {"version": 1}) is None
+    assert event_fold.readable_versions("surface") == {2, 3}
+    assert event_fold._current_format("surface", "surface.seed", {"version": 1}) is None
     _bump(monkeypatch, "surface", {2: lambda kind, value: value}, 3)
     with pytest.raises(AgentEventProjectionError, match="did not produce version 3"):
-        log._current_format("surface", "surface.seed", {"version": 2})
+        event_fold._current_format("surface", "surface.seed", {"version": 2})
 
 
 async def test_payloads_one_version_back_are_upgraded_as_the_fold_reads_them(state, monkeypatch):
@@ -219,10 +225,10 @@ async def test_a_model_seed_one_version_back_is_read_without_seeding_again(state
     events = await stored_events()
     assert {"surface.seed", "surface.model_seed"} & {event["kind"] for event in events}
     _bump(monkeypatch, "model_surface", {1: lambda kind, seed: {**seed, "version": 2}}, 2)
-    monkeypatch.setattr(log, "MODEL_SURFACE_SCHEMA_VERSION", 2)  # the second release: it writes 2
+    monkeypatch.setattr(event_append, "MODEL_SURFACE_SCHEMA_VERSION", 2)  # the second release: it writes 2
     async with database.get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id="s1", user_id="u1", run_fence=None)
-        assert await log.ensure_model_seed_locked(db, owner) is None
-    log.clear_event_fold_cache()
+        assert await event_append.ensure_model_seed_locked(db, owner) is None
+    fold_cache.clear_event_fold_cache()
     surface = await load_canonical_model_surface("s1", user_id="u1")
     assert len(surface.messages) == 2 and len(await stored_events()) == len(events)

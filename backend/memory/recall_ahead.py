@@ -152,7 +152,7 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
         return None
     # Read only: the run repairs the tail itself; any difference in the recent
     # exchange just means the run will not adopt this recall.
-    surface = await load_canonical_model_surface(lease.session_id, user_id=user_id, repair_tail=False)
+    surface = await load_canonical_model_surface(lease.session_id, user_id=user_id)
     history = list(surface.messages)
     user_message = next((message for message in history if message.id == message_id), None)
     if user_message is None:

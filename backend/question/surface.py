@@ -5,7 +5,7 @@ the read model changes, and the new state is appended in that same transaction.
 User answers are control-plane writes, independent of a finished run's lease.
 """
 from db.models.message import Message
-from session.agent_event_log import (
+from session.event_append import (
     append_message_events_locked,
     append_part_event_locked,
     ensure_surface_seed_locked,

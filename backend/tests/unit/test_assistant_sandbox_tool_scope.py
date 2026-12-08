@@ -309,7 +309,7 @@ async def test_parallel_nested_calls_keep_distinct_effects_and_original_parts(st
         assert len({row.safe_context["tool_part_id"] for row in recorded}) == 2
         assert ctx.part_id not in {row.safe_context["tool_part_id"] for row in recorded}
         assert {request.headers["X-OpenBox-Resource-Operation"] for request in sent} == {row.id for row in recorded}
-        from session.agent_event_log import load_canonical_model_surface
+        from session.request_checkpoint import load_canonical_model_surface
         surface = await load_canonical_model_surface(ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
         projected_ids = {part.id for message in surface.messages for part in message.parts}
         assert ctx.part_id in projected_ids

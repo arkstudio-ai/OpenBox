@@ -24,7 +24,7 @@ from db.models.part import Part
 from db.models.resource_control import ResourceControlLease
 from sandbox.client import SandboxClient
 from sandbox.resource_operation import prepare_desktop_tool
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from tool import computer
 from tool.tool import ToolContext
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401

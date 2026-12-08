@@ -55,7 +55,7 @@ async def switch_plan_agent(db, session, row, agent, content, reply_ref):
         user_id=row.user_id, type="text", data=part_data, created_at=runtime.now())
     db.add_all([message, part])
     await db.flush()
-    from session.agent_event_log import append_message_events_locked, append_part_event_locked
+    from session.event_append import append_message_events_locked, append_part_event_locked
     await append_message_events_locked(db, session, message, operation="created", run_fence=None)
     await append_part_event_locked(db, session, part, message, operation="created", run_fence=None)
     session.agent = agent

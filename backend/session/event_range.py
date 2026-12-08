@@ -22,17 +22,17 @@ from db.models.message import Message
 from db.models.part import Part
 from db.models.session import Session
 from models.message import MessageWithParts, TokenUsage
-from session.agent_event_log import (
-    AgentEventProjectionError,
-    RunFence,
+from session.event_append import (
     append_agent_event_locked,
     append_message_events_locked,
     append_part_event_locked,
     ensure_model_seed_locked,
-    model_excluded_message_ids,
     prepare_agent_event_write,
-    project_agent_events,
-    project_model_agent_events,
+)
+from session.event_fold import (
+    AgentEventProjectionError,
+    EventFold,
+    RunFence,
 )
 
 
@@ -191,6 +191,7 @@ def _seeded_message_ids(events: Sequence[AgentEvent]) -> set[str]:
 def _closed_turn_boundaries(
     messages: Sequence[MessageWithParts],
     events: Sequence[AgentEvent],
+    fold: EventFold,
 ) -> tuple[int, ...]:
     """Return exclusive message indexes ending on complete turn boundaries.
 
@@ -200,21 +201,11 @@ def _closed_turn_boundaries(
     with ``tool_calls``; the last one must be terminal, every step marker must
     balance, and no ToolPart may remain pending/running. Modern (non-seeded)
     turns additionally require their immutable ``turn.finished`` marker.
+    Each Message's logical turn is the fold's (``EventFold.turn_index``).
     """
     seeded = _seeded_message_ids(events)
-    excluded_message_ids = model_excluded_message_ids(events)
-    canonical_turn_by_run: dict[tuple[str, int], str] = {}
-    for event in events:
-        if (
-            event.kind == "turn.started"
-            and event.run_id
-            and event.generation is not None
-            and event.turn_id
-        ):
-            canonical_turn_by_run.setdefault(
-                (str(event.run_id), int(event.generation)),
-                str(event.turn_id),
-            )
+    excluded_message_ids = frozenset(fold.excluded_message_ids)
+    canonical_turn_by_run = fold.turns_by_run
     finished: set[tuple[str, int, str, str]] = set()
     for event in events:
         if event.kind != "turn.finished":
@@ -225,30 +216,10 @@ def _closed_turn_boundaries(
             canonical_turn_by_run.get(run_identity, str(event.turn_id or "")),
             str(event.message_id or ""),
         ))
-    message_turn: dict[str, tuple[str, int, str]] = {}
-    ambiguous: set[str] = set()
-    for event in events:
-        if (
-            event.kind not in {"message.created", "message.updated"}
-            or not event.message_id
-            or not event.run_id
-            or event.generation is None
-            or not event.turn_id
-        ):
-            continue
-        run_identity = (str(event.run_id), int(event.generation))
-        key = (
-            *run_identity,
-            canonical_turn_by_run.get(run_identity, str(event.turn_id)),
-        )
-        message_id = str(event.message_id)
-        previous = message_turn.get(message_id)
-        if previous is not None and previous != key:
-            ambiguous.add(message_id)
-        else:
-            message_turn[message_id] = key
-    for message_id in ambiguous:
-        message_turn.pop(message_id, None)
+    try:
+        _, message_turn, _ = fold.turn_index()
+    except AgentEventProjectionError as exc:
+        raise StableEventRangeError(str(exc)) from exc
 
     def valid_group(
         group: Sequence[MessageWithParts],
@@ -351,7 +322,9 @@ def _closed_turn_boundaries(
 async def _events_and_surface_locked(
     db: AsyncSession,
     session_row: Session,
-) -> tuple[list[AgentEvent], list[dict[str, Any]]]:
+    *,
+    model: bool = True,
+) -> tuple[list[AgentEvent], list[dict[str, Any]], EventFold]:
     events = list((await db.execute(
         select(AgentEvent).where(
             AgentEvent.session_id == session_row.id,
@@ -364,10 +337,11 @@ async def _events_and_surface_locked(
     if sequences != list(range(1, len(events) + 1)):
         raise StableEventRangeError("Agent event sequence is not contiguous")
     try:
-        surface = project_agent_events(events)
+        fold = EventFold.replay(events, model=model)
+        surface = fold.public_surface()
     except AgentEventProjectionError as exc:
         raise StableEventRangeError(str(exc)) from exc
-    return events, list(surface.get("messages") or [])
+    return events, list(surface.get("messages") or []), fold
 
 
 def _build_range(
@@ -483,9 +457,9 @@ async def freeze_compaction_event_range(
             run_fence=run_fence,
         )
         await ensure_model_seed_locked(db, session_row)
-        events, raw_surface = await _events_and_surface_locked(db, session_row)
+        events, raw_surface, fold = await _events_and_surface_locked(db, session_row)
 
-        context = list(project_model_agent_events(events).messages)
+        context = list(fold.model_surface().messages)
         boundary_index = next(
             (index for index, message in enumerate(context)
              if message.id == compaction_user_id),
@@ -516,7 +490,7 @@ async def freeze_compaction_event_range(
                     desired_end = min(desired_end, index)
                     break
 
-        boundaries = _closed_turn_boundaries(source_context, events)
+        boundaries = _closed_turn_boundaries(source_context, events, fold)
         if allow_partial_turn:
             boundaries = []
             for index, message in enumerate(source_context):
@@ -567,7 +541,7 @@ async def freeze_fork_event_range(
             run_fence=None,
         )
         await ensure_model_seed_locked(db, session_row)
-        events, raw_surface = await _events_and_surface_locked(db, session_row)
+        events, raw_surface, fold = await _events_and_surface_locked(db, session_row)
         if not require_closed_turn:
             selected = raw_surface
             if up_to_message_id is not None:
@@ -578,7 +552,7 @@ async def freeze_fork_event_range(
                 selected = raw_surface[:index + 1]
             return _observed_range(session_row, events, selected)
         projected = [_surface_message_to_model(item) for item in raw_surface]
-        boundaries = _closed_turn_boundaries(projected, events)
+        boundaries = _closed_turn_boundaries(projected, events, fold)
         if not boundaries:
             raise StableEventRangeError("Session has no complete closed turn to fork")
         if up_to_message_id is None:
@@ -607,7 +581,7 @@ async def revalidate_stable_event_range_locked(
     """CAS-check one frozen range while its owning Session row is locked."""
     if frozen.session_id != session_row.id or frozen.start_sequence != 1:
         raise StableEventRangeDriftError("Stable Event range targets another Session")
-    events, raw_surface = await _events_and_surface_locked(db, session_row)
+    events, raw_surface, _ = await _events_and_surface_locked(db, session_row, model=False)
     if len(events) < frozen.end_sequence:
         raise StableEventRangeDriftError("Stable Event range was truncated")
     prefix = events[:frozen.end_sequence]
@@ -744,7 +718,7 @@ async def finalize_compaction_replacement(
         # main's independent trajectory facts produced by save_part and
         # update_message_info. Keep them in the same commit as the boundary.
         from models.message import MessageInfo
-        from session.agent_event_log import public_message_state
+        from session.event_append import public_message_state
         from session.session import record_projection_in_tx
 
         for part_row in (text_part, compaction_part):

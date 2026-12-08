@@ -12,7 +12,7 @@
 | 确定会话中的操作 | `SessionStepPolicy` 面向单步投影、工具和提示，`SessionTransactionPolicy` 承接事务写入。产品可在已有 `SessionKindPolicy` 上同时实现两者。[会话策略](assistant-session-kind.md) |
 | 原子处理输入或交付结果 | Inbox 在自己的事务中分发带类型的事件。语音输入必须有且只有一个校验者。订阅者沿用调用方的锁与数据库会话，异常导致事务回滚；提交后才投递需要等到持久化完成的结果。[Inbox 分发](../../backend/agent/extensions/inbox.py) · [Assistant 订阅](../../backend/assistant/inbox_participants.py) |
 | 恢复持久任务 | 按 `BEFORE_DRIVER`、`BEFORE_INBOX_WAKE`、`BEFORE_EFFECTS` 注册，分别在回收 Driver、唤醒待处理输入、对账外部副作用之前执行。同一阶段按注册顺序运行。[阶段分发](../../backend/agent/extensions/runs.py) · [生产挂载](../../backend/assistant/recovery_hooks.py) |
-| 在会话事件里记录产品事实 | 产品在 `register` 里用 `add_evidence_kinds` 登记自己追加的证据类事件类型，折叠跳过它们，不从中投影消息。内核只列自己的类型。新增产品事件不改内核。追加证据类事件时内核在载荷里写 `ignorable: true`，不认识这个类型的读取方（回滚后的旧版本、没装这个产品的进程）跳过它；没有这个标记的未知类型仍然报错。[事件日志](../../backend/session/agent_event_log.py) · [助理的登记](../../backend/assistant/plugin.py) |
+| 在会话事件里记录产品事实 | 产品在 `register` 里用 `add_evidence_kinds` 登记自己追加的证据类事件类型，折叠跳过它们，不从中投影消息。内核只列自己的类型。新增产品事件不改内核。追加证据类事件时内核在载荷里写 `ignorable: true`，不认识这个类型的读取方（回滚后的旧版本、没装这个产品的进程）跳过它；没有这个标记的未知类型仍然报错。[事件折叠](../../backend/session/event_fold.py) · [助理的登记](../../backend/assistant/plugin.py) |
 | 经副作用账本发送外部请求 | 产品用 `add_effect_adapter` 为每个 `adapter` 名登记一个适配器。`owner_acknowledgeable` 表示结果丢失后只能停在人工核对，由所有者看过后放行为失败；可选的 `reconcile` 按持久证据对账，不重发；绑定物理资源的副作用由适配器的 `validate_locked` 在账本事务里准入，没有它就拒绝。账本不列任何产品的适配器名。[副作用账本](../../backend/agent/effect_ledger.py) · [桌面请求](../../backend/sandbox/plugin.py) · [图片请求](../../backend/image/recovery.py) |
 | 让工具发卡片、给花钱的调用设门 | 产品用 `add_question_tools` 登记自己调用时会发卡片或确认的工具，答复按 `question` 续跑；内核只列自己的 `question` 和 `plan_enter`。产品用 `add_spending_tool` 登记花钱的动作（和不写动作时的默认动作），用户跳过或放过期的卡片在本人说新话之前拦住这些调用。[提问](../../backend/question/question.py) · [跳过门](../../backend/question/skip_gate.py) · [视频的登记](../../backend/video/tool_pack.py) |
 
@@ -248,7 +248,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 
 路由挂载的位置从助理路由之后移到了插件挂载点（管理路由之后）。核对过全部 484 个路由：位置互换的路由对之间，没有路径模式和方法都重叠的。
 
-这一段没有动、留在原处的：本轮读取范围和按 `read_policy` 的历史截断、召回作为临时输入注入（`_prepend_to_last_user`）、“读取不可用必须说明”、结算时在同一事务里登记（`agent/inbox.py`）、记忆提议在调用方事务里确认（`question/continuation.py`）、`session/agent_event_log.py` 的 `strip_memory_text`、批量和嵌套调用里对记忆读取的拒绝（`tool/batch.py`、`agent/nested_tool_runtime.py`）、`memory_policy`/`memory_isolated` 的判断（含循环里按隔离去掉记忆能力的两处）。后面三项留在内核，也保证了不注册插件时剥离和拒绝照样生效。`agent/agent.py` 里 build agent 的工具名单仍列着 6 个记忆工具的 id，不注册插件时它们解析不到任何工具。
+这一段没有动、留在原处的：本轮读取范围和按 `read_policy` 的历史截断、召回作为临时输入注入（`_prepend_to_last_user`）、“读取不可用必须说明”、结算时在同一事务里登记（`agent/inbox.py`）、记忆提议在调用方事务里确认（`question/continuation.py`）、`session/event_append.py` 的 `strip_memory_text`、批量和嵌套调用里对记忆读取的拒绝（`tool/batch.py`、`agent/nested_tool_runtime.py`）、`memory_policy`/`memory_isolated` 的判断（含循环里按隔离去掉记忆能力的两处）。后面三项留在内核，也保证了不注册插件时剥离和拒绝照样生效。`agent/agent.py` 里 build agent 的工具名单仍列着 6 个记忆工具的 id，不注册插件时它们解析不到任何工具。
 
 现状：
 

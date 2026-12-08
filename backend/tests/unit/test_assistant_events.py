@@ -19,7 +19,8 @@ from db.models.agent_event import AgentEvent
 from db.models.assistant import AssistantEventProjection
 from db.models.session import Session
 from db.models.workspace import WorkspaceMember
-from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked, verify_agent_event_parity
+from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.internal_parts import lock_fenced, begin_session_write
 from tests.unit.test_assistant_api import client_for
 from tests.unit.test_assistant_commands import setup_task

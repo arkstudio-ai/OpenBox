@@ -17,14 +17,16 @@ from db.models.internal_part import InternalPart
 from db.models.message import Message as MessageORM
 from db.models.part import Part as PartORM
 from db.models.project import Project
-from session.agent_event_log import (
+from session.event_append import (
     append_agent_event_locked,
-    close_open_parts_locked,
     ensure_surface_seed_locked,
-    model_excluded_message_ids,
     prepare_agent_event_write,
+)
+from session.event_fold import (
+    model_excluded_message_ids,
     project_private_event_state,
 )
+from session.tail_repair import close_open_parts_locked
 from session.event_range import (
     StableEventRangeError,
     freeze_fork_event_range,

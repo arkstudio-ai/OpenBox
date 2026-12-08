@@ -24,7 +24,7 @@ from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask, TaskResult
 from db.models.message import Message
 from db.models.part import Part
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_results import result_ready
@@ -379,7 +379,7 @@ async def test_assistant_tool_hooks_only_apply_to_an_assistant_budget():
 async def test_report_bytes_require_the_frozen_prefix_run_and_result_binding():
     from agent.model.request import can_reuse_after_admission
     from assistant.runtime import runtime_view
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     owner, _, main, accepted, execution, _ = await result_ready()
     await execution.release(session_status="idle")

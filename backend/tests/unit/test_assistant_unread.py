@@ -21,7 +21,7 @@ from db.models.part import Part
 from db.models.session import Session
 from db.models.user import User
 from db.models.workspace import WorkspaceMember
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import lock_fenced, begin_session_write
 from tests.unit.test_assistant_api import client_for, complete_answer, signing_key  # noqa: F401
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401

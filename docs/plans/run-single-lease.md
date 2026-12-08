@@ -43,7 +43,7 @@
 | 模型请求前 | `lease.assert_current()` 后接 `question_runtime.assert_current("request", progress=True)`，后者是一条 `UPDATE run_progress`（[loop.py:1792-1793](../../backend/agent/loop.py#L1792-L1793)） | 2 |
 | 工具派发 | `ctx.assert_run_current()` 走联合语句（[hooks.py:441](../../backend/agent/hooks.py#L441)、[driver.py:595-608](../../backend/agent/driver.py#L595-L608)），随后 `assert_current("tool", progress=True)` 再写一次（[hooks.py:452](../../backend/agent/hooks.py#L452)） | 2 |
 | 每个沙箱 HTTP 请求 | 先 `question.runtime.assert_current("tool")`，再 `current_lease().assert_current()`（[client.py:568-583](../../backend/sandbox/client.py#L568-L583)） | 2 |
-| 会话记录写入 | `prepare_agent_event_write` 锁 Session，查 Driver 精确防护，绑定了票据时再查执行行（[agent_event_log.py:451-489](../../backend/session/agent_event_log.py#L451-L489)） | 同一事务内 2 至 3 次读取 |
+| 会话记录写入 | `prepare_agent_event_write` 锁 Session，查 Driver 精确防护，绑定了票据时再查执行行（[event_append.py:294-332](../../backend/session/event_append.py#L294-L332)） | 同一事务内 2 至 3 次读取 |
 
 每回合 SQL 预算目前是 `baseline/tool` 310 条语句、93 次提交（[test_kernel_turn_sql_budget.py:56-61](../../backend/tests/unit/test_kernel_turn_sql_budget.py#L56-L61)）。
 

@@ -134,11 +134,11 @@ async def test_only_steering_claimed_by_the_same_guided_render_keeps_its_scope(m
     monkeypatch.setattr("light.production_form.turn_instruction", lambda *_: "confirmed original render")
     lease = await reserve_run(sid, owner)
     try:
-        await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True, deliver_attachments=False)
+        await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
         steer = await inbox.accept_inbox_item(
             **auth, delivery="steer", prompt="沿用之前那支已完成的品牌镜头，不要重新生成。",
             origin_ref={"actor_user_id": owner, "entrypoint": "session_prompt"})
-        batch = await inbox.claim_inbox_boundary(lease, step=2, include_next_turn=False, deliver_attachments=False)
+        batch = await inbox.claim_inbox_boundary(lease, step=2, include_next_turn=False)
         assert [x.id for x in batch.receipts] == [steer.id]
         history = await get_messages(sid, user_id=owner)
         msg = history[-1]
@@ -168,7 +168,7 @@ async def test_only_steering_claimed_by_the_same_guided_render_keeps_its_scope(m
                                   origin_ref={"actor_user_id": owner, "entrypoint": "session_prompt"})
     new_lease = await reserve_run(sid, owner)
     try:
-        await inbox.claim_inbox_boundary(new_lease, step=1, include_next_turn=True, deliver_attachments=False)
+        await inbox.claim_inbox_boundary(new_lease, step=1, include_next_turn=True)
         latest = (await get_messages(sid, user_id=owner))[-1]
         step = await scope(ProductionTurn(session_info, latest)).prepare_turn(
             latest.id, {}, run_fence=(sid, new_lease.run_id, new_lease.generation))

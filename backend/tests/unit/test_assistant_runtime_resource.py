@@ -51,13 +51,13 @@ async def runtime(gateway, resource):
 
 async def test_project_initialization_reuses_exact_success_across_database_reopen(runtime):
     ctx, sent, _, manager = runtime
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     original, = await rows(ctx)
     assert original.operation == "project_directory" and original.state == "succeeded"
     url = get_engine().url.render_as_string(hide_password=False)
     await close_engine()
     init_engine(url)
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert len(sent) == 1 and (await rows(ctx))[0].id == original.id
     async with get_db_session() as db:
         events = list((await db.scalars(select(AgentEvent).where(AgentEvent.session_id == ctx.session_id,
@@ -69,7 +69,7 @@ async def test_project_initialization_reuses_exact_success_across_database_reope
 @pytest.mark.parametrize("change", ["close", "epoch", "journal"])
 async def test_later_runtime_stage_cannot_adopt_new_control(runtime, resource, change):
     ctx, sent, _, manager = runtime
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     if change == "close":
         await close(resource)
     else:
@@ -99,7 +99,7 @@ async def test_startup_uncertainty_is_never_swallowed_or_resent(runtime, resourc
             await asyncio.Event().wait()
         return httpx.Response(200, json={"exit_code": 1, "stdout": "", "stderr": "fixture failure"})
     ctx.sandbox._transport = httpx.MockTransport(fail)
-    pending = asyncio.create_task(manager._ensure_session_dir(ctx.sandbox, ctx.session_id))
+    pending = asyncio.create_task(manager.ensure_session_dir(ctx.sandbox, ctx.session_id))
     await asyncio.wait_for(entered.wait(), 5)
     if failure == "cancel":
         pending.cancel()
@@ -110,7 +110,7 @@ async def test_startup_uncertainty_is_never_swallowed_or_resent(runtime, resourc
     assert original.state == "outcome_unknown"
     ctx.sandbox._transport = httpx.MockTransport(transport)
     with pytest.raises(RuntimePreparationUncertain):
-        await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+        await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert len(sent) == 1 and (await drain(resource))["blocking_effect_ids"] == [original.id]
 
 
@@ -147,7 +147,7 @@ async def attachment(runtime, resource, monkeypatch):
     await inbox.claim_inbox_boundary(resource[2], step=2, include_next_turn=False)
     async def client(session_id, *, user_id):
         assert (session_id, user_id) == (ctx.session_id, ctx.user_id)
-        await manager._ensure_session_dir(ctx.sandbox, session_id)
+        await manager.ensure_session_dir(ctx.sandbox, session_id)
         return ctx.sandbox
     monkeypatch.setattr("sandbox.sandbox_manager.get_client", client)
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(
@@ -268,7 +268,7 @@ async def test_real_v2_server_initializes_project_with_pinned_runtime_receipt(ru
     monkeypatch.setattr("project.workspace.project_directory", lambda _slug: str(workdir))
     monkeypatch.setattr("project.workspace.INTERNAL_ROOT", str(internal))
     monkeypatch.setattr("project.workspace.WORKSPACE_ROOT", str(tmp_path))
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert workdir.is_dir() and internal.is_dir()
     row, = await rows(ctx)
     assert row.state == "succeeded" and row.provider_receipt["result"] == {"directory": str(workdir)}
@@ -307,7 +307,7 @@ async def test_first_runtime_use_pins_an_unbound_v2_journal_without_binding(runt
         probes.append(True)
         return await original()
     monkeypatch.setattr(ctx.sandbox, "resource_status", counted)
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert workdir.is_dir() and internal.is_dir()
     row, = await rows(ctx)
     status = journal.status()
@@ -321,7 +321,7 @@ async def test_first_runtime_use_pins_an_unbound_v2_journal_without_binding(runt
     unfenced = await ctx.sandbox.execute("true", workdir=str(tmp_path))
     assert unfenced.exit_code == 0
     # The pin is one-way: a second preparation in the same process asks nothing.
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert len(probes) == 1 and len(await rows(ctx)) == 1
 
 
@@ -334,8 +334,8 @@ async def test_legacy_gate_without_a_journal_is_probed_once_and_never_pinned(run
         probes.append(True)
         return await original()
     monkeypatch.setattr(ctx.sandbox, "resource_status", counted)
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     row, = await rows(ctx)
     assert row.state == "succeeded" and row.safe_context["resource_journal_id"] is None
     assert len(probes) == 1 and len(sent) == 1
@@ -351,7 +351,7 @@ async def test_journal_bound_to_another_owner_is_never_adopted_or_sent_to(runtim
     journal.bind(other, "fixture:other", journal.status()["journal_id"])
     workdir, _ = _project_paths(tmp_path, monkeypatch)
     with pytest.raises(AssistantError):
-        await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+        await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert not workdir.exists() and not await rows(ctx)
     async with get_db_session() as db:
         lease = await db.get(ResourceControlLease, resource[0].resource_id)
@@ -369,12 +369,12 @@ async def set_task_intent(ctx, state):
 async def test_delegated_task_preparation_uses_the_shared_runtime_until_its_task_is_paused(runtime, resource):
     from assistant.scheduling import TaskSchedulingHeld
     ctx, sent, _, manager = runtime
-    await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+    await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     original, = await rows(ctx)
     assert original.operation == "project_directory" and original.state == "succeeded" and len(sent) == 1
     await set_task_intent(ctx, "paused")
     with pytest.raises(TaskSchedulingHeld):
-        await manager._ensure_session_dir(ctx.sandbox, ctx.session_id)
+        await manager.ensure_session_dir(ctx.sandbox, ctx.session_id)
     assert len(sent) == 1 and len(await rows(ctx)) == 1
     assert not (await drain(resource))["blocking_effect_ids"]
 

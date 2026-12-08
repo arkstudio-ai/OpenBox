@@ -206,7 +206,7 @@ async def test_manager_rotation_closes_old_pool_before_using_new_credentials(mon
         id="desktop-a", host="127.0.0.1", port=9001, api_key="new-key", status=ContainerStatus.RUNNING))
     provider.client_base_url = None
     monkeypatch.setattr("sandbox.provider", provider)
-    monkeypatch.setattr(manager, "_ensure_session_dir", AsyncMock())
+    monkeypatch.setattr(manager, "ensure_session_dir", AsyncMock())
     await manager._acquire_for_user("session-a", "default", user_id="alice", owner="alice", prepare=prepare)
     with pytest.raises(RuntimeError, match="closed"):
         await old.execute("true")

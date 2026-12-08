@@ -67,7 +67,7 @@ async def test_runtime_and_snapshots_are_lazy_and_step_start_is_durable(
     _patch_real_loop_runtime(monkeypatch, config=config, process_step=reply)
     prepare = AsyncMock()
     track = AsyncMock(return_value="snapshot-terminal")
-    monkeypatch.setattr("sandbox.sandbox_manager._ensure_session_dir", prepare)
+    monkeypatch.setattr("sandbox.sandbox_manager.ensure_session_dir", prepare)
     monkeypatch.setattr(loop.snapshot, "track", track)
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
     result = await loop.run_loop(session_id, user_id=user_id, lease=lease)

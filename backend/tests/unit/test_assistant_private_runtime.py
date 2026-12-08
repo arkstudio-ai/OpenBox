@@ -171,7 +171,7 @@ async def test_delegated_session_acquires_the_shared_runtime_while_main_is_refus
     for operation in (lambda: w.manager.get_client(w.main.id, user_id=w.owner),
                       lambda: w.manager.acquire(w.main.id, user_id=w.owner),
                       lambda: w.manager._acquire_for_user(w.main.id, user_id=w.owner, owner=w.workspace),
-                      lambda: w.manager._ensure_session_dir(client, w.main.id)):
+                      lambda: w.manager.ensure_session_dir(client, w.main.id)):
         with pytest.raises(PrivateRuntimeUnavailable) as denied:
             await operation()
         assert denied.value.code == "PRIVATE_SANDBOX_UNAVAILABLE"

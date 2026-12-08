@@ -551,20 +551,13 @@ async def accept_spawn(
             generation=1,
         ))
         part_data["metadata"] = metadata
-        part.data = public_part_data(part_data)
-        published_part = dict(part.data)
-        from session.event_append import append_part_event_locked, ensure_surface_seed_locked
+        from session import transcript_writer
 
-        await ensure_surface_seed_locked(db, parent)
-        await append_part_event_locked(
-            db,
-            parent,
-            part,
-            parent_message,
-            operation="updated",
-            run_fence=(parent_session_id, parent_run_id, parent_generation),
-        )
-        await db.flush()
+        # Announced below, after the child Session and its prompt.
+        await transcript_writer.append(db, parent, transcript_writer.PartUpdated(
+            part, part_data, message=parent_message,
+        ), run_fence=(parent_session_id, parent_run_id, parent_generation))
+        published_part = dict(part.data)
         ref = _ref(activation, created=True)
 
     if published_session is not None:
@@ -857,20 +850,13 @@ async def accept_follow_up(
             generation=generation,
         ))
         part_data["metadata"] = metadata
-        part.data = public_part_data(part_data)
-        published_part = dict(part.data)
-        from session.event_append import append_part_event_locked, ensure_surface_seed_locked
+        from session import transcript_writer
 
-        await ensure_surface_seed_locked(db, parent)
-        await append_part_event_locked(
-            db,
-            parent,
-            part,
-            parent_message,
-            operation="updated",
-            run_fence=(parent_session_id, parent_run_id, parent_generation),
-        )
-        await db.flush()
+        # Announced below, after the child Session and its prompt.
+        await transcript_writer.append(db, parent, transcript_writer.PartUpdated(
+            part, part_data, message=parent_message,
+        ), run_fence=(parent_session_id, parent_run_id, parent_generation))
+        published_part = dict(part.data)
         ref = _ref(activation, created=True)
 
     from session.session import _publish_user_message
@@ -2481,8 +2467,6 @@ async def apply_ready_subagent_outboxes_locked(
                 "error": output if is_error else None,
                 "metadata": public_metadata,
             })
-            part.data = public_part_data(data)
-            updates.append(dict(part.data))
             message = (
                 await db.execute(
                     select(Message).where(
@@ -2494,20 +2478,12 @@ async def apply_ready_subagent_outboxes_locked(
             ).scalar_one_or_none()
             if message is None:
                 raise SubagentFenceError("parent Message disappeared during delivery")
-            from session.event_append import append_part_event_locked
+            from session import transcript_writer
 
-            await append_part_event_locked(
-                db,
-                parent,
-                part,
-                message,
-                operation="updated",
-                run_fence=(
-                    parent_session_id,
-                    maintenance_run_id,
-                    maintenance_generation,
-                ),
-            )
+            await transcript_writer.append(db, parent, transcript_writer.PartUpdated(
+                part, data, message=message,
+            ), run_fence=(parent_session_id, maintenance_run_id, maintenance_generation))
+            updates.append(dict(part.data))
         outbox.state = "delivered"
         outbox.delivered_at = now
         outbox.updated_at = now

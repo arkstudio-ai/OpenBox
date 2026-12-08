@@ -43,7 +43,8 @@ async def chat(monkeypatch):
         db.add(Session(id=sid, user_id=uid, project_id=key, workspace_id=key,
                        status="idle", model="openai/chat-picked", created_at=now, updated_at=now))
     events, calls = [], []
-    monkeypatch.setattr(suggestions.bus, "publish", lambda kind, data: events.append((kind, data)))
+    from bus import bus
+    monkeypatch.setattr(bus, "publish", lambda kind, data: events.append((kind, data)))
     monkeypatch.setattr(suggestions, "get_config", lambda: OpenBoxConfig(
         model="openai/global-default", mcp_filter_model="openai/filter"))
 

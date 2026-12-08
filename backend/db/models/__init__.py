@@ -60,6 +60,7 @@ from db.models.agent_driver import AgentDriverState
 from db.models.session_surface_event import SessionSurfaceEvent
 from db.models.task_handoff import TaskHandoff
 from db.models.agent_event import AgentEvent
+from db.models.model_request_content import ModelRequestContent
 from db.models.subagent import SubagentActivation, SubagentDescriptor, SubagentOutbox
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask, AssistantCommand, TaskSubmission, TaskResult, AssistantReadCursor, AssistantEventProjection
@@ -75,7 +76,7 @@ from db.models.light_taxonomy import LightTaxonomy
 from db.models.store import Store
 
 __all__ = [
-    "AgentDriverState", "SessionSurfaceEvent", "TaskHandoff", "AgentEvent",
+    "AgentDriverState", "SessionSurfaceEvent", "TaskHandoff", "AgentEvent", "ModelRequestContent",
     "SubagentActivation", "SubagentDescriptor", "SubagentOutbox", "AgentInboxItem",
     "AssistantTask", "AssistantCommand", "TaskSubmission", "TaskResult", "AssistantReadCursor", "AssistantEventProjection",
     "ExternalEffect", "ExternalEffectEvidence", "ResourceControlLease",

@@ -12,6 +12,7 @@ from pydantic import AliasChoices, BaseModel, Field, field_validator, model_vali
 from core.markdown import canonical_skill_name, skill_call_name
 
 from core.log import create_logger
+from skill import dev_browser
 from skill.invocation import catalogue_policy
 from tool.framework.permission_subjects import PermissionSubjects
 from tool.framework.tool import Supersedes, ToolResult, ToolContext, ToolInfo, define_tool
@@ -93,66 +94,18 @@ _RESIDENT_NOTICE = (
 )
 
 
-# Never worth naming: the model cannot act on them and they crowd out the files
-# that matter. A single skill with a node_modules tree contributed 890 entries,
-# which is what a 50-line listing gets spent on if nothing filters it.
-_SKIP_DIRS = {"node_modules", ".git", "__pycache__", ".venv", "venv",
-              "dist", "build", ".next", ".cache"}
+def _host_bundle_note(name: str, skill: SkillDefinition) -> list[str]:
+    """What the model can do with a host Skill's bundled files.
 
-
-def _host_files(base: str, limit: int = 20) -> list[str]:
-    """Files bundled beside a host skill's SKILL.md, sampled.
-
-    SKILL.md itself is excluded — its content is inlined right above the
-    listing. So are dotfiles and macOS AppleDouble stubs (._foo), which appear
-    whenever a skill has been zipped on a Mac.
+    A built-in's runtime files ship in the sandbox at its resource base; its
+    reference guides were read by the host provider. Another host Skill's
+    files are not reachable from the agent's tools.
     """
-    from pathlib import Path
-    try:
-        out = []
-        root = Path(base)
-        for f in sorted(root.rglob("*")):
-            if not f.is_file():
-                continue
-            rel = f.relative_to(root)
-            if any(p in _SKIP_DIRS for p in rel.parts):
-                continue
-            if any(p.startswith(".") for p in rel.parts):
-                continue
-            if rel.name == "SKILL.md":
-                continue
-            out.append(str(rel))
-            if len(out) >= limit:
-                break
-        return out
-    except OSError:
-        return []
-
-
-def _host_bundle_note(name: str, path: str) -> list[str]:
-    """Built-in instructions live on the host; their runtime files ship in the sandbox."""
-    from pathlib import Path
-    builtin = Path(__file__).resolve().parents[1] / ".openbox" / "skills"
-    candidate = Path(path).resolve()
-    if candidate.parent == builtin and candidate.name == name:
-        from core.markdown import parse_frontmatter
-
-        metadata, _ = parse_frontmatter((candidate / "SKILL.md").read_text(encoding="utf-8"))
-        names = metadata.get("inline-references", [])
-        if names:
-            if not isinstance(names, list):
-                raise ValueError("inline-references must list Markdown files under references/")
-            notes = ["Use the following bundled reference guides when following this skill."]
-            for filename in names:
-                if not isinstance(filename, str) or Path(filename).name != filename or not filename.endswith(".md"):
-                    raise ValueError("Invalid built-in Skill reference filename")
-                reference = (candidate / "references" / filename).resolve()
-                if not reference.is_relative_to(candidate):
-                    raise ValueError("Built-in Skill reference outside its bundle")
-                notes.append(reference.read_text(encoding="utf-8"))
-            return notes
+    if skill.references:
+        return ["Use the following bundled reference guides when following this skill.", *skill.references]
+    if skill.resource_base:
         return [f"The instructions above are the application's current built-in {name} skill.",
-                f"Its bundled runtime files are deployed at /opt/openbox/skills/{name}/ in the sandbox.",
+                f"Its bundled runtime files are deployed at {skill.resource_base}/ in the sandbox.",
                 "Use the exact documented script/reference paths there. If one is missing, report the missing dependency; do not search other directories."]
     return ["This skill is installed on the backend host, not in",
             "your workspace. The files below ship with it but are",
@@ -410,27 +363,23 @@ class SkillContent:
         return _skill_digest("\n".join(self.lines))
 
 
-def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bool,
+def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *,
                           pinned_files: list[str] | None = None) -> SkillContent:
-    """Build the exact stable instruction block, including any inline reference files."""
+    """Format the exact stable instruction block from what the provider loaded.
+
+    The provider has read everything shown: the body, the bundled file names
+    and a built-in's inline reference guides (skill/providers/host.py).
+    """
     content = skill.content
     base_dir = skill.base_dir
-    host_only = bool(skill.path and not base_dir)
+    host_only = skill.trust == "host"
     source = "backend_host" if host_only else "sandbox"
-    if (args.name == "dev-browser" and base_dir == "/opt/openbox/skills/dev-browser"
-            and re.search(r"^## Setup(?:$| —)", content, re.MULTILINE) and "npm run start-relay" in content):
-        # Older factory images ship eager-start instructions. Use the same workflow
-        # as the backend's managed runtime installer; tenant Skills retain their own body.
-        from sandbox.browser_runtime import DEV_BROWSER_SOURCES
-        content = (DEV_BROWSER_SOURCES / "SKILL.md").read_text(encoding="utf-8")
-        source = "managed_browser_bundle"
+    if dev_browser.applies(args.name, base_dir) and (managed := dev_browser.current_body(content)) is not None:
+        # Older factory images ship eager-start instructions.
+        content, source = managed, "managed_browser_bundle"
     if args.args:
         content = content.replace("$ARGUMENTS", args.args)
-    files = list(skill.files)
-    if pinned_files is not None:
-        files = list(pinned_files)
-    elif host_only and scoped:
-        files = _host_files(skill.path)
+    files = list(pinned_files) if pinned_files is not None else list(skill.files)
 
     output_parts = [
         f'<skill_content name="{html.escape(args.name, quote=True)}">',
@@ -459,7 +408,7 @@ def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bo
     if files:
         output_parts.append("")
         if host_only:
-            output_parts.extend(_host_bundle_note(args.name, skill.path))
+            output_parts.extend(_host_bundle_note(args.name, skill))
         output_parts.append("<skill_files>")
         output_parts.extend(f"  {filename}" for filename in files[:50])
         if len(files) > 50:
@@ -471,15 +420,12 @@ def prepare_skill_content(skill: SkillDefinition, args: SkillArgs, *, scoped: bo
 
 async def render_skill(skill: SkillDefinition, args: SkillArgs, ctx: ToolContext, *,
                        snapshot: SkillCatalogSnapshot | None = None, prepared: SkillContent | None = None) -> ToolResult:
-    block = prepared or prepare_skill_content(skill, args, scoped=snapshot is not None)
+    block = prepared or prepare_skill_content(skill, args)
     output_parts, digest_metadata = _skill_block_or_unchanged(args.name, block.lines, ctx, require_full_body=prepared is not None)
-    if args.name == "dev-browser" and skill.base_dir == "/opt/openbox/skills/dev-browser":
-        output_parts = list(output_parts)  # Keep the prepared content and its pin immutable.
-        if "## Starting the managed browser" not in block.text and not digest_metadata.get("skill_unchanged"):
-            output_parts.extend(["", _BROWSER_STARTUP])
-        if "## One action and observation per call" not in block.text:
-            if guidance := _browser_workflow_guidance(ctx):
-                output_parts.append(guidance)
+    if dev_browser.applies(args.name, skill.base_dir):
+        # A new list keeps the prepared content and its pin immutable.
+        output_parts = [*output_parts, *dev_browser.platform_notes(
+            block.text, unchanged=bool(digest_metadata.get("skill_unchanged")), ctx=ctx)]
     await _record_skill_loaded(args.name, block, output_parts, ctx)
     return ToolResult(
         title=_loaded_title(args.name, digest_metadata),
@@ -535,42 +481,6 @@ def _skill_tool_for_catalogue(
         exposure="loader",
         listed=False,
     )
-
-
-def _browser_workflow_guidance(ctx: ToolContext) -> str:
-    """Current platform routing, independent of an older installed Skill body.
-
-    This is guidance for already materialized tools, never a reveal or grant.
-    Check both the exact-step frontier and its frozen execution definitions.
-    """
-    required = {"browser_action", "bash", "view_image"}
-    available, lookup = ctx.available_tools, ctx._tool_execution_lookup
-    if (available is None or lookup is None or not required <= available
-            or any(getattr(lookup.get(name), "id", None) != name for name in required)):
-        return ""
-    return (
-        "<browser_workflow>\n"
-        "Current platform workflow: prefer browser_action for a focused browser step. "
-        "It returns page state and the screenshot together; the shell examples above remain fallback references. "
-        "Supply page (the persistent page name) and script (a TypeScript async function body). "
-        "The tool supplies page, client and pageName; omit shell wrappers, imports, connect/disconnect "
-        "and separate screenshot/view_image calls. Group known dependent actions and use targeted waits. "
-        "An empty script observes an existing named page. After a failed action, inspect current state "
-        "before deciding whether to retry. All existing tool permissions still apply.\n"
-        "</browser_workflow>"
-    )
-
-
-# Installed desktop copies can still describe eager startup. This platform
-# contract also reaches users who explicitly selected the Skill.
-_BROWSER_STARTUP = (
-    "<browser_setup>Reading this workflow does not open a browser. The first managed browser action or "
-    "documented dev-browser shell script prepares the configured browser. Use the documented relay "
-    "status command before account-dependent actions. If no relay is running, open the managed browser "
-    "explicitly and check again. If it reports the cloud desktop "
-    "and you need the user's own browser, ask before continuing. For a custom shell wrapper, open the "
-    "managed browser explicitly before running it. Do not start or restart the relay manually.</browser_setup>"
-)
 
 
 skill_tool = _skill_tool_for_catalogue()

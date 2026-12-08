@@ -161,6 +161,9 @@ class SkillDefinition:
     # The selected candidate's, never the provider's own claim at load time.
     trust: Trust = "sandbox"
     resource_base: str = ""
+    #: Reference documents the provider read for the loader to show after the
+    #: body (a built-in's ``inline-references``), in declared order.
+    references: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

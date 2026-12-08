@@ -135,7 +135,7 @@ Before summarizing history, the projection checks the combined size of the autho
 
 For ordinary language tasks, portable and native tool search offer a permission-filtered catalogue of common built-ins. The directory is budgeted with the other prompt material and capped at 3,000 characters. Installed workflows remain searchable by name or description through the bounded `skill_search` tool. Chinese queries also match adjacent character pairs in the permitted names and descriptions. The model can load a result with `skill(name=...)` or answer an ordinary question directly. The loader publishes `name` in its schema. Old calls using `skill` resolve the same target for permissions, history and reloads. A call supplying conflicting values fails validation. Sandbox catalogues without an explicit generation use the same directory fingerprint during discovery and loading. [Discovery and catalogue bounds](../backend/skill/skill_tool.py) · [Desktop provider revisions](../backend/skill/providers/sandbox.py)
 
-Loading `dev-browser` reads its instructions without starting Chrome or taking the desktop lease. A permitted `browser_action` or the documented dev-browser shell invocation prepares the selected browser before sending the script. The relay status command can check the effective identity first. Use `computer(action="open_browser")` for an explicit open request or before running a custom shell wrapper. [Desktop workflow](../container/dev-browser/SKILL.md)
+Loading `dev-browser` reads its instructions without starting Chrome or taking the desktop lease. A permitted `browser_action` or the documented dev-browser shell invocation prepares the selected browser before sending the script. The relay status command can check the effective identity first. Use `computer(action="open_browser")` for an explicit open request or before running a custom shell wrapper. The loader replaces an eager-start factory copy's body with the managed runtime's and appends the platform's startup and workflow notes ([dev-browser contract](../backend/skill/dev_browser.py)). [Desktop workflow](../container/dev-browser/SKILL.md)
 
 
 ## Cache and lifecycle
@@ -179,7 +179,7 @@ without a scope offers no Skills and loads none.
 
 内置技能及其资源由 [backend/.openbox/skills](../backend/.openbox/skills) 提供；工具可见性、延迟加载和调用准入分别由[工具注册](../backend/tool/framework/registry.py)与[工具流水线](kernel-refactor/tool-pipeline.md)承接。涉及口播视频的交互、素材与交付要求见[视频技能](../backend/.openbox/skills/video-production/SKILL.md)。已移除的 SkillJob 设计保存在[当时的移除决定](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/archive/SKILL_SCRIPT_RUNTIME_REBUILD_PLAN.md)。
 
-内置 Skill 可在前置元数据的 `inline-references` 列出要随正文展示的 Markdown 文件名。加载器从该 Skill 的 `references/` 读取。MiniMax H3（云端或已部署的 ComfyUI）通过此声明提供提示词和 API 指南，两份 ComfyUI 运行工作流 JSON 随视频适配器打入 wheel。调整指南或停用 Skill 后，供应商仍可构图并处理已有作业。[H3 声明](../backend/.openbox/skills/minimax-h3/SKILL.md) · [加载器](../backend/skill/skill_tool.py) · [运行资源](../backend/video/providers/workflows/)
+内置 Skill 可在前置元数据的 `inline-references` 列出要随正文展示的 Markdown 文件名。主机提供方在加载时从该 Skill 的 `references/` 读取这些文件，并列出包内文件名；加载器只负责排版，不读主机文件。MiniMax H3（云端或已部署的 ComfyUI）通过此声明提供提示词和 API 指南，两份 ComfyUI 运行工作流 JSON 随视频适配器打入 wheel。调整指南或停用 Skill 后，供应商仍可构图并处理已有作业。[H3 声明](../backend/.openbox/skills/minimax-h3/SKILL.md) · [主机提供方](../backend/skill/providers/host.py) · [运行资源](../backend/video/providers/workflows/)
 
 ## 商店发布与已安装副本
 

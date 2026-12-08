@@ -145,7 +145,7 @@ def _old_listing_matches(copy, selected, skill, instructions, args):
     elif copy.source[1] != candidate.stable_id or not set(copy.instructions.files) < set(instructions.files):
         return False
     try:
-        frozen = prepare_skill_content(skill, args, scoped=True, pinned_files=copy.instructions.files)
+        frozen = prepare_skill_content(skill, args, pinned_files=copy.instructions.files)
     except (OSError, ValueError):
         return False
     return _pin_identity(copy.source, candidate, frozen) == copy.identity
@@ -195,7 +195,7 @@ async def _load_pinned(ctx, part, names, registry, snapshot):
         source = (selected.provider_id, selected.candidate.stable_id)
         args = SkillArgs(name=name)
         try:
-            instructions = prepare_skill_content(skill, args, scoped=True)
+            instructions = prepare_skill_content(skill, args)
         except (OSError, ValueError) as exc:
             log.warning("Selected Skill instructions unavailable error_type=%s", type(exc).__name__)
             copies.pop(name, None)

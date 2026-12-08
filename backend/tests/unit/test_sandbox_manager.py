@@ -134,7 +134,7 @@ async def test_unresponsive_external_sandbox_preserves_warm_client_projection(
     manager._clients[key] = warm_client
     manager._session_project["sess1"] = key
     manager._verify_sandbox_alive = AsyncMock(return_value=False)
-    manager._ensure_session_dir = AsyncMock()
+    manager.ensure_session_dir = AsyncMock()
 
     external_provider = MagicMock()
     external_provider.owns_containers = False
@@ -149,7 +149,7 @@ async def test_unresponsive_external_sandbox_preserves_warm_client_projection(
     assert manager._clients[key] is warm_client
     assert manager._project_map[key] is sandbox_info
     assert manager._session_project["sess1"] == key
-    manager._ensure_session_dir.assert_not_awaited()
+    manager.ensure_session_dir.assert_not_awaited()
 
 
 async def test_catalogue_acquire_skips_preparation_but_still_checks_route(manager, sandbox_info):
@@ -157,7 +157,7 @@ async def test_catalogue_acquire_skips_preparation_but_still_checks_route(manage
     manager._project_map[key] = sandbox_info
     client = manager._clients[key] = MagicMock(spec=SandboxClient)
     manager._verify_sandbox_alive = AsyncMock(return_value=True)
-    manager._ensure_session_dir = AsyncMock()
+    manager.ensure_session_dir = AsyncMock()
     provider = MagicMock(owns_containers=False, routes_per_user=True)
     provider.resolve_user_container = AsyncMock(return_value=MagicMock(
         id=sandbox_info.container_id, host=sandbox_info.host, port=sandbox_info.port,
@@ -165,7 +165,7 @@ async def test_catalogue_acquire_skips_preparation_but_still_checks_route(manage
     with patch("sandbox.provider", provider):
         assert await manager.get_client("sess1", user_id="user1", prepare=False) is client
         manager._verify_sandbox_alive.assert_not_awaited()
-        manager._ensure_session_dir.assert_not_awaited()
+        manager.ensure_session_dir.assert_not_awaited()
         provider.resolve_user_container.side_effect = PermissionError("revoked")
         with pytest.raises(PermissionError):
             await manager.get_client("sess1", user_id="user1", prepare=False)
@@ -204,7 +204,7 @@ async def test_acquire_detects_dead_container_in_project_map(manager, sandbox_in
     mock_provider.get_user_container = MagicMock(return_value=None)
     mock_provider.create_container = AsyncMock(return_value=mock_info)
 
-    manager._ensure_session_dir = AsyncMock()
+    manager.ensure_session_dir = AsyncMock()
 
     with patch("sandbox.provider", mock_provider):
         result = await manager.acquire("sess1", "default", user_id="user1")
@@ -222,7 +222,7 @@ async def test_acquire_reuses_alive_container(manager, sandbox_info):
     manager._clients[key] = MagicMock(spec=SandboxClient)
 
     manager._verify_sandbox_alive = AsyncMock(return_value=True)
-    manager._ensure_session_dir = AsyncMock()
+    manager.ensure_session_dir = AsyncMock()
 
     result = await manager.acquire("sess2", "default", user_id="user1")
 
@@ -235,7 +235,7 @@ async def test_acquire_rebuilds_client_with_the_retained_physical_desktop_id(man
     sandbox_info.container_id = "ecd-retained-fixture"
     manager._project_map[_map_key("user1", "default")] = sandbox_info
     manager._verify_sandbox_alive = AsyncMock(return_value=True)
-    manager._ensure_session_dir = AsyncMock()
+    manager.ensure_session_dir = AsyncMock()
     result = await manager.acquire("sess2", "default", user_id="user1")
     assert result is sandbox_info
     assert manager._clients[_map_key("user1", "default")].desktop_id == "ecd-retained-fixture"
@@ -250,7 +250,7 @@ async def test_acquire_does_not_reuse_other_users_container(manager, sandbox_inf
     manager._clients[key_user1] = MagicMock(spec=SandboxClient)
 
     manager._verify_sandbox_alive = AsyncMock(return_value=True)
-    manager._ensure_session_dir = AsyncMock()
+    manager.ensure_session_dir = AsyncMock()
 
     mock_info = MagicMock()
     mock_info.id = "user2container"
@@ -309,7 +309,7 @@ async def test_get_client_re_acquires_when_dead(manager, sandbox_info):
     new_info.api_key = "new-key2"
     mock_provider_obj.create_container = AsyncMock(return_value=new_info)
 
-    manager._ensure_session_dir = AsyncMock()
+    manager.ensure_session_dir = AsyncMock()
 
     with patch("sandbox.provider", mock_provider_obj):
         client = await manager.get_client("sess1", user_id="user1")

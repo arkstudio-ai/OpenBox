@@ -1679,7 +1679,7 @@ async def _prepare_step_runtime(r: _Run):
     # Directory initialization retains its lease/resource checks;
     # a revoked route cannot be replaced under an existing step.
     if not r.sandbox_directory_prepared:
-        await r.sandbox_manager._ensure_session_dir(r.sandbox, r.session_id)
+        await r.sandbox_manager.ensure_session_dir(r.sandbox, r.session_id)
         r.sandbox_directory_prepared = True
     r.step_start.snapshot = await snapshot.track(r.session_id, r.sandbox)
     await save_part(r.step_start, user_id=r.user_id, run_fence=r.run_fence)

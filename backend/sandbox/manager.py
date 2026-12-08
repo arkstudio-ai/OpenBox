@@ -280,7 +280,7 @@ class SandboxManager:
                         f"(user {user_id})"
                     )
                     if prepare:
-                        await self._ensure_session_dir(client, session_id)
+                        await self.ensure_session_dir(client, session_id)
                     return sandbox
             else:
                 await self._cleanup_stale_sandbox(sandbox, key, session_id)
@@ -350,7 +350,7 @@ class SandboxManager:
                 self._clients[key] = client
 
             if prepare:
-                await self._ensure_session_dir(client, session_id)
+                await self.ensure_session_dir(client, session_id)
 
             log.info(f"Created sandbox {info.id} for user {user_id}, session {session_id}")
             return sandbox
@@ -363,7 +363,7 @@ class SandboxManager:
             raise
 
     @measured_span("runtime_directory")
-    async def _ensure_session_dir(self, client: SandboxClient, session_id: str) -> None:
+    async def ensure_session_dir(self, client: SandboxClient, session_id: str) -> None:
         """Create the directory this session will run in.
 
         That is the project's directory, not one per session: sessions in a

@@ -81,9 +81,13 @@ class VideoToolPacks:
     background_services = frozenset({"shot_review"})
 
     def register(self, registry) -> None:
-        from video.tools.model_card import CARD
+        from agent.extensions.contracts import InboxSubscription
+        from agent.extensions.inbox import ClaimedInputs, InputOptions
+        from video.tools.model_card import CARD, apply_composer_pick, take_composer_pick
         from video.review_quote import VideoReviewQuote
         registry.add_card_kind(CARD)
+        registry.add_inbox_handler(InputOptions, InboxSubscription("video.composer_pick", take_composer_pick))
+        registry.add_inbox_handler(ClaimedInputs, InboxSubscription("video.composer_pick", apply_composer_pick))
         # Asking for another video model than the conversation's files the switch card.
         registry.add_question_tools({"video_generate"})
         registry.add_spending_tool("video_generate", {"submit"})

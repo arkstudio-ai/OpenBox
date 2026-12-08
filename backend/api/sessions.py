@@ -296,10 +296,10 @@ async def _accept_prompt(session, body: PromptBody, user_id: str, *, check_quota
             receipt = await accept_inbox_item_locked(
                 db, owner, delivery=body.delivery or "followup", prompt=body.text,
                 attachments=body.attachments or (), client_id=body.client_message_id, agent=body.agent or owner.agent,
-                model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT,
-                video_model=(body.video_model if body.video_model is not None else
-                             existing.video_model if existing is not None else owner.video_model),
-                video_resolution=body.video_resolution, output_format=body.format, voice_asset_id=body.voice_asset_id,
+                model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT, output_format=body.format,
+                options={"video_model": (body.video_model if body.video_model is not None else
+                                         existing.video_model if existing is not None else owner.video_model),
+                         "video_resolution": body.video_resolution, "voice_asset_id": body.voice_asset_id},
                 origin="human", origin_ref=reference,
             )
     except AssistantError as exc:

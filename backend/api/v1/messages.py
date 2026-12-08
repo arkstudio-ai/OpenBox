@@ -196,7 +196,8 @@ async def send_message(
                 receipt = await accept_inbox_item_locked(
                     db, owner, delivery="followup", prompt=body.text, attachments=attachments,
                     client_id=body.client_message_id, agent=owner.agent or None, model=model,
-                    video_model=owner.video_model or None, video_resolution=owner.video_resolution or None,
+                    options={"video_model": owner.video_model or None,
+                             "video_resolution": owner.video_resolution or None},
                     variant=variant,
                 )
                 if receipt.created:

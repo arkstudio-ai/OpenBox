@@ -422,14 +422,8 @@ class KernelExtensions:
         if transition is Settlement:
             raise IncompleteRegistration(f"inbox handler {handler.name!r}: settlement participants "
                                          "register with add_settlement_participant")
-        from .inbox import VoiceInput
-
         handlers = self.inbox_handlers.get(transition, ())
         handler = _unique(handlers, handler, "inbox handler")
-        if transition is VoiceInput and handlers:
-            # bind_voice_locked needs exactly one verifier; refuse the second at startup, not on a recording.
-            raise ValueError(f"voice input has one recording verifier, {_label(handlers[0])!r}; "
-                             f"{handler.name!r} cannot be another")
         self.inbox_handlers = {**self.inbox_handlers, transition: (*handlers, handler)}
 
     def add_settlement_participant(self, participant: SettlementParticipant) -> None:

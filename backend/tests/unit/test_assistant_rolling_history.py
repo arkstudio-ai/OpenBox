@@ -7,6 +7,7 @@ answer is never at stake: the summary does not count against the turn's
 budget, and a failed summary leaves the turn's outcome and the next turn intact.
 """
 import asyncio
+from dataclasses import replace
 from datetime import timedelta
 import json
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from sqlalchemy import func, select
 
 from agent import inbox, loop, processor
 from agent.context import pressure as context_pressure
-from agent.context.compaction import ROLLING_RETRY_MINUTES
+from assistant.session_kind import AssistantSessionKind, ROLLING_SUMMARY
 from agent.driver import reserve_run
 from agent.tools.resolution import ResolvedStepTools
 from assistant.service import ensure_main_session
@@ -44,8 +45,7 @@ def runtime(monkeypatch):
         return ResolvedStepTools(tools={tool.id: tool for tool in assistant_tools}, catalogue_availability="available")
 
     monkeypatch.setattr(loop, "resolve_step_tools", tools)
-    monkeypatch.setattr(context_pressure, "ASSISTANT_ROLLING_MESSAGES", 6)
-    monkeypatch.setattr(context_pressure, "ASSISTANT_ROLLING_TAIL_TURNS", 2)
+    monkeypatch.setattr(AssistantSessionKind, "rolling_summary", replace(ROLLING_SUMMARY, messages=6, tail_turns=2))
     payloads, summaries = [], []
 
     async def answer(**kwargs):
@@ -115,7 +115,7 @@ async def test_old_history_rolls_into_a_summary_after_the_answer(runtime):
     assert len(runtime.payloads) == 4  # no further answer after the summary
     assert await count(main, "assistant.budget.request", turn_id=settled.message_id) == 1
     surface = await load_canonical_model_surface(main.id, user_id=owner)
-    assert len(surface.messages) <= 2 + 2 * context_pressure.ASSISTANT_ROLLING_TAIL_TURNS
+    assert len(surface.messages) <= 2 + 2 * AssistantSessionKind.rolling_summary.tail_turns
     await human_turn(main, owner, "FIFTH 第五个问题")
     latest = runtime.payloads[-1]
     assert "ROLLING_SUMMARY_1" in latest and "FIFTH" in latest and "FOURTH" in latest
@@ -132,7 +132,7 @@ async def test_a_failed_summary_leaves_the_answer_and_the_next_turn_intact(runti
     attempts = len(runtime.summaries)
     assert attempts and await count(main, "surface.replacement") == 0
     runtime.state.fail = False
-    # A failed attempt is not repeated for ROLLING_RETRY_MINUTES (f1bbe2ec):
+    # A failed attempt is not repeated for the plan's retry_minutes (f1bbe2ec):
     # the next turn answers and leaves the history as it is.
     settled = await human_turn(main, owner, "COOLDOWN 稍等")
     assert (settled.state, settled.outcome) == ("settled", "succeeded")
@@ -141,7 +141,7 @@ async def test_a_failed_summary_leaves_the_answer_and_the_next_turn_intact(runti
     async with get_db_session() as db:
         for row in (await db.scalars(select(Message).where(
                 Message.session_id == main.id, Message.agent == "compaction"))).all():
-            row.created_at = row.created_at - timedelta(minutes=ROLLING_RETRY_MINUTES + 1)
+            row.created_at = row.created_at - timedelta(minutes=ROLLING_SUMMARY.retry_minutes + 1)
     await human_turn(main, owner, "AFTER_FAILURE 继续")
     latest = runtime.payloads[-1]
     assert "AFTER_FAILURE" in latest and "What did we do so far?" not in latest
@@ -200,12 +200,11 @@ async def test_stopping_or_breaking_the_summary_never_changes_the_answered_turn(
 async def test_rolling_failure_releases_monitors_and_restores_the_callers_budget(monkeypatch, fault):
     from contextvars import ContextVar
     from unittest.mock import AsyncMock
-    from agent.context import compaction
     from agent.context.budget import RequestPrefix
     from models.message import SessionStatus
 
     budget = ContextVar("rolling-test-budget", default="settled")
-    monkeypatch.setattr(compaction, "rolling_summary_due", AsyncMock(return_value=True))
+    monkeypatch.setattr(context_pressure, "rolling_summary_due", AsyncMock(return_value=True))
     monkeypatch.setattr(context_pressure, "create_compaction", AsyncMock(return_value=object()))
     read = AsyncMock(return_value=SimpleNamespace(status=SessionStatus.IDLE))
     claim = AsyncMock()
@@ -225,8 +224,8 @@ async def test_rolling_failure_releases_monitors_and_restores_the_callers_budget
 
     monkeypatch.setattr(context_pressure, "process_compaction", fail)
     with pytest.raises(RuntimeError, match="injected"):
-        await context_pressure.roll_assistant_history(
-            session_id="s", user_id="u", run_fence=None, generation=1, model_id="test/main",
+        await context_pressure.roll_history(
+            ROLLING_SUMMARY, session_id="s", user_id="u", run_fence=None, generation=1, model_id="test/main",
             prefix=RequestPrefix(), build_messages=AsyncMock(), load_messages=AsyncMock(return_value=[None] * 121),
             abort=asyncio.Event(), budget=budget, instructions="")
     assert budget.get() == "settled"

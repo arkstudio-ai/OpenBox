@@ -13,7 +13,7 @@ from core.markdown import canonical_skill_name, skill_call_name
 
 from core.log import create_logger
 from skill.invocation import catalogue_policy
-from tool.framework.tool import ToolResult, ToolContext, ToolInfo, define_tool
+from tool.framework.tool import Supersedes, ToolResult, ToolContext, ToolInfo, define_tool
 
 log = create_logger("tool.skill")
 
@@ -223,6 +223,32 @@ def visible_copy_digest(view, name: str, *, after_input: str | None = None) -> s
             digest = metadata.get("skill_sha256")
             return digest if isinstance(digest, str) and digest else None
     return None
+
+
+def _loaded_body(arguments: dict, metadata: dict) -> str | None:
+    """The Skill whose body a completed load returned (``Supersedes.key``).
+
+    A body copy carries its digest (``skill_sha256``). An unchanged-reload
+    reply (``skill_unchanged``) only points at a body, and a failed load (stale
+    catalogue, unreachable provider, unknown name) has no digest: neither may
+    be the newest copy that lets an older real body go.
+    """
+    digest = metadata.get("skill_sha256")
+    if metadata.get("skill_unchanged") or not isinstance(digest, str) or not digest:
+        return None
+    return skill_call_name(arguments)
+
+
+def _reload_note(name: str) -> str:
+    """What a kept body becomes in a summary's input (``Supersedes.note``)."""
+    name = name[:120]
+    return (f"[The {name} skill was loaded here. Its instructions are not kept in this "
+            f"summary: note in the summary that the {name} skill was in use and must be "
+            f"loaded again with the skill tool before continuing its workflow.]")
+
+
+#: Pruning keeps the newest body per Skill; a summary says which Skills to load again.
+SKILL_BODIES = Supersedes(key=_loaded_body, note=_reload_note)
 
 
 def _skill_block_or_unchanged(
@@ -500,7 +526,7 @@ def _skill_tool_for_catalogue(
         execute=selected,
         sandbox_required=False,
         never_prune=True,
-        supersede_key="name",
+        supersedes=SKILL_BODIES,
         resident_prompt=resident,
     )
 

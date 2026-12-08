@@ -12,7 +12,8 @@ run looks at its context size, which used to be spread over ``run_loop``:
 - when the provider reports that the context overflowed
   (``compact_after_overflow``, from ``process_step``), and after a provider
   asked for compaction itself (``count_provider_compaction``);
-- after a settled, answered assistant turn (``roll_assistant_history``) and
+- after a settled, answered turn of a kind that rolls its history
+  (``roll_history``, the kind's ``RollingSummary``) and
   at the end of every run (``prune_after_run``).
 
 ``ContextPressure`` keeps the counters these decisions share across the
@@ -37,6 +38,7 @@ from agent.context.compaction import (
     prune_tool_outputs,
 )
 from agent.context.budget import AttemptMeasurement, ContextBudget, RequestPrefix, measure_request
+from agent.extensions import RollingSummary
 from agent.step_result import StepOutcome, StepResult
 from agent.turn_state import COMPACTION_RESUME_ORIGIN, STAGE_RESUME_ORIGIN
 from bus import bus
@@ -47,15 +49,6 @@ from session.session import create_user_message, get_session, set_session_status
 
 # The moved code keeps the logger it had in agent/loop.py.
 log = create_logger("agent.loop")
-
-# The personal assistant keeps one conversation for good. After an ordinary
-# turn has answered, history beyond this many model-visible messages is folded
-# into a rolling summary, keeping the newest turns verbatim, so the model
-# surface each step projects stays bounded (PERSONAL_ASSISTANT_DESIGN_V2.md 8.6).
-ASSISTANT_ROLLING_MESSAGES = 120
-ASSISTANT_ROLLING_TAIL_TURNS = 8
-ASSISTANT_ROLLING_TAIL_TOKENS = 16_000
-ASSISTANT_ROLLING_SECONDS = 180
 
 #: Provider-requested compactions in a row before the step ends as an error.
 MAX_PROVIDER_COMPACTIONS = 3
@@ -418,7 +411,8 @@ async def compact_after_overflow(
                             run_fence=run_fence)
 
 
-async def roll_assistant_history(
+async def roll_history(
+    plan: RollingSummary,
     *,
     session_id: str,
     user_id: str,
@@ -432,26 +426,25 @@ async def roll_assistant_history(
     budget: ContextVar,
     instructions: str,
 ) -> None:
-    """After a settled, answered ordinary assistant turn, fold old history.
+    """After a settled, answered ordinary turn, fold old history as the kind's ``plan`` says.
 
     The summary has its own deadline; the user's Stop ends it early, and so
-    does input that arrives meanwhile. ``budget`` is the assistant budget's
+    does input that arrives meanwhile. ``budget`` is the kind's turn budget
     context variable, cleared while this maintenance runs; ``instructions``
-    are the assistant's summary rules. The caller keeps the error policy.
+    are the kind's summary rules. The caller keeps the error policy.
     """
     messages = await load_messages()
-    if len(messages) <= ASSISTANT_ROLLING_MESSAGES:
+    if len(messages) <= plan.messages:
         return
-    from agent.context.compaction import input_waiting, rolling_summary_due
-    if not await rolling_summary_due(session_id, user_id):
+    if not await rolling_summary_due(session_id, user_id, retry_minutes=plan.retry_minutes):
         return
     current = await get_session(session_id, user_id=user_id)
     previous = current.status if current is not None else SessionStatus.IDLE
     # Not "auto": no continuation input follows the summary.
     request = await create_compaction(
         session_id, auto=False, user_id=user_id, messages=list(messages),
-        model_id=model_id, run_fence=run_fence, tail_turns=ASSISTANT_ROLLING_TAIL_TURNS,
-        preserve_tokens=ASSISTANT_ROLLING_TAIL_TOKENS,
+        model_id=model_id, run_fence=run_fence, tail_turns=plan.tail_turns,
+        preserve_tokens=plan.tail_tokens,
     )
     if request is None:
         return
@@ -478,7 +471,7 @@ async def roll_assistant_history(
     await set_session_status(session_id, SessionStatus.COMPACTING, user_id=user_id,
                              generation=generation, run_fence=run_fence)
     monitors = []
-    deadline = asyncio.get_running_loop().call_later(ASSISTANT_ROLLING_SECONDS, stop.set)
+    deadline = asyncio.get_running_loop().call_later(plan.seconds, stop.set)
     budget_token = budget.set(None)
     try:
         monitors.append(asyncio.create_task(relay_stop()))
@@ -498,6 +491,39 @@ async def roll_assistant_history(
         finally:
             await set_session_status(session_id, previous, user_id=user_id,
                                      generation=generation, run_fence=run_fence)
+
+
+async def rolling_summary_due(session_id: str, user_id: str, *, retry_minutes: int) -> bool:
+    """Whether a rolling summary should run now.
+
+    It holds the conversation's run while it works, so everything the user
+    says meanwhile waits behind it. Input already waiting goes first (the next
+    quiet turn summarises), and an attempt that was cut short is not repeated
+    for ``retry_minutes``.
+    """
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    from db.base import get_db_session
+    from db.models.message import Message
+    async with get_db_session() as db:
+        if await input_waiting(db, session_id, user_id):
+            return False
+        last = (await db.execute(select(Message.finish, Message.created_at).where(
+            Message.session_id == session_id, Message.user_id == user_id, Message.role == "assistant",
+            Message.agent == "compaction").order_by(Message.created_at.desc()).limit(1))).first()
+    if last is None or last.finish == "stop":
+        return True
+    created = last.created_at if last.created_at.tzinfo else last.created_at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - created > timedelta(minutes=retry_minutes)
+
+
+async def input_waiting(db, session_id: str, user_id: str) -> bool:
+    """Whether accepted input waits for this session's next turn."""
+    from sqlalchemy import select
+    from db.models.agent_inbox import AgentInboxItem
+    return (await db.execute(select(AgentInboxItem.id).where(
+        AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
+        AgentInboxItem.state == "accepted").limit(1))).scalar_one_or_none() is not None
 
 
 def _find_pending_compaction(msgs: list[MessageWithParts]) -> tuple | None:

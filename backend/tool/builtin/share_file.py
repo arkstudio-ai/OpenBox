@@ -87,7 +87,7 @@ async def execute(args: ShareFileArgs, ctx: ToolContext) -> ToolResult:
             metadata={"error": True},
         )
 
-    probe = await ctx.sandbox.execute(
+    probe = await ctx.processes.execute(
         f"stat -c %s {shlex.quote(path)} && file --brief --mime-type {shlex.quote(path)}", timeout=15
     )
     if probe.exit_code != 0:

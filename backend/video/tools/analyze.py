@@ -204,7 +204,7 @@ async def _sample(ctx: ToolContext, *, kind: str, ffmpeg_input: str, workdir: st
     """
     hdr = _headers_for(kind, ffmpeg_input)
     src = shlex.quote(ffmpeg_input)
-    probe = await ctx.sandbox.execute(
+    probe = await ctx.processes.execute(
         f"command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || {{ echo NO_FFMPEG; exit 9; }}; "
         f"ffprobe -v error {hdr}-show_entries format=duration -of csv=p=0 {src}", timeout=60)
     if probe.exit_code == 9 or "NO_FFMPEG" in (probe.stdout or ""):
@@ -227,7 +227,7 @@ async def _sample(ctx: ToolContext, *, kind: str, ffmpeg_input: str, workdir: st
     if want_audio:
         cmd += f" ; ffmpeg -y -v error {hdr}-i {src} -vn -ac 1 -ar 16000 -b:a 48k audio.mp3 || true"
     cmd += " ; ls -1"
-    res = await ctx.sandbox.execute(cmd, timeout=300)
+    res = await ctx.processes.execute(cmd, timeout=300)
     names = [n.strip() for n in (res.stdout or "").splitlines() if n.strip()]
     produced = sorted(n for n in names if n.startswith("frame_") and n.endswith(".jpg"))
     return {"duration": duration, "frames": produced, "audio": "audio.mp3" in names,
@@ -261,7 +261,7 @@ async def _content_digest(ctx: ToolContext, path: str) -> str | None:
     import httpx
 
     try:
-        res = await ctx.sandbox.execute(f"md5sum {shlex.quote(path)} | cut -d' ' -f1", timeout=120)
+        res = await ctx.processes.execute(f"md5sum {shlex.quote(path)} | cut -d' ' -f1", timeout=120)
     except (TimeoutError, httpx.TransportError):
         return None
     value = (res.stdout or "").strip().splitlines()[-1:] or [""]
@@ -283,7 +283,7 @@ async def _stage(ctx: ToolContext, oss, *, workdir: str, job_id: str, frame_file
             f'PATH="$HOME/.local/bin:$PATH" obx-file put {shlex.quote(workdir + "/" + name)} {shlex.quote(put)} {mime} '
             f'>/dev/null 2>&1 && echo OK:{name} || echo FAIL:{name}'
         )
-    res = await ctx.sandbox.execute(" ; ".join(script), timeout=240)
+    res = await ctx.processes.execute(" ; ".join(script), timeout=240)
     ok = {line[3:] for line in (res.stdout or "").splitlines() if line.startswith("OK:")}
     frames = [oss.presign_get(f"{prefix}/{f}", expires_sec=3600) for f in frame_files if f in ok]
     audio_url = oss.presign_get(f"{prefix}/audio.mp3", expires_sec=3600) if audio and "audio.mp3" in ok else None
@@ -673,7 +673,7 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
             admitted_scope.reset(quota_token)
         if workdir:
             try:
-                await ctx.sandbox.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)
+                await ctx.processes.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)
             except Exception:
                 pass
 
@@ -822,7 +822,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
             admitted_scope.reset(quota_token)
         try:
             if workdir:
-                await ctx.sandbox.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)
+                await ctx.processes.execute(f"rm -rf {shlex.quote(workdir)}", timeout=30)
         except Exception:
             pass
 

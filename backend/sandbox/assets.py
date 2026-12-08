@@ -373,7 +373,7 @@ async def attach_sandbox_image(
         # Keyed by the machine, not the conversation.
         await ensure_cli(ctx.sandbox, getattr(ctx.sandbox, "base_url", "") or ctx.session_id)
         put_url = oss.presign_put(key, mime, expires_sec=600, internal=_use_internal_oss(oss))
-        push = await ctx.sandbox.execute(
+        push = await ctx.processes.execute(
             f'PATH="$HOME/.local/bin:$PATH" obx-file put {shlex.quote(path)} {shlex.quote(put_url)} {shlex.quote(mime)}',
             timeout=120,
         )

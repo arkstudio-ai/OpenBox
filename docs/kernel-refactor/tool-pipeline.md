@@ -30,7 +30,7 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 
 ## 审批和实际执行
 
-工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)
+工具调用选择一次 `BoundExecutionSpace`。路径检查、读取、写入、修改时间和补丁使用同一文件后端。命令执行、输出流、取消和终止使用绑定的进程后端。物理桌面通过沙箱插件提供对应适配器，继续记录路径探测、资源与运行围栏；测试可绑定本地或内存实现且无需云桌面。除 `computer` 操作它准备好的物理桌面外，工具的命令都经 `ctx.processes` 执行。[执行空间](../../backend/agent/execution_space.py) · [沙箱插件](../../backend/sandbox/plugin.py) · [执行空间守卫](../../backend/tests/unit/test_kernel_execution_space.py)
 
 执行空间由提供者 `ExecutionSpaceProvider`（`KernelExtensions.set_execution_space`，生产注册沙箱）打开、准备、收尾和释放，内核不导入沙箱模块。运行开始时 `open` 带上会话打开空间：沙箱先核对订阅，取客户端时不准备目录，池桌面仍在完成分配时拒绝。打开失败由 `refusal` 读成 `SpaceRefusal`（代码、说明、证据、能否重试），运行继续普通对话，证据记为本次运行的沙箱错误，本步指令说明沙箱不可用；工具执行中抛出的同类异常以同一说明结束该调用。读不出拒绝的异常照旧：资源准备被拒记为 `RESOURCE_PREPARATION_UNAVAILABLE`，其余原样抛出。第一个用到空间的步骤之前 `prepare` 准备会话目录。回合正常完成后 `finish` 收尾（沙箱释放托管缓存），失败只记日志，保留缓存。Inbox 和附件补投经 `transfer` 把附件放入空间，失败时抛 `AssetDeliveryError`。删除会话时 `release` 释放空间。快照、回退在调用方没给空间时也经 `open` 取得，空间的 `bounded_snapshots` 为真时（沙箱开着托管缓存）只存有上限的代码快照。工具的文件和进程服务由 `files(ctx)`、`processes(ctx)` 给出，沙箱给出客户端本身，路径探测、目录指令和浏览器准备依赖这一身份做围栏核对。没有注册提供者时运行没有空间，附件投递失败。[提供者分派](../../backend/agent/extensions/spaces.py) · [拒绝与运行开始](../../backend/tests/unit/test_execution_space.py) · [桌面分配中的运行](../../backend/tests/unit/test_desktop_activation.py)
 

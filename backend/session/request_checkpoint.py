@@ -242,11 +242,13 @@ def model_prompt_shape_digest(
     return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
 
 
-#: Where a request-only addition goes. ``prefix``: ahead of the anchor message's
-#: text inside the history projection, with its accepted time; ``prepend``:
-#: ahead of the projected anchor message; ``replace``: in place of the anchor's
-#: text; ``append``: a user message after everything before it.
-ADDITION_PLACEMENTS = ("prefix", "prepend", "replace", "append")
+#: Where a request-only addition goes. ``project``: a context source's history
+#: projection gave the anchor message these parts (JSON ``{"parts": [...]}``,
+#: ``{"kept": id}`` for a stored part); ``prefix``: ahead of the anchor
+#: message's text inside the history projection, with its accepted time;
+#: ``prepend``: ahead of the projected anchor message; ``replace``: in place of
+#: the anchor's text; ``append``: a user message after everything before it.
+ADDITION_PLACEMENTS = ("project", "prefix", "prepend", "replace", "append")
 
 
 @dataclass(frozen=True, slots=True)

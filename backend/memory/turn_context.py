@@ -61,7 +61,8 @@ def _flags(turn) -> tuple[bool, bool]:
 class MemoryContribution:
     """One step's recall: ephemeral input, re-authorized at every request boundary."""
 
-    provider = "memory"
+    #: The context source the request record lists the fragment under (``MemoryRecall.name``).
+    source = "memory.recall"
     replaces_user_context = True
 
     def __init__(self, config) -> None:

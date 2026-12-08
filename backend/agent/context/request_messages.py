@@ -7,11 +7,13 @@ binding, the Todo notices and pacing reminders, per-turn reference text put
 ahead of the newest user message, the step's platform instructions and the
 step-limit prompt. None of it is persisted as history. The loop applies the
 request-only additions through ``RequestAdditions``, which records each one
-(name, placement, anchor, text) for the request checkpoint, and
+(name, placement, anchor, text) for the request checkpoint, together with
+what each context source's history projection changed, and
 ``reconstruct_model_request`` rebuilds a checkpointed request from storage
 with the same functions. Moved out of ``agent/loop.py``; the loop re-exports
 these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -337,6 +339,18 @@ async def _insert_todo_pacing(messages: list[dict], session_id: str) -> list[dic
 _MARKERS = ("_synthetic", "_ignored")
 
 
+def _part_value(part) -> dict:
+    """A history part as a projection hands it on: a dict, with the fields API dumps leave out.
+
+    A projection may turn stored parts into dicts of this form (the memory
+    projection does); an unchanged part compares equal either way.
+    """
+    if isinstance(part, Mapping):
+        return dict(part)
+    return {**part.model_dump(), **{field: getattr(part, field) for field, info in type(part).model_fields.items()
+                                    if info.exclude and getattr(part, field) is not None}}
+
+
 def _apply_prefix(prefixes: dict[str, str], text: str, anchor: str) -> None:
     """Put ``text`` ahead of the anchor's accepted-time prefix (``RequestAddition`` ``prefix``)."""
     prefixes[anchor] = "\n\n".join(filter(None, (text, prefixes.get(anchor))))
@@ -361,16 +375,62 @@ class RequestAdditions:
 
     ``positions`` maps each projected user message to its index; additions
     keep earlier indexes. Text that rewrites a message already carrying
-    transient text is transient too.
+    transient text is transient too. ``last_id``, the last history message,
+    anchors what is appended.
     """
 
-    def __init__(self, last_id: str | None) -> None:
+    def __init__(self, last_id: str | None = None) -> None:
         self.last_id = last_id
         self.messages: list[dict] = []
         self.positions: dict[str, int] = {}
         self.entries: list[RequestAddition] = []
         self.reminders = False
         self._transient: dict[str, tuple[str, ...]] = {}
+        self._added_parts: set[str] = set()
+
+    def history(self, name: str, prior: MessageWithParts | None, message: MessageWithParts) -> None:
+        """A history projection changed ``message`` (``project_history``): record its parts.
+
+        A part the stored message already had is cited by id. A part the
+        projection added is kept without its generated id, so the same
+        projection on every step stores one body. A changed tool part that is
+        a transient read (``transient_operation``) makes the entry transient,
+        sourced by the parts it replaced.
+        """
+        from pydantic_core import to_jsonable_python
+
+        from agent.extensions import transient_operation
+
+        earlier = [(part, _part_value(part)) for part in (prior.parts if prior is not None else ())]
+        stored = {value.get("id"): (part, value) for part, value in earlier}
+        parts, sources, unchanged, transient = [], [], [], message.id in self._transient
+        for part in message.parts or ():
+            value = _part_value(part)
+            part_id = value.get("id")
+            before = stored.get(part_id)
+            if before is not None and (before[0] is part or before[1] == value):
+                unchanged.append(part_id)
+                if part_id not in self._added_parts:
+                    parts.append({"kept": part_id})
+                    continue
+            else:
+                transient = transient or (value.get("type") == "tool"
+                                          and bool(transient_operation(value.get("tool"), value)))
+            value = to_jsonable_python(value)
+            if before is not None and part_id not in self._added_parts:
+                sources.append(f"part:{part_id}")
+            else:
+                # An added part's generated id is not stored anywhere to cite.
+                self._added_parts.add(value.pop("id", None))
+            parts.append(value)
+        if unchanged == [value.get("id") for _part, value in earlier] and len(unchanged) == len(parts):
+            return  # the same parts, only in another form
+        if transient:
+            sources = [*self._transient.get(message.id, ()), *sources]
+            self._transient[message.id] = tuple(sources)
+        self.entries.append(RequestAddition(
+            name, "project", json.dumps({"parts": parts}, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+            message.id, transient, tuple(sources) if transient else ()))
 
     def prefix(self, prefixes: dict[str, str], name: str, text: str, anchor: str) -> None:
         """Before projection: ``text`` goes ahead of the anchor's text, with its accepted time."""
@@ -441,13 +501,18 @@ async def reconstruct_model_request(session_id: str, request_id: str, *, user_id
     the stored wire names and accepted times; the system, the tool set and the
     additions come from ``model_request_contents``. ``transient`` supplies
     text that was never stored (recalled memory), matched by digest; without
-    it that text is a placeholder and the result is not ``exact``. Not
-    replayed: a product's history projection (memory reads, the assistant's
-    view), native Tool Search replay items, and wire names remapped by a
-    change of tool dialect.
+    it that text is a placeholder and the result is not ``exact``. Context
+    sources' history projections are replayed from their recorded parts; a
+    transient one (re-read memory) only with its body supplied the same way.
+    Not replayed: a session kind's own view of history (the assistant's),
+    native Tool Search replay items, and wire names remapped by a change of
+    tool dialect.
     """
+    from pydantic import TypeAdapter
+
     from agent.context.history import to_llm_messages
     from agent.context.image_window import resolve_images
+    from models.message import MessagePart
     from session.request_checkpoint import content_digest, load_model_request, model_prompt_shape_digest
 
     stored = await load_model_request(session_id, request_id, user_id=user_id)
@@ -464,6 +529,17 @@ async def reconstruct_model_request(session_id: str, request_id: str, *, user_id
     history = [message for message in stored.surface.messages if message.id != stored.message_id]
     start = next((index for index, message in enumerate(history) if message.id == payload["read_range"]["from"]), None)
     history = history[start:] if start is not None else []
+    part_of = TypeAdapter(MessagePart).validate_python
+    for entry in payload["additions"]:
+        index = next((i for i, message in enumerate(history) if message.id == entry["anchor"]), None)
+        if entry["at"] != "project" or index is None:
+            continue
+        text = body(entry)
+        if entry["digest"] in missing:
+            continue
+        stored_parts = {part.id: part for part in history[index].parts}
+        history[index] = history[index].model_copy(update={"parts": [
+            stored_parts[item["kept"]] if "kept" in item else part_of(item) for item in json.loads(text)["parts"]]})
     wire_names = {part.id: part.wire_tool_name for message in history
                   if getattr(message.role, "value", message.role) == "assistant" and getattr(message, "error", None) is None
                   for part in message.parts or () if getattr(part, "wire_tool_name", None)}
@@ -476,7 +552,7 @@ async def reconstruct_model_request(session_id: str, request_id: str, *, user_id
     messages = to_llm_messages(history, user_id=user_id, tool_replay_names=wire_names, provider_replay_by_message={},
                                memory_projection_verified=True, user_prefixes=prefixes, user_positions=positions)
     for entry in payload["additions"]:
-        if entry["at"] != "prefix":
+        if entry["at"] not in ("prefix", "project"):
             messages = apply_request_addition(messages, entry["at"], body(entry), entry["anchor"], positions)
     if payload["rendering"]["reminders"]:
         for message in messages:

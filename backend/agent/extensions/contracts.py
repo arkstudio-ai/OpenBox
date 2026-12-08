@@ -692,9 +692,10 @@ class ContextStep:
 class Contribution(Protocol):
     """One provider's input to a step's requests. Ephemeral: never persisted as history.
 
-    Optional ``provider``: the name a request checkpoint lists ``fragment``
-    under (default ``context``). The fragment is recorded as ``TransientText``:
-    its digest, and its ``sources`` when it is one.
+    Optional ``source``: the name of the context source that gave it, which
+    a request checkpoint lists ``fragment`` under (default ``context``). The
+    fragment is recorded as ``TransientText``: its digest, and its
+    ``sources`` when it is one.
     """
 
     #: Prepended to the newest user message of each request the step sends; never to compaction's.

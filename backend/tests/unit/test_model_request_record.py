@@ -114,8 +114,8 @@ async def test_recalled_memory_is_cited_by_digest_and_sources_and_never_stored(s
     assert len(checkpoints) == len(dispatched) == 2
     for payload, sent in zip(checkpoints, dispatched):
         assert json.dumps(RECALL, ensure_ascii=False)[1:-1] in sent["messages"]
-        [recall] = [entry for entry in payload["additions"] if entry["name"] == "memory"]
-        assert recall == {"name": "memory", "at": "prepend", "anchor": recall["anchor"],
+        [recall] = [entry for entry in payload["additions"] if entry["name"] == "memory.recall"]
+        assert recall == {"name": "memory.recall", "at": "prepend", "anchor": recall["anchor"],
                           "digest": content_digest(RECALL), "transient": True, "sources": ["memory:m1@3"]}
         assert "回忆标记" not in json.dumps(payload, ensure_ascii=False)
 
@@ -125,6 +125,63 @@ async def test_recalled_memory_is_cited_by_digest_and_sources_and_never_stored(s
                                                    transient=[RECALL])
         assert supplied.exact and json.dumps(supplied.messages, ensure_ascii=False) == sent["messages"]
     assert all("回忆标记" not in json.loads(body) for body in await _stored_bodies())
+
+
+GUIDE = "---\nname: guide\ndescription: A guide.\n---\n# Guide\n\nSELECTED_GUIDE_BODY\n"
+
+
+async def test_a_selected_skill_projection_is_stored_once_and_rebuilds(state, monkeypatch, tmp_path):
+    dispatched = _capture_dispatched(monkeypatch)
+    await harness.run_case({"skills": {"guide": GUIDE}, "turns": [{
+        "user": "Use the guide", "selected_skills": ["guide"],
+        "replies": [{"tool_calls": [{"id": "call_1", "name": "skill", "arguments": {"skill": "guide"}}]},
+                    {"text": "Done."}]}]}, monkeypatch, tmp_path / "workdir")
+
+    checkpoints = await _checkpoints()
+    # Selected input is re-read close to dispatch, so each of the two steps checkpoints twice.
+    assert len(checkpoints) == len(dispatched) == 4
+    projections = set()
+    for payload, sent in zip(checkpoints, dispatched):
+        assert "SELECTED_GUIDE_BODY" in sent["messages"]
+        projected = [entry for entry in payload["additions"] if entry["at"] == "project"]
+        assert len(projected) == 1, payload["additions"]
+        [entry] = projected
+        assert entry["name"] == "skill.selected" and "transient" not in entry
+        projections.add(entry["digest"])
+        rebuilt = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER)
+        assert rebuilt.exact and json.dumps(rebuilt.messages, ensure_ascii=False) == sent["messages"]
+    # The instructions part gets a new id on every step; the stored body does not.
+    [digest] = projections
+    [body] = [json.loads(body) for body in await _stored_bodies() if content_digest(json.loads(body)) == digest]
+    added = [part for part in json.loads(body)["parts"] if "kept" not in part]
+    assert len(added) == 1 and "id" not in added[0] and "SELECTED_GUIDE_BODY" in added[0]["text"]
+
+
+def test_a_projection_that_replaced_a_transient_read_keeps_only_its_digest_and_part_ids(monkeypatch):
+    from agent.context.request_messages import RequestAdditions
+    from models.message import MessageWithParts, TextPart, ToolPartData, ToolStateCompleted
+
+    monkeypatch.setattr("agent.extensions.transient_operation",
+                        lambda tool, part: "memory_search" if tool == "memory_search" else None)
+    read = ToolPartData(id="part_read", call_id="call_1", tool="memory_search", wire_tool_name="memory_search",
+                        state=ToolStateCompleted(output="a citation"))
+    stored = MessageWithParts(id="m1", session_id="s1", role="assistant", parts=[TextPart(id="part_text", text="hi"), read])
+    reread = stored.model_copy(update={"parts": [stored.parts[0], read.model_copy(update={
+        "state": read.state.model_copy(update={"output": "re-read memory text"})})]})
+    annotated = reread.model_copy(update={"parts": [*reread.parts, TextPart(text="note")]})
+
+    additions = RequestAdditions()
+    additions.history("memory.tool_projection", stored, reread)
+    additions.history("other.projection", reread, annotated)
+    first, second = additions.entries
+    assert (first.at, first.anchor, first.transient, first.sources) == ("project", "m1", True, ("part:part_read",))
+    kept, replaced = json.loads(first.text)["parts"]
+    assert kept == {"kept": "part_text"}
+    # Fields API dumps leave out still shape the request.
+    assert replaced["id"] == "part_read" and replaced["wire_tool_name"] == "memory_search"
+    # A later projection of the same message carries the re-read text, so it is transient too.
+    assert second.transient and second.sources == ("part:part_read",)
+    assert "id" not in json.loads(second.text)["parts"][-1]
 
 
 async def test_transient_system_text_is_cited_and_a_wrong_tool_set_is_refused(state):

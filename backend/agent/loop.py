@@ -1333,11 +1333,14 @@ async def _build_projected_llm_messages(
         start = next((i for i, message in enumerate(projected_messages) if message.id == anchor_id), None)
         projected_messages = projected_messages[start:] if start is not None else []
     read_from = projected_messages[0].id if projected_messages else None
+    # Every request-only addition goes through ``additions``, which records it for the checkpoint.
+    additions = RequestAdditions()
     from agent.extensions.runs import revision_fragments, validate_request_context
     with latency_span("request.plan_authorization"):
         plan_review_context = await validate_request_context(projected_messages, r.ctx)
     from agent.extensions import history_needs_refresh, project_history
-    projected_messages = await project_history(projected_messages, ctx=r.ctx, for_compaction=for_compaction)
+    projected_messages = await project_history(projected_messages, ctx=r.ctx, for_compaction=for_compaction,
+                                               projected=additions.history if record is not None else None)
     # Plan review context or temporary evidence in the request: rebuild it close to dispatch.
     request_material.refresh_before_dispatch = (plan_review_context
                                                 or history_needs_refresh(projected_messages, ctx=r.ctx))
@@ -1379,8 +1382,7 @@ async def _build_projected_llm_messages(
             message_id: build_openai_native_replay_sequence(records)
             for message_id, records in grouped_replay.items()
         }
-    # Every request-only addition goes through ``additions``, which records it for the checkpoint.
-    additions = RequestAdditions(projected_messages[-1].id if projected_messages else None)
+    additions.last_id = projected_messages[-1].id if projected_messages else None
     user_prefixes = None
     if not for_compaction:
         user_prefixes = await _accepted_time_prefixes(
@@ -1409,7 +1411,7 @@ async def _build_projected_llm_messages(
     if not for_compaction and anchor_id in user_positions:
         for contribution in request_material.contributions:
             if contribution.fragment:
-                additions.prepend(getattr(contribution, "provider", None) or "context", contribution.fragment,
+                additions.prepend(getattr(contribution, "source", None) or "context", contribution.fragment,
                                   anchor_id, transient=True, sources=getattr(contribution.fragment, "sources", ()))
         async for text in revision_fragments(r.turn_input, r.ctx):
             if text:

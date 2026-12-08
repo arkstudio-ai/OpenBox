@@ -1,6 +1,6 @@
 # 一个运行只有一个租约
 
-- 状态：草案
+- 状态：已采纳
 - 负责模块：Agent Driver（`backend/agent/driver.py`）、提问运行时（`backend/question/runtime.py`）、主循环（`backend/agent/loop.py`）、恢复（`backend/agent/recovery.py`、`backend/question/continuation.py`）
 - 基于：`v2@67c07576` · 关联：[v2 审查修复](v2-review-fixes.md#二回合编排与停止)的重构 1 第二步，[实施顺序](v2-review-fixes.md#实施顺序)第 6 批。第一步（缺陷 1，`settle_stopped_generation`）已经由 PR #316 合入。PR #320 把 `_close_run` 拆成 `_close_run_ticket` 和 `_close_run_lease`。[持久审批](durable-approvals.md)跨重启等待时依赖本稿的单一租约。
 
@@ -51,7 +51,7 @@
 
 `run_loop` 有 5 个退出处理和一个 `finally`（[loop.py:382-395](../../backend/agent/loop.py#L382-L395)）。PR #320 把收尾拆成两段：`_close_run_ticket` 取消提问心跳、在运行没有自己结算时调用 `finish_run`（[loop.py:2622-2672](../../backend/agent/loop.py#L2622-L2672)）；`_close_run_lease` 释放或保留 Driver 行（[loop.py:2675-2720](../../backend/agent/loop.py#L2675-L2720)）。`finish_run` 和 `release` 是两个事务。两者之间进程崩溃，执行行已清空而 Driver 行未释放，由 Driver 恢复补齐；`finish_run` 抛错时 `release` 照样执行，执行行留着 `run_id`，等 `lease_until` 过期后由提问恢复补齐。
 
-运行死亡后会话状态有两个写入方。Driver 恢复先写 `error`，修尾部后按结果释放成 `idle` 或 `error`，不看待答卡片（[recovery.py:580](../../backend/agent/recovery.py#L580)、[671](../../backend/agent/recovery.py#L671)）。提问恢复按 `waiting_status` 写 `waiting_input`、`queued` 或 `error`（[runtime.py:638-641](../../backend/question/runtime.py#L638-L641)）。两者的先后取决于两条轮询谁先跑。待核实：没有测试固定「带待答提问的运行崩溃后」的最终状态。
+运行死亡后会话状态有两个写入方。Driver 恢复先写 `error`，修尾部后按结果释放成 `idle` 或 `error`，不看待答卡片（[recovery.py:580](../../backend/agent/recovery.py#L580)、[671](../../backend/agent/recovery.py#L671)）。提问恢复按 `waiting_status` 写 `waiting_input`、`queued` 或 `error`（[runtime.py:638-641](../../backend/question/runtime.py#L638-L641)）。两者的先后取决于两条轮询谁先跑。没有测试固定「带待答提问的运行崩溃后」的最终状态，实施第一步先补这个用例（见[验收](#验收)），用它区分改动前后的行为。
 
 ### 调用点（grep，非测试的后端代码）
 
@@ -267,10 +267,10 @@ gw2 现在是单实例停机切换，切换前要求活跃执行租约为 0（[�
 - `backend/layers.toml` 的内核公开名单里 `question.runtime` 仍导出 `RunRevoked`、`assert_current`、`after_commit`；`assert_current` 的实现改为委托 Driver。反向导入基线里 `question.runtime` 的 20 处随实现迁移重算。
 - 实际提交、验证环境和结果在实施时填入本节。
 
-待拍板：
+已定（2026-12-08，按「自主决定」的授权）：
 
-| 问题 | 由谁或凭什么决定 |
-|---|---|
-| A 和 B 是否同一次发布 | 负责人。gw2 停机切换且租约为 0 时可以合并；若届时已改蓝绿，则分开 |
-| `run_progress` 放 Driver 行还是留在执行行 | 放 Driver 行能把检查与标记合成一条语句。若评审认为它属于回合，则保留在执行行，每个进展边界多一条语句 |
-| 迁移 C 等多久 | 运维确认所有环境（gw2、开发机、桌面版）都跑过 B |
+| 问题 | 决定 | 理由 |
+|---|---|---|
+| A 和 B 是否同一次发布 | 步骤 1 到 4 按上表分 PR 合入 v2。gw2 仍是停机切换且租约为 0 时，A 和 B 同次发布；届时若已改蓝绿，A 先发，B 至少晚一个发布 | 上一节已说明 A 与上一版、B 与 A 都能重叠运行，所以实施不必等运维先定切换方式 |
+| `run_progress` 放 Driver 行还是留在执行行 | 放 Driver 行 | 进展检查和标记合成一条语句，每个进展边界少一次往返，也只剩一处写入方 |
+| 迁移 C 等多久 | 第 6 批做到步骤 4。步骤 5（停止镜像写入、迁移 C）记为「已搁置」 | 删列要等所有环境（gw2、开发机、桌面版）都跑过 B，镜像写入也要留到那时，旧进程才能判断活性。重启条件：运维确认这一点后，单开一个 PR 做步骤 5 |

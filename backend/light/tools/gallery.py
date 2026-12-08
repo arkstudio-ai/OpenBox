@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from assets.exposure import set_transient_output
 from assets.service import owned_ready_query
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
@@ -18,6 +19,7 @@ from video.tools import compose as video_compose, production as video_production
 from video import storyboard_template as video_template
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video.providers.router import VideoRequestError
+from light.tools import LIGHT_RESULT_METADATA
 
 TOOL_ID = "light_gallery"
 PRODUCT = "form_product"
@@ -152,8 +154,8 @@ async def prepare_poster(ctx: ToolContext, prefix: str, index: int, shot: Shot, 
     if existing:
         return existing.id
     await _check(ctx)
-    image_ctx = sub_request_context(ctx, part_id=f"gallery-poster-{key}", sandbox=None, _on_output=None,
-                                    transient_output=True)
+    image_ctx = sub_request_context(ctx, part_id=f"gallery-poster-{key}", sandbox=None, _on_output=None)
+    set_transient_output(image_ctx, True)
     result = await image_gen.execute(image_gen.ImageGenArgs(
         prompt=poster_prompt(shot, form), input_images=[form["asset_ids"][0]],
         filename=filename, size="864x1536", output_format="png", quality="high",
@@ -270,4 +272,5 @@ gallery_tool = define_tool(
     sandbox_required=False,
     parallel_safe=False,
     body_timeout=lambda _args, _ctx: 75 * 60,
+    persisted_metadata=LIGHT_RESULT_METADATA,
 )

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from assets.exposure import TRANSIENT_OUTPUT_KEY
 from tool.image_gen import (
     ImageGenArgs,
     InputImage,
@@ -201,7 +202,7 @@ async def test_storing_output_creates_agent_resource_and_chat_file_part(monkeypa
             project_id="project_1",
             message_id=message_id,
             sandbox=None,
-            transient_output=transient,
+            _plugin_state={TRANSIENT_OUTPUT_KEY: transient},
         ),
         SimpleNamespace(delete=None),
         b"\x89PNG\r\n\x1a\nbody",

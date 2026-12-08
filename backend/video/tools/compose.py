@@ -34,6 +34,7 @@ from video.ims_compiler import CompiledJob, TimelineCompileError, compile_ims
 from video.music_catalog import MusicSelection
 from video.timeline import Overlay, Shot, Timeline
 from video import ready as video_ready
+from video.tools import VIDEO_RESULT_METADATA
 
 log = create_logger("tool.video_compose")
 
@@ -1555,4 +1556,5 @@ video_compose_tool = define_tool(
     parallel_safe=True,
     body_timeout=video_ready.body_timeout,
     interrupted_receipt=_interrupted_compose_receipt,
+    persisted_metadata=VIDEO_RESULT_METADATA,
 )

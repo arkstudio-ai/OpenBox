@@ -76,7 +76,7 @@
 |---|---|
 | `generation` | 回合纪元 |
 | `message_id`、`part_id` | 直接调用的工具片段。嵌套调用和子 Agent 会话见下文 |
-| `questions[0]` | `kind="approval"`；`question` 写明工具和目标；三个选项「允许一次」「始终允许」「拒绝」，「始终允许」的说明写出记住的范围（本项目的整个工具，或具体路径）；`multiple=False`，`custom=False` |
+| `questions[0]` | `kind="approval"`；`question` 写明工具和目标；三个选项「允许一次」「始终允许」「拒绝」，「始终允许」的说明写出记住的范围（本项目同类执行空间内的整个工具，或具体路径）；`multiple=False`，`custom=False` |
 | `questions[0].detail` | `{"kind": "approval", "present": "sheet", "options": [{"id": "once"}, {"id": "always"}, {"id": "reject", "role": "cancel"}], "tool", "patterns", "always", "input", "live_deadline"}` |
 | `continuation` | `{"kind": "approval", "checks": [{"permission", "patterns", "always"}, ...], "project_id", "run_id", "live_deadline", "live_only"}` |
 | `expires_at` | NULL，见「期限」 |
@@ -91,7 +91,7 @@
 
 1. 在运行的写入防护下提交卡片（Session 锁、Driver 精确防护、回合纪元）。
 2. 等待：每秒读一次卡片行，同进程收到 `question.replied` 时提前醒来。这与今天助理路径的「以 SQL 为准，本地唤醒只缩短等待」一致（[permission.py:471-476](../../backend/permission/permission.py#L471-L476)）。等待随运行的 `abort` 结束。
-3. 卡片被回答（`answered`/`rejected`）后，由等待者自己在一个事务里应用：运行的写入防护通过；`ext.verify_decisions_locked` 复核助理绑定；「始终允许」在同一事务里写 `permission_rules`（带 `project_id`）；卡片 `applied = True`；本回合没有其他已答未应用的卡片时清掉 `resume_pending`（`resolve_locked` 会置它，[question.py:522-525](../../backend/question/question.py#L522-L525)）；片段的 `question_status` 改为已答，状态恢复到等待前的值。提交后更新本进程的规则缓存，发布内部事件 `permission.granted` 让其他进程同步缓存。
+3. 卡片被回答（`answered`/`rejected`）后，由等待者自己在一个事务里应用：运行的写入防护通过；`ext.verify_decisions_locked` 复核助理绑定；「始终允许」在同一事务里写 `permission_rules`（带 `project_id` 和 `execution_space_kind`）；卡片 `applied = True`；本回合没有其他已答未应用的卡片时清掉 `resume_pending`（`resolve_locked` 会置它，[question.py:522-525](../../backend/question/question.py#L522-L525)）；片段的 `question_status` 改为已答，状态恢复到等待前的值。提交后更新本进程的规则缓存，发布内部事件 `permission.granted` 让其他进程同步缓存。
 4. 「允许」返回，工具派发照常进行。「拒绝」抛 `PermissionRejectedError`，结果文字与今天相同。
 
 续跑 worker 不会抢着应用：它只处理没有活着的 Driver 行的会话（[单一租约](run-single-lease.md#提问怎么跨重启继续)），`apply_answers` 也同样检查。若第 3 步的防护失败（租约刚好丢了），事务回滚，卡片保持「已答未应用」，交给下一节。
@@ -106,7 +106,7 @@
 |---|---|---|
 | 拒绝（或 `reject` 接口） | 与运行中拒绝相同的「Permission rejected」 | 无 |
 | 允许一次 | 「用户允许了这次调用，但它还没有执行。需要的话用同样的参数再调用一次。」 | 卡片 `continuation.grant = {"checks", "consumed_by": null}` |
-| 始终允许 | 同上，并说明以后同项目不再询问 | 同一事务写 `permission_rules` |
+| 始终允许 | 同上，并说明以后同项目、同类执行空间不再询问 | 同一事务写 `permission_rules` |
 
 然后照常 `run_loop(expected_generation)` 续跑。模型再次调用时，授权在询问之前查本回合纪元里已应用、`grant.consumed_by` 为空、`checks` 完全相同的卡片，在运行的写入事务里把 `consumed_by` 设为这次调用的片段 ID 后放行。授权只在同一回合有效，只能用一次。
 
@@ -149,7 +149,7 @@ Task 会话里的审批卡片经 `bind_question_locked` 绑定到 Task，回复�
 | `ApprovalNotices`、`permission_waiting`/`permission_resolved` 和守卫里的 `permission` 分支 | [plugin.py:51-62](../../backend/notifications/plugin.py#L51-L62)、[events.py:141-155](../../backend/notifications/events.py#L141-L155)、[events.py:268-270](../../backend/notifications/events.py#L268-L270) |
 | 插件装配测试里两项必需注册 | [test_kernel_plugins.py:156-157](../../backend/tests/unit/test_kernel_plugins.py#L156-L157) |
 
-保留：`_approved`/`_project_approved` 作为 `permission_rules` 的进程内缓存，`load_persisted_rules`，`_sync_grants_from_bus`（改听 `permission.granted`）。轨迹事实 `permission.requested`/`permission.resolved`/`permission.expired` 照旧记录，消费方不变。
+保留：`_approved`（按用户、项目、执行空间类型分组）作为 `permission_rules` 的进程内缓存，`load_persisted_rules`，`_sync_grants_from_bus`（改听 `permission.granted`）。轨迹事实 `permission.requested`/`permission.resolved`/`permission.expired` 照旧记录，消费方不变。
 
 ### 事件与接口
 

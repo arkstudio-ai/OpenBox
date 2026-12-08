@@ -26,6 +26,7 @@ from agent.model import llm
 from agent.model.chat import ChatCompletionsAdapter
 from agent.model.responses import ResponsesAdapter
 from core.config import OpenBoxConfig, _strip_json_comments
+from tool.framework.permission_subjects import PermissionSubjects
 from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 
 BACKEND = Path(__file__).resolve().parents[2]
@@ -73,7 +74,8 @@ async def _run(_args, _ctx):
     return ToolResult(output="ok")
 
 
-TOOLS = {"read": ToolInfo(id="read", description="Read a file", parameters=_Args, execute=_run)}
+TOOLS = {"read": ToolInfo(id="read", description="Read a file", parameters=_Args, execute=_run,
+                          permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("path", "")]))}
 MESSAGES = [{"role": "user", "content": "hi"}]
 
 

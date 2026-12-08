@@ -1,6 +1,7 @@
 """Glob tool: file name pattern search in the sandbox."""
 from pydantic import BaseModel, Field
 
+from tool.framework.permission_subjects import PermissionSubjects, join_permission_path, search_paths, search_root
 from tool.framework.sensitive_paths import explicitly_requests_sensitive
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 
@@ -43,6 +44,21 @@ Fast file pattern matching tool that works with any codebase size.
 - When you are doing an open-ended search that may require multiple rounds of globbing and grepping, use the Task tool instead
 - You can call multiple tools in a single response. It is always better to speculatively perform multiple searches as a batch that are potentially useful."""
 
+
+def _pattern(args: dict) -> str:
+    return str(args.get("pattern") or "").lstrip("/")
+
+
+# Rules see the names the call can reveal: the pattern joined to its search
+# root, not the glob expression detached from it.
+GLOB_SUBJECTS = PermissionSubjects(
+    targets=lambda args, workdir: [f"{search_root(args, workdir)}/{_pattern(args)}"],
+    permission="read",
+    selector="pattern",
+    paths=search_paths,
+    resolved=lambda variants, args: [join_permission_path(root, _pattern(args)) for root in variants[0]],
+)
+
 glob_tool = define_tool(
     "glob",
     execution_service="files",
@@ -51,4 +67,5 @@ glob_tool = define_tool(
     execute=execute,
     parallel_safe=True,
     narrowable_output=True,
+    permission_subjects=GLOB_SUBJECTS,
 )

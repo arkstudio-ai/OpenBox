@@ -1126,17 +1126,7 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
         _assert_all_current=getattr(r.lease, "assert_tool_current", None),
         workdir=r.hooks.workdir,
         available_tools=catalogue.runtime.step_executable_ids,
-        _capability_catalog=catalogue.runtime.eligible_catalog,
-        _capability_discovery_ids=frozenset(catalogue.runtime.provider_plan.discovery_ids),
-        _capability_max_search_calls=(
-            r.config.tool_exposure.max_search_calls_per_step
-        ),
-        _capability_max_reveals=(
-            r.config.tool_exposure.max_reveals_per_step
-        ),
-        _capability_max_result_chars=(
-            r.config.tool_exposure.max_search_result_chars_per_step
-        ),
+        exposure=catalogue.new_exposure(r.config.tool_exposure),
         _subagent_authority_snapshot=authority.to_json(),
     )
     catalogue.scope.workflow.bind_context(r.ctx)
@@ -1147,9 +1137,6 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
     recording.note_model_attempt(r.ctx, r.step_attempts[r.step])
 
     r.ctx._authorize_tool = r.hooks.authorize_tool
-
-    if catalogue.deferred:
-        r.ctx._activate_tool_catalog = functools.partial(catalogue.activate, r.ctx)
 
 
 async def _commit_reveals(catalogue: StepCatalogue, ctx: ToolContext, config, message_id: str,
@@ -1683,7 +1670,7 @@ async def _open_assistant_step(r: _Run) -> "_StepFlow | None":
     )
     r.run_message_ids.add(r.assistant_info.id)
     r.last_step_info = r.assistant_info
-    r.ctx._commit_tool_reveal = functools.partial(
+    r.ctx.exposure.commit_reveal = functools.partial(
         _commit_reveals, r.provider_step.catalogue, r.ctx, r.config.tool_exposure, r.assistant_info.id,
     )
 
@@ -1729,7 +1716,7 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
         _prepare_provider_attempt, material, provider_step, r.ctx, scope=scope,
         model_id=r.model_id, assert_current=r.lease.assert_current,
         message_id=r.assistant_info.id, turn_id=r.turn_input.id, step=r.step, prefix=r.request_prefix,
-        portable_base=tuple(r.ctx._native_portable_system) if provider_step.native_plan is not None else None,
+        portable_base=tuple(r.ctx.exposure.native_portable_system) if provider_step.native_plan is not None else None,
         budget=r.main_budget, pressure=r.pressure, view=r.assistant_view, admit=admit,
         project=functools.partial(_build_projected_llm_messages, r, todo_notices=material.todo_notice_snapshot,
                                   pending_message_id=r.assistant_info.id),
@@ -1889,7 +1876,7 @@ async def _prepare_provider_attempt(
             user_variant=prefix.variant,
             prompt_cache_key=prefix.cache_key,
             native_plan=provider_step.native_plan,
-            native_portable_tools=ctx._native_portable_tools,
+            native_portable_tools=ctx.exposure.native_portable_tools,
             native_portable_system=portable_system,
         )
     except _CandidateCompaction:
@@ -1966,9 +1953,9 @@ async def _attempt_provider_step(r: _Run, prepare, attempt_parts: StreamAttemptP
         if refused.outcome is StepOutcome.COMPACT:
             provider_step.compact = stage_summary
         return refused
-    r.ctx._native_tool_plan = frozen.native_plan
-    r.ctx._native_portable_tools = frozen.native_portable_tools
-    r.ctx._native_portable_system = frozen.native_portable_system
+    r.ctx.exposure.native_plan = frozen.native_plan
+    r.ctx.exposure.native_portable_tools = frozen.native_portable_tools
+    r.ctx.exposure.native_portable_system = frozen.native_portable_system
     latency_phase("model_and_tools")
     result = await process_step(
         session_id=r.session_id,
@@ -2188,7 +2175,7 @@ async def _apply_step_result(r: _Run) -> None:
             if tool_id in provider_step.catalogue.runtime.step_executable_ids:
                 r.turn_tools.used_ids.add(tool_id)
     # Older searches are still in the persisted reveal set, at ordinary priority.
-    r.fresh_reveals = frozenset(r.ctx._capability_revealed_ids).difference(
+    r.fresh_reveals = frozenset(r.ctx.exposure.revealed_ids).difference(
         part.tool for part in provider_step.result.completed_tool_parts if getattr(part, "tool", None)
     )
 
@@ -2632,9 +2619,10 @@ async def _close_run_ticket(r: _Run) -> None:
     from session.status import clear_abort
     close_context_runs(r.context_runs)
     if r.failed and r.ctx is not None:
-        # A rejected candidate must not survive as reusable authority.
-        # Consumed provider receipts already have their own durable copy.
-        r.ctx._assistant_context = None
+        # A failed run's context keeps no plugin's per-step state: a rejected
+        # candidate must not survive as reusable authority. Consumed provider
+        # receipts already have their own durable copy.
+        r.ctx._plugin_state = {}
     if r.main_budget is not None:
         await r.main_budget.close()
     current_turn_budget.reset(r.budget_context)

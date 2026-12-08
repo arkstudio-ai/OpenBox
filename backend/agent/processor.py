@@ -44,7 +44,7 @@ from agent.tools.runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
 from agent.model.provider_retry import InterruptedStream, provider_events
 from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable
-from agent.tools.result_metadata import PERSISTED_TOOL_METADATA_KEYS, ToolDispatchOutcome, persisted_tool_metadata
+from agent.tools.result_metadata import ToolDispatchOutcome, persisted_tool_metadata
 from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
 from agent.tools.scheduler import (
     DEFAULT_TOOL_BODY_TIMEOUT_SECONDS,
@@ -62,7 +62,7 @@ from models.message import (
     ReasoningPart, TextPart, ToolPartData, ToolStatus,
 )
 from session.session import save_part, update_message_info, update_session
-from tool.framework.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult, call_interaction
 
 log = create_logger("agent.processor")
 
@@ -751,7 +751,7 @@ async def _on_text_delta(s: _Step, event) -> None:
 
 async def _on_native_search(s: _Step, event) -> None:
     """Native tool search started or returned: persist the provider transcript item."""
-    if s.ctx._native_binding is None or s.ctx._native_capability_key is None:
+    if s.ctx.exposure.native_binding is None or s.ctx.exposure.native_capability_key is None:
         raise RuntimeError("native provider event arrived without a binding")
     from session.internal_parts import (
         PROVIDER_TRANSCRIPT_KIND,
@@ -765,8 +765,8 @@ async def _on_native_search(s: _Step, event) -> None:
         message_id=s.assistant_info.id,
         kind=PROVIDER_TRANSCRIPT_KIND,
         data=event["raw_item"],
-        binding=s.ctx._native_binding,
-        capability_key_digest=s.ctx._native_capability_key.digest(),
+        binding=s.ctx.exposure.native_binding,
+        capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
         response_chain_id=event["response_chain_id"],
         stream_seq=int(event["stream_seq"]),
         idempotency_key=(
@@ -779,16 +779,16 @@ async def _on_native_search(s: _Step, event) -> None:
 
 async def _on_native_tool_revealed(s: _Step, event) -> None:
     """Native tool search revealed a tool: check it, persist the evidence, commit the reveal."""
-    if s.ctx._native_binding is None or s.ctx._native_capability_key is None:
+    if s.ctx.exposure.native_binding is None or s.ctx.exposure.native_capability_key is None:
         raise RuntimeError("native reveal arrived without a capability binding")
-    catalogue = s.ctx._capability_catalog
+    catalogue = s.ctx.exposure.catalog
     canonical_id = str(event.get("canonical_tool_id") or "")
     entry = (
         catalogue.entries.get(canonical_id)
         if catalogue is not None
         else None
     )
-    native_plan = s.ctx._native_tool_plan
+    native_plan = s.ctx.exposure.native_plan
     if (
         entry is None
         or native_plan is None
@@ -828,8 +828,8 @@ async def _on_native_tool_revealed(s: _Step, event) -> None:
             message_id=s.assistant_info.id,
             kind=PROVIDER_TRANSCRIPT_KIND,
             data=provider_item,
-            binding=s.ctx._native_binding,
-            capability_key_digest=s.ctx._native_capability_key.digest(),
+            binding=s.ctx.exposure.native_binding,
+            capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
             response_chain_id=event["response_chain_id"],
             stream_seq=int(event["stream_seq"]),
             idempotency_key=(
@@ -846,8 +846,8 @@ async def _on_native_tool_revealed(s: _Step, event) -> None:
         message_id=s.assistant_info.id,
         kind="provider_tool_reveal",
         data=event["raw_item"],
-        binding=s.ctx._native_binding,
-        capability_key_digest=s.ctx._native_capability_key.digest(),
+        binding=s.ctx.exposure.native_binding,
+        capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
         response_chain_id=event["response_chain_id"],
         stream_seq=int(event["stream_seq"]),
         idempotency_key=(
@@ -869,11 +869,11 @@ async def _on_native_tool_revealed(s: _Step, event) -> None:
             catalog_generation=catalogue.generation,
             evidence_source="native",
             stream_seq=int(event["stream_seq"]),
-            capability_key_digest=s.ctx._native_capability_key.digest(),
+            capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
             response_chain_id=event["response_chain_id"],
         ),
-        ttl_seconds=s.ctx._native_reveal_ttl_seconds,
-        max_reveals=s.ctx._native_max_persisted_reveals,
+        ttl_seconds=s.ctx.exposure.native_reveal_ttl_seconds,
+        max_reveals=s.ctx.exposure.native_max_persisted_reveals,
         run_fence=s.run_fence,
     )
     if event.get("same_response_executable"):
@@ -1255,10 +1255,8 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
         tool_part.title, tool_part.error = failure.title, failure.output
         tool_part.metadata = {**failure.metadata, "execution_outcome": "not_started"}
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part, is_new=is_new))
-    is_question = canonical_tool_id in {"question", "plan_enter", "plan_exit", "desktop_takeover"} or (
-        canonical_tool_id == "creator_context" and tool_args.get("action") == "propose_memory"
-    )
-    if s.questions_waiting and not is_question:
+    # A call that asks the person on its own card may run while another question waits.
+    if s.questions_waiting and call_interaction(tool_info, tool_args) == "none":
         tool_part.status = ToolStatus.ERROR
         tool_part.title = "Waiting for user input"
         tool_part.error = "Not executed: answer the pending questions first, then re-evaluate this operation. No approval was granted."
@@ -1548,7 +1546,7 @@ async def _commit_tool_call(s: _Step, state: _ToolCallSlot, outcome: _ToolCallOu
         outcome.tool_part.output = result.output
         outcome.tool_part.title = result.title
         outcome.tool_part.error = result.output if failed else None
-        outcome.tool_part.metadata = persisted_tool_metadata(result.metadata)
+        outcome.tool_part.metadata = persisted_tool_metadata(result.metadata, state.tool)
         if outcome.track_completed:
             s.completed_tool_parts.append(outcome.tool_part)
         if result.metadata.get("plan_ready"):

@@ -219,8 +219,9 @@ async def _read(args: CreatorContextArgs, ctx: ToolContext) -> ToolResult:
         # Old skills may still ask for the broad creator profile. This is a
         # read, not a separate permission: use the same per-turn policy,
         # evidence budget and transient replay as the other memory tools.
+        from memory.read_contract import memory_turn
         from memory.tools import execute_memory_read_more, MemorySupplementArgs, SupplementRequest
-        turn = getattr(ctx, "memory_turn", None)
+        turn = memory_turn(ctx)
         return await execute_memory_read_more(MemorySupplementArgs(reads=[SupplementRequest(
             query=turn.query if turn else "")]), ctx, operation="creator_context")
     from memory.context import legacy_read
@@ -327,4 +328,7 @@ creator_context_tool = define_tool(
     execute=execute_creator_context,
     sandbox_required=False,
     parallel_safe=False,
+    # A memory proposal is a question card the person answers.
+    interaction=lambda args: "question" if args.get("action") == "propose_memory" else "none",
+    persisted_metadata=frozenset({"count", "transient_memory_refs", "questions", "answers"}),
 )

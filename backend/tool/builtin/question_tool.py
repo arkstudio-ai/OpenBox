@@ -135,4 +135,6 @@ question_tool = define_tool(
     execute=execute,
     sandbox_required=False,
     parallel_safe=False,
+    interaction="question",
+    persisted_metadata=frozenset({"questions", "answers"}),
 )

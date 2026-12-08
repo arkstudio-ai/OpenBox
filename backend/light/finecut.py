@@ -11,6 +11,7 @@ from core.log import create_logger
 from light.production_outputs import current_result, edit_map
 from light.video_language import render_output_language
 from models.message import TextPart
+from video.tools import set_production_output_language
 
 log = create_logger("light.finecut")
 _HISTORY_REFERENCE = re.compile(
@@ -106,7 +107,7 @@ class FineCutTurn(StepWorkflow):
         return {name: tool for name, tool in tools.items() if tool.id in self.eligible}
 
     def bind_context(self, ctx):
-        ctx.production_output_language = self.language
+        set_production_output_language(ctx, self.language)
         set_plugin_state(ctx, "video.edit_parent", self.job_id)
 
     async def prompt(self, *, language, **kwargs):

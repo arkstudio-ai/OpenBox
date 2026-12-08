@@ -4,7 +4,7 @@
 
 [工具选择](../../backend/agent/tools/resolution.py)合并代理声明的目录、已安装的 Skill 和当前快照中的 MCP 工具，再应用权限与产品范围。[ToolRuntime](../../backend/agent/tools/runtime.py) 导出本次请求的 `StepToolBinding`，含可执行 ID、执行查找表、provider 名称映射、绑定摘要与方言。直接调用和 [batch](../../backend/tool/framework/batch.py) 中的子调用使用相同范围，解析别名后再做权限检查。便携模式下一步开始时才接纳本步搜索发现的工具，回放按持久化的规范 ID 和 provider 身份重建。[真实回合回归](../../backend/tests/unit/test_tool_runtime_loop.py)
 
-Skill 生成会话权限过滤后的说明和索引。MCP 负责目录可用性以及具体资源的权限对象。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
+Skill 和 MCP 的目录带作用域：`tool_ids` 列出它替换的已声明工具，`scope()` 在读目录前核对调用方的作用域，`bind()` 把本步的工具绑定到这一步读到的目录。内核按能力找这类目录（实现了 `bind` 的目录），不按名字，按注册顺序绑定（MCP 在 Skill 之前），每次绑定前后都去掉被整工具拒绝的工具。Skill 生成会话权限过滤后的说明和索引，MCP 加入当前快照中的工具。延迟加载的步里，读目录的工具（`exposure` 为 `discovery` 或 `loader`）被调用时才读目录，描述取自在 `tool_ids` 里列出它的目录。Light、Assistant、视频各在产品插件注册静态工具。注册目录通过锚点保留工具在请求中的迭代顺序；编排层只消费有效定义。Light 的按钮工具必须交付与本次动作、规范工具 ID 和状态一致的回执，产品工作流才会结束回合。[Skill 目录](../../backend/skill/tool_catalog.py) · [MCP 目录](../../backend/mcp/tool_catalog.py) · [Light 工作流](../../backend/light/workflow.py)
 
 批量调用按本步绑定解析模型传来的子调用。付费计数、运行环境准备和超时计算采用同一套参数解析规则。每个子调用先校验本地参数模型再授权，整批通过后才派发。如果授权期间工具改为独占，调度器先等待在途工具提交结果，再使用已取得的授权执行该工具。控制异常会停止派发并取消在途任务，已取得回执、未开始和结果未知分别落库；媒体工具按当前输入和持久化业务记录确认已提交的作业，接管运行可以继续核对作业。批次分别报告已返回的调用、已完成、失败、等待供应商完成和结果未知的数量。平台换代由加载器协调，注册表原子替换活动版本并保护已经开始的调用。[批量调度](../../backend/tool/framework/batch.py) · [平台换代](../../backend/tool/platform_loader/reconcile.py)
 
@@ -24,7 +24,7 @@ MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_too
 
 恢复已持久化的图片批次时，调度器按原用户、会话、消息和父调用定位子调用，再核对工具、位置及输入。已经返回的回执沿用原结果，运行中或结果未知的条目通过已有业务记录对账。图片上限收紧时，仅待派发的条目进入本次限额计算。相同位置的输入发生变化会报冲突。[图片批次恢复回归](../../backend/tests/unit/test_image_batch_recovery.py)
 
-显式 `batch` 只经持久化调度执行，每批只检查一次子项；没有持久化调度的调用（没有会话或消息）得到「Batch unavailable」。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py)
+显式 `batch` 只经持久化调度执行，每批只检查一次子项；没有持久化调度的调用（没有会话或消息）得到「Batch unavailable」。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。轨迹中每个子调用以自己的卡片 ID 为 `call_id`，`parent_call_id` 指向 batch 调用；子调用不带 batch 的供应商调用 ID，batch 自身的轨迹上下文保持不变。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py) · [子调用轨迹回归](../../backend/tests/unit/test_batch_parallel_safety.py)
 
 MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、搜索索引与参数模型。目录过滤和每次调用的授权用同一条规则（`agent.tools.permission.aliased_rules`）：规则既可写规范 ID，也可写旧名字；几个工具共用的旧名字只认 deny 和通配规则。搜索后调用在校验参数时就核对该作用域中的发现记录，未发现的调用不会询问任何人。[目录和缓存](../../backend/mcp/catalogue.py) · [工具执行](../../backend/mcp/mcp_tool.py)
 
@@ -47,7 +47,9 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 
 `define_tool` 只提供工具体：调度器把校验后的参数经 `staged_tool_call` 交给它。延迟目录和 Light 的包装器把原始参数转交给内层工具时，内层不再记录 `tool.started`、不再限长；内层的参数模型不同时只重新校验。没有调度器的直接调用（测试、工具体自己发起的调用）由 `define_tool` 自己走第 2、4 至 7 步，委托参数经 `ctx._authorize_tool` 授权。[工具框架](../../backend/tool/framework/tool.py) · [流水线回归](../../backend/tests/unit/test_tool_pipeline.py)
 
-确认卡片上的「始终允许」只在会话所属的项目内生效，授权行写入 `permission_rules.project_id`。普通询问记住整个工具；询问的目标含 `.env`、`.ssh` 或 credentials 时只记住这次的确切目标，目标含 `*` 时不记住。卡片按这三种情况说明范围。此前保存的无项目授权仍在所有项目生效。Assistant Task 的审批仍按账号保存，卡片也这样写。授权尚未区分执行空间，那需要新增一列。[授权记录](../../backend/permission/permission.py) · [记住什么](../../backend/agent/tools/permission.py) · [回归](../../backend/tests/unit/test_permission_monotonic.py)
+内核不按工具 ID 分支，读的是工具定义上的声明（`ToolInfo`，与定义写在一起）。第 3 步规则匹配的对象来自 `permission_subjects`：目标、检查所用的权限名（编辑类共用 `edit`，`grep`、`glob` 另查 `read`）、先在工具自身权限名下检查的选择参数，以及调用要碰的路径。调用有执行空间时，这些路径先在该空间解析，规范路径的几种写法一并参与匹配，符号链接藏不住目标。没有声明的工具整体对 `*` 匹配；参数里有 `file_path` 或 `path` 却不声明的工具在构造时就被拒绝，否则 `.env` 之类的按路径规则永远不会生效。`view_image`、`share_file` 从 2026-12 起按文件路径匹配，此前是 `*`。其余声明：`interaction`（会弹出提问或审批卡片的调用，其他提问等待时仍可运行）、`persisted_metadata`（结果元数据里随调用保存的该工具的键；结局与重试状态的键对所有工具保留，见 `KERNEL_RESULT_METADATA`）、`needs_nested_runtime`（子调用走持久化调度）、`desktop_input`（物理桌面先准备输入再审批），以及暴露类别、是否列入提示词和伴随工具。查不到本步定义时，按注册表和已安装目录的定义判断。[权限主体](../../backend/tool/framework/permission_subjects.py) · [各工具族的匹配对象](../../backend/tests/unit/test_permission_subjects.py)
+
+确认卡片上的「始终允许」只在会话所属的项目、同类执行空间内生效，授权行写入 `permission_rules.project_id` 和 `execution_space_kind`。执行空间类型由 `execution_space_kind(ctx)` 每次调用算一次：已登记的执行空间用可选的 `kind(ctx)` 给出，沙箱插件对绑定用户云电脑的客户端（带 `desktop_id`）给 `desktop`，其余给 `sandbox`；调用既没有文件系统也没有进程执行器时是 `none`。普通询问记住整个工具；询问的目标含 `.env`、`.ssh` 或 credentials 时只记住这次的确切目标，目标含 `*` 时不记住。Assistant Task 的审批按同样的范围、同样的模式保存：项目取 Task 的项目，执行空间类型在登记请求时冻结。卡片按这三种情况说明范围，会话与 Task 的卡片文案相同。此前保存的授权照旧生效：无项目的在所有项目生效，无执行空间类型的在其项目的所有类型生效。[授权记录](../../backend/permission/permission.py) · [记住什么](../../backend/agent/tools/permission.py) · [执行空间类型](../../backend/agent/execution_space.py) · [回归](../../backend/tests/unit/test_permission_monotonic.py) · [Task 审批](../../backend/tests/unit/test_assistant_permissions.py)
 
 `read_file` 是给模型看的显示投影：带行号，每行截到 2,000 字符，无法解码的字节变成替换字符。`edit`、`multiedit`、`apply_patch` 改用 `read_text` 取得文件原文，改完整体写回，CRLF 文件保持 CRLF。Action Server 的 `/read_text` 拒绝非 UTF-8 和超过 10 MiB 的文件；含 NUL 的文件由工具按二进制拒绝。没有这个路由的旧镜像上，客户端退回显示读取，只要出现被截断的行、行数达到上限或替换字符就拒绝编辑，文件保持不变。[Action Server](../../container/action_server.py) · [精确读取](../../backend/sandbox/client.py) · [编辑回归](../../backend/tests/unit/test_edit_tools_exact_text.py)
 
@@ -117,19 +119,20 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 
 ## 3. ToolContext 瘦身
 
-7 个产品字段不再是内核的 dataclass 字段，而是 `_plugin_state` 上的属性（`tool/tool.py` 的 `PLUGIN_FIELDS`）：
+`ToolContext` 只有内核字段，共 34 个，没有 `InitVar`，上限由[字段检查](../../backend/tests/unit/test_tool_context_fields.py)守住：调用身份 13 个（含 `chat_step`）；服务和控制 8 个（含 `sandbox`、`sandbox_error`、`_plugin_state`）；内核的每次调用状态 8 个；工具暴露 1 个；其余 4 个：`_resource_image_inputs`、`_image_input_uris`（`assistant/review_guard.py` 会读）、`_subagent_authority_snapshot`（task 工具）、`_history_view`（Skill 工具）。按"是否因产品而不同"算，还带产品色彩的是 `sandbox`/`sandbox_error`（执行空间，工具改用 `ctx.files`/`ctx.processes` 之后可以收起）和 `_image_input_uris`。
 
-| 属性 | 插件状态键 | 归属 |
+工具暴露是一个对象 `ctx.exposure`（[StepExposure](../../backend/tool/framework/step_exposure.py)）：本步的目录和发现范围、搜索计数、揭示回调、激活延迟目录的回调和原生 Tool Search 计划。本步的 `StepCatalogue` 建出并持有它（`new_exposure`），`capability_search`、`skill_search`、`mcp_find_tool` 和原生 Tool Search 都读写它。隔离执行的调用在它的 `fork()` 上计数，到结果游标处由 `merge()` 并回本步。它原来是 18 个字段，由派发器手工合并其中 3 个。
+
+产品状态在 `_plugin_state` 里，各产品在自己的代码旁用 `plugin_state`/`set_plugin_state` 读写自己的键，内核不读：
+
+| 键 | 读写函数 | 写入方 / 读取方 |
 |---|---|---|
-| `origin_session_id` | `cron.origin_session_id` | 定时任务 |
-| `guided_video_render`、`production_output_language` | `video.guided_render`、`video.output_language` | 视频 |
-| `transient_output` | `media.transient_output` | 出图、出视频 |
-| `_assistant_context` | `assistant.context` | 助理 |
-| `memory_turn`、`memory_read_budget` | `memory.turn`、`memory.read_budget` | 记忆 |
+| `video.guided_render`、`video.output_language` | [video/tools](../../backend/video/tools/__init__.py) | Light 的工作流 / 视频工具 |
+| `media.transient_output` | [assets/exposure.py](../../backend/assets/exposure.py) | Light / 出图、出视频 |
+| `assistant.context` | [assistant/projection.py](../../backend/assistant/projection.py) | 助理 |
+| `memory.turn`、`memory.read_budget` | [memory/read_contract.py](../../backend/memory/read_contract.py) | 记忆 |
 
-构造参数、读写属性、`dataclasses.replace`、`copy.copy` 的语义都和原来一样（`InitVar` 加属性），调用方一个没改。字段数 57 → 50。
-
-剩下的 50 个：调用身份 12 个；服务和控制 8 个（含 `sandbox`、`sandbox_error`、`_plugin_state`）；内核的每次调用状态 8 个；工具暴露子系统 18 个（`_capability_*`、`_native_*`，属于另一组改动的范围，没动）；其余 4 个：`_resource_image_inputs`、`_image_input_uris`（`assistant/review_guard.py` 会读）、`_subagent_authority_snapshot`（task 工具）、`_history_view`（Skill 工具）。按"是否因产品而不同"算，还带产品色彩的是 `sandbox`/`sandbox_error`（执行空间，工具改用 `ctx.files`/`ctx.processes` 之后可以收起）和 `_image_input_uris`。
+写入一律换掉整个映射，所以 `copy.copy(ctx)` 的副本写入不会改到原上下文。运行失败时内核清空最后一步上下文的整个 `_plugin_state`，被拒的候选不会留作可复用的授权。
 
 ## 4. 提问续跑注册表
 
@@ -172,4 +175,4 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 | 按层：exec+ext / memory / platform-services / products | 61 / 30 / 26 / 179 | 38 / 26 / 26 / 147 |
 | `tool/` 框架文件对上层 | 49（registry 42、tool.py 4、batch.py 3） | 1（`batch.py` 对 `memory.transient_tools`，第一轮有意留在内核） |
 | `question/` 对上层 | 37 | 26 |
-| `ToolContext` 字段 | 57 | 50 |
+| `ToolContext` 字段 | 57 | 34（2026-12，重构 13） |

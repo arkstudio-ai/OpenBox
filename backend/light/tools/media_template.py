@@ -8,6 +8,7 @@ from light.media_templates import Draft
 from light.mode import LightError
 from question.cards import CardKind, CardOption, ask_card
 from tool.framework.tool import ToolContext, ToolResult, define_tool
+from light.tools import LIGHT_RESULT_METADATA
 
 KIND = "media_template_save"
 SAVE_LABEL = "确认并保存私有草稿"
@@ -167,4 +168,5 @@ media_template_tool = define_tool(
         "Report success only when it returns an edition_id. It cannot run a trial, submit a review or publish."
     ),
     parameters=Draft, execute=execute, sandbox_required=False, parallel_safe=False,
+    persisted_metadata=LIGHT_RESULT_METADATA,
 )

@@ -21,7 +21,6 @@ Future<void> _mount(WidgetTester tester, PermissionRequest request) async {
             'en-US': {
               'chat': {
                 'permission': {
-                  'alwaysScope': 'account-wide {{tool}}: {{patterns}}',
                   'alwaysScopeProjectAll': 'project-wide {{tool}}',
                   'alwaysScopeProject': 'project targets: {{patterns}}',
                   'alwaysNotRemembered': 'this call only',
@@ -73,19 +72,18 @@ void main() {
     (['/workspace/.env'], 'project targets: /workspace/.env'),
     (<String>[], 'this call only'),
   ]) {
-    testWidgets(
-      'a session card says Always allow remembers $always in its project',
-      (tester) async {
-        await _mount(tester, _request(always));
-        expect(find.text(scope), findsOneWidget);
-      },
-    );
+    for (final assistant in [
+      null,
+      const {'task_id': 't'},
+    ]) {
+      testWidgets(
+        '${assistant == null ? 'a session' : 'an assistant Task'} card says '
+        'Always allow remembers $always in its project',
+        (tester) async {
+          await _mount(tester, _request(always, assistant: assistant));
+          expect(find.text(scope), findsOneWidget);
+        },
+      );
+    }
   }
-
-  testWidgets('an assistant Task card still says its grant is account-wide', (
-    tester,
-  ) async {
-    await _mount(tester, _request(const ['*'], assistant: {'task_id': 't'}));
-    expect(find.text('account-wide read: *'), findsOneWidget);
-  });
 }

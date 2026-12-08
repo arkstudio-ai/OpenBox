@@ -78,7 +78,7 @@ def batch_child_rejection(tool_id, args, available_tools, tool) -> ToolResult | 
                         "nested_source_read")
     if tool is None:
         return _blocked("Nested tool not found", f"Tool '{tool_id}' was not found.", "nested_tool_not_found")
-    if tool.parallel_safe is False and not getattr(tool, "batch_serial_safe", False):
+    if tool.parallel_safe is False:
         guidance = " Use computer(action='batch', actions=[...]) for ordered desktop actions." if tool_id == "computer" else ""
         return _blocked("Unsafe parallel tool blocked",
                         f"Tool '{tool_id}' is not safe for parallel execution.{guidance}", "nested_tool_not_parallel_safe")
@@ -206,6 +206,8 @@ class NestedToolRuntime:
             part_id=call.part.id,
             isolate_context=True,
             tool=tool,
+            # The parent's trace call id is its part id (dispatch_execute).
+            parent_call_id=self.parent_part_id or None,
         )
         if call.hook_prepared.blocked_result is not None:
             call.direct_result = call.hook_prepared.blocked_result
@@ -291,7 +293,7 @@ class NestedToolRuntime:
         call.part.output = result.output
         call.part.title = result.title
         call.part.error = result.output if failed else None
-        call.part.metadata = persisted_tool_metadata(result.metadata)
+        call.part.metadata = persisted_tool_metadata(result.metadata, call.tool)
         if call.recovery_code:
             call.part.metadata["recovery_code"] = call.recovery_code
         await self._save(call, is_new=False)

@@ -12,6 +12,7 @@ from core.config import PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.project import Project
+from memory.read_contract import memory_turn
 
 MAX_BYTES = 10 * 1024 * 1024
 
@@ -26,7 +27,7 @@ def _image_ids(asset_id=None, asset_ids=None):
 
 
 def _scope(ctx):
-    turn = getattr(ctx, "memory_turn", None)
+    turn = memory_turn(ctx)
     if turn is not None and (turn.user_id != ctx.user_id or turn.workspace_id != ctx.workspace_id
             or turn.session_id not in {None, ctx.session_id}):
         raise AssistantError(404, "ASSISTANT_IMAGE_UNAVAILABLE", "The image reading scope is unavailable")

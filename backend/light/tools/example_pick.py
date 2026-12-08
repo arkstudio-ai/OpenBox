@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from core.log import create_logger
 from question.cards import CardKind, CardOption, ask_card
 from tool.framework.tool import ToolContext, ToolResult, define_tool
+from light.tools import LIGHT_RESULT_METADATA
 
 log = create_logger("tool.example_pick")
 
@@ -232,4 +233,5 @@ example_pick_tool = define_tool(
     sandbox_required=False,
     parallel_safe=False,
     discovery_hint="show library examples for the owner to pick a look; 挑样例 / 参考样例",
+    persisted_metadata=LIGHT_RESULT_METADATA,
 )

@@ -33,6 +33,7 @@ from light.production_title import production_title
 from session.agent_event_log import prepare_agent_event_write
 from session.internal_parts import lock_fenced
 from video.storyboard_template import GALLERY_WISHES, GALLERY_WISHES_VERSION
+from video.tools import guided_video_render
 
 _IN_FLIGHT = {"queued", "submitting", "in_progress", "generating", "finalizing", "transfer_failed"}
 _COMPOSITIONS = {"compose", "render"}
@@ -849,7 +850,7 @@ async def check_template_copy(ctx, revision, changes, summary):
         _check_revision(form, revision)
         run = form.get("run") or {}
         receipt = await db.get(AgentInboxItem, run["id"]) if run.get("id") else None
-        if (not ctx.guided_video_render or not form.get("media_template") or run.get("copy_fit") != "pending"
+        if (not guided_video_render(ctx) or not form.get("media_template") or run.get("copy_fit") != "pending"
                 or not receipt or receipt.state != "claimed" or receipt.run_id != ctx.run_id):
             raise LightError("LIGHT_PRODUCTION_STATE", "This render is not awaiting a copy check.", 409)
         if changes:
@@ -875,7 +876,7 @@ async def update_from_agent(ctx, *, revision: int, changes: dict, proposal: str 
         row = await _lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
         form = row.light_production
         _check_revision(form, revision)
-        if getattr(ctx, "guided_video_render", False) and (form.get("run") or {}).get("copy_fit") in {"pending", "review"}:
+        if guided_video_render(ctx) and (form.get("run") or {}).get("copy_fit") in {"pending", "review"}:
             raise LightError("LIGHT_PRODUCTION_SCRIPT", "Use check_copy for the current template render.")
         if remake_case.applies(row.light_entry, {**form, **changes}) and "script" in changes:
             changes.setdefault("reference_copy", changes.pop("script"))

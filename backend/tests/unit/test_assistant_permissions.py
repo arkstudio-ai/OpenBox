@@ -63,11 +63,12 @@ async def call(monkeypatch):
 
 
 async def register(call):
+    # As ``permission.ask`` builds it for a call in the Task's sandbox.
     with bound(call):
         request = await approvals.register(permissions.PermissionRequest(id="not-the-durable-identity",
             user_id=call.lease.user_id, session_id=call.lease.session_id, tool="read",
             input={"file_path": "review/report.txt"}, patterns=["review/report.txt"], always=["review/**"],
-            created_at=runtime.now().isoformat()))
+            created_at=runtime.now().isoformat(), execution_space_kind="sandbox"))
     binding = {"reply_id": "permission-reply-1", "expected_request_revision": request.assistant["request_revision"],
         "options_hash": request.assistant["options_hash"], "source_ref": {"kind": "card"}}
     return request, binding
@@ -363,6 +364,33 @@ async def test_applied_always_never_recreates_or_overwrites_a_revoked_grant(call
         await consume(call, request)
     async with get_db_session() as db:
         assert (await db.scalar(select(PermissionRule).where(PermissionRule.user_id == call.lease.user_id))).action == "deny"
+
+
+async def test_an_always_task_approval_is_remembered_for_its_project_and_execution_space_kind(call):
+    request, binding = await register(call)
+    await permissions.reply(request.id, "always", user_id=call.lease.user_id, **binding)
+    decision = await consume(call, request)
+    async with get_db_session() as db:
+        task = await db.get(AssistantTask, call.created["task_id"])
+        [rule] = (await db.scalars(select(PermissionRule).where(PermissionRule.user_id == call.lease.user_id))).all()
+    assert (rule.project_id, rule.execution_space_kind, rule.pattern) == (task.project_id, "sandbox", "review/**")
+    assert (decision["project_id"], decision["execution_space_kind"]) == (task.project_id, "sandbox")
+
+    # Any worker that loads the row answers a later ask only in that project and kind.
+    await permissions.load_persisted_rules(call.lease.user_id)
+
+    async def asks(project_id, kind):
+        try:
+            await permissions.ask(session_id=call.lease.session_id, permission="read", patterns=["review/next.txt"],
+                config_rules=[permissions.Rule(permission="read", pattern="*", action="ask")],
+                user_id=call.lease.user_id, project_id=project_id, execution_space_kind=kind, allow_prompt=False)
+        except permissions.PermissionApprovalRequiredError:
+            return True
+        return False
+
+    assert not await asks(task.project_id, "sandbox")
+    assert await asks(task.project_id, "desktop")
+    assert await asks("another-project", "sandbox")
 
 
 async def test_request_lifecycle_replay_contains_only_refs_and_preserves_canonical_surface(call):

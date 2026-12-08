@@ -463,21 +463,21 @@ class OpenAIResponsesNativeNormalizer:
     ) -> None:
         self.plan = plan
         required = (
-            "_capability_search_calls",
-            "_capability_revealed_ids",
-            "_capability_result_chars",
-            "_capability_max_search_calls",
-            "_capability_max_reveals",
-            "_capability_max_result_chars",
+            "search_calls",
+            "revealed_ids",
+            "result_chars",
+            "max_search_calls",
+            "max_reveals",
+            "max_result_chars",
         )
         if any(not hasattr(budget_state, name) for name in required):
             raise ValueError("native discovery requires a complete step budget state")
-        if not isinstance(budget_state._capability_revealed_ids, set):
+        if not isinstance(budget_state.revealed_ids, set):
             raise ValueError("native discovery reveal budget state must be mutable")
         self.budget_state = budget_state
-        self.max_search_calls = max(1, int(budget_state._capability_max_search_calls))
-        self.max_reveals = max(1, int(budget_state._capability_max_reveals))
-        self.max_result_chars = max(100, int(budget_state._capability_max_result_chars))
+        self.max_search_calls = max(1, int(budget_state.max_search_calls))
+        self.max_reveals = max(1, int(budget_state.max_reveals))
+        self.max_result_chars = max(100, int(budget_state.max_result_chars))
         self.revealed_wire_names: set[str] = set()
         self._search_stage: Literal["idle", "called", "result"] = "idle"
         self._active_search_call_id: str | None = None
@@ -496,11 +496,11 @@ class OpenAIResponsesNativeNormalizer:
 
     @property
     def search_calls(self) -> int:
-        return int(self.budget_state._capability_search_calls)
+        return int(self.budget_state.search_calls)
 
     @property
     def result_chars(self) -> int:
-        return int(self.budget_state._capability_result_chars)
+        return int(self.budget_state.result_chars)
 
     def _next(
         self,
@@ -619,7 +619,7 @@ class OpenAIResponsesNativeNormalizer:
                 raise NativeProtocolError("native Tool Search calls overlap")
             if self.search_calls >= self.max_search_calls:
                 raise NativeProtocolError("native Tool Search call budget exceeded")
-            self.budget_state._capability_search_calls += 1
+            self.budget_state.search_calls += 1
             self._search_stage = "called"
             raw_call_id = item.get("call_id")
             self._active_search_call_id = (
@@ -646,7 +646,7 @@ class OpenAIResponsesNativeNormalizer:
             encoded = _compact(item)
             if self.result_chars + len(encoded) > self.max_result_chars:
                 raise NativeProtocolError("native Tool Search result character budget exceeded")
-            self.budget_state._capability_result_chars += len(encoded)
+            self.budget_state.result_chars += len(encoded)
             self._search_stage = "result"
             self._active_search_call_id = None
             events: list[NativeNormalizedEvent] = [self._next("search_result", item)]
@@ -665,7 +665,7 @@ class OpenAIResponsesNativeNormalizer:
             encoded = _compact(item)
             if self.result_chars + len(encoded) > self.max_result_chars:
                 raise NativeProtocolError("native Tool Search result character budget exceeded")
-            self.budget_state._capability_result_chars += len(encoded)
+            self.budget_state.result_chars += len(encoded)
             return tuple(self._reveal_definition(definition, item))
 
         wire_name = str(item.get("name") or "")
@@ -705,7 +705,7 @@ class OpenAIResponsesNativeNormalizer:
         if wire_name in self.revealed_wire_names:
             return []
         canonical_id = self.plan.wire_to_canonical[wire_name]
-        shared_reveals = self.budget_state._capability_revealed_ids
+        shared_reveals = self.budget_state.revealed_ids
         if canonical_id not in shared_reveals and len(shared_reveals) >= self.max_reveals:
             raise NativeProtocolError("native unique reveal budget exceeded")
         self.revealed_wire_names.add(wire_name)

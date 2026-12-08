@@ -243,4 +243,5 @@ desktop_login_tool = define_tool(
     execute=execute_desktop_login,
     sandbox_required=False,
     parallel_safe=False,
+    persisted_metadata=frozenset({"lease"}),
 )

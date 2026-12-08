@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field, model_validator
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video.vision_contract import selected_model
+from video.tools import VIDEO_RESULT_METADATA
 
 log = create_logger("tool.footage_analyze")
 
@@ -514,4 +515,5 @@ footage_analyze_tool = define_tool(
     execute=execute,
     sandbox_required=False,
     parallel_safe=False,
+    persisted_metadata=VIDEO_RESULT_METADATA,
 )

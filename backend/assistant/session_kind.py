@@ -183,10 +183,12 @@ class AssistantSessionKind(PlainSessionKind):
 
     def request_built(self, view, ctx, messages) -> None:
         from assistant.evidence import projection_digest
-        ctx._assistant_context["messages_digest"] = projection_digest(messages)
+        from assistant.projection import assistant_context
+        assistant_context(ctx)["messages_digest"] = projection_digest(messages)
 
     def request_context(self, view, ctx):
-        return ctx._assistant_context
+        from assistant.projection import assistant_context
+        return assistant_context(ctx)
 
     def model_request_context(self, context) -> dict:
         # V2 records the turn mode only; nothing is re-validated here.

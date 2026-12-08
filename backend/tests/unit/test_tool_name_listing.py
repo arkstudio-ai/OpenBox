@@ -140,8 +140,8 @@ def test_sandbox_plane_tools_and_skill_text_never_appear(build_tools):
     tools["sandboxed_helper"] = ToolInfo(id="sandboxed_helper", description="Sandbox helper.", parameters=None,
                                          execute=run, source="mcp", plane="sandbox")
     tools["skill"] = ToolInfo(id="skill", description="Load a skill. Available: sandbox-secret-skill.",
-                              parameters=None, execute=run)
-    # A config-defined agent has no resident Skill loader; it is still never listed.
+                              parameters=None, execute=run, exposure="loader", listed=False)
+    # A config-defined agent has no resident Skill loader; it declares itself unlisted.
     rows = deferred_builtin_listing(tools, agent_name="custom_agent", editor_id="edit")
     text = "\n".join(render_tool_listing(rows))
     for leaked in ("mcp_github_create_issue", "sandboxed_helper", "sandbox-secret-skill", "- skill:"):

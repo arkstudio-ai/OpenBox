@@ -11,7 +11,8 @@ import pytest
 
 from agent.hooks import ToolHooks
 from agent.tools.runtime import assemble_tool_runtime
-from agent.tools.resolution import _CatalogueSnapshotSandbox, merge_sandbox_tools, resolve_step_tools
+from agent.tools.resolution import _CatalogueSnapshotSandbox, resolve_step_tools
+from mcp.tool_catalog import merge_sandbox_tools
 from permission.permission import Rule
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_processor_tool_concurrency import processor_spy  # noqa: F401
@@ -29,6 +30,7 @@ from tool.mcp_tool import (
 )
 from tool.tool import ToolContext, ToolInfo, ToolResult
 from tool.truncation import MAX_BYTES, MAX_LINES
+from tool.framework.step_exposure import StepExposure
 
 
 def _raw_tool(index: int, *, server: str = "srv", name: str | None = None) -> dict:
@@ -626,9 +628,7 @@ async def test_meta_search_obeys_aggregate_call_id_and_output_limits():
     tools = await create_mcp_tools(sandbox, [], agent_id="build")
     ctx = _ctx(
         sandbox,
-        _capability_max_search_calls=1,
-        _capability_max_reveals=2,
-        _capability_max_result_chars=700,
+        exposure=StepExposure(max_search_calls=1, max_reveals=2, max_result_chars=700),
     )
 
     first = await tools["mcp_find_tool"].execute(
@@ -641,7 +641,7 @@ async def test_meta_search_obeys_aggregate_call_id_and_output_limits():
     assert first.metadata.get("blocked") is not True
     assert first.output.count("canonical_id:") <= 2
     assert len(first.output) <= 700
-    assert len(ctx._capability_revealed_ids) <= 2
+    assert len(ctx.exposure.revealed_ids) <= 2
     assert second.metadata["blocked"] is True
 
 

@@ -32,6 +32,7 @@ from question.continuation import apply_answers
 from session.session import create_session
 from light.tools.media_template import REMAKE_LABEL, REPLACE_LABEL, REVIEW_LABEL, SAVE_LABEL, execute
 from tool.framework.tool import ToolContext
+from video.tools import set_guided_video_render
 
 
 class FixtureObjects:
@@ -935,7 +936,8 @@ async def test_source_timeline_and_editable_copy_review(scenario, decision):
         receipt.state, receipt.run_id, receipt.generation = "claimed", rid, 1
         receipt.turn_id, receipt.step_id = "turn_" + uuid4().hex, "step"
         receipt.claim_token, receipt.claim_owner, receipt.claimed_at = "test", "worker", now
-    ctx = ToolContext(user_id=owner, workspace_id=workspace, session_id=sid, run_id=rid, guided_video_render=True)
+    ctx = ToolContext(user_id=owner, workspace_id=workspace, session_id=sid, run_id=rid)
+    set_guided_video_render(ctx, True)
     await production.check_template_copy(ctx, saved["revision"], {"script": short}, "片尾6.2秒需说两遍。")
     async with get_db_session() as db:
         receipt = await db.get(AgentInboxItem, run["id"])

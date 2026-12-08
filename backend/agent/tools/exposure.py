@@ -34,14 +34,18 @@ SAME_RESPONSE_SAFE_TOOL_IDS_V1 = frozenset({
     "todo_read",
 })
 
-# Explicit memory reads and discovery slots must also work for custom presets
-# without a searchable catalogue. The caller's admission still filters them.
 MEMORY_READ_IDS = frozenset({
     "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state",
 })
-ALWAYS_DIRECT_IDS = MEMORY_READ_IDS | {"capability_search", "skill_search"}
+# Explicit memory reads and discovery slots must also work for custom presets
+# without a searchable catalogue, so a tool declaring one of these exposures
+# (ToolInfo.exposure) is direct for every agent allowed to call it. The
+# caller's admission still filters them.
+ALWAYS_DIRECT_EXPOSURES = frozenset({"resident", "discovery"})
 
-BUILD_RESIDENT_IDS = ALWAYS_DIRECT_IDS | {
+BUILD_RESIDENT_IDS = MEMORY_READ_IDS | {
+    "capability_search",
+    "skill_search",
     "bash",
     "read",
     "write",
@@ -405,6 +409,39 @@ def step_requested_ids(
     return frozenset(fresh_reveals).intersection(valid_reveals) or continued
 
 
+def resident_reasons(
+    tools: Mapping[str, ToolInfo],
+    *,
+    agent_name: str,
+    editor_id: str | None = None,
+    greeting: bool = False,
+) -> dict[str, str]:
+    """What portable_plan materializes before any reveal, request or signal: id -> reason.
+
+    ``tools`` maps canonical ids to definitions (``EligibleCatalog.tools``).
+    "resident": the agent's resident table, a sole tool that asks for it and
+    every tool that declares an always-direct exposure; "model_editor": the
+    model's editor. A greeting drops the table and the editor.
+    """
+    eligible = set(tools)
+    reasons = dict.fromkeys(() if greeting else set(AGENT_RESIDENT_IDS.get(agent_name, frozenset())) & eligible,
+                            "resident")
+    # A workflow can keep its sole eligible tool available without a discovery step.
+    if len(eligible) == 1 and getattr(next(iter(tools.values())), "resident_when_sole", False) is True:
+        reasons.update(dict.fromkeys(eligible, "resident"))
+    # The memory reads and the logical discovery slots, not workflow
+    # capabilities. Their presence in the eligible catalogue already proves
+    # that the AgentDef and permission pass allowed them. Keep them resident
+    # for config-defined agents too: a name-based resident table must not make
+    # an explicitly allowlisted custom agent unable to discover its own
+    # deferred tools.
+    reasons.update({tool_id: "resident" for tool_id, tool in tools.items()
+                    if getattr(tool, "exposure", "default") in ALWAYS_DIRECT_EXPOSURES})
+    if not greeting and editor_id and editor_id in eligible:
+        reasons[editor_id] = "model_editor"
+    return reasons
+
+
 def portable_plan(
     catalog: EligibleCatalog,
     *,
@@ -423,31 +460,11 @@ def portable_plan(
         reasons.update(dict.fromkeys(eligible.intersection(requested_ids), "requested"))
         reasons.update(dict.fromkeys(eligible.intersection(signals.workflow_direct), "resident"))
         return _portable_selection(catalog, set(reasons), reasons, registered_intent_packs())
-    direct: set[str] = set(AGENT_RESIDENT_IDS.get(agent_name, frozenset())) & eligible
     # A new text-only greeting needs no file or delegation schemas. Discovery and
     # active product packs below still expose tools if this workspace requires them.
     greeting = signals.opening_greeting and "capability_search" in eligible and agent_name == "build"
-    if greeting:
-        direct.clear()
-    reasons: dict[str, str] = {tool_id: "resident" for tool_id in direct}
-
-    # A workflow can keep its sole eligible tool available without a discovery step.
-    if len(eligible) == 1 and getattr(next(iter(catalog.tools.values())), "resident_when_sole", False) is True:
-        direct.update(eligible)
-        reasons.update(dict.fromkeys(eligible, "resident"))
-
-    # These are logical discovery slots, not workflow capabilities.  Their
-    # presence in the eligible catalogue already proves that the AgentDef and
-    # permission pass allowed them.  Keep them resident for config-defined
-    # agents too: a name-based resident table must not make an explicitly
-    # allowlisted custom agent unable to discover its own deferred tools.
-    always_direct = ALWAYS_DIRECT_IDS & eligible
-    direct.update(always_direct)
-    reasons.update(dict.fromkeys(always_direct, "resident"))
-
-    if not greeting and editor_id and editor_id in eligible:
-        direct.add(editor_id)
-        reasons[editor_id] = "model_editor"
+    reasons = resident_reasons(catalog.tools, agent_name=agent_name, editor_id=editor_id, greeting=greeting)
+    direct = set(reasons)
 
     # A persisted reveal is the lowest-priority materialization source. Do it
     # before intent/state routing so current product state cannot be demoted

@@ -91,6 +91,9 @@ catalogs = "products"
 "agent.extensions" = "*"
 "tool.framework.tool" = "*"
 "tool.framework.registry" = "*"
+# What a tool's permission rules match (ToolInfo.permission_subjects), and the paths it names.
+"tool.framework.permission_subjects" = "*"
+"agent.execution_space" = ["PathTarget"]
 "agent.effect_ledger" = "*"
 # Reading and creating sessions.
 "session.session" = [

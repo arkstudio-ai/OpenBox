@@ -88,6 +88,8 @@ async def attach_skill_listing(
 class SkillToolCatalog:
     name = "skill"
     insert_before = "web_fetch"
+    # The step binds these to its permitted Skill directory; the registered ones are placeholders.
+    tool_ids = frozenset({"skill", "skill_search"})
 
     def tools(self):
         from skill.skill_tool import skill_tool, skill_search_tool
@@ -110,14 +112,11 @@ class SkillToolCatalog:
             raise ValueError("scope_key conflicts with explicit scope fields")
         return scope_key
 
-    async def listing(self, tools, sandbox, ruleset=None, **kwargs):
-        return await attach_skill_listing(tools, sandbox, ruleset, **kwargs)
-
-    async def from_snapshot(self, tools, sandbox, view, availability, ruleset, *, scope_key, compact, workspace_id):
+    async def bind(self, tools, step):
         from skill.provider import catalogue_observation, skill_registry_for
 
-        registry = skill_registry_for(sandbox) if scope_key is not None else None
-        skill_availability = "available" if getattr(view, "skills_confirmed", False) is True else availability
-        with catalogue_observation(sandbox, skill_availability, getattr(view, "_snapshot", None)):
-            return await self.listing(tools, sandbox, ruleset,
-                scope_key=scope_key, skill_registry=registry, compact=compact)
+        registry = skill_registry_for(step.sandbox) if step.scope is not None else None
+        availability = "available" if getattr(step.view, "skills_confirmed", False) is True else step.availability
+        with catalogue_observation(step.sandbox, availability, getattr(step.view, "_snapshot", None)):
+            return await attach_skill_listing(tools, step.sandbox, step.permissions,
+                scope_key=step.scope, skill_registry=registry, compact=step.compact)

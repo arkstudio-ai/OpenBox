@@ -412,7 +412,8 @@ def test_only_executed_owned_action_receipt_settles_the_guided_turn():
 
     result = SimpleNamespace(canonical_tool_id="light_wan_story", status="error",
                              metadata={"guided_action_finished": "render", "error": True})
-    result.metadata = persisted_tool_metadata(result.metadata)
+    from tool.light_remake import light_wan_story_tool
+    result.metadata = persisted_tool_metadata(result.metadata, light_wan_story_tool)
     assert finished_guided_action("render", [result]) is result
     assert finished_guided_action("prepare", [result]) is None
     assert finished_guided_action(None, [result]) is None

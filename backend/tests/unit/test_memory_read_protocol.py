@@ -11,7 +11,7 @@ from db.base import get_db_session
 from db.models.session import Session
 from memory import packet, readers, service
 from memory.policy import MemoryAccessDenied
-from memory.read_contract import check
+from memory.read_contract import check, memory_read_budget, memory_turn, set_memory_read_budget, set_memory_turn
 from tests.unit.test_memory_write_protocol import setup
 from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
 
@@ -425,15 +425,16 @@ async def test_asset_catalog_still_checks_current_consumer_authority(monkeypatch
 
 async def test_live_task_reads_are_allowed_when_history_is_forbidden_and_share_read_budget(monkeypatch):
     config, turn = await context(monkeypatch)
-    ctx = SimpleNamespace(user_id=turn.user_id, memory_turn=replace(turn, read_policy="no_history"),
-        memory_read_budget=packet.ReadBudget())
+    ctx = SimpleNamespace(user_id=turn.user_id)
+    set_memory_turn(ctx, replace(turn, read_policy="no_history"))
+    set_memory_read_budget(ctx, packet.ReadBudget())
     assert check(ctx, "history") is not None
     assert check(ctx, "task_state") is None
-    ctx.memory_turn = replace(turn, read_policy="allowed")
+    set_memory_turn(ctx, replace(turn, read_policy="allowed"))
     assert check(ctx, "search", consume=True) is None
     assert check(ctx, "sources", consume=True) is None
     assert check(ctx, "history", consume=True)["status"] == "budget_exhausted"
-    assert (await packet.read_more([packet.ReadRequest()], ctx.memory_turn, ctx.memory_read_budget, config))["status"] == "budget_exhausted"
+    assert (await packet.read_more([packet.ReadRequest()], memory_turn(ctx), memory_read_budget(ctx), config))["status"] == "budget_exhausted"
 
 
 async def test_legacy_current_run_memory_read_is_revalidated_without_another_model_call(monkeypatch):
@@ -442,12 +443,12 @@ async def test_legacy_current_run_memory_read_is_revalidated_without_another_mod
     # An empty result is still a read capability, not a way around restrictions.
     config, turn = await context(monkeypatch)
     monkeypatch.setattr(memory, "get_config", lambda: SimpleNamespace(memory=config))
-    ctx = SimpleNamespace(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id,
-        memory_turn=replace(turn, read_policy="allowed"))
+    ctx = SimpleNamespace(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id)
+    set_memory_turn(ctx, replace(turn, read_policy="allowed"))
     part = {"type": "tool", "tool": "memory.search", "input": {"query": "anything"},
         "output": json.dumps({"items": []})}
     assert await current_observation(part, ctx)
-    ctx.memory_turn = replace(turn, read_policy="current_only")
+    set_memory_turn(ctx, replace(turn, read_policy="current_only"))
     assert not await current_observation(part, ctx)
 
 

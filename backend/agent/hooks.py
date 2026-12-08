@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel
 
 from agent.execution_space import BoundExecutionSpace, using_execution_space
-from agent.tools.permission import ToolPermissionPolicy
+from agent.tools.permission import ToolPermissionPolicy, declared_tool
 from agent.tools.result_metadata import ToolDispatchOutcome
 from bus import bus
 from bus.events import TOOL_RUNNING, TOOL_COMPLETED, TOOL_ERROR
@@ -99,9 +99,6 @@ class PreparedToolExecution:
     previous_output_callback: Any = None
     previous_authorize_callback: Any = None
     previous_nested_runtime: Any = None
-    baseline_search_calls: int = 0
-    baseline_result_chars: int = 0
-    baseline_revealed_ids: frozenset[str] = frozenset()
     blocked_result: ToolResult | None = None
     validated_arguments: BaseModel | None = None
     before_dispatch: Callable[[], Awaitable[None]] | None = None
@@ -232,6 +229,7 @@ class ToolHooks(ToolPermissionPolicy):
     async def prepare_execute(
         self, tool_id: str, execute_fn: Any, args: dict, ctx: ToolContext,
         *, part_id: str = "", isolate_context: bool = False, tool: ToolInfo | None = None,
+        parent_call_id: str | None = None,
     ) -> PreparedToolExecution:
         """Ordered preparation of one call: guards, validation, then permission.
 
@@ -239,6 +237,10 @@ class ToolHooks(ToolPermissionPolicy):
         arguments are validated before anything is asked or started, and the
         body receives that validated form; without it (a bare executor) they
         are passed on as sent.
+
+        ``parent_call_id`` names the running call this one is nested in (a
+        batch child). The child is traced under its own identity with that
+        parent; the parent's ``ctx`` keeps its own trace and provider request.
         """
         from agent import recording
         from agent.recording import bind, context_for_tool, public_value, record, requested_tool_schema
@@ -246,25 +248,35 @@ class ToolHooks(ToolPermissionPolicy):
         context = await context_for_tool(ctx)
         if context is not None:
             context = context.derive(call_id=part_id or None, part_id=part_id or None,
-                                     message_id=ctx.message_id or context.message_id)
+                                     message_id=ctx.message_id or context.message_id,
+                                     **({"parent_call_id": parent_call_id} if parent_call_id else {}))
+        caller_context = recording.context_of(ctx) if parent_call_id else None
         recording.attach(ctx, context)
-        with bind(context), _bind_tool_context(ctx):
-            if getattr(ctx, "_requested_part_id", None) != part_id:
-                tool_info, provider_call_id, arguments_raw = recording.pending_tool_request(ctx)
-                schema, schema_source = requested_tool_schema(ctx, tool_id, tool_info)
-                await record("tool.requested", {"tool": tool_id, "provider_call_id": provider_call_id,
-                    "arguments_raw": arguments_raw, "requested_arguments": public_value(args),
-                    "schema": schema, "schema_source": schema_source}, context=context)
-                ctx._requested_part_id = part_id
-            prepared = await self._prepare_execute_impl(tool_id, execute_fn, args, ctx,
-                part_id=part_id, isolate_context=isolate_context, tool=tool)
-            if prepared.blocked_result is not None:
-                result = prepared.blocked_result
-                status = "failed" if result.metadata.get("error_code") == "invalid_arguments" else "denied"
-                await record("tool.finished", {"tool": tool_id, "status": status,
-                    "title": result.title, "model_output": result.output,
-                    "metadata": public_value(result.metadata), "duration_ms": None}, context=context)
-            return prepared
+        try:
+            with bind(context), _bind_tool_context(ctx):
+                if getattr(ctx, "_requested_part_id", None) != part_id:
+                    # A nested call has no provider request of its own; the one
+                    # noted on ``ctx`` belongs to the parent.
+                    tool_info, provider_call_id, arguments_raw = (
+                        (tool, None, None) if parent_call_id else recording.pending_tool_request(ctx))
+                    schema, schema_source = requested_tool_schema(ctx, tool_id, tool_info)
+                    await record("tool.requested", {"tool": tool_id, "provider_call_id": provider_call_id,
+                        "arguments_raw": arguments_raw, "requested_arguments": public_value(args),
+                        "schema": schema, "schema_source": schema_source}, context=context)
+                    ctx._requested_part_id = part_id
+                prepared = await self._prepare_execute_impl(tool_id, execute_fn, args, ctx,
+                    part_id=part_id, isolate_context=isolate_context, tool=tool)
+                if prepared.blocked_result is not None:
+                    result = prepared.blocked_result
+                    status = "failed" if result.metadata.get("error_code") == "invalid_arguments" else "denied"
+                    await record("tool.finished", {"tool": tool_id, "status": status,
+                        "title": result.title, "model_output": result.output,
+                        "metadata": public_value(result.metadata), "duration_ms": None}, context=context)
+                return prepared
+        finally:
+            if parent_call_id:
+                # The isolated copy made above carries the child's context.
+                recording.attach(ctx, caller_context)
 
     async def _prepare_execute_impl(
         self,
@@ -289,8 +301,9 @@ class ToolHooks(ToolPermissionPolicy):
         from question.skip_gate import refusal
 
         validated = None
+        declared = tool if tool is not None else declared_tool(tool_id, ctx)
         blocked = await refusal(tool_id, args, self.session_id, self.user_id)
-        if blocked is None and tool_id == "computer" and ctx.sandbox is not None:
+        if blocked is None and getattr(declared, "desktop_input", False) and ctx.sandbox is not None:
             from agent.execution_space import DesktopInputPreparation
             if isinstance(ctx.sandbox, DesktopInputPreparation):
                 blocked = await ctx.sandbox.prepare_computer(ctx, args, part_id=part_id)
@@ -309,7 +322,8 @@ class ToolHooks(ToolPermissionPolicy):
                         return ToolResult(title="Permission unavailable", metadata={"blocked": True},
                                           output="The underlying tool permission could not be checked.")
                     if getattr(callback, "__func__", None) is ToolHooks.authorize_tool:
-                        return await callback(identity, arguments, ctx=authorization_ctx, aliases=aliases)
+                        return await callback(identity, arguments, ctx=authorization_ctx, aliases=aliases,
+                                              tool=declared if identity == tool_id else None)
                     return await callback(identity, arguments)
 
                 # Validation precedes permission: an invalid call never asks
@@ -339,9 +353,9 @@ class ToolHooks(ToolPermissionPolicy):
             )
 
         run_ctx = copy.copy(ctx) if isolate_context else ctx
-        baseline_revealed = frozenset(getattr(ctx, "_capability_revealed_ids", set()))
-        if isolate_context and hasattr(run_ctx, "_capability_revealed_ids"):
-            run_ctx._capability_revealed_ids = set(baseline_revealed)
+        # An isolated call counts its discovery on a fork, merged at its result cursor.
+        if isolate_context and getattr(ctx, "exposure", None) is not None:
+            run_ctx.exposure = ctx.exposure.fork()
 
         previous_output_callback = getattr(run_ctx, "_on_output", None)
         previous_authorize_callback = getattr(run_ctx, "_authorize_tool", None)
@@ -361,7 +375,7 @@ class ToolHooks(ToolPermissionPolicy):
         # Set part_id on the call-local context so tools can reference their
         # own card even while a sibling body is running.
         run_ctx.part_id = part_id
-        if tool_id in {"batch", "browser_action"} and run_ctx.session_id and run_ctx.message_id:
+        if getattr(declared, "needs_nested_runtime", False) and run_ctx.session_id and run_ctx.message_id:
             from agent.tools.nested_runtime import NestedToolRuntime
 
             run_ctx._nested_tool_runtime = NestedToolRuntime(self, run_ctx)
@@ -411,9 +425,6 @@ class ToolHooks(ToolPermissionPolicy):
             previous_nested_runtime=previous_nested_runtime,
             execution_space=space,
             validated_arguments=validated,
-            baseline_search_calls=int(getattr(ctx, "_capability_search_calls", 0)),
-            baseline_result_chars=int(getattr(ctx, "_capability_result_chars", 0)),
-            baseline_revealed_ids=baseline_revealed,
         )
 
     async def _dispatch_execute_body(
@@ -667,20 +678,8 @@ class ToolHooks(ToolPermissionPolicy):
         shared = prepared.shared_ctx
         local = prepared.run_ctx
         shared.part_id = prepared.part_id
-        if not prepared.isolated:
-            return
-
-        if hasattr(shared, "_capability_search_calls"):
-            delta = int(getattr(local, "_capability_search_calls", 0)) - prepared.baseline_search_calls
-            shared._capability_search_calls += max(0, delta)
-        if hasattr(shared, "_capability_result_chars"):
-            delta = int(getattr(local, "_capability_result_chars", 0)) - prepared.baseline_result_chars
-            shared._capability_result_chars += max(0, delta)
-        if hasattr(shared, "_capability_revealed_ids"):
-            local_ids = set(getattr(local, "_capability_revealed_ids", set()))
-            shared._capability_revealed_ids.update(
-                local_ids.difference(prepared.baseline_revealed_ids)
-            )
+        if prepared.isolated and getattr(shared, "exposure", None) is not None:
+            shared.exposure.merge(local.exposure)
 
     async def _admit_call(
         self,
@@ -700,157 +699,3 @@ class ToolHooks(ToolPermissionPolicy):
                 if authorize is not None and (refusal := await authorize(ctx, tool_id, args)) is not None:
                     return refusal
         return None
-
-    async def _canonical_permission_patterns(
-        self,
-        tool_id: str,
-        args: dict,
-        ctx: ToolContext,
-    ) -> list[str]:
-        """Resolve static aliases and project canonical targets into policy.
-
-        This is an execution-plane snapshot, not a path lock. The Action Server
-        still owns confinement at execution time, while this preflight makes a
-        pre-existing symlink unable to hide a target from permission rules.
-        """
-        from agent.execution_space import PathTarget, resolve_permission_paths
-
-        targets: list[PathTarget]
-        if tool_id in {"read", "write", "edit", "multiedit"}:
-            execution_path = ctx.resolve_file_path(
-                str(args.get("file_path") or ""),
-                allow_user_scope=(tool_id == "read"),
-            )
-            targets = [PathTarget(
-                path=execution_path,
-                allow_missing=(tool_id == "write"),
-                allow_scoped_skills=(tool_id == "read"),
-            )]
-        elif tool_id == "apply_patch":
-            targets = [PathTarget(path=ctx.resolve_file_path(target.path), allow_missing=target.allow_missing)
-                       for target in self._patch_targets(args)]
-        elif tool_id in {"grep", "glob"}:
-            execution_path = ctx.resolve_file_path(
-                str(args.get("path") or "/workspace"),
-                allow_user_scope=True,
-            )
-            targets = [PathTarget(
-                path=execution_path,
-                allow_scoped_skills=True,
-            )]
-        else:
-            return []
-
-        resolved = await resolve_permission_paths(ctx, tool_id, args, targets)
-
-        if tool_id == "glob":
-            selector = str(args.get("pattern") or "").lstrip("/")
-            return [
-                self._join_permission_path(root, selector)
-                for root in self._resolved_path_variants(resolved[0])
-            ]
-        if tool_id == "grep":
-            patterns: list[str] = []
-            file_type = str(args.get("type") or "").lstrip(".")
-            for root in self._resolved_path_variants(resolved[0]):
-                patterns.extend([
-                    root,
-                    self._join_permission_path(root, "**"),
-                ])
-                if file_type:
-                    patterns.append(
-                        self._join_permission_path(root, f"**/*.{file_type}")
-                    )
-            return patterns
-
-        patterns = []
-        for item in resolved:
-            patterns.extend(self._resolved_path_variants(item))
-        return patterns
-
-    def _resolved_path_variants(self, resolved: Any) -> list[str]:
-        """Return canonical absolute, workspace-relative and workdir-relative forms."""
-        canonical = str(getattr(resolved, "canonical_path", "") or "")
-        workspace_relative = getattr(resolved, "workspace_relative", None)
-        variants = [canonical]
-        if isinstance(workspace_relative, str) and workspace_relative:
-            variants.append(workspace_relative)
-
-        workdir = str(self.workdir or "/workspace").rstrip("/") or "/"
-        if canonical == workdir:
-            variants.append(".")
-        elif canonical.startswith(f"{workdir.rstrip('/')}/"):
-            variants.append(canonical[len(workdir.rstrip("/")) + 1:])
-
-        return list(dict.fromkeys(value for value in variants if value))
-
-    @staticmethod
-    def _join_permission_path(root: str, suffix: str) -> str:
-        if not suffix:
-            return root
-        if root in {"", "."}:
-            return suffix
-        if root == "/":
-            return f"/{suffix}"
-        return f"{root.rstrip('/')}/{suffix}"
-
-    def _effective_search_path(self, args: dict) -> str:
-        """Mirror grep/glob's runtime substitution before policy evaluation."""
-        path = str(args.get("path") or "/workspace")
-        if path == "/workspace":
-            path = str(getattr(self, "workdir", "/workspace") or "/workspace")
-        return path.rstrip("/") or "/"
-
-    @staticmethod
-    def _patch_targets(args):
-        from agent.tools.catalogue_sources import tool_catalog
-        catalog = tool_catalog("builtin")
-        if catalog is None:
-            raise ValueError("Patch permission targets unavailable")
-        return catalog.patch_targets(args)
-
-    def _extract_patterns(self, tool_id: str, args: dict) -> list[str]:
-        """The subject a permission rule matches against, taken from the args.
-
-        Falling back to "*" is not a safe default — it is the opposite. A rule
-        like skill/secret-* => deny is evaluated against the pattern passed in,
-        and "*" does not match "secret-*", so the rule never fires and the call
-        is allowed. Any tool whose rules are written per-target has to name that
-        target here or its deny rules are decorative.
-        """
-        if tool_id == "bash":
-            return [args.get("command", "")]
-        elif tool_id in ("read", "write", "edit", "multiedit"):
-            return [args.get("file_path", "")]
-        elif tool_id == "apply_patch":
-            return [target.path for target in self._patch_targets(args)]
-        elif tool_id == "glob":
-            path = self._effective_search_path(args)
-            pattern = str(args.get("pattern") or "").lstrip("/")
-            # Authorize the object names the call can reveal, not merely the
-            # glob expression detached from its search root.
-            return [f"{path}/{pattern}"]
-        elif tool_id == "grep":
-            path = self._effective_search_path(args)
-            patterns = [path, f"{path.rstrip('/')}/**"]
-            file_type = str(args.get("type") or "").lstrip(".")
-            if file_type:
-                patterns.append(f"{path.rstrip('/')}/**/*.{file_type}")
-            return patterns
-        elif tool_id == "skill":
-            from core.markdown import skill_call_name
-            return [skill_call_name(args) or ""]
-        elif tool_id == "mcp_read_resource":
-            # Resource bodies are not catalogue data. Authorize the exact raw
-            # server/URI tuple through a fixed-size, unambiguous subject before
-            # the executor can fetch any body bytes. Existing rule evaluation
-            # remains last-match-wins.
-            from agent.tools.catalogue_sources import tool_catalog
-            catalog = tool_catalog("mcp")
-            if catalog is None:
-                raise ValueError("MCP resource permission targets unavailable")
-            return [catalog.resource_subject(args)]
-        elif tool_id == "web_fetch":
-            return [args.get("url", "")]
-        return ["*"]
-

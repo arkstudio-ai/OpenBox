@@ -7,6 +7,7 @@ from light import production_form
 from light.fixed_template import for_form
 from light.video_language import render_output_language
 from video.providers.jusuanhub import MODEL as CLOUD_H3
+from video.tools import set_guided_video_render, set_production_output_language
 
 log = create_logger("light.workflow")
 
@@ -104,8 +105,8 @@ class ProductionTurn:
         return replace(tool, execute=execute)
 
     def bind_context(self, ctx):
-        ctx.guided_video_render = self.compact_generated
-        ctx.production_output_language = render_output_language(self.session)
+        set_guided_video_render(ctx, self.compact_generated)
+        set_production_output_language(ctx, render_output_language(self.session))
         run = (self.session.light_production or {}).get("run") if self.compact_generated else None
         set_plugin_state(ctx, "video.guided_cloud_route", self.cloud_route)
         prefix = (run or {}).get("job_prefix")

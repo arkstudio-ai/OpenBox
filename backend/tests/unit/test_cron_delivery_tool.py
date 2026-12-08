@@ -34,7 +34,6 @@ async def test_webhook_to_private_address_is_refused_at_send_time():
 class FakeCtx:
     def __init__(self, session_id):
         self.session_id = session_id
-        self.origin_session_id = None
         self.project_id = "proj_" + uuid.uuid4().hex[:6]
         self.user_id = "u_" + uuid.uuid4().hex[:6]
 

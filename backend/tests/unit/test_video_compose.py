@@ -1748,6 +1748,7 @@ async def test_lost_shot_ack_restart_reuses_owned_take_for_official_cut(env, mon
     from light.production import get
     from light.production_form import initial_form
     from tests.unit import test_video_submit_regression as gateway
+    from video.tools import set_guided_video_render
 
     calls = []
     def post(request):
@@ -1787,7 +1788,7 @@ async def test_lost_shot_ack_restart_reuses_owned_take_for_official_cut(env, mon
         db.add(VideoJob(id="previous-" + aid, user_id=ctx.user_id, session_id=ctx.session_id, kind="segment",
                         idempotency_key=f"light:{ctx.session_id}:3:shot9", output_asset_id=aid, status="completed",
                         request_data={"shot": 9}, model=name, created_at=now, updated_at=now))
-    ctx.guided_video_render = True
+    set_guided_video_render(ctx, True)
     set_plugin_state(ctx, "video.guided_cloud_route", (name, "768p"))
     async def shot(number, key, context):
         args = gateway.vp.VideoGenerateArgs(**{**gateway.SHOT, "model": name, "resolution": "768p",

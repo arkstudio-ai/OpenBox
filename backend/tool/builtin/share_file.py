@@ -15,6 +15,7 @@ from agent.extensions import stops_tool_call
 from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolResult, ToolContext, define_tool
+from tool.framework.permission_subjects import PermissionSubjects
 
 log = create_logger("tool.share_file")
 
@@ -192,4 +193,7 @@ share_file_tool = define_tool(
     parameters=ShareFileArgs,
     execute=execute,
     sandbox_required=False,
+    # A shared asset (no file_path) is the whole tool's subject.
+    permission_subjects=PermissionSubjects(targets=lambda args, workdir: [str(args.get("file_path") or "*")]),
+    persisted_metadata=frozenset({"asset_id"}),
 )

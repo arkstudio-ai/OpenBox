@@ -9,6 +9,7 @@ from tool.capability_search import (
     execute_capability_search,
 )
 from tool.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.step_exposure import StepExposure
 
 
 class Args(BaseModel):
@@ -40,8 +41,7 @@ def _ctx(catalogue, observed):
         session_id="session_1",
         user_id="user_1",
         run_id="run_1",
-        _capability_catalog=catalogue,
-        _commit_tool_reveal=commit,
+        exposure=StepExposure(catalog=catalogue, commit_reveal=commit),
     )
 
 
@@ -79,7 +79,7 @@ async def test_already_direct_tool_is_not_revealed_again():
     catalogue = _catalogue(2)
     observed = []
     ctx = _ctx(catalogue, observed)
-    ctx._capability_discovery_ids = frozenset({"qa_tool_1"})
+    ctx.exposure.discovery_ids = frozenset({"qa_tool_1"})
     result = await execute_capability_search(
         CapabilitySearchArgs(names=["qa_tool_0"]), ctx
     )
@@ -128,9 +128,9 @@ async def test_request_context_can_tighten_all_search_budgets():
     catalogue = _catalogue(8)
     observed = []
     ctx = _ctx(catalogue, observed)
-    ctx._capability_max_search_calls = 1
-    ctx._capability_max_reveals = 2
-    ctx._capability_max_result_chars = 500
+    ctx.exposure.max_search_calls = 1
+    ctx.exposure.max_reveals = 2
+    ctx.exposure.max_result_chars = 500
 
     first = await execute_capability_search(
         CapabilitySearchArgs(
@@ -163,12 +163,12 @@ async def test_duplicate_reveal_does_not_consume_another_slot():
 
 
 async def test_no_commit_channel_means_no_apparent_reveal():
-    ctx = ToolContext(_capability_catalog=_catalogue())
+    ctx = ToolContext(exposure=StepExposure(catalog=_catalogue()))
     result = await execute_capability_search(
         CapabilitySearchArgs(names=["qa_tool_0"]), ctx
     )
     assert result.metadata.get("blocked") is True
-    assert ctx._capability_revealed_ids == set()
+    assert ctx.exposure.revealed_ids == set()
 
 
 def test_search_tool_cannot_run_inside_generic_batch():

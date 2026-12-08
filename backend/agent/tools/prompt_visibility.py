@@ -6,12 +6,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable, Mapping
 
 from agent.tools.exposure import (
-    AGENT_RESIDENT_IDS,
-    ALWAYS_DIRECT_IDS,
     _infer_identity,
     build_eligible_catalog,
     portable_plan,
     preferred_editor_id,
+    resident_reasons,
 )
 from agent.tools.exposure_budget import apply_exposure_budget
 from core import config as core_config
@@ -72,10 +71,6 @@ _LISTING_HEADER = (
     "once its definition is supplied. Never call a tool whose definition is not supplied."
 )
 
-#: Never listed: the discovery tool itself, and the Skill loaders, whose
-#: descriptions can carry sandbox Skill names.
-_NEVER_LISTED_IDS = frozenset({"capability_search", "skill", "skill_search"})
-
 LISTING_HINT_CHARS = 120
 #: Above this the listing falls back to names only (deterministic, so the
 #: text stays stable). Today's build listing is far below it.
@@ -107,10 +102,10 @@ def _one_line(tool) -> str:
     return text[:cut if cut > 0 else LISTING_HINT_CHARS - 1].rstrip(",;: ") + "…"
 
 
-def _direct_ids(agent_name: str, editor_id: str | None) -> frozenset[str]:
-    """Ids portable_plan always materializes for ``agent_name``: its residents, the slots, the editor."""
-    direct = AGENT_RESIDENT_IDS.get(agent_name, frozenset()) | ALWAYS_DIRECT_IDS
-    return direct | {editor_id} if editor_id else direct
+def _direct_ids(tools: Mapping[str, object], agent_name: str, editor_id: str | None) -> frozenset[str]:
+    """Ids of ``tools`` portable_plan always materializes for ``agent_name``: the plan's resident reasons."""
+    by_id = {_infer_identity(name, tool)[0]: tool for name, tool in tools.items()}
+    return frozenset(resident_reasons(by_id, agent_name=agent_name, editor_id=editor_id))
 
 
 def deferred_builtin_listing(
@@ -129,13 +124,15 @@ def deferred_builtin_listing(
     """
     if "capability_search" not in tools:
         return ()
-    direct = _direct_ids(agent_name, editor_id)
+    direct = _direct_ids(tools, agent_name, editor_id)
     rows = []
     for name, tool in tools.items():
         canonical, provider_name, source, plane = _infer_identity(name, tool)
         if source != "builtin" or plane != "platform":
             continue
-        if canonical in direct or canonical in _NEVER_LISTED_IDS:
+        # Never the tools that declare themselves unlisted: the discovery tool
+        # itself, and the Skill loaders, whose descriptions can carry sandbox Skill names.
+        if canonical in direct or not getattr(tool, "listed", True):
             continue
         rows.append((provider_name, _one_line(tool)))
     return tuple(sorted(rows))
@@ -154,7 +151,7 @@ def resident_definition_chars(
     narrowing. Only the definitions portable_plan always materializes are
     serialized, measured exactly as the budgeter measures them.
     """
-    direct = _direct_ids(agent_name, editor_id)
+    direct = _direct_ids(tools, agent_name, editor_id)
     resident = {name: tool for name, tool in tools.items() if _infer_identity(name, tool)[0] in direct}
     if not resident:
         return 0
@@ -445,7 +442,7 @@ def static_tool_names(tools: Mapping[str, object], synthetic: Iterable[str] = ()
 
 def static_deferred_count(tools: Mapping[str, object], *, agent_name: str, model_id: str) -> int:
     """How many of the static ``tools`` portable_plan defers by default (resident, slots and editor are not)."""
-    direct = _direct_ids(agent_name, preferred_editor_id(model_id, tools))
+    direct = _direct_ids(tools, agent_name, preferred_editor_id(model_id, tools))
     return sum(1 for name, tool in tools.items() if _infer_identity(name, tool)[0] not in direct)
 
 

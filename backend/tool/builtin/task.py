@@ -437,4 +437,8 @@ task_tool = define_tool(
     parameters=TaskArgs,
     execute=execute,
     sandbox_required=False,
+    # The exact activation a Task result belongs to: recovery reads these to tell that
+    # the live parent already delivered the outbox (agent/subagent_runtime.py).
+    persisted_metadata=frozenset({"child_session_id", "subagent_type", "subagent_id", "subagent_activation_id",
+                                  "subagent_generation", "subagent_outcome", "subagent_outbox_completed"}),
 )

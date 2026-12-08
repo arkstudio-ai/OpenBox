@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
+from agent.extensions import plugin_state, set_plugin_state
 from assistant.commands import _authority
 from assistant.policy import AssistantError
 from assistant.reporting import bound_report_locked
@@ -28,6 +29,21 @@ READ_TOOL_IDS = frozenset({"projects.list", "sessions.list", "tasks.get", "tasks
 MAX_CONTEXT_CHARS = 72000
 MAX_RECENT_MESSAGES = 40
 CURRENT_READ = "_assistant_projection_verified"
+
+#: The turn's assistant context ({"version", "mode", "continuation_ref"}) that
+#: project_main_messages builds, kept in the step's ToolContext plugin state.
+#: Ephemeral source projection; only the main loop binds it into the exact
+#: model.requested checkpoint (session_kind.request_context). Never populated
+#: from model/tool metadata.
+CONTEXT_KEY = "assistant.context"
+
+
+def assistant_context(ctx) -> dict | None:
+    return plugin_state(ctx, CONTEXT_KEY)
+
+
+def set_assistant_context(ctx, context: dict | None) -> None:
+    set_plugin_state(ctx, CONTEXT_KEY, context)
 
 
 def _operation(part):
@@ -438,7 +454,7 @@ async def project_main_messages(messages: list, *, ctx, for_compaction=False) ->
     if coordination is not None:
         from assistant.continuation import binding_ref
         context["continuation_ref"] = binding_ref(coordination)
-    ctx._assistant_context = context
+    set_assistant_context(ctx, context)
     return [message for message in detached if message.id in kept]
 
 

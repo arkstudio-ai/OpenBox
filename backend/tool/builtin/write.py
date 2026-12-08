@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 
 from tool.framework.filetime import modified_since_read, record_modification_time
 from tool.framework.tool import ToolResult, ToolContext, define_tool
+from tool.framework.permission_subjects import file_path_subjects
 
 
 class WriteArgs(BaseModel):
@@ -108,4 +109,5 @@ write_tool = define_tool(
     description=WRITE_DESCRIPTION,
     parameters=WriteArgs,
     execute=execute,
+    permission_subjects=file_path_subjects(permission="edit", allow_missing=True),
 )

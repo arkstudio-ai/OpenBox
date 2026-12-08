@@ -1103,7 +1103,6 @@ class OpenBoxConfig(BaseModel):
     cron_timeout_seconds_max: int = 7200
     cron_auto_disable_after: int = 10              # consecutive failures before auto-disable
     cron_missed_run_max_age_seconds: int = 6 * 3600  # older missed runs reschedule instead of replay
-    cron_summary_model: str = ""                   # "" = job model > session model > default model
     cron_transcript_keep_per_job: int = 20         # newest run transcripts kept per job (30d cap on top)
 
     cron_default_locale: str = "zh-CN"             # injected-text language when the user never chose one
@@ -1119,9 +1118,7 @@ class OpenBoxConfig(BaseModel):
     model: str = DEFAULT_AGENT_MODEL
     partner_chat: PartnerChatConfig | None = Field(default=None, exclude=True)
     mcp_filter_model: str = ""
-    # Next-step chips: empty inherits the model used by the current chat turn,
-    # not the deployment default or the MCP filtering model.
-    suggestion_model: str = ""
+    # Next-step chips run on the model of the chat turn they follow.
     suggestion_variant: str = ""  # Empty selects the lowest supported effort for auxiliary calls.
     models: list[ModelConfig] = []
     provider: dict[str, ProviderConfig] = {}

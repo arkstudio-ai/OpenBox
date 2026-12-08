@@ -25,6 +25,7 @@
 
 | 状态 | 主题与原稿 | 判断依据 | 下一步或收尾去向 |
 |---|---|---|---|
+| 草案 | [修复 v2 审查发现的缺陷并收敛剩余的内核耦合](plans/v2-review-fixes.md) | 12-08 对 `v2@3edb4bf8` 的第五次审查，对照 `main@22e77932` 和 DSH。记录 30 项缺陷（12 项复跑确认，3 项是 v2 新引入的）和 25 项重构，另有 v2 落后 main 的 31 个提交。只有文档，代码未改。 | 先定[待拍板](plans/v2-review-fixes.md#待拍板)的九项，再按[实施顺序](plans/v2-review-fixes.md#实施顺序)从第 0 批（对齐 main）和第 1 批（数据损坏与会话卡死）开始。 |
 | 前序发布与增量适配待验收 | [Agent 重构计划 4 · Skill、上下文与单步执行](plans/agent-step-context-refactor.md) | [六项长期维护与验证](plans/agent-step-context-refactor.md#长期维护实施与验证)已在 v2 实施。标准 24 题三轮共 68/72 通过，先前同模型为 61/72，研究题已按委托逐题复核。 | [日志复核与无影验收](plans/agent-step-context-refactor.md#测试日志复核与无影验收2026-12-01)已完成开发桌面定向验证，生产入口待核实。新一轮见[远程 main 增量适配计划](plans/agent-step-context-refactor.md#远程-main-增量适配计划2026-12-07)，已在本地 PostgreSQL 验证双迁移链、积分单位和任务准入。发布后按路由核对缓存、费用和首文本延迟。[P3 目录实测](plans/agent-step-context-refactor.md#p3-跨步目录指纹实测) · [缓存对照](plans/agent-step-context-refactor.md#动态上下文的路由测量) |
 | 待验收 | [停止时把排队消息退回输入框](plans/stop-returns-queued-input.md) | 取代 `5f3000c5` 的「停止后暂停、下次发送复活」。经 PR #303 合入 v2，复查修复经 PR #306 合入 v2，后端、内核、Web 和 Flutter 定向测试通过，尚未部署。 | 发布后在 Web 和 App 各验证一次停止退回；v2 合入 main 前按稿中删除条件清掉暂停过滤。 |
 | 实施中 | [自动营销定时任务](plans/AUTO_MARKETING_AUTOPILOT_PLAN.md) | 热点采集等已有实施记录，定时模板已有[实现](../backend/autopilot/template.py)。第 7 节 F1–F4 仍列为后续阶段。 | 先核对 F1 连续五天观察的成本、发布成功率和降级次数，再判断放量条件。 |

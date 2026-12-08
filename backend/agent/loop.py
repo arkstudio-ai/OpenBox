@@ -103,7 +103,7 @@ from agent.tools.exposure import continuation_ids, preferred_editor_id
 from agent.tools.step_catalogue import StepCatalogue, StepToolScope, TurnToolState
 from agent.tools.prompt_visibility import StepToolPrompt
 from agent.tools.provider_binding import bind_native_tool_search
-from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy
 from agent.context.history import to_llm_messages as _to_llm_messages
 from agent.plan_part import _upsert_plan_part
 from agent.model.request import (  # noqa: F401 - re-exported for callers and tests
@@ -165,10 +165,6 @@ from core.log import create_logger
 
 log = create_logger("agent.loop")
 
-# Transport retries of one provider step before it is closed as failed.
-MAX_LLM_RETRIES = 5
-
-
 class _CandidateCompaction(Exception):
     """Sizing queued compaction before admitting an ordinary model request."""
 
@@ -177,12 +173,10 @@ async def _run_provider_attempts(
     attempt,
     on_retry,
     *,
-    max_retries: int,
+    policy: RetryPolicy = PROVIDER_RETRY_POLICY,
     sleep=asyncio.sleep,
-    delay_for=retry_delay,
     abort: asyncio.Event | None = None,
     before_attempt=None,
-    retry_window_seconds: float = 180.0,
 ):
     """Retry one *persisted* Assistant step without creating retry ghosts.
 
@@ -215,12 +209,10 @@ async def _run_provider_attempts(
     return await run_provider_attempts(
         attempt,
         on_retry,
-        max_retries=max_retries,
+        policy=policy,
         sleep=sleep,
-        delay_for=delay_for,
         abort=abort,
         before_attempt=before_attempt,
-        retry_window_seconds=retry_window_seconds,
         stop_for=stop_for,
     )
 
@@ -1720,7 +1712,6 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
         provider_step.result, provider_step.retries = await _run_provider_attempts(
             functools.partial(_attempt_provider_step, r, prepare, attempt_parts),
             functools.partial(_checkpoint_provider_retry, r),
-            max_retries=MAX_LLM_RETRIES,
             abort=r.abort,
             before_attempt=functools.partial(
                 _before_provider_attempt, provider_step, prepare=prepare,

@@ -95,7 +95,8 @@ async def test_cleanup_stale_sandbox_clears_all_state(manager, sandbox_info):
     """Cleanup should remove sandbox from all manager and provider tracking."""
     key = _map_key("user1", "proj1")
     manager._project_map[key] = sandbox_info
-    client = manager._clients[key] = MagicMock(spec=SandboxClient)
+    client = MagicMock(spec=SandboxClient)
+    manager._clients[key] = {user_scope_for("user1"): client}
     manager._session_project["sess1"] = key
     manager._session_project["sess2"] = key
 
@@ -131,7 +132,7 @@ async def test_unresponsive_external_sandbox_preserves_warm_client_projection(
     warm_client = MagicMock(spec=SandboxClient)
     warm_client.catalogue_generation = "warm-generation"
     manager._project_map[key] = sandbox_info
-    manager._clients[key] = warm_client
+    manager._clients[key] = {user_scope_for("user1"): warm_client}
     manager._session_project["sess1"] = key
     manager._verify_sandbox_alive = AsyncMock(return_value=False)
     manager.ensure_session_dir = AsyncMock()
@@ -146,7 +147,7 @@ async def test_unresponsive_external_sandbox_preserves_warm_client_projection(
         client = await manager.get_client("sess1", user_id="user1")
 
     assert client is warm_client
-    assert manager._clients[key] is warm_client
+    assert manager._clients[key] == {user_scope_for("user1"): warm_client}
     assert manager._project_map[key] is sandbox_info
     assert manager._session_project["sess1"] == key
     manager.ensure_session_dir.assert_not_awaited()
@@ -155,7 +156,8 @@ async def test_unresponsive_external_sandbox_preserves_warm_client_projection(
 async def test_catalogue_acquire_skips_preparation_but_still_checks_route(manager, sandbox_info):
     key = _map_key("user1")
     manager._project_map[key] = sandbox_info
-    client = manager._clients[key] = MagicMock(spec=SandboxClient)
+    client = MagicMock(spec=SandboxClient)
+    manager._clients[key] = {user_scope_for("user1"): client}
     manager._verify_sandbox_alive = AsyncMock(return_value=True)
     manager.ensure_session_dir = AsyncMock()
     provider = MagicMock(owns_containers=False, routes_per_user=True)
@@ -181,7 +183,7 @@ async def test_acquire_detects_dead_container_in_project_map(manager, sandbox_in
     # Pre-populate with a dead sandbox
     sandbox_info.project_id = "default"
     manager._project_map[key] = sandbox_info
-    manager._clients[key] = MagicMock(spec=SandboxClient)
+    manager._clients[key] = {user_scope_for("user1"): MagicMock(spec=SandboxClient)}
     manager._session_project["sess1"] = key
 
     # Mock _verify_sandbox_alive to return False (dead container)
@@ -219,7 +221,7 @@ async def test_acquire_reuses_alive_container(manager, sandbox_info):
     key = _map_key("user1", "default")
     sandbox_info.project_id = "default"
     manager._project_map[key] = sandbox_info
-    manager._clients[key] = MagicMock(spec=SandboxClient)
+    manager._clients[key] = {user_scope_for("user1"): MagicMock(spec=SandboxClient)}
 
     manager._verify_sandbox_alive = AsyncMock(return_value=True)
     manager.ensure_session_dir = AsyncMock()
@@ -238,7 +240,7 @@ async def test_acquire_rebuilds_client_with_the_retained_physical_desktop_id(man
     manager.ensure_session_dir = AsyncMock()
     result = await manager.acquire("sess2", "default", user_id="user1")
     assert result is sandbox_info
-    assert manager._clients[_map_key("user1", "default")].desktop_id == "ecd-retained-fixture"
+    assert manager._clients[_map_key("user1", "default")][user_scope_for("user1")].desktop_id == "ecd-retained-fixture"
 
 
 @pytest.mark.asyncio
@@ -247,7 +249,7 @@ async def test_acquire_does_not_reuse_other_users_container(manager, sandbox_inf
     key_user1 = _map_key("user1", "default")
     sandbox_info.project_id = "default"
     manager._project_map[key_user1] = sandbox_info
-    manager._clients[key_user1] = MagicMock(spec=SandboxClient)
+    manager._clients[key_user1] = {user_scope_for("user1"): MagicMock(spec=SandboxClient)}
 
     manager._verify_sandbox_alive = AsyncMock(return_value=True)
     manager.ensure_session_dir = AsyncMock()
@@ -268,7 +270,7 @@ async def test_acquire_does_not_reuse_other_users_container(manager, sandbox_inf
     # user2 should get their own container, NOT user1's
     assert result.container_id == "user2container"
     assert result.user_id == "user2"
-    user2_client = manager._clients[_map_key("user2", "default")]
+    user2_client = manager._clients[_map_key("user2", "default")][user_scope_for("user2")]
     assert user2_client._headers[USER_SCOPE_HEADER] == user_scope_for("user2")
 
 
@@ -281,7 +283,7 @@ async def test_get_client_re_acquires_when_dead(manager, sandbox_info):
     sandbox_info.project_id = "default"
     manager._project_map[key] = sandbox_info
     old_client = MagicMock(spec=SandboxClient)
-    manager._clients[key] = old_client
+    manager._clients[key] = {user_scope_for("user1"): old_client}
     manager._session_project["sess1"] = key
 
     verify_call_count = 0
@@ -317,3 +319,55 @@ async def test_get_client_re_acquires_when_dead(manager, sandbox_info):
     # Should have gotten a new client (not the old dead one)
     assert client is not old_client
     assert key in manager._clients
+
+
+# ── members of one workspace ──
+
+def _one_workspace(monkeypatch):
+    async def workspace_of(_session_id: str, _user_id: str) -> str:
+        return "w1"
+
+    monkeypatch.setattr("sandbox.ownership.owner_for_session", workspace_of)
+
+
+async def test_members_of_one_workspace_send_their_own_scope_to_the_shared_sandbox(manager, monkeypatch):
+    _one_workspace(monkeypatch)
+    manager._verify_sandbox_alive = AsyncMock(return_value=True)
+    manager._ensure_session_dir = AsyncMock()
+    provider = MagicMock(spec=SandboxProvider, owns_containers=True, routes_per_user=False)
+    provider.get_user_container = MagicMock(return_value=None)
+    provider.create_container = AsyncMock(return_value=MagicMock(id="w1-box", host="localhost", port=9000,
+                                                                 api_key="key"))
+    with patch("sandbox.provider", provider):
+        alice = await manager.get_client("s-alice", user_id="alice")
+        bob = await manager.get_client("s-bob", user_id="bob")
+        assert await manager.get_client("s-alice", user_id="alice") is alice
+
+    provider.create_container.assert_awaited_once()
+    assert alice._headers[USER_SCOPE_HEADER] == user_scope_for("alice")
+    assert bob._headers[USER_SCOPE_HEADER] == user_scope_for("bob")
+    assert manager.cached_client("w1", user_id="bob") is bob
+    await manager.release_all(destroy=False)
+
+
+async def test_a_member_joining_an_unresponsive_external_desktop_keeps_the_warm_client(
+    manager, sandbox_info, monkeypatch,
+):
+    _one_workspace(monkeypatch)
+    sandbox_info.user_id = "w1"
+    warm = MagicMock(spec=SandboxClient)
+    manager._project_map["w1"] = sandbox_info
+    manager._clients["w1"] = {user_scope_for("alice"): warm}
+    manager._session_project["sess1"] = "w1"
+    manager._verify_sandbox_alive = AsyncMock(return_value=False)
+    manager._ensure_session_dir = AsyncMock()
+    external = MagicMock(owns_containers=False, routes_per_user=False)
+    external.get_user_container = MagicMock(side_effect=AssertionError("must not rebuild"))
+
+    with patch("sandbox.provider", external):
+        bob = await manager.get_client("s-bob", user_id="bob")
+        assert await manager.get_client("sess1", user_id="alice") is warm
+
+    assert bob is not warm
+    assert bob._headers[USER_SCOPE_HEADER] == user_scope_for("bob")
+    await bob.aclose()

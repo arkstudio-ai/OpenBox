@@ -127,7 +127,8 @@ async def test_cancel_during_dispatch_is_not_converted_to_retry():
 
 
 async def test_real_tls_timeout_keeps_presend_evidence_through_sdk(monkeypatch):
-    from agent.retry import is_retryable, retry_delay
+    from agent.retry import PROVIDER_RETRY_POLICY, is_retryable
+    retry_delay = PROVIDER_RETRY_POLICY.delay
     from agent.stream_deadline import StreamLimits
     connections = []
     async def serve(reader, writer):
@@ -164,7 +165,8 @@ async def test_real_tls_timeout_keeps_presend_evidence_through_sdk(monkeypatch):
     ("tls", True, None), ("connect", False, 429),
 ])
 async def test_short_retry_requires_proven_presend_failure(phase, sent, status):
-    from agent.retry import retry_delay
+    from agent.retry import PROVIDER_RETRY_POLICY
+    retry_delay = PROVIDER_RETRY_POLICY.delay
     observation = gateway.Observation("qwen", "chat")
     observation.failure_phase, observation.request_started, observation.status = phase, sent, status
     error = httpx.ReadTimeout("TLS timed out")
@@ -174,7 +176,8 @@ async def test_short_retry_requires_proven_presend_failure(phase, sent, status):
 
 
 def test_presend_retry_does_not_override_retry_after():
-    from agent.retry import RetryableError, retry_delay
+    from agent.retry import PROVIDER_RETRY_POLICY, RetryableError
+    retry_delay = PROVIDER_RETRY_POLICY.delay
     error = RetryableError("unavailable", headers={"retry-after": "7"})
     error._openbox_pre_dispatch = gateway.PreDispatchFailure("tls")
     assert retry_delay(1, error, rand=0) == 7

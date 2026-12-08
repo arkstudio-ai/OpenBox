@@ -108,11 +108,14 @@ def current_desktop_client(record, *, host, port, api_key):
 
 
 async def authorize_request(sandbox, request) -> None:
+    from sandbox.client import stops_command
+    # Stopping a command needs the admission that started it, never a new one.
+    cleanup = stops_command(request)
     operation = _explicit_operation()
     if operation is None:
         scope = _tool_scope()
         if scope is not None:
-            operation = await scope.admit(sandbox)
+            operation = scope.bound if cleanup else await scope.admit(sandbox)
     if operation is None:
         return
     if operation.sandbox is not sandbox:
@@ -121,22 +124,25 @@ async def authorize_request(sandbox, request) -> None:
     # input. A close during a compound action must not prevent that cleanup.
     if request.method == "POST" and request.url.path == "/desktop/lease/release":
         return
-    if operation.closed:
-        raise controls.unavailable()
-    if operation.request_failed:
-        raise effects.EffectNotDispatchableError("A previous sandbox request has an unknown outcome")
-    if operation.before_request is not None:
-        await operation.before_request()
-    if not operation.submitted:
-        async with operation.admission_lock:
-            if operation.closed or operation.request_failed:
-                raise controls.unavailable()
-            if not operation.submitted:
-                await effects.mark_effect_submitting(operation.claim)
-                operation.submitted = True
-    await effects.assert_effect_dispatchable(operation.claim)
-    if operation.closed or operation.request_failed:
-        raise controls.unavailable()
+    # A kill is sent after its stream was lost or its run revoked: the effect
+    # is no longer dispatchable, but the Action Server still checks its epoch.
+    if not cleanup:
+        if operation.closed:
+            raise controls.unavailable()
+        if operation.request_failed:
+            raise effects.EffectNotDispatchableError("A previous sandbox request has an unknown outcome")
+        if operation.before_request is not None:
+            await operation.before_request()
+        if not operation.submitted:
+            async with operation.admission_lock:
+                if operation.closed or operation.request_failed:
+                    raise controls.unavailable()
+                if not operation.submitted:
+                    await effects.mark_effect_submitting(operation.claim)
+                    operation.submitted = True
+        await effects.assert_effect_dispatchable(operation.claim)
+        if operation.closed or operation.request_failed:
+            raise controls.unavailable()
     # Past every local check: count the request before it may leave.
     operation.dispatched += 1
     request.headers.update({
@@ -172,6 +178,9 @@ async def observe_response(sandbox, response) -> None:
         raise effects.EffectLedgerError("Invalid remote resource admission receipt")
     if operation.journal_id is not None and journal_id != operation.journal_id:
         raise effects.EffectLedgerError("Remote resource journal changed")
+    from sandbox.client import stops_command
+    if stops_command(response.request):
+        return  # Cleanup of an effect that may already be settled; it is no progress of it.
     await effects.record_effect_dispatch_progress(operation.claim, phase="resource.admitted",
         evidence={"remote_operation_id": remote_id, "remote_journal_id": journal_id,
                   "remote_exclusivity_verified": False})

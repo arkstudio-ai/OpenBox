@@ -17,6 +17,10 @@ def _desktop_id_of(container_id: str | None) -> str:
 log = create_logger("sandbox.manager")
 
 
+async def _close(clients: dict[str, SandboxClient]) -> None:
+    await asyncio.gather(*(client.aclose() for client in clients.values()))
+
+
 def _map_key(user_id: str, project_id: str = "default") -> str:
     """Build a stable in-memory mapping key for a user's sandbox."""
     return user_id
@@ -49,7 +53,10 @@ class SandboxManager:
     def __init__(self):
         self._project_map: dict[str, SandboxInfo] = {}    # user_id -> sandbox
         self._session_project: dict[str, str] = {}        # session_id -> user_id
-        self._clients: dict[str, SandboxClient] = {}      # user_id -> client
+        # Workspace -> member user scope -> client. Members share the sandbox,
+        # but each request carries its own member's scope (USER_SCOPE_HEADER),
+        # which the resource fence and the skill catalogue check.
+        self._clients: dict[str, dict[str, SandboxClient]] = {}
         self._lock = asyncio.Lock()
         # Provider cold starts run outside the short global map lock. Serialize
         # them per user so two sessions cannot both observe "no sandbox" and
@@ -62,7 +69,7 @@ class SandboxManager:
         import httpx
 
         try:
-            client = self._clients.get(key)
+            client = next(iter(self._clients.get(key, {}).values()), None)
             if client is not None:
                 return await client.alive()
             # trust_env=False — the sandbox endpoint is direct infrastructure and
@@ -108,7 +115,7 @@ class SandboxManager:
             if self._project_map.get(key) is not sandbox:
                 return
             self._project_map.pop(key, None)
-            client = self._clients.pop(key, None)
+            clients = self._clients.pop(key, {})
             stale_sessions = [
                 sid for sid, mapped_key in self._session_project.items() if mapped_key == key
             ]
@@ -117,8 +124,7 @@ class SandboxManager:
             if session_id:
                 self._session_project.pop(session_id, None)
 
-        if client is not None:
-            await client.aclose()
+        await _close(clients)
         provider._containers.pop(sandbox.container_id, None)
         provider._api_keys.pop(sandbox.container_id, None)
         if hasattr(provider, "_container_owners"):
@@ -210,6 +216,7 @@ class SandboxManager:
 
             owner = await owner_for_session(session_id, user_id)
         key = _map_key(owner)
+        scope = user_scope_for(user_id)
 
         from sandbox import provider
         # Externally managed runtimes have no local start/recreate lifecycle.
@@ -231,7 +238,19 @@ class SandboxManager:
             if existing_key is not None and existing_key != key:
                 raise RuntimeError(f"Sandbox session ownership mismatch for {session_id}")
             sandbox = self._project_map.get(key)
-            client = self._clients.get(key)
+            client = self._clients.get(key, {}).get(scope)
+
+        def connect(container_id: str, host: str, port: int, api_key: str, base_url: str | None) -> SandboxClient:
+            return SandboxClient(
+                host=host,
+                port=port,
+                api_key=api_key,
+                base_url=base_url,
+                user_scope=scope,
+                workspace_id=owner if per_owner_route else None,
+                desktop_id=_desktop_id_of(container_id),
+                reuse_connections=True,
+            )
 
         if authoritative is not None and sandbox is not None:
             route_changed = (
@@ -241,13 +260,12 @@ class SandboxManager:
                 or sandbox.api_key != (authoritative.api_key or "")
             )
             if route_changed:
-                stale_client = None
+                stale_clients = {}
                 async with self._lock:
                     if self._project_map.get(key) is sandbox:
                         self._project_map.pop(key, None)
-                        stale_client = self._clients.pop(key, None)
-                if stale_client is not None:
-                    await stale_client.aclose()
+                        stale_clients = self._clients.pop(key, {})
+                await _close(stale_clients)
                 sandbox = None
                 client = None
 
@@ -256,24 +274,21 @@ class SandboxManager:
         # global map lock here would make one slow desktop block every user.
         if sandbox:
             if not prepare or await self._verify_sandbox_alive(sandbox, key):
+                created = None
                 if client is None:
-                    client = SandboxClient(
-                        host=sandbox.host,
-                        port=sandbox.port,
-                        api_key=sandbox.api_key,
-                        base_url=sandbox.base_url,
-                        user_scope=user_scope_for(user_id),
-                        workspace_id=owner if per_owner_route else None,
-                        desktop_id=_desktop_id_of(sandbox.container_id),
-                        reuse_connections=True,
-                    )
+                    client = created = connect(sandbox.container_id, sandbox.host, sandbox.port,
+                                               sandbox.api_key, sandbox.base_url)
                 async with self._lock:
                     if self._project_map.get(key) is not sandbox:
                         sandbox = None
                     else:
-                        self._clients[key] = client
+                        # get_client_any does not hold the acquire lock: keep a
+                        # client another caller cached for this scope meanwhile.
+                        client = self._clients.setdefault(key, {}).setdefault(scope, client)
                         sandbox.session_ids.add(session_id)
                         self._session_project[session_id] = key
+                if created is not None and (sandbox is None or created is not client):
+                    await created.aclose()
                 if sandbox is not None:
                     log.info(
                         f"Reusing sandbox {sandbox.container_id} for session {session_id} "
@@ -285,20 +300,20 @@ class SandboxManager:
             else:
                 await self._cleanup_stale_sandbox(sandbox, key, session_id)
                 # Externally managed desktops are retained on a transient
-                # health failure. Reattach this session to the same client and
-                # let catalogue reads use its stale projection. Do not run the
-                # directory bootstrap here: the failed probe already proved it
-                # would only add latency and another transport error.
+                # health failure. Reattach this session to its member's client
+                # and let catalogue reads use its stale projection. Do not run
+                # the directory bootstrap here: the failed probe already proved
+                # it would only add latency and another transport error.
                 async with self._lock:
-                    retained_client = (
-                        self._clients.get(key)
-                        if self._project_map.get(key) is sandbox
-                        else None
-                    )
-                    if retained_client is not None:
+                    retained = self._project_map.get(key) is sandbox
+                    if retained:
+                        clients = self._clients.setdefault(key, {})
+                        if scope not in clients:
+                            clients[scope] = connect(sandbox.container_id, sandbox.host, sandbox.port,
+                                                     sandbox.api_key, sandbox.base_url)
                         sandbox.session_ids.add(session_id)
                         self._session_project[session_id] = key
-                if retained_client is not None:
+                if retained:
                     return sandbox
 
         try:
@@ -333,21 +348,14 @@ class SandboxManager:
                 base_url=getattr(provider, "client_base_url", None),
             )
 
-            client = SandboxClient(
-                host=info.host,
-                port=info.port,
-                api_key=info.api_key or "",
-                base_url=getattr(provider, "client_base_url", None),
-                user_scope=user_scope_for(user_id),
-                workspace_id=owner if per_owner_route else None,
-                desktop_id=_desktop_id_of(info.id),
-                reuse_connections=True,
-            )
+            client = connect(info.id, info.host, info.port, info.api_key or "",
+                             getattr(provider, "client_base_url", None))
 
             async with self._lock:
                 self._project_map[key] = sandbox
                 self._session_project[session_id] = key
-                self._clients[key] = client
+                # Other members' clients addressed the sandbox this one replaces.
+                self._clients[key] = {scope: client}
 
             if prepare:
                 await self.ensure_session_dir(client, session_id)
@@ -464,13 +472,12 @@ class SandboxManager:
                     return
 
                 self._project_map.pop(key, None)
-                client = self._clients.pop(key, None)
+                clients = self._clients.pop(key, {})
                 log.info(
                     f"Session {session_id} released; retained sandbox "
                     f"{sandbox.container_id} for durable/background work"
                 )
-            if client is not None:
-                await client.aclose()
+            await _close(clients)
 
     async def get_client(self, session_id: str, *, user_id: str, prepare: bool = True) -> SandboxClient:
         """Get the SandboxClient for a session. Acquires sandbox if needed."""
@@ -490,7 +497,7 @@ class SandboxManager:
             key = self._session_project.get(session_id)
             if key is not None and key != expected_key:
                 raise RuntimeError(f"Sandbox session ownership mismatch for {session_id}")
-            client = self._clients.get(key) if key else None
+            client = self._clients.get(key, {}).get(user_scope_for(user_id)) if key else None
         if client is not None:
             return client
 
@@ -504,17 +511,28 @@ class SandboxManager:
         async with self._lock:
             if len(self._clients) != 1:
                 return None
-            return next(iter(self._clients.values()))
+            return next(iter(next(iter(self._clients.values())).values()), None)
 
     async def get_workspace_clients(self) -> list[tuple[str, SandboxClient]]:
         """Snapshot connected desktops for maintenance without acquiring any."""
         runtimes = []
         async with self._lock:
-            for key, client in self._clients.items():
+            for key, clients in self._clients.items():
+                # Maintenance acts on the workspace's tree, so any member's client will do.
+                client = next(iter(clients.values()), None)
                 info = self._project_map.get(key)
-                if key and info is not None and info.user_id == key and client.workspace_id in (None, key):
+                if (key and client is not None and info is not None and info.user_id == key
+                        and client.workspace_id in (None, key)):
                     runtimes.append((key, client))
         return runtimes
+
+    def cached_client(self, workspace_id: str, *, user_id: str) -> SandboxClient | None:
+        """The member's connected client on the workspace's sandbox, without acquiring one."""
+        key = _map_key(workspace_id)
+        sandbox = self._project_map.get(key)
+        if sandbox is None or sandbox.user_id != workspace_id:
+            return None
+        return self._clients.get(key, {}).get(user_scope_for(user_id))
 
     async def get_client_any(
         self,
@@ -549,7 +567,7 @@ class SandboxManager:
             async with self._lock:
                 key = self._session_project.get(management_session)
                 if key:
-                    return self._clients.get(key)
+                    return self._clients.get(key, {}).get(user_scope_for(user_id))
         except Exception as exc:
             log.warning(
                 f"Failed to auto-acquire sandbox: {type(exc).__name__}"
@@ -578,7 +596,7 @@ class SandboxManager:
                             f"Error releasing sandbox for {key}: "
                             f"{type(exc).__name__}"
                         )
-        clients = list(self._clients.values())
+        clients = [client for scoped in self._clients.values() for client in scoped.values()]
         self._project_map.clear()
         self._session_project.clear()
         self._clients.clear()

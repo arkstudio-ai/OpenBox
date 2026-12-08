@@ -99,9 +99,6 @@ class PreparedToolExecution:
     previous_output_callback: Any = None
     previous_authorize_callback: Any = None
     previous_nested_runtime: Any = None
-    baseline_search_calls: int = 0
-    baseline_result_chars: int = 0
-    baseline_revealed_ids: frozenset[str] = frozenset()
     blocked_result: ToolResult | None = None
     validated_arguments: BaseModel | None = None
     before_dispatch: Callable[[], Awaitable[None]] | None = None
@@ -341,9 +338,9 @@ class ToolHooks(ToolPermissionPolicy):
             )
 
         run_ctx = copy.copy(ctx) if isolate_context else ctx
-        baseline_revealed = frozenset(getattr(ctx, "_capability_revealed_ids", set()))
-        if isolate_context and hasattr(run_ctx, "_capability_revealed_ids"):
-            run_ctx._capability_revealed_ids = set(baseline_revealed)
+        # An isolated call counts its discovery on a fork, merged at its result cursor.
+        if isolate_context and getattr(ctx, "exposure", None) is not None:
+            run_ctx.exposure = ctx.exposure.fork()
 
         previous_output_callback = getattr(run_ctx, "_on_output", None)
         previous_authorize_callback = getattr(run_ctx, "_authorize_tool", None)
@@ -413,9 +410,6 @@ class ToolHooks(ToolPermissionPolicy):
             previous_nested_runtime=previous_nested_runtime,
             execution_space=space,
             validated_arguments=validated,
-            baseline_search_calls=int(getattr(ctx, "_capability_search_calls", 0)),
-            baseline_result_chars=int(getattr(ctx, "_capability_result_chars", 0)),
-            baseline_revealed_ids=baseline_revealed,
         )
 
     async def _dispatch_execute_body(
@@ -669,20 +663,8 @@ class ToolHooks(ToolPermissionPolicy):
         shared = prepared.shared_ctx
         local = prepared.run_ctx
         shared.part_id = prepared.part_id
-        if not prepared.isolated:
-            return
-
-        if hasattr(shared, "_capability_search_calls"):
-            delta = int(getattr(local, "_capability_search_calls", 0)) - prepared.baseline_search_calls
-            shared._capability_search_calls += max(0, delta)
-        if hasattr(shared, "_capability_result_chars"):
-            delta = int(getattr(local, "_capability_result_chars", 0)) - prepared.baseline_result_chars
-            shared._capability_result_chars += max(0, delta)
-        if hasattr(shared, "_capability_revealed_ids"):
-            local_ids = set(getattr(local, "_capability_revealed_ids", set()))
-            shared._capability_revealed_ids.update(
-                local_ids.difference(prepared.baseline_revealed_ids)
-            )
+        if prepared.isolated and getattr(shared, "exposure", None) is not None:
+            shared.exposure.merge(local.exposure)
 
     async def _admit_call(
         self,

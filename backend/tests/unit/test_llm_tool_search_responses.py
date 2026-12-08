@@ -23,6 +23,7 @@ from agent.model import llm as LLM
 from agent.tools.exposure import ExposurePlan, build_eligible_catalog
 from session.internal_parts import ProviderCapabilityBinding
 from tool.tool import ToolInfo, ToolResult
+from tool.framework.step_exposure import StepExposure
 
 
 class _Args(BaseModel):
@@ -74,13 +75,13 @@ def _budget(
     revealed_ids: set[str] | None = None,
     result_chars: int = 0,
 ):
-    return SimpleNamespace(
-        _capability_search_calls=search_calls,
-        _capability_revealed_ids=set(revealed_ids or ()),
-        _capability_result_chars=result_chars,
-        _capability_max_search_calls=max_search_calls,
-        _capability_max_reveals=max_reveals,
-        _capability_max_result_chars=max_result_chars,
+    return StepExposure(
+        search_calls=search_calls,
+        revealed_ids=set(revealed_ids or ()),
+        result_chars=result_chars,
+        max_search_calls=max_search_calls,
+        max_reveals=max_reveals,
+        max_result_chars=max_result_chars,
     )
 
 
@@ -445,8 +446,8 @@ def test_normalizer_uses_shared_step_aggregate_budget_state():
                 ],
             }
         )
-    assert shared._capability_search_calls == 1
-    assert shared._capability_revealed_ids == {"read"}
+    assert shared.search_calls == 1
+    assert shared.revealed_ids == {"read"}
     with pytest.raises(NativeProtocolError, match="call budget"):
         normalizer.feed_item(
             {
@@ -496,7 +497,7 @@ def test_normalizer_uses_shared_step_aggregate_budget_state():
             "tools": [],
         }
     )
-    chars_after_search = reference_state._capability_result_chars
+    chars_after_search = reference_state.result_chars
     with pytest.raises(NativeProtocolError, match="character budget"):
         reference_limited.feed_item(
             {
@@ -504,7 +505,7 @@ def test_normalizer_uses_shared_step_aggregate_budget_state():
                 "tool": _deferred_definition(plan, "read"),
             }
         )
-    assert reference_state._capability_result_chars == chars_after_search
+    assert reference_state.result_chars == chars_after_search
 
 
 def test_native_normalizer_finalize_requires_completed_and_closed_search():
@@ -568,21 +569,21 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
                                    last_assistant=None)
         run = SimpleNamespace(provider_step=provider, step_request=material, model_id="openai/gpt-5.4",
             exposure_mode="native_auto", config=config,
-            session_id="test-native-prefix", user_id="user", ctx=SimpleNamespace())
+            session_id="test-native-prefix", user_id="user", ctx=SimpleNamespace(exposure=StepExposure()))
         await _bind_provider_tools(run)
         return run
 
     wide, narrow = await bind(["lookup_optional"]), await bind([])
-    assert wide.ctx._native_binding.digest() == narrow.ctx._native_binding.digest()
+    assert wide.ctx.exposure.native_binding.digest() == narrow.ctx.exposure.native_binding.digest()
     assert "lookup_optional" in wide.provider_step.native_plan.direct_wire_names
     assert "lookup_optional" in narrow.provider_step.native_plan.deferred_wire_names
     assert narrow.step_request.system == wide.step_request.system
     for run in (wide, narrow):
-        native, fallback = run.step_request.system, run.ctx._native_portable_system
+        native, fallback = run.step_request.system, run.ctx.exposure.native_portable_system
         assert "native tool search" in native[-2] and "capability_search" not in native[-2]
         assert "lookup_optional" not in native[-2]
         assert "Use capability_search" in fallback[-2] and "native tool search" not in fallback[-2]
-        assert "capability_search" in run.ctx._native_portable_tools and "capability_search" not in run.provider_step.tools
+        assert "capability_search" in run.ctx.exposure.native_portable_tools and "capability_search" not in run.provider_step.tools
         assert native[-1] == fallback[-1] == "structured"
         for fragment in (native[-2], fallback[-2]):
             assert fragment.count("studio-kit") == 1 and "private-kit" not in fragment
@@ -593,7 +594,7 @@ async def test_native_binding_keeps_a_stable_skill_catalogue_and_separate_portab
     monkeypatch.setattr("session.internal_parts.set_provider_fallback_status", persist)
     key = narrow.provider_step.capability_key.digest()
     narrow.provider_step = SimpleNamespace()
-    await narrow.ctx._native_record_capability("supported")
+    await narrow.ctx.exposure.native_record_capability("supported")
     assert persist.await_args.kwargs["capability_key_digest"] == key
 
 
@@ -611,7 +612,8 @@ async def test_native_rebuild_refreshes_both_system_prompts_from_their_original_
     _, plan = _native_plan()
     provider = loop._ProviderStep(native_plan=plan,
         binding=loop.StepToolBinding({}, frozenset(), {}, "a" * 64, "responses"))
-    ctx = loop.ToolContext(session_id="s", _native_portable_tools={"capability_search": _tool("capability_search")})
+    ctx = loop.ToolContext(session_id="s", exposure=StepExposure(
+        native_portable_tools={"capability_search": _tool("capability_search")}))
     scope = loop.KindStep(session=None, session_id="s", user_id="u", run_id="run", generation=1)
     prefix = RequestPrefix(system=["native"])
     memory = MemoryContribution(None)
@@ -625,7 +627,7 @@ async def test_native_rebuild_refreshes_both_system_prompts_from_their_original_
             assert_current=AsyncMock(), message_id="a", turn_id="u", step=1, prefix=prefix, portable_base=("portable",),
             budget=None, pressure=None, view=None, admit=None, project=project, request_context=None)
         # The adapter receives this effective fallback until the next reauthorization.
-        ctx._native_portable_system = provider.frozen.native_portable_system
+        ctx.exposure.native_portable_system = provider.frozen.native_portable_system
         return provider.frozen
 
     original = await freeze({"name": "Aster", "revision": 1})

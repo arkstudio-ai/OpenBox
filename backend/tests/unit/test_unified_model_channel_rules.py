@@ -44,6 +44,7 @@ from tests.unit.test_model_adapter_wire import (
     _run_responses,
     _sse,
 )
+from tool.framework.step_exposure import StepExposure
 
 GPT = "openai/gpt-5.4"
 #: The recorded cases whose outcome the switch changes; all others must match the recording.
@@ -270,8 +271,7 @@ async def test_stream_llm_settles_an_unresolvable_responses_request(unified, mon
     registry = _registry(_Wrapper())
     registry.set_model_meter(Metering())
     ctx = SimpleNamespace(session_id=None, user_id=None, message_id="m1", abort=None, workspace_id=None,
-                          _native_tool_plan=None, _native_portable_tools=None, _native_portable_system=None,
-                          _native_record_capability=None)
+                          exposure=StepExposure())
 
     async def run():
         with use(registry):

@@ -751,7 +751,7 @@ async def _on_text_delta(s: _Step, event) -> None:
 
 async def _on_native_search(s: _Step, event) -> None:
     """Native tool search started or returned: persist the provider transcript item."""
-    if s.ctx._native_binding is None or s.ctx._native_capability_key is None:
+    if s.ctx.exposure.native_binding is None or s.ctx.exposure.native_capability_key is None:
         raise RuntimeError("native provider event arrived without a binding")
     from session.internal_parts import (
         PROVIDER_TRANSCRIPT_KIND,
@@ -765,8 +765,8 @@ async def _on_native_search(s: _Step, event) -> None:
         message_id=s.assistant_info.id,
         kind=PROVIDER_TRANSCRIPT_KIND,
         data=event["raw_item"],
-        binding=s.ctx._native_binding,
-        capability_key_digest=s.ctx._native_capability_key.digest(),
+        binding=s.ctx.exposure.native_binding,
+        capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
         response_chain_id=event["response_chain_id"],
         stream_seq=int(event["stream_seq"]),
         idempotency_key=(
@@ -779,16 +779,16 @@ async def _on_native_search(s: _Step, event) -> None:
 
 async def _on_native_tool_revealed(s: _Step, event) -> None:
     """Native tool search revealed a tool: check it, persist the evidence, commit the reveal."""
-    if s.ctx._native_binding is None or s.ctx._native_capability_key is None:
+    if s.ctx.exposure.native_binding is None or s.ctx.exposure.native_capability_key is None:
         raise RuntimeError("native reveal arrived without a capability binding")
-    catalogue = s.ctx._capability_catalog
+    catalogue = s.ctx.exposure.catalog
     canonical_id = str(event.get("canonical_tool_id") or "")
     entry = (
         catalogue.entries.get(canonical_id)
         if catalogue is not None
         else None
     )
-    native_plan = s.ctx._native_tool_plan
+    native_plan = s.ctx.exposure.native_plan
     if (
         entry is None
         or native_plan is None
@@ -828,8 +828,8 @@ async def _on_native_tool_revealed(s: _Step, event) -> None:
             message_id=s.assistant_info.id,
             kind=PROVIDER_TRANSCRIPT_KIND,
             data=provider_item,
-            binding=s.ctx._native_binding,
-            capability_key_digest=s.ctx._native_capability_key.digest(),
+            binding=s.ctx.exposure.native_binding,
+            capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
             response_chain_id=event["response_chain_id"],
             stream_seq=int(event["stream_seq"]),
             idempotency_key=(
@@ -846,8 +846,8 @@ async def _on_native_tool_revealed(s: _Step, event) -> None:
         message_id=s.assistant_info.id,
         kind="provider_tool_reveal",
         data=event["raw_item"],
-        binding=s.ctx._native_binding,
-        capability_key_digest=s.ctx._native_capability_key.digest(),
+        binding=s.ctx.exposure.native_binding,
+        capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
         response_chain_id=event["response_chain_id"],
         stream_seq=int(event["stream_seq"]),
         idempotency_key=(
@@ -869,11 +869,11 @@ async def _on_native_tool_revealed(s: _Step, event) -> None:
             catalog_generation=catalogue.generation,
             evidence_source="native",
             stream_seq=int(event["stream_seq"]),
-            capability_key_digest=s.ctx._native_capability_key.digest(),
+            capability_key_digest=s.ctx.exposure.native_capability_key.digest(),
             response_chain_id=event["response_chain_id"],
         ),
-        ttl_seconds=s.ctx._native_reveal_ttl_seconds,
-        max_reveals=s.ctx._native_max_persisted_reveals,
+        ttl_seconds=s.ctx.exposure.native_reveal_ttl_seconds,
+        max_reveals=s.ctx.exposure.native_max_persisted_reveals,
         run_fence=s.run_fence,
     )
     if event.get("same_response_executable"):

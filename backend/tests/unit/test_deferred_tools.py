@@ -12,6 +12,7 @@ from permission.permission import Rule
 from tool.capability_search import capability_search_tool
 from tool.skill_tool import skill_tool, skill_search_tool
 from tool.tool import ToolContext, ToolResult
+from tool.framework.step_exposure import StepExposure
 
 
 @pytest.fixture(autouse=True)
@@ -44,12 +45,12 @@ async def test_real_discovery_loads_once_and_never_grants_same_response_executio
         calls.append("load")
         return complete
     async def activate(resolved, ctx):
-        ctx._capability_catalog = build_eligible_catalog(resolved.tools)
-        ctx._capability_discovery_ids = frozenset({"remote_example"})
+        ctx.exposure.catalog = build_eligible_catalog(resolved.tools)
+        ctx.exposure.discovery_ids = frozenset({"remote_example"})
     async def commit(ids, generation, digests):
         commits.append((ids, generation, digests))
     ctx = ToolContext(available_tools=frozenset({"capability_search"}),
-        _activate_tool_catalog=activate, _commit_tool_reveal=commit)
+        exposure=StepExposure(activate_catalog=activate, commit_reveal=commit))
     tools = deferred_tools({"capability_search": capability_search_tool}, load)
     result = await tools["capability_search"].execute({"names": ["remote_example"]}, ctx)
     assert result.metadata["count"] == 1
@@ -66,7 +67,7 @@ async def test_remote_unavailable_is_not_reported_as_no_matching_tools():
         raise AssertionError("No unavailable catalogue can be activated")
     tools = deferred_tools({"capability_search": capability_search_tool}, load)
     result = await tools["capability_search"].execute({"query": "browser"},
-        ToolContext(_activate_tool_catalog=activate))
+        ToolContext(exposure=StepExposure(activate_catalog=activate)))
     assert result.metadata["error_code"] == "catalogue_unavailable"
 
 
@@ -82,7 +83,7 @@ async def test_deferred_load_cancellation_stops_the_originating_request():
         raise AssertionError("Cancelled read must never activate")
     tools = deferred_tools({"skill": skill_tool}, load)
     task = asyncio.create_task(tools["skill"].execute({"skill": "sample"},
-        ToolContext(_activate_tool_catalog=activate)))
+        ToolContext(exposure=StepExposure(activate_catalog=activate))))
     await asyncio.wait_for(entered.wait(), 1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -100,7 +101,7 @@ async def test_skill_loading_uses_the_resolved_snapshot_and_arguments():
     async def activate(*args):
         pass
     tools = deferred_tools({"skill": skill_tool, "skill_search": skill_search_tool}, load)
-    result = await tools["skill"].execute({"skill": "permitted-name"}, ToolContext(_activate_tool_catalog=activate))
+    result = await tools["skill"].execute({"skill": "permitted-name"}, ToolContext(exposure=StepExposure(activate_catalog=activate)))
     assert result.output == "selected snapshot instructions"
     assert seen == [{"skill": "permitted-name"}]
 

@@ -228,9 +228,9 @@ def _empty_body_hint(ctx: ToolContext) -> str:
         return fallback
     visible = ctx.available_tools or frozenset()
     missing = [name for name in ("browser_action", "bash", "view_image") if name not in visible]
-    frontier = ctx._capability_discovery_ids
-    if frontier is None and ctx._capability_catalog is not None:
-        frontier = ctx._capability_catalog.entries
+    frontier = ctx.exposure.discovery_ids
+    if frontier is None and ctx.exposure.catalog is not None:
+        frontier = ctx.exposure.catalog.entries
     if not missing:
         route = "Try browser_action."
     elif "capability_search" in visible and (frontier is None or all(name in frontier for name in missing)):

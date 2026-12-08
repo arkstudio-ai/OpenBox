@@ -93,18 +93,18 @@ async def bind_native_tool_search(provider_step, system, ctx, *, mode, model_id,
         return
 
     provider_step.native_plan = candidate_native_plan
-    ctx._native_portable_tools = FrozenProviderTools.freeze(provider_step.tools, "responses")
-    ctx._native_portable_system = list(system)
+    ctx.exposure.native_portable_tools = FrozenProviderTools.freeze(provider_step.tools, "responses")
+    ctx.exposure.native_portable_system = list(system)
     provider_step.tools = {
         name: tool for name, tool in provider_step.tools.items() if name != "capability_search"
     }
-    ctx._native_tool_plan = provider_step.native_plan
-    ctx._native_binding = provider_binding
-    ctx._native_capability_key = provider_step.capability_key
-    ctx._native_reveal_ttl_seconds = exposure.reveal_ttl_seconds
-    ctx._native_max_persisted_reveals = exposure.max_persisted_reveals
+    ctx.exposure.native_plan = provider_step.native_plan
+    ctx.exposure.native_binding = provider_binding
+    ctx.exposure.native_capability_key = provider_step.capability_key
+    ctx.exposure.native_reveal_ttl_seconds = exposure.reveal_ttl_seconds
+    ctx.exposure.native_max_persisted_reveals = exposure.max_persisted_reveals
 
-    ctx._native_record_capability = partial(
+    ctx.exposure.native_record_capability = partial(
         _record_native_capability, session_id=session_id, user_id=user_id,
         key=provider_step.capability_key, ttl_seconds=exposure.reveal_ttl_seconds,
     )

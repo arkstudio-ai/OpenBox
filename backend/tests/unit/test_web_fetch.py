@@ -14,6 +14,7 @@ import pytest
 import tool.truncation as truncation
 from tool.tool import ToolContext
 from tool.web_fetch import web_fetch_tool
+from tool.framework.step_exposure import StepExposure
 
 
 @pytest.fixture(autouse=True)
@@ -170,9 +171,9 @@ async def test_empty_page_discovery_reveals_the_complete_browser_operation(monke
     ctx = ToolContext(
         available_tools=frozenset({"capability_search", "skill", "skill_search"}) | already_visible,
         sandbox=SimpleNamespace(desktop_lease=lambda: None),
-        _capability_catalog=build_eligible_catalog(tools),
-        _capability_discovery_ids=frozenset(tools) - already_visible,
-        _commit_tool_reveal=lambda ids, *_: committed.extend(ids),
+        exposure=StepExposure(catalog=build_eligible_catalog(tools),
+                              discovery_ids=frozenset(tools) - already_visible,
+                              commit_reveal=lambda ids, *_: committed.extend(ids)),
     )
     fetched = await web_fetch_tool.execute({"url": "https://example.test/article"}, ctx)
     suggestion = re.search(r"capability_search\(names=(\[[^\]]*\])\)", fetched.output)
@@ -190,8 +191,8 @@ async def test_empty_page_respects_partial_discovery_frontier(monkeypatch, fallb
     _serve(monkeypatch, '<title>Article</title><script src="/app.js"></script>')
     ctx = ToolContext(sandbox=SimpleNamespace(desktop_lease=lambda: None),
                       available_tools=frozenset({"capability_search", "bash"} | fallback),
-                      _capability_catalog=SimpleNamespace(entries={"browser_action": object()}),
-                      _capability_discovery_ids=frontier)
+                      exposure=StepExposure(catalog=SimpleNamespace(entries={"browser_action": object()}),
+                                            discovery_ids=frontier))
     fetched = await web_fetch_tool.execute({"url": "https://example.test/article"}, ctx)
     assert expected in fetched.output and "capability_search(" not in fetched.output
 

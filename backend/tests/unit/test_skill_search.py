@@ -33,6 +33,7 @@ from tool.skill_tool import (
     skill_tool,
 )
 from tool.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.step_exposure import StepExposure
 
 
 DESCRIPTION = (
@@ -215,11 +216,8 @@ async def test_skill_mcp_and_capability_search_share_one_step_budget(no_host_ski
         run_id="run-mixed",
         agent_id="build",
         sandbox=sandbox,
-        _capability_catalog=catalogue,
-        _capability_discovery_ids=frozenset({"hidden_lookup"}),
-        _capability_max_search_calls=2,
-        _capability_max_reveals=5,
-        _capability_max_result_chars=2_000,
+        exposure=StepExposure(catalog=catalogue, discovery_ids=frozenset({"hidden_lookup"}),
+                              max_search_calls=2, max_reveals=5, max_result_chars=2_000),
     )
 
     skill_result = await skills["skill_search"].execute(
@@ -235,9 +233,9 @@ async def test_skill_mcp_and_capability_search_share_one_step_budget(no_host_ski
     assert skill_result.metadata["count"] == 1
     assert mcp_result.metadata.get("blocked") is not True
     assert capability_result.metadata["blocked"] is True
-    assert ctx._capability_search_calls == 2
-    assert len(ctx._capability_revealed_ids) <= 5
-    assert ctx._capability_result_chars <= 2_000
+    assert ctx.exposure.search_calls == 2
+    assert len(ctx.exposure.revealed_ids) <= 5
+    assert ctx.exposure.result_chars <= 2_000
 
 
 @pytest.mark.asyncio
@@ -272,7 +270,7 @@ async def test_skill_search_is_not_callable_through_batch(
     )
 
     assert "not safe for parallel execution" in result.output
-    assert ctx._capability_search_calls == 0
+    assert ctx.exposure.search_calls == 0
 
 
 @pytest.mark.asyncio
@@ -405,7 +403,7 @@ async def test_tail_exact_search_then_load_does_not_change_tool_authority(no_hos
     assert tail in found.output
     # The prefixed entry is only the shared per-step result-budget marker; it
     # is never committed to the tool exposure ledger or treated as a tool ID.
-    assert ctx._capability_revealed_ids == {f"skill:{tail}"}
+    assert ctx.exposure.revealed_ids == {f"skill:{tail}"}
 
     loaded = await tools["skill"].execute({"skill": tail}, ctx)
     assert "TAIL_SKILL_BODY_LOADED" in loaded.output

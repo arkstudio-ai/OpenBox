@@ -14,6 +14,7 @@ from agent.tools.prompt_visibility import StepToolPrompt
 from agent.tools.resolution import CatalogueAvailability, ResolvedStepTools
 from agent.tools.runtime import ToolRuntime
 from core.log import create_logger
+from tool.framework.step_exposure import StepExposure
 from tool.framework.tool import ToolContext, ToolInfo
 
 log = create_logger("agent.step_catalogue")
@@ -104,6 +105,8 @@ class StepCatalogue:
     deferred: bool
     revealed_ids: frozenset[str]
     activated: bool = False
+    # The step's discovery state, shared by every context of the step (ToolContext.exposure).
+    exposure: StepExposure | None = None
 
     @classmethod
     async def prepare(cls, eligible, resolved: ResolvedStepTools, scope: StepToolScope, prompt: StepToolPrompt,
@@ -142,7 +145,19 @@ class StepCatalogue:
         if runtime.budget_result is not None and runtime.budget_result.catalogue_decision == "fail_closed":
             raise RuntimeError("Tool catalogue exceeds the configured provider ceiling")
 
-    async def activate(self, step_ctx: ToolContext, resolved: ResolvedStepTools, call_ctx: ToolContext) -> None:
+    def new_exposure(self, limits) -> StepExposure:
+        """The step's discovery state, with the budgets of ``limits`` (ToolExposureConfig); held here."""
+        self.exposure = StepExposure(
+            catalog=self.runtime.eligible_catalog,
+            discovery_ids=frozenset(self.runtime.provider_plan.discovery_ids),
+            activate_catalog=self.activate if self.deferred else None,
+            max_search_calls=limits.max_search_calls_per_step,
+            max_reveals=limits.max_reveals_per_step,
+            max_result_chars=limits.max_search_result_chars_per_step,
+        )
+        return self.exposure
+
+    async def activate(self, resolved: ResolvedStepTools, call_ctx: ToolContext) -> None:
         self.activated = True
         discovered = self.plan(self.scope.tools(resolved.tools), used_tool_ids=())
         self.check_budget(discovered)
@@ -151,19 +166,19 @@ class StepCatalogue:
         self.availability = resolved.catalogue_availability
         # An isolated tool call has its own context. Publish its discovery for
         # sibling searches without widening this step's execution binding.
-        for ctx in (step_ctx, call_ctx):
-            ctx._capability_catalog = catalog
-            ctx._capability_discovery_ids = ids
+        for exposure in (self.exposure, call_ctx.exposure):
+            exposure.catalog = catalog
+            exposure.discovery_ids = ids
 
     def check_reveal(self, ctx: ToolContext, ids: tuple[str, ...], generation: str) -> EligibleCatalog:
         if self.availability == "unavailable":
             raise RuntimeError("sandbox catalogue is unavailable")
-        catalog = ctx._capability_catalog
+        catalog = ctx.exposure.catalog
         if generation != catalog.generation:
             raise ValueError("stale capability catalogue generation")
-        if any(tool_id not in ctx._capability_discovery_ids for tool_id in ids):
+        if any(tool_id not in ctx.exposure.discovery_ids for tool_id in ids):
             raise ValueError("capability result is outside the discovery frontier")
-        promised = step_requested_ids(ctx._capability_revealed_ids.union(ids), catalog.entries)
+        promised = step_requested_ids(ctx.exposure.revealed_ids.union(ids), catalog.entries)
         next_runtime = self.plan(catalog, revealed_ids=self.revealed_ids, requested_ids=promised)
         if not promised <= next_runtime.step_executable_ids:
             raise RevealBudgetExceeded("Requested tool schemas cannot fit the next step's definition budget; no tools were revealed. Narrow the capability request.")

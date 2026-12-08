@@ -531,18 +531,18 @@ def _create_meta_tools(
         query = args.query.casefold().strip()
         server_filter = args.server
 
-        max_calls = max(1, int(ctx._capability_max_search_calls))
-        max_reveals = max(1, int(ctx._capability_max_reveals))
-        max_result_chars = max(100, int(ctx._capability_max_result_chars))
-        if ctx._capability_search_calls >= max_calls:
+        max_calls = max(1, int(ctx.exposure.max_search_calls))
+        max_reveals = max(1, int(ctx.exposure.max_reveals))
+        max_result_chars = max(100, int(ctx.exposure.max_result_chars))
+        if ctx.exposure.search_calls >= max_calls:
             return ToolResult(
                 title="MCP search limit reached",
                 output="This step already used the bounded capability-search limit.",
                 metadata={"blocked": True},
             )
-        ctx._capability_search_calls += 1
-        remaining_ids = max_reveals - len(ctx._capability_revealed_ids)
-        remaining_chars = max_result_chars - ctx._capability_result_chars
+        ctx.exposure.search_calls += 1
+        remaining_ids = max_reveals - len(ctx.exposure.revealed_ids)
+        remaining_chars = max_result_chars - ctx.exposure.result_chars
         if remaining_ids <= 0 or remaining_chars <= 0:
             return ToolResult(
                 title="MCP reveal limit reached",
@@ -573,7 +573,7 @@ def _create_meta_tools(
                 f"Top categories:\n" + "\n".join(lines)
             )
             output = output[:remaining_chars]
-            ctx._capability_result_chars += len(output)
+            ctx.exposure.result_chars += len(output)
             return ToolResult(title=f"{len(tool_index)} MCP tools available", output=output)
 
         matches = []
@@ -651,7 +651,7 @@ def _create_meta_tools(
         if not selected:
             output = "Matching MCP tools exceeded the remaining bounded result budget. Use a narrower query."
             output = output[:remaining_chars]
-            ctx._capability_result_chars += len(output)
+            ctx.exposure.result_chars += len(output)
             return ToolResult(title="MCP result budget exhausted", output=output)
 
         for binding in selected:
@@ -663,10 +663,10 @@ def _create_meta_tools(
                 binding=binding,
             )
         output = header + "\n---\n".join(results)
-        ctx._capability_revealed_ids.update(
+        ctx.exposure.revealed_ids.update(
             binding.canonical_id for binding in selected
         )
-        ctx._capability_result_chars += len(output)
+        ctx.exposure.result_chars += len(output)
 
         return ToolResult(title=f"Found {len(matches)} MCP tools", output=output)
 

@@ -30,6 +30,7 @@ from tool.mcp_tool import (
 )
 from tool.tool import ToolContext, ToolInfo, ToolResult
 from tool.truncation import MAX_BYTES, MAX_LINES
+from tool.framework.step_exposure import StepExposure
 
 
 def _raw_tool(index: int, *, server: str = "srv", name: str | None = None) -> dict:
@@ -627,9 +628,7 @@ async def test_meta_search_obeys_aggregate_call_id_and_output_limits():
     tools = await create_mcp_tools(sandbox, [], agent_id="build")
     ctx = _ctx(
         sandbox,
-        _capability_max_search_calls=1,
-        _capability_max_reveals=2,
-        _capability_max_result_chars=700,
+        exposure=StepExposure(max_search_calls=1, max_reveals=2, max_result_chars=700),
     )
 
     first = await tools["mcp_find_tool"].execute(
@@ -642,7 +641,7 @@ async def test_meta_search_obeys_aggregate_call_id_and_output_limits():
     assert first.metadata.get("blocked") is not True
     assert first.output.count("canonical_id:") <= 2
     assert len(first.output) <= 700
-    assert len(ctx._capability_revealed_ids) <= 2
+    assert len(ctx.exposure.revealed_ids) <= 2
     assert second.metadata["blocked"] is True
 
 

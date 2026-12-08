@@ -19,6 +19,7 @@ from agent.agent import AgentDef
 from agent.processor import StepOutcome, process_step
 from agent.model.retry import ContextOverflowError, RetryableError
 from tool.tool import ToolResult
+from tool.framework.step_exposure import StepExposure
 
 
 class Info:
@@ -853,11 +854,13 @@ async def test_native_reveal_is_committed_in_order_before_response_local_executi
         session_id="s1",
         user_id="u1",
         agent_id="build",
-        _capability_catalog=catalog,
-        _native_tool_plan=plan,
-        _native_binding=binding,
-        _native_capability_key=NativeCapabilityKey(
-            "openai_responses_tool_search_v1", binding.digest(), "cfg"
+        exposure=StepExposure(
+            catalog=catalog,
+            native_plan=plan,
+            native_binding=binding,
+            native_capability_key=NativeCapabilityKey(
+                "openai_responses_tool_search_v1", binding.digest(), "cfg"
+            ),
         ),
     )
     executions = []

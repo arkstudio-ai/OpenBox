@@ -16,6 +16,7 @@ from agent.extensions import (
 from core.log import create_logger
 
 from tool.framework.permission_subjects import PermissionSubjects, require_declared
+from tool.framework.step_exposure import StepExposure
 
 if TYPE_CHECKING:
     from permission.permission import CataloguePermissions
@@ -146,40 +147,13 @@ class ToolContext:
     # Optional combined callback: it MUST check both the question execution
     # and exact Agent Driver lease from fresh SQL, never a cached decision.
     _assert_all_current: Any = None
-    # Portable capability discovery. The catalogue has already passed the
-    # agent allowlist and whole-tool permission filter. Only the reviewed
-    # capability_search implementation invokes the typed commit callback;
-    # ordinary ToolResult metadata is never interpreted as a capability grant.
-    _capability_catalog: Any = None
-    _capability_discovery_ids: frozenset[str] | None = None
-    _commit_tool_reveal: Any = None
-    # Resolves a previously deferred directory only inside a real discovery
-    # call. It may update discovery, never this response's executable tools.
-    _activate_tool_catalog: Any = None
-    _capability_search_calls: int = 0
-    _capability_revealed_ids: set[str] = field(default_factory=set)
-    _capability_result_chars: int = 0
-    # Request-scoped hard limits copied from ToolExposureConfig.  Keeping
-    # these on the context makes the discovery tool pure with respect to
-    # global config reloads: one step observes one immutable budget snapshot.
-    _capability_max_search_calls: int = 2
-    _capability_max_reveals: int = 5
-    _capability_max_result_chars: int = 2_000
+    # The step's capability discovery: its catalogue, frontier, counters,
+    # reveal callbacks and native plan (tool/framework/step_exposure.py).
+    exposure: StepExposure = field(default_factory=StepExposure, kw_only=True)
     # Versioned, JSON-safe effective authority that Task persists on a child
     # descriptor.  It is built by the loop after tool resolution and includes
     # every inherited must-pass permission plane.
     _subagent_authority_snapshot: dict[str, Any] | None = None
-    # Provider-native discovery is populated only after endpoint/model/account
-    # binding and catalogue gates pass.  The portable slot remains resident in
-    # the logical catalogue but is removed from the native provider wire.
-    _native_tool_plan: Any = None
-    _native_portable_tools: Any = None
-    _native_portable_system: Any = None
-    _native_binding: Any = None
-    _native_capability_key: Any = None
-    _native_record_capability: Any = None
-    _native_reveal_ttl_seconds: int = 1_800
-    _native_max_persisted_reveals: int = 8
     transient_output: InitVar[bool] = _UNSET  # PLUGIN_FIELDS
     # The projected Messages the provider received in this step (after the
     # compaction replacement, memory read policy and assistant projection).

@@ -57,7 +57,7 @@ async def test_the_loader_appends_current_platform_guidance_after_old_skill_body
     assert "page, client and pageName" in result.output
     assert "All existing tool permissions still apply" in result.output
     assert ctx.available_tools == original_tools and ctx._tool_execution_lookup == original_lookup
-    assert not ctx._capability_revealed_ids
+    assert not ctx.exposure.revealed_ids
 
 
 @pytest.mark.parametrize("missing", ["browser_action", "bash", "view_image"])
@@ -69,7 +69,7 @@ async def test_skill_declarations_cannot_add_deferred_tools_or_emit_routing_guid
     assert "allowed-tools" in result.output and "OLD WORKFLOW" in result.output
     assert "<browser_workflow>" not in result.output
     assert ctx.available_tools == before and missing not in ctx.available_tools
-    assert not ctx._capability_revealed_ids
+    assert not ctx.exposure.revealed_ids
     assert not any(key in result.metadata for key in ("activated_tools", "revealed_tools", "allowed_tools"))
 
 
@@ -86,7 +86,7 @@ async def test_guidance_requires_matching_frozen_step_definitions(load_browser, 
         ctx._tool_execution_lookup["browser_action"] = bash_tool
     result = await call()
     assert "<browser_workflow>" not in result.output
-    assert not ctx._capability_revealed_ids
+    assert not ctx.exposure.revealed_ids
 
 
 @pytest.mark.parametrize("invocation", ["shell", "browser_action", "headless", "status", "ordinary", "quoted", "local_runner"])

@@ -948,19 +948,19 @@ async def _execute_skill_search(
     ctx: ToolContext,
     index: tuple[tuple[str, str], ...],
 ) -> ToolResult:
-    max_calls = max(1, int(ctx._capability_max_search_calls))
-    max_reveals = max(1, int(ctx._capability_max_reveals))
-    max_result_chars = max(100, int(ctx._capability_max_result_chars))
-    if ctx._capability_search_calls >= max_calls:
+    max_calls = max(1, int(ctx.exposure.max_search_calls))
+    max_reveals = max(1, int(ctx.exposure.max_reveals))
+    max_result_chars = max(100, int(ctx.exposure.max_result_chars))
+    if ctx.exposure.search_calls >= max_calls:
         return ToolResult(
             title="Skill search limit reached",
             output="This step already used the bounded capability-search limit.",
             metadata={"blocked": True},
         )
-    ctx._capability_search_calls += 1
+    ctx.exposure.search_calls += 1
 
-    remaining_ids = max_reveals - len(ctx._capability_revealed_ids)
-    remaining_chars = max_result_chars - ctx._capability_result_chars
+    remaining_ids = max_reveals - len(ctx.exposure.revealed_ids)
+    remaining_chars = max_result_chars - ctx.exposure.result_chars
     if remaining_ids <= 0 or remaining_chars <= 0:
         return ToolResult(
             title="Skill result limit reached",
@@ -981,7 +981,7 @@ async def _execute_skill_search(
     unseen = [
         item
         for item in matches
-        if f"skill:{item[0]}" not in ctx._capability_revealed_ids
+        if f"skill:{item[0]}" not in ctx.exposure.revealed_ids
     ][:remaining_ids]
     output, rendered_count = _render_skill_search_results(
         unseen,
@@ -994,10 +994,10 @@ async def _execute_skill_search(
             output="Matching skills exceeded the remaining bounded result budget.",
             metadata={"blocked": True},
         )
-    ctx._capability_revealed_ids.update(
+    ctx.exposure.revealed_ids.update(
         f"skill:{name}" for name, _hint in selected
     )
-    ctx._capability_result_chars += len(output)
+    ctx.exposure.result_chars += len(output)
     return ToolResult(
         title=f"Found {len(selected)} skills" if selected else "No matching skills",
         output=output,

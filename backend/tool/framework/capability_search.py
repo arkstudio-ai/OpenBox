@@ -165,7 +165,7 @@ async def _execute_batch_fetch(
     candidates: list[str] = []
     for name in args.names:
         # Exact canonical id or provider name, inside the discovery frontier only.
-        match = _rank(catalogue, "", [name], ctx._capability_discovery_ids)
+        match = _rank(catalogue, "", [name], ctx.exposure.discovery_ids)
         tool_id = match[0] if match else None
         if tool_id is None:
             provider_name = _already_callable(catalogue, ctx, name)
@@ -173,7 +173,7 @@ async def _execute_batch_fetch(
                 callable_now.append(provider_name)
             else:
                 unavailable.append(name)
-        elif tool_id in ctx._capability_revealed_ids:
+        elif tool_id in ctx.exposure.revealed_ids:
             earlier.append(catalogue.entries[tool_id].provider_name)
         elif tool_id not in candidates:
             candidates.append(tool_id)
@@ -182,7 +182,7 @@ async def _execute_batch_fetch(
 
     fetched: list[str] = []
     if candidates:
-        commit = ctx._commit_tool_reveal
+        commit = ctx.exposure.commit_reveal
         if commit is None:
             return ToolResult(
                 title="Capability reveal unavailable",
@@ -216,8 +216,8 @@ async def _execute_batch_fetch(
                      "Do not call them; continue with the tools above.")
     output = "\n".join(lines) or "No eligible capabilities matched these names."
     output = output[:max(100, remaining_chars)]
-    ctx._capability_revealed_ids.update(fetched)
-    ctx._capability_result_chars += len(output)
+    ctx.exposure.revealed_ids.update(fetched)
+    ctx.exposure.result_chars += len(output)
     return ToolResult(
         title=f"Fetched {len(fetched)} capabilities" if fetched else "No capabilities fetched",
         output=output,
@@ -231,26 +231,26 @@ async def execute_capability_search(
     args: CapabilitySearchArgs,
     ctx: ToolContext,
 ) -> ToolResult:
-    catalogue = ctx._capability_catalog
+    catalogue = ctx.exposure.catalog
     if not isinstance(catalogue, EligibleCatalog):
         return ToolResult(
             title="Capability discovery unavailable",
             output="The local capability catalogue is unavailable for this step.",
             metadata={"blocked": True},
         )
-    max_search_calls = max(1, int(ctx._capability_max_search_calls))
-    max_reveals = max(1, int(ctx._capability_max_reveals))
-    max_result_chars = max(100, int(ctx._capability_max_result_chars))
-    if ctx._capability_search_calls >= max_search_calls:
+    max_search_calls = max(1, int(ctx.exposure.max_search_calls))
+    max_reveals = max(1, int(ctx.exposure.max_reveals))
+    max_result_chars = max(100, int(ctx.exposure.max_result_chars))
+    if ctx.exposure.search_calls >= max_search_calls:
         return ToolResult(
             title="Capability search limit reached",
             output="This step already used the capability search limit. Continue with the returned tools.",
             metadata={"blocked": True},
         )
-    ctx._capability_search_calls += 1
+    ctx.exposure.search_calls += 1
 
-    remaining_ids = max_reveals - len(ctx._capability_revealed_ids)
-    remaining_chars = max_result_chars - ctx._capability_result_chars
+    remaining_ids = max_reveals - len(ctx.exposure.revealed_ids)
+    remaining_chars = max_result_chars - ctx.exposure.result_chars
     if remaining_ids <= 0 or remaining_chars <= 0:
         return ToolResult(
             title="Capability reveal limit reached",
@@ -265,13 +265,13 @@ async def execute_capability_search(
         catalogue,
         args.query,
         [],
-        ctx._capability_discovery_ids,
+        ctx.exposure.discovery_ids,
     )
     selected: list[str] = []
     blocks: list[str] = []
     used_chars = 0
     for tool_id in ranked:
-        if tool_id in ctx._capability_revealed_ids:
+        if tool_id in ctx.exposure.revealed_ids:
             continue
         entry = catalogue.entries[tool_id]
         block = (
@@ -297,7 +297,7 @@ async def execute_capability_search(
             metadata={"count": 0},
         )
 
-    commit = ctx._commit_tool_reveal
+    commit = ctx.exposure.commit_reveal
     if commit is None:
         return ToolResult(
             title="Capability reveal unavailable",
@@ -312,8 +312,8 @@ async def execute_capability_search(
     if inspect.isawaitable(outcome):
         await outcome
 
-    ctx._capability_revealed_ids.update(selected)
-    ctx._capability_result_chars += used_chars
+    ctx.exposure.revealed_ids.update(selected)
+    ctx.exposure.result_chars += used_chars
     return ToolResult(
         title=f"Found {len(selected)} capabilities",
         output="\n---\n".join(blocks),

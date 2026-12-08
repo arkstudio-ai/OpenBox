@@ -46,6 +46,7 @@ from session.session import create_assistant_message
 from tool.batch import batch_tool
 from tool.capability_search import capability_search_tool, execute_capability_search
 from tool.tool import ToolContext, ToolInfo, ToolResult, define_tool
+from tool.framework.step_exposure import StepExposure
 
 
 class StringArgs(BaseModel):
@@ -224,8 +225,8 @@ def _context_for(runtime: ToolRuntime, *, session_id: str, user_id: str) -> Tool
         user_id=user_id,
         run_id=f"run_{uuid4().hex[:10]}",
         agent_id="build",
-        _capability_catalog=runtime.eligible_catalog,
-        _capability_discovery_ids=frozenset(runtime.provider_plan.discovery_ids),
+        exposure=StepExposure(catalog=runtime.eligible_catalog,
+                              discovery_ids=frozenset(runtime.provider_plan.discovery_ids)),
     )
 
 
@@ -265,7 +266,7 @@ def _bind_portable_commit(
                 )
             )
 
-    ctx._commit_tool_reveal = commit
+    ctx.exposure.commit_reveal = commit
 
 
 @pytest.fixture(autouse=True)
@@ -770,9 +771,8 @@ async def test_signal_planner_and_local_search_perform_zero_sandbox_http(monkeyp
 
     ctx = ToolContext(
         sandbox=sandbox,
-        _capability_catalog=runtime.eligible_catalog,
-        _capability_discovery_ids=frozenset(runtime.provider_plan.discovery_ids),
-        _commit_tool_reveal=commit,
+        exposure=StepExposure(catalog=runtime.eligible_catalog,
+                              discovery_ids=frozenset(runtime.provider_plan.discovery_ids), commit_reveal=commit),
     )
     # Invoke the reviewed local executor directly; the registered ToolInfo
     # wrapper is exercised by the process_step tests above.
@@ -843,7 +843,7 @@ async def test_a_trimmed_workflow_control_requested_through_discovery_is_loaded_
                 schema_digest=entry.schema_digest, catalog_generation=generation,
                 evidence_source="portable", stream_seq=stream_seq))
 
-    ctx._commit_tool_reveal = commit
+    ctx.exposure.commit_reveal = commit
     monkeypatch.setattr(processor_mod, "stream_llm", _fake_stream(_tool_call(
         "capability_search", {"query": "", "names": ["video_compose"]}, "call_search")))
     await process_step(

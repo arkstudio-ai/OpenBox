@@ -27,6 +27,7 @@ from agent.model import llm
 from agent.extensions import KernelExtensions, _NullCallWrapper, use
 from tool.framework.permission_subjects import PermissionSubjects
 from tool.tool import ToolInfo, ToolResult
+from tool.framework.step_exposure import StepExposure
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "model_adapter_wire.json"
 UPDATE = os.environ.get("OPENBOX_WIRE_UPDATE") == "1"
@@ -501,9 +502,7 @@ def _native():
                         discovery_ids=("read",), reasons={"bash": "resident", "capability_search": "resident"},
                         strategy="portable", schema_chars=0)
     native_plan = build_openai_responses_native_plan(build_eligible_catalog(tools), plan)
-    budget = SimpleNamespace(_capability_search_calls=0, _capability_revealed_ids=set(),
-                             _capability_result_chars=0, _capability_max_search_calls=2,
-                             _capability_max_reveals=5, _capability_max_result_chars=2_000)
+    budget = StepExposure()
     return tools, native_plan, budget
 
 
@@ -594,8 +593,7 @@ async def _run_facade(case: dict, monkeypatch) -> dict:
     else:
         inner = await _prepare_responses(case, monkeypatch)
     ctx = SimpleNamespace(session_id=None, user_id=None, message_id="m1", abort=None,
-                          _native_tool_plan=None, _native_portable_tools=None, _native_portable_system=None,
-                          _native_record_capability=None)
+                          exposure=StepExposure())
     wrapper = _Wrapper()
     registry = _registry(wrapper)
     # The meter the facade called directly before billing became a plugin; the

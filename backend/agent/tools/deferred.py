@@ -20,7 +20,7 @@ def deferred_tools(tools, load):
     def wrap(tool_id, info):
         async def execute(args, ctx):
             nonlocal resolved
-            if ctx._activate_tool_catalog is None:
+            if ctx.exposure.activate_catalog is None:
                 return ToolResult(title="Capability discovery unavailable",
                     output="The current step cannot safely activate its directory.",
                     metadata={"blocked": True})
@@ -33,7 +33,7 @@ def deferred_tools(tools, load):
                 return ToolResult(title="Capability directory unavailable",
                     output="The capability directory could not be read. This does not mean the requested capability is absent.",
                     metadata={"blocked": True, "error_code": "catalogue_unavailable"})
-            await ctx._activate_tool_catalog(resolved, ctx)
+            await ctx.exposure.activate_catalog(resolved, ctx)
             selected = resolved.tools.get(tool_id)
             if selected is None:
                 return ToolResult(title="Capability unavailable",

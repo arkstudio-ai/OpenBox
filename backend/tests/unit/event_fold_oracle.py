@@ -1,4 +1,4 @@
-"""Frozen full-replay projectors: the oracle for session.agent_event_log.EventFold.
+"""Frozen full-replay projectors: the oracle for session.event_fold.EventFold.
 
 These are the projectors as they were before the incremental fold (V2 P3b),
 copied verbatim except for imports. Tests replay the same events through both
@@ -18,7 +18,7 @@ from typing import Any
 
 from agent.extensions import evidence_kinds
 from models.message import MessageWithParts
-from session.agent_event_log import (
+from session.event_fold import (
     EVENT_SCHEMA_VERSION,
     SURFACE_SCHEMA_VERSION,
     AgentEventProjectionError,
@@ -505,7 +505,7 @@ async def verify_fold_against_oracle(db, session_row, fold) -> None:
     """Every fold a test loads must equal a full replay of the same prefix."""
     from sqlalchemy import select
     from db.models.agent_event import AgentEvent
-    from session.agent_event_log import event_prefix_digest
+    from session.event_fold import event_prefix_digest
     # Sorted here, not in SQL, so tests that count history scans ignore this check.
     rows = sorted((await db.execute(select(AgentEvent).where(
         AgentEvent.session_id == session_row.id, AgentEvent.user_id == session_row.user_id,

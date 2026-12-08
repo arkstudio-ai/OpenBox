@@ -26,7 +26,8 @@ from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
 from db.models.message import Message
-from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tool.assistant_tools import assistant_tools
@@ -151,7 +152,7 @@ async def test_a_failed_summary_leaves_the_answer_and_the_next_turn_intact(runti
 async def test_decision_notes_keep_accumulating_without_breaking_turns(runtime, monkeypatch):
     """Months of notes: only the newest ride in each request, older ones are counted, nothing raises."""
     from assistant import decisions
-    from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+    from session.event_append import append_agent_event_locked, prepare_agent_event_write
     owner, main = await main_session(runtime)
     monkeypatch.setattr(decisions, "MAX_DECISION_EVENTS", 50)
     async with get_db_session() as db:

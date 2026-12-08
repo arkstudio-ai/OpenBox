@@ -9,8 +9,8 @@ from db.models.session import Session
 from db.models.user import User
 from models.message import TextPart
 from question import runtime
-from session import agent_event_log as log
-from session.agent_event_log import load_canonical_model_surface
+from session import fold_cache as log
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message, create_user_message, save_part, update_message_info
 from tests.unit.event_fold_oracle import oracle_model
 from tests.unit.test_durable_questions import state  # noqa: F401

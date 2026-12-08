@@ -20,7 +20,8 @@ from db.models.file_asset import FileAsset
 from db.models.message import Message
 from db.models.session import Session
 from sandbox.assets import AssetDeliveryError
-from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from models.message import MessageInfo
 from session.session import create_assistant_message, create_session, create_user_message, update_message_info
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401

@@ -21,7 +21,7 @@ from db.models.message import Message
 from db.models.part import Part
 from models.message import NextStepSuggestion, SuggestionsPart
 from question.runtime import RunTicket, transaction
-from session.agent_event_log import append_part_event_locked, ensure_surface_seed_locked
+from session.event_append import append_part_event_locked, ensure_surface_seed_locked
 from tool.framework.tool import ToolContext
 
 log = create_logger("agent.suggestions")

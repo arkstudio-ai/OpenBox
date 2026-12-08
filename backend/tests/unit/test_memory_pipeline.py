@@ -22,7 +22,7 @@ from db.models.workspace import Workspace, WorkspaceMember
 from memory import jobs, service
 from memory.extraction import ConfiguredMemoryExtractor, ExtractionProviderError, ExtractionSchemaError, MemoryExtractionWorker, validate_proposals
 from models.message import TextPart
-from session.agent_event_log import append_surface_remove_locked, prepare_agent_event_write
+from session.event_append import append_surface_remove_locked, prepare_agent_event_write
 from session.session import create_assistant_message, save_part, update_message_info
 
 

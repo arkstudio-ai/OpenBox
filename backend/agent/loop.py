@@ -449,7 +449,7 @@ async def _open_run(r: _Run) -> bool:
         # been refused while a question was pending and excluded from model
         # context. Binding that User would put the resumed reply in another
         # logical turn. Do not repair the waiting tail before its lease exists.
-        from session.agent_event_log import load_canonical_model_surface
+        from session.request_checkpoint import load_canonical_model_surface
 
         trigger_surface = await load_canonical_model_surface(
             r.session_id, user_id=r.user_id, repair_tail=False,
@@ -713,7 +713,7 @@ async def _roll_history(r: _Run) -> None:
 
 async def _load_rolling_messages(r: _Run) -> list:
     """The canonical messages the rolling summary reads, without repairing the tail."""
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     surface = await load_canonical_model_surface(
         r.session_id, user_id=r.user_id, run_fence=r.run_fence, repair_tail=False,
     )
@@ -785,7 +785,7 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
     # Agent context is built only from one canonical Event prefix.
     # This load also seeds legacy Sessions and conservatively repairs
     # an older interrupted tail without touching this exact run.
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     request_material.model_surface = await load_canonical_model_surface(
         r.session_id,
@@ -1609,7 +1609,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
 async def _reload_surface(r: _Run) -> list:
     """Reload the run's canonical surface, after pruning or a compaction request."""
     request_material = r.step_request
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     request_material.model_surface = await load_canonical_model_surface(
         r.session_id, user_id=r.user_id, run_fence=r.run_fence,
     )
@@ -1629,7 +1629,7 @@ async def _reload_after_prune(r: _Run) -> list[dict]:
 
 async def _load_surface_messages(r: _Run) -> list:
     """The current canonical messages, read without keeping them."""
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     return list((await load_canonical_model_surface(
         r.session_id, user_id=r.user_id, run_fence=r.run_fence,
     )).messages)
@@ -1782,7 +1782,8 @@ async def _prepare_provider_attempt(
 ) -> None:
     """Freeze the complete request, then CAS its Event prefix."""
     from question import runtime as question_runtime
-    from session.agent_event_log import AgentEventPrefixDriftError, checkpoint_model_request, load_canonical_model_surface
+    from session.event_fold import AgentEventPrefixDriftError
+    from session.request_checkpoint import checkpoint_model_request, load_canonical_model_surface
     run_fence = (scope.session_id, scope.run_id, scope.generation)
     provider_step.frozen, provider_step.compact, provider_step.error = None, False, None
     if budget is not None:

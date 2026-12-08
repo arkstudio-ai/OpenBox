@@ -30,7 +30,7 @@ from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
 from models.message import StepStartPart, ToolPartData, ToolStatus
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import (
     create_assistant_message,
     create_user_message,

@@ -9,9 +9,11 @@ from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.message import Message
-from session import agent_event_log as event_log
-from session.agent_event_log import AgentEventProjectionError, load_canonical_model_surface
+from session import event_append
+from session.event_fold import AgentEventProjectionError
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message, create_user_message, update_message_info
+from tests.unit import event_log_parity
 from tests.unit.test_agent_recovery import _seed_recovery_session
 
 
@@ -83,7 +85,7 @@ async def test_question_resumes_inherit_steered_turn_across_multiple_runs(read_b
             assert starts[0].message_id == steer_id
         finally:
             await lease.release(session_status="waiting_input")
-        parity = await event_log.verify_agent_event_parity(session_id, user_id=user_id)
+        parity = await event_log_parity.verify_agent_event_parity(session_id, user_id=user_id)
         assert parity.ok, parity.model_dump()
 
 
@@ -98,7 +100,7 @@ async def test_existing_unanchored_resume_is_readable_without_rewriting_events(m
     try:
         # Reproduce the immutable production history written by the old code.
         with monkeypatch.context() as patch:
-            patch.setattr(event_log, "_logical_turn_id_locked", old_turn_fallback)
+            patch.setattr(event_append, "_logical_turn_id_locked", old_turn_fallback)
             assistant = await create_assistant_message(
                 session_id, steer_id, user_id=user_id, run_fence=fence,
             )

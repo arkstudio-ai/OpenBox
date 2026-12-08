@@ -331,7 +331,7 @@ async def _history_for_compaction(
     run_fence: tuple[str, str, int] | None,
 ) -> list:
     """Load preserved-tail history from the canonical Agent-event Surface."""
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     surface = await load_canonical_model_surface(
         session_id,

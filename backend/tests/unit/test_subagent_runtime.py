@@ -1734,7 +1734,7 @@ async def test_real_loop_structured_child_closes_and_exports_task_outbox(
     from agent import loop
     from agent.processor import StepOutcome, StepResult
     from agent.structured_output import TOOL_NAME as STRUCTURED_OUTPUT_TOOL
-    from session.agent_event_log import verify_agent_event_parity
+    from tests.unit.event_log_parity import verify_agent_event_parity
     from session.event_range import freeze_fork_event_range
     from session.fork import fork_session
     from tests.unit.test_agent_loop_terminal_steps import (
@@ -1882,7 +1882,8 @@ async def test_real_loop_structured_child_closes_and_exports_task_outbox(
 def test_partial_task_tool_replay_identity_stays_fail_closed():
     from types import SimpleNamespace
 
-    from session.agent_event_log import AgentEventProjectionError, private_part_state
+    from session.event_append import private_part_state
+    from session.event_fold import AgentEventProjectionError
 
     partial = SimpleNamespace(
         canonical_tool_id="task",

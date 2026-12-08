@@ -384,7 +384,7 @@ async def test_paused_saving_stores_nothing():
 async def test_update_and_forget_need_the_users_words_and_forgetting_is_not_retroactive():
     from agent.loop import _to_llm_messages
     from assistant.projection import project_main_messages
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     owner, _, workspace, main = await assistant()
     ctx, lease, _ = await main_turn(owner, workspace, main, "以后回答都用表格 FORMATPREF。")
     try:
@@ -519,7 +519,7 @@ async def test_brief_read_is_used_only_by_its_run_while_the_memory_receipt_is_no
     from agent.loop import _to_llm_messages
     from assistant.projection import project_main_messages
     from project.brief import update_brief
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     owner, _, workspace, main = await assistant()
     snake = await owned_project(owner, workspace, "Snake")
     await update_brief(user_id=owner, workspace_id=workspace, project_id=snake, content=GOALS,
@@ -656,7 +656,7 @@ async def test_assistant_turn_carries_the_users_profile_but_never_another_users_
 
 @pytest.mark.parametrize("semantic", [False, True])
 async def test_dispatch_rechecks_memory_changed_after_local_candidate_checkpoint(monkeypatch, semantic):
-    import session.agent_event_log as events
+    import session.request_checkpoint as events
     checkpoint = events.checkpoint_model_request
     revoked = False
 

@@ -189,7 +189,7 @@ async def test_assistant_document_supplement_is_bounded_and_transient(monkeypatc
     from assistant.reporting import ASSISTANT_TOOLS, REPORT_TOOLS
     from assistant.runtime import _authorize_tool_scope
     from assistant.policy import AssistantError
-    from session.agent_event_log import strip_memory_text
+    from session.event_append import strip_memory_text
     from tool.assistant_tools import assistant_tools
     from tool.tool import ToolContext
     config, turn = await native_context(monkeypatch, decision("documents_only", "access"))

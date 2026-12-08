@@ -11,7 +11,7 @@ from assistant.projection import project_main_messages
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from question import question as q
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_placement import quiet  # noqa: F401

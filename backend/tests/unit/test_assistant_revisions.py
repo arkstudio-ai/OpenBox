@@ -161,7 +161,7 @@ async def test_current_confirmed_revision_survives_restricted_recall_after_resta
     from core.config import get_config
     from assistant.confirmations import CONFIRM
     from assistant.projection import project_main_messages
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     from session.session import create_assistant_message
     from tests.unit.test_assistant_sessions_v2 import finish_turn
 

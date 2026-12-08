@@ -24,7 +24,7 @@ from db.models.part import Part
 from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.event_range import freeze_fork_event_range
 from session.fork import fork_session
 from session.session import create_user_message, get_messages

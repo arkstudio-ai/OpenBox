@@ -8,11 +8,9 @@ from sqlalchemy import event, func, select, update
 import db.base as database
 from db.models.agent_event import AgentEvent
 from models.message import TextPart
-from session.agent_event_log import (
-    AgentEventProjectionError,
-    ensure_model_seed_locked,
-    load_canonical_model_surface,
-)
+from session.event_append import ensure_model_seed_locked
+from session.event_fold import AgentEventProjectionError
+from session.request_checkpoint import load_canonical_model_surface
 from session.internal_parts import lock_owned_session
 from session.session import (
     create_assistant_message,
@@ -54,7 +52,7 @@ async def closed_turn(text):
 
 
 async def test_concurrent_appends_return_their_committed_sequence(state):
-    from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+    from session.event_append import append_agent_event_locked, prepare_agent_event_write
 
     async def append(key):
         async with database.get_db_session() as db:
@@ -71,7 +69,8 @@ async def test_concurrent_appends_return_their_committed_sequence(state):
 
 @pytest.mark.parametrize("legacy_model", [None, {"version": "1"}])
 async def test_legacy_surface_adds_model_seed_exactly_once(state, legacy_model):
-    from session.agent_event_log import append_agent_event_locked, bootstrap_agent_event_log, prepare_agent_event_write
+    from session.event_append import append_agent_event_locked, prepare_agent_event_write
+    from tests.unit.event_log_parity import bootstrap_agent_event_log
 
     async with database.get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id="s1", user_id="u1", run_fence=None)
@@ -157,11 +156,11 @@ async def test_full_prefix_validation_still_rejects_sequence_gaps(state, repair_
 async def test_large_replay_allows_another_request_to_progress(state, monkeypatch):
     import asyncio
     import threading
-    import session.agent_event_log as event_log
+    from session import fold_cache, request_checkpoint
 
     await closed_turn("Concurrent replay")
-    monkeypatch.setattr(event_log, "PROJECTION_THREAD_MIN_EVENTS", 1)
-    original = event_log._fold_model_surface
+    monkeypatch.setattr(fold_cache, "PROJECTION_THREAD_MIN_EVENTS", 1)
+    original = request_checkpoint._fold_model_surface
     started = asyncio.Event()
     other_request_finished = threading.Event()
     progress = []
@@ -178,7 +177,7 @@ async def test_large_replay_allows_another_request_to_progress(state, monkeypatc
         await asyncio.wait_for(started.wait(), 5)
         other_request_finished.set()
 
-    monkeypatch.setattr(event_log, "_fold_model_surface", heavy_projection)
+    monkeypatch.setattr(request_checkpoint, "_fold_model_surface", heavy_projection)
     replay, _ = await asyncio.gather(
         load_canonical_model_surface("s1", user_id="u1"), other_request(),
     )
@@ -188,8 +187,10 @@ async def test_large_replay_allows_another_request_to_progress(state, monkeypatc
 
 def test_normalized_replay_preserves_legacy_digest_and_original_payload():
     from copy import deepcopy
-    from session.agent_event_log import (
-        event_prefix_digest, project_model_agent_events, json_safe_copy,
+    from session.event_fold import (
+        event_prefix_digest,
+        json_safe_copy,
+        project_model_agent_events,
     )
     payload = {
         "version": 1,
@@ -216,13 +217,13 @@ def test_normalized_replay_preserves_legacy_digest_and_original_payload():
 async def test_cancelled_large_projection_cannot_commit_tail_recovery(state, monkeypatch):
     import asyncio
     import threading
-    import session.agent_event_log as event_log
+    from session import fold_cache, request_checkpoint
 
     await create_user_message("s1", "Interrupted turn", user_id="u1")
     async with database.get_db_session() as db:
         count_before = await db.scalar(select(func.count()).select_from(AgentEvent))
-    monkeypatch.setattr(event_log, "PROJECTION_THREAD_MIN_EVENTS", 1)
-    original = event_log._fold_model_surface
+    monkeypatch.setattr(fold_cache, "PROJECTION_THREAD_MIN_EVENTS", 1)
+    original = request_checkpoint._fold_model_surface
     started = asyncio.Event()
     release = threading.Event()
     finished = threading.Event()
@@ -236,7 +237,7 @@ async def test_cancelled_large_projection_cannot_commit_tail_recovery(state, mon
         finally:
             finished.set()
 
-    monkeypatch.setattr(event_log, "_fold_model_surface", blocked_projection)
+    monkeypatch.setattr(request_checkpoint, "_fold_model_surface", blocked_projection)
     task = asyncio.create_task(load_canonical_model_surface("s1", user_id="u1"))
     try:
         await asyncio.wait_for(started.wait(), 2)
@@ -249,6 +250,6 @@ async def test_cancelled_large_projection_cannot_commit_tail_recovery(state, mon
     async with database.get_db_session() as db:
         assert await db.scalar(select(func.count()).select_from(AgentEvent)) == count_before
 
-    monkeypatch.setattr(event_log, "_fold_model_surface", original)
+    monkeypatch.setattr(request_checkpoint, "_fold_model_surface", original)
     recovered = await load_canonical_model_surface("s1", user_id="u1")
     assert recovered.messages[-1].finish == "aborted"

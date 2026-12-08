@@ -35,7 +35,7 @@
 | `turn_budget` | `_resolve_step_agent` 开回合预算（预算本身仍是结局组的事） | 否 | 是 |
 | `rolling_summary`、`summary_instructions` | `_finalize_run` 之后的滚动摘要（`agent/context/pressure.py` 的 `roll_history` 按策略给的 `RollingSummary` 决定何时折叠、保留几轮、截止时间和被截断后的冷却）；`_size_step_request` 和 `_roll_history` 的摘要规则 | `None` / 无 | `ROLLING_SUMMARY`（超过 120 条折叠，保留最近 8 轮、至多 16,000 token，180 秒截止，被截断后 30 分钟内不重试）/ `SUMMARY_RULES`（原 `agent/compaction.py` 的 `ASSISTANT_SUMMARY_RULES`，逐字搬到 `assistant/session_kind.py`） |
 | `protects_current_input` | `session/event_range.py` 压缩时保护本次运行的人工输入 | 否 | 是 |
-| `interruption_note_opens_turn`、`interruption_marker()` | `agent_event_log` 判断服务端的"上次被停止"说明算不算一个回合；`session/abort.py` 写这条说明时的消息字段 | 是 / `{}` | 否 / 以 `assistant` 身份、`system_recovery` 来源写 |
+| `interruption_note_opens_turn`、`interruption_marker()` | `session/event_append.py` 判断服务端的"上次被停止"说明算不算一个回合；`session/abort.py` 写这条说明时的消息字段 | 是 / `{}` | 否 / 以 `assistant` 身份、`system_recovery` 来源写 |
 | `reserved_tools` | `_assemble_step_tools` 的可用工具和提示词工具名单、`_activate_tool_catalog`（`reserved_tools(kind)`：别的类型保留的工具） | 空 | `ASSISTANT_TOOLS | COORDINATION_TOOLS` |
 | `step_view()` 及 `view_tools`、`view_fragments`、`project_history`、`request_built`、`request_context`、`single_candidate`、`ends_turn` | 每一步的视图（助理的回合模式）：工具范围、运行状态片段（report_only、简报）、主会话的历史投影、请求摘要、单候选模式、协调回合在决定后结束；`_admit_assistant_request` 发请求前重读视图 | 没有视图，这些都不问 | `assistant.runtime.runtime_view` 等原函数 |
 | `guard_history_part()` | `_to_llm_messages`：每个已注册类型的守卫都过一遍，只有投影了这段历史的类型算"已复核"（参数 `projected_kind`） | 不改 | `guard_assistant_read` |

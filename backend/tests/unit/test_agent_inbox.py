@@ -28,11 +28,9 @@ from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
 from models.message import MessageInfo, MessageRole
-from session.agent_event_log import (
-    load_canonical_model_surface,
-    project_agent_events,
-    verify_agent_event_parity,
-)
+from session.event_fold import project_agent_events
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.event_range import freeze_fork_event_range
 from session.fork import fork_session
 from session.session import create_assistant_message, update_message_info

@@ -9,7 +9,7 @@ import pytest
 
 from agent.context import compaction
 from agent.model.llm import OutputLimitReached
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import get_messages
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed

@@ -1,7 +1,7 @@
 """Rematerialize temporary memory-tool evidence without changing chat history.
 
 Saved chat history keeps only a memory read's references, never its text
-(session.agent_event_log.strip_memory_text): workspace members can open a
+(session.event_append.strip_memory_text): workspace members can open a
 chat. Main-model replay uses freshly authorized SQL versions only within the
 same logical turn. Later turns and compaction retain citations and a
 fresh-read marker, never the body. creator_context's read actions follow the

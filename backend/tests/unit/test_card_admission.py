@@ -34,7 +34,8 @@ from db.models.session import Session
 from models.message import TextPart, ToolPartData
 from question import question as q, runtime
 from question.continuation import apply_answers
-from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.internal_parts import lock_fenced, begin_session_write
 from session.session import create_assistant_message, save_part, update_message_info
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401

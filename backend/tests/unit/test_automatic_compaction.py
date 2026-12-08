@@ -12,7 +12,7 @@ from core.config import ModelConfig, PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import get_messages
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 from tests.unit.test_durable_questions import state  # noqa: F401

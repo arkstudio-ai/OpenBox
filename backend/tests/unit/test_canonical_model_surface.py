@@ -26,15 +26,19 @@ from models.message import (
     ToolPartData,
     ToolStatus,
 )
-from session.agent_event_log import (
+from session.event_fold import (
     AgentEventPrefixDriftError,
     AgentEventProjectionError,
+    project_agent_events,
+)
+from session.request_checkpoint import (
     checkpoint_model_request,
     load_canonical_model_surface,
     model_prompt_shape_digest,
     model_tool_definition_digest,
     model_tool_schema_digest,
-    project_agent_events,
+)
+from tests.unit.event_log_parity import (
     rebuild_sql_read_model_from_events,
     verify_agent_event_parity,
 )
@@ -406,7 +410,7 @@ async def test_model_requested_cites_the_same_immutable_prefix_and_conflicts_on_
         user_id=user_id,
         run_fence=fence,
     )
-    from session import agent_event_log as events
+    from session import request_checkpoint as events
     from unittest.mock import AsyncMock
 
     replay = AsyncMock(wraps=events.load_event_fold_locked)
@@ -727,7 +731,7 @@ async def test_current_exact_generation_open_tail_is_never_repaired():
 
 @pytest.mark.asyncio
 async def test_unfenced_loader_uses_database_clock_for_live_driver(monkeypatch):
-    import session.agent_event_log as event_log
+    import session.tail_repair as event_log
 
     user_id, session_id = await _seed_session()
     lease = await reserve_run(session_id, user_id, run_id="run-db-clock")
@@ -788,7 +792,7 @@ def test_sequence_gap_fails_model_projection_without_sql_fallback():
             "model": {"version": 1, "part_replay": {}, "provider_replay": []},
         },
     }
-    from session.agent_event_log import project_model_agent_events
+    from session.event_fold import project_model_agent_events
 
     with pytest.raises(AgentEventProjectionError, match="sequence gap"):
         project_model_agent_events([event])

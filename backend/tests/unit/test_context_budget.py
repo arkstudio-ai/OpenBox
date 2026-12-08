@@ -134,7 +134,7 @@ def test_request_count_includes_tools_arguments_and_unicode(long_chat):
 
 def test_repeated_platform_snapshot_preserves_provider_calibration(long_chat):
     from models.message import InputTokenAnchor, TokenUsage
-    from session.agent_event_log import model_prompt_shape_digest, model_tool_definition_digest
+    from session.request_checkpoint import model_prompt_shape_digest, model_tool_definition_digest
 
     model = "openai/gpt-4o"
     prefix = RequestPrefix(system=["system"], binding_digest="a" * 64)
@@ -493,7 +493,8 @@ async def test_tool_output_crosses_the_budget_inside_the_same_run(
     assert not [data for kind, data in state if kind == "session.error"]
 
     # The original anchor must survive lease release and the next history read.
-    from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+    from session.request_checkpoint import load_canonical_model_surface
+    from tests.unit.event_log_parity import verify_agent_event_parity
     from session.session import get_session
 
     surface = await load_canonical_model_surface("s1", user_id="u1")

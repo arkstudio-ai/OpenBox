@@ -877,7 +877,7 @@ class HoldPoint(StrEnum):
     RUN_RESERVE = "run_reserve"
     #: ``driver.reserve_recovered_run``: the same, taking over an expired run.
     RUN_RECOVER = "run_recover"
-    #: ``session.agent_event_log.checkpoint_model_request``: the checkpoint's
+    #: ``session.request_checkpoint.checkpoint_model_request``: the checkpoint's
     #: write transaction, after the kernel prepared the Session row.
     CHECKPOINT = "checkpoint"
     #: Inbox claims (``agent.inbox``): the claim transaction, Session locked.

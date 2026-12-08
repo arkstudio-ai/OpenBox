@@ -55,7 +55,7 @@ async def can_reuse_after_admission(
     from sqlalchemy import select
     from db.base import begin_snapshot, get_db_session
     from db.models.agent_event import AgentEvent
-    from session.agent_event_log import load_event_fold_locked
+    from session.fold_cache import load_event_fold_locked
 
     session_id, run_id, generation = run_fence
     if (before.session_id != session_id or after.session_id != session_id
@@ -98,8 +98,8 @@ async def _prepare_checkpointed_provider_attempt(
     max_prefix_rebuilds: int = MAX_PROVIDER_PREFIX_REBUILDS,
 ) -> FrozenProviderAttempt:
     """Build, hash and CAS one request; rebuild instead of sending on drift."""
-    from session.agent_event_log import (
-        AgentEventPrefixDriftError,
+    from session.event_fold import AgentEventPrefixDriftError
+    from session.request_checkpoint import (
         model_prompt_shape_digest,
         model_tool_definition_digest,
     )

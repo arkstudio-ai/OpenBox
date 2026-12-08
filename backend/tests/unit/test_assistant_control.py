@@ -19,7 +19,7 @@ from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantCommand, AssistantTask, TaskResult, TaskSubmission
 from db.models.message import Message
 from db.models.workspace import WorkspaceMember
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_steering import running, terminal, view
 
@@ -170,7 +170,8 @@ async def test_resume_outbox_survives_wake_loss_and_continues_original_turn(monk
         parity = await verify_agent_event_parity(lease.session_id, user_id=lease.user_id)
         if not parity.projection_matches:
             from db.models.session import Session
-            from session.agent_event_log import _surface_snapshot_locked, project_agent_events
+            from session.event_append import _surface_snapshot_locked
+            from session.event_fold import project_agent_events
             async with get_db_session() as db:
                 events = (await db.scalars(select(AgentEvent).where(AgentEvent.session_id == lease.session_id)
                     .order_by(AgentEvent.sequence))).all()

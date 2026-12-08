@@ -20,11 +20,9 @@ from models.message import (
     ToolPartData,
     ToolStatus,
 )
-from session.agent_event_log import (
-    load_canonical_model_surface,
-    prepare_agent_event_write,
-    verify_agent_event_parity,
-)
+from session.event_append import prepare_agent_event_write
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.compaction_filter_oracle import filter_compacted
 from session.event_range import (
     StableEventRangeDriftError,

@@ -51,7 +51,7 @@ async def test_selected_workflow_in_the_first_provider_request_only_when_authori
     assert ("selected_skill_versions" in encoded) is (rule == "allow")
     assert not observed.get("permissions")
     if rule == "allow":
-        from session.agent_event_log import load_canonical_model_surface
+        from session.request_checkpoint import load_canonical_model_surface
         surface = await load_canonical_model_surface(harness.SESSION, user_id=harness.USER)
         identity = surface.messages[0].parts[0].origin_ref["selected_skill_versions"]["demo-guide"]
         assert identity.startswith("v2:") and len(identity.removeprefix("v2:")) == 64

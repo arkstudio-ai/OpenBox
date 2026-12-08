@@ -22,15 +22,17 @@ from db.models.message import Message
 from db.models.part import Part
 from db.models.session import Session
 from models.message import MessageWithParts, TokenUsage
-from session.agent_event_log import (
-    AgentEventProjectionError,
-    RunFence,
+from session.event_append import (
     append_agent_event_locked,
     append_message_events_locked,
     append_part_event_locked,
     ensure_model_seed_locked,
-    model_excluded_message_ids,
     prepare_agent_event_write,
+)
+from session.event_fold import (
+    AgentEventProjectionError,
+    RunFence,
+    model_excluded_message_ids,
     project_agent_events,
     project_model_agent_events,
 )
@@ -744,7 +746,7 @@ async def finalize_compaction_replacement(
         # main's independent trajectory facts produced by save_part and
         # update_message_info. Keep them in the same commit as the boundary.
         from models.message import MessageInfo
-        from session.agent_event_log import public_message_state
+        from session.event_append import public_message_state
         from session.session import record_projection_in_tx
 
         for part_row in (text_part, compaction_part):

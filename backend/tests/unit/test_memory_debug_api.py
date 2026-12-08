@@ -268,8 +268,12 @@ async def test_removed_canonical_input_hides_snapshot_even_without_retrieved_ref
     scope, config, _run_id, _memory = debug_env
     from db.models.message import Message
     from db.models.part import Part
-    from session.agent_event_log import (prepare_agent_event_write, append_message_events_locked,
-        append_part_event_locked, append_surface_remove_locked)
+    from session.event_append import (
+        append_message_events_locked,
+        append_part_event_locked,
+        append_surface_remove_locked,
+        prepare_agent_event_write,
+    )
     body = '这条原始问句只有当前输入，不查询记忆'
     sid, mid, pid = await source_session(scope, body=body)
     async with get_db_session() as db:

@@ -45,9 +45,11 @@ Light 为海报、视频等制作会话选择工作流，将按钮动作、工�
 
 输入触发的任务关联、审核基线、审批和结果写入使用调用方已有的数据库事务。失败回滚后，重试沿用原输入和运行标识。恢复钩子分三个阶段，依次在回收过期 Driver 前、唤醒 Inbox 前、对账外部副作用前执行。[Inbox 事务事件](../backend/agent/extensions/inbox.py) · [Assistant 恢复](../backend/assistant/recovery_hooks.py) · [恢复服务](../backend/agent/recovery_service.py)
 
-Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：Fork 出的会话没有原会话的提问检查点，复制过去的等待卡片在子会话里标为已取消，原会话照旧等待回答。持有旧 generation 的执行者不能再写入结果。已发往远端的图片请求按稳定操作标识检查账本，结果未知进入人工核对（[列出待核对的记录](DEPLOY.md#七列出待人工核对的外部副作用)）。视频转存重试复用已支付任务的结果。[会话事件](../backend/session/agent_event_log.py) · [副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
+Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：Fork 出的会话没有原会话的提问检查点，复制过去的等待卡片在子会话里标为已取消，原会话照旧等待回答。持有旧 generation 的执行者不能再写入结果。已发往远端的图片请求按稳定操作标识检查账本，结果未知进入人工核对（[列出待核对的记录](DEPLOY.md#七列出待人工核对的外部副作用)）。视频转存重试复用已支付任务的结果。[事件范围](../backend/session/event_range.py) · [副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
 
-会话事件只追加不改写。内核只列自己的事件类型，产品在启动时登记自己追加的证据类事件（`add_evidence_kinds`）。证据类事件写入时载荷带 `ignorable: true`，回滚后的旧版本或没装该产品的进程读到不认识的这类事件就跳过；不带标记的未知类型仍然报错。事件载荷、公开快照和模型快照各有版本号，读取方接受 N 和 N−1，每一步一个升级函数（`FORMAT_UPGRADES`，目前为空），读取时升级，存储的事件不改写，前缀摘要按存储的字节计算。升版本分两次发布：第一次让读取方认识 N 并加上升级函数，写入方仍写 N−1；第二次写入方改写 N。这样回滚到上一版时，所有会话仍然可读。[会话事件](../backend/session/agent_event_log.py) · [插件契约](kernel-refactor/plugin-interfaces.md)
+会话事件只追加不改写。内核只列自己的事件类型，产品在启动时登记自己追加的证据类事件（`add_evidence_kinds`）。证据类事件写入时载荷带 `ignorable: true`，回滚后的旧版本或没装该产品的进程读到不认识的这类事件就跳过；不带标记的未知类型仍然报错。事件载荷、公开快照和模型快照各有版本号，读取方接受 N 和 N−1，每一步一个升级函数（`FORMAT_UPGRADES`，目前为空），读取时升级，存储的事件不改写，前缀摘要按存储的字节计算。升版本分两次发布：第一次让读取方认识 N 并加上升级函数，写入方仍写 N−1；第二次写入方改写 N。这样回滚到上一版时，所有会话仍然可读。[事件折叠](../backend/session/event_fold.py) · [插件契约](kernel-refactor/plugin-interfaces.md)
+
+会话事件按职责分在五个模块。[追加](../backend/session/event_append.py)在调用方的写围栏里追加事件、补旧会话的种子，并在写入边界清理供应商私有字段。[折叠](../backend/session/event_fold.py)不访问数据库，逐个事件得出公开投影、模型投影、前缀摘要和每条消息所属的逻辑回合。[折叠缓存](../backend/session/fold_cache.py)在进程内保留长会话的折叠，只读新事件。[尾部修复](../backend/session/tail_repair.py)关闭其他运行留下的未结束回合。[请求检查点](../backend/session/request_checkpoint.py)给出模型上下文，并在派发前比对事件前缀。`session/agent_event_log.py` 只为内核以外已有的导入保留旧路径。事件与读模型的一致性检查、平衡诊断和读模型重建只有测试使用，见 [event_log_parity.py](../backend/tests/unit/event_log_parity.py)。
 
 ## 验证与迁移记录
 

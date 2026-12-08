@@ -16,7 +16,8 @@ from agent.context.budget import AttemptMeasurement, RequestPrefix, measure_requ
 from agent.model.tool_payload import FrozenProviderTools
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
-from session.agent_event_log import clear_event_fold_cache, load_canonical_model_surface
+from session.fold_cache import clear_event_fold_cache
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _account, _seed

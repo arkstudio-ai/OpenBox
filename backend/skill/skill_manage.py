@@ -184,14 +184,10 @@ async def execute(args: SkillManageArgs, ctx: ToolContext) -> ToolResult:
             },
         )
 
+    # Export only hands over a file. It records no ownership: any installed
+    # package can be exported, and an installed copy is not proof of
+    # authorship (POST /skill/{name}/publish relies on that row).
     try:
-        info = await ctx.sandbox.get_skill(args.name)
-        archive = await ctx.sandbox.download_skill_archive(args.name)
-        from skill.user_library import upsert_personal_snapshot
-
-        saved = await upsert_personal_snapshot(
-            ctx.user_id, info, archive, ctx.workspace_id or None
-        )
         exported = await ctx.sandbox.export_skill_archive(args.name)
     except Exception as exc:
         return ToolResult(title=f"Could not export {args.name}", output=str(exc)[:500])
@@ -200,15 +196,10 @@ async def execute(args: SkillManageArgs, ctx: ToolContext) -> ToolResult:
     return ToolResult(
         title=f"Exported {args.name}.zip",
         output=(
-            f"ZIP prepared at {path} ({exported.get('size', len(archive))} bytes). "
+            f"ZIP prepared at {path} ({exported.get('size')} bytes). "
             "Call share_file with this exact path now so the user receives a downloadable attachment."
         ),
-        metadata={
-            "skill_id": saved.get("id"),
-            "name": args.name,
-            "path": path,
-            "size": exported.get("size", len(archive)),
-        },
+        metadata={"name": args.name, "path": path, "size": exported.get("size")},
     )
 
 

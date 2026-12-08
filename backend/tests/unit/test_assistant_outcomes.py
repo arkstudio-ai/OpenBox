@@ -21,6 +21,7 @@ import pytest
 from agent import loop
 from agent import processor as processor_mod
 from agent.hooks import ToolHooks
+from agent.model.retry import RetryPolicy
 from agent.step_result import StepOutcome, StepResult
 from assistant.budget import AssistantBudgetExceeded
 from assistant.plans import PlanReviewChanged
@@ -73,7 +74,7 @@ async def test_provider_attempts_abort_on_a_hold_fail_on_a_spent_budget_and_rais
     async def checkpoint(*_args):
         pytest.fail("nothing is retried")
 
-    arguments = dict(max_retries=3, abort=abort, delay_for=lambda *_: 0,
+    arguments = dict(policy=RetryPolicy(attempts=3, initial_delay=0), abort=abort,
                      before_attempt=raising if where == "before_attempt" else None)
     attempt = raising if where == "attempt" else answered
     if kind in {"plan", "refusal", "other"}:

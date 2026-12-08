@@ -32,11 +32,7 @@ _background_tasks: set[asyncio.Task] = set()  # prevent GC of fire-and-forget ta
 
 from agent.agent import get_agent, AgentDef
 from agent.caching import session_cache_key
-from agent.context.compaction import (
-    get_model_context_limit,  # noqa: F401 - tests patch these on the loop
-    is_overflow,  # noqa: F401
-    is_stage_summary_continuation,
-)
+from agent.context.compaction import get_model_context_limit  # noqa: F401 - tests patch it on the loop
 from agent.context.pressure import (
     CANDIDATE_COMPACT,
     CANDIDATE_EXHAUSTED,
@@ -62,6 +58,7 @@ from agent.turn_state import (  # noqa: F401 - re-exported for callers and tests
     resolve_agent_name,
     scan_messages,
     should_terminate,
+    turn_input,
 )
 from agent.context.image_window import (  # noqa: F401 - re-exported for callers and tests
     MAX_DURABLE_IMAGES,
@@ -103,7 +100,7 @@ from agent.tools.exposure import continuation_ids, preferred_editor_id
 from agent.tools.step_catalogue import StepCatalogue, StepToolScope, TurnToolState
 from agent.tools.prompt_visibility import StepToolPrompt
 from agent.tools.provider_binding import bind_native_tool_search
-from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable, retry_delay
+from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy
 from agent.context.history import to_llm_messages as _to_llm_messages
 from agent.plan_part import _upsert_plan_part
 from agent.model.request import (  # noqa: F401 - re-exported for callers and tests
@@ -165,10 +162,6 @@ from core.log import create_logger
 
 log = create_logger("agent.loop")
 
-# Transport retries of one provider step before it is closed as failed.
-MAX_LLM_RETRIES = 5
-
-
 class _CandidateCompaction(Exception):
     """Sizing queued compaction before admitting an ordinary model request."""
 
@@ -177,12 +170,10 @@ async def _run_provider_attempts(
     attempt,
     on_retry,
     *,
-    max_retries: int,
+    policy: RetryPolicy = PROVIDER_RETRY_POLICY,
     sleep=asyncio.sleep,
-    delay_for=retry_delay,
     abort: asyncio.Event | None = None,
     before_attempt=None,
-    retry_window_seconds: float = 180.0,
 ):
     """Retry one *persisted* Assistant step without creating retry ghosts.
 
@@ -215,12 +206,10 @@ async def _run_provider_attempts(
     return await run_provider_attempts(
         attempt,
         on_retry,
-        max_retries=max_retries,
+        policy=policy,
         sleep=sleep,
-        delay_for=delay_for,
         abort=abort,
         before_attempt=before_attempt,
-        retry_window_seconds=retry_window_seconds,
         stop_for=stop_for,
     )
 
@@ -319,12 +308,13 @@ class _Run:
         "last_finished", "config", "device_locales",
         "inbox_accepted_at", "session_model_id", "model_id",
         "doom_loop_history", "fresh_reveals", "continued_tools", "turn_tools",
-        "exposure_user", "context_stall", "run_id",
+        "turn_input",  # the input the turn answers (agent.turn_state.turn_input); kept across compactions
+        "context_stall", "run_id",
         "pressure",  # agent.context_pressure.ContextPressure: compaction counters and band
         "last_step_info", "inbox_turn_boundary_closed", "undelivered_inputs", "continuation",
         # set by _run_steps for each step
         "step_reads",
-        # first set in _claim_step_inputs
+        # first set in _claim_step_inputs: the newest user message, for termination and parent links
         "last_user",
         # first set in _resolve_step_agent
         "agent_name", "agent_def",
@@ -658,7 +648,7 @@ async def _start_run(r: _Run) -> bool:
     r.fresh_reveals = frozenset()
     r.turn_tools = TurnToolState()
     r.continued_tools = frozenset()
-    r.exposure_user = None
+    r.turn_input = None
     r.context_stall = ContextStallDetector()
     r.run_id = r.lease.run_id
     # Cleanup is scoped to this generation.  A legacy overlapping worker
@@ -816,6 +806,7 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
                           if msg.role == "user" and msg.agent != "compaction"), r.last_user)
     if not r.last_user:
         return _StepFlow.BREAK
+    r.turn_input = turn_input(request_material.msgs, r.turn_input) or r.last_user
 
     # A reply that promised later work nothing will do was just given one more step.
     follow_through_due = r.follow_through_nudge is not None and r.follow_through_nudge[0] == r.step
@@ -828,7 +819,7 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
         return _StepFlow.BREAK
     if r.context_runs:
         from agent.extensions import prefetch_context
-        prefetch_context(r.context_runs, _context_turn(r, r.last_user, request_material.msgs))
+        prefetch_context(r.context_runs, _context_turn(r, r.turn_input, request_material.msgs))
 
 
 async def _stop_before_provider(r: _Run, *, agent: str, model: str, code: str, message: str) -> _StepFlow:
@@ -937,7 +928,7 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
         # turn, including teardown. Keep it alive until it can publish
         # its own update, even after the reply ends. A new turn fences it.
         task = asyncio.create_task(question_runtime.run_auxiliary(
-            r.ticket, "title", _ensure_title(r.session_id, r.last_user, user_id=r.user_id)))
+            r.ticket, "title", _ensure_title(r.session_id, r.turn_input, user_id=r.user_id)))
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
@@ -1022,8 +1013,8 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
         session=r.session, session_id=r.session_id, user_id=r.user_id,
         run_id=r.lease.run_id, generation=r.lease.generation))
     allowed = r.kind_policy.view_tools(r.assistant_view) if r.assistant_view is not None else None
-    scope = StepToolScope.for_step(r.session, r.last_user, r.inherited_authority, allowed, r.doom_loop_history)
-    scope = await scope.prepare_turn(r.last_user.id, r.turn_tools.workflows, r.step_request.msgs, run_fence=r.run_fence)
+    scope = StepToolScope.for_step(r.session, r.turn_input, r.inherited_authority, allowed, r.doom_loop_history)
+    scope = await scope.prepare_turn(r.turn_input.id, r.turn_tools.workflows, r.step_request.msgs, run_fence=r.run_fence)
     eligible_tools = scope.tools(resolved.tools)
     portable = r.exposure_mode in {"portable", "native_auto"}
     prompt = await StepToolPrompt.prepare(
@@ -1040,7 +1031,7 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     # Structured output is a synthetic tool rather than a provider
     # response_format: every provider that can call tools supports it.
     # `structured` is a one-slot mailbox the tool writes into.
-    schema = requested_schema(r.last_user)
+    schema = requested_schema(r.turn_input)
     synthetic_tools = {}
     if schema:
         structured = r.provider_step.structured = {}
@@ -1048,13 +1039,9 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
             schema, lambda payload: structured.setdefault("value", payload)
         )
 
-    # A stage checkpoint is synthetic. Continue planning tools for
-    # the user's actual task instead of routing on the resume text.
-    if r.exposure_user is None or not is_stage_summary_continuation(r.last_user):
-        r.exposure_user = r.last_user
     with latency_span("context.exposure_signals"):
         signals = await collect_exposure_signals(
-            r.exposure_user,
+            r.turn_input,
             session_id=r.session_id,
             user_id=r.user_id,
             # Workspace scope for resident_tool_promotion.
@@ -1063,10 +1050,10 @@ async def _assemble_step_tools(r: _Run) -> "_StepFlow | None":
     if getattr(scope.workflow, "initial_tool_ids", None) is not None:
         signals = replace(signals, workflow_direct=scope.workflow.initial_tool_ids)
     if (portable and r.agent_name == "build" and len(r.step_request.msgs) == 1
-            and is_plain_greeting(r.last_user) and r.session.kind == "normal"
+            and is_plain_greeting(r.turn_input) and r.session.kind == "normal"
             and not r.session.parent_id and not r.session.light_entry and not r.session.light_production):
         signals = replace(signals, opening_greeting=True)
-    reuse_scope = ((r.exposure_user.id, r.model_id)
+    reuse_scope = ((r.turn_input.id, r.model_id)
                   if r.session.kind == "normal" and r.agent_name == "build" and r.exposure_mode == "portable"
                   else None)
     r.turn_tools.reuse_for(reuse_scope)
@@ -1089,9 +1076,9 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
     from agent import recording
     # Sessions run in their project's directory, so a follow-up
     # conversation lands on the files the last one left behind.
-    if r.last_user.id not in r.device_locales:
-        r.device_locales[r.last_user.id] = await device_locale_for_turn(r.user_id, r.last_user)
-    r.device_locale = r.device_locales[r.last_user.id]
+    if r.turn_input.id not in r.device_locales:
+        r.device_locales[r.turn_input.id] = await device_locale_for_turn(r.user_id, r.turn_input)
+    r.device_locale = r.device_locales[r.turn_input.id]
 
     r.ctx = ToolContext(
         session_id=r.session_id,
@@ -1183,7 +1170,7 @@ async def _gather_step_context(r: _Run) -> "_StepFlow | None":
     request_material.contributions = ()
     if r.context_runs:
         request_material.contributions = await gather_context(
-            r.context_runs, ContextStep(turn=_context_turn(r, r.last_user, request_material.msgs), ctx=r.ctx, step=r.step))
+            r.context_runs, ContextStep(turn=_context_turn(r, r.turn_input, request_material.msgs), ctx=r.ctx, step=r.step))
 
 
 def _step_read_scope(r: _Run):
@@ -1196,7 +1183,7 @@ def _step_read_scope(r: _Run):
         r.step_request.read_scope_logged = scope
         (log.debug if scope.history else log.info)(
             "Read scope session=%s turn=%s step=%s history=%s reason=%s",
-            r.session_id, r.last_user.id, r.step, "full" if scope.history else "current_turn", scope.reason or "-")
+            r.session_id, r.turn_input.id, r.step, "full" if scope.history else "current_turn", scope.reason or "-")
     return scope
 
 
@@ -1220,8 +1207,7 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         memory_packet=any(c.carries_settings() for c in request_material.contributions),
         device_locale=r.device_locale,
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
-        model_invocable_skills=(catalogue.runtime.execution_lookup["skill"].model_invocable_names
-                                if {"skill", "bash"} <= catalogue.runtime.step_executable_ids else frozenset()),
+        model_invocable_skills=r.turn_tools.skills_for_prompt(catalogue.runtime),
     )
     from agent.prompts.layout import step_system
     workflow_fragment, workflow_data = await catalogue.scope.workflow.prompt(
@@ -1316,9 +1302,13 @@ async def _build_projected_llm_messages(
     from agent import recording
     # Partial text and tool cards belong to the output being replaced on a retry.
     projected_messages = [msg for msg in frozen_surface.messages if msg.id != pending_message_id]
-    # The read scope is a hard gate: a restricted turn sends nothing before its newest user message.
+    # The turn's request-only context attaches to its input. A compaction that
+    # folded the input into its summary leaves the note continuing the turn.
+    anchor_id = (r.turn_input.id if any(message.id == r.turn_input.id for message in projected_messages)
+                 else r.last_user.id)
+    # The read scope is a hard gate: a restricted turn sends nothing before its input.
     if not for_compaction and not _step_read_scope(r).history:
-        start = next((i for i, message in enumerate(projected_messages) if message.id == r.last_user.id), None)
+        start = next((i for i, message in enumerate(projected_messages) if message.id == anchor_id), None)
         projected_messages = projected_messages[start:] if start is not None else []
     from agent.extensions.runs import revision_fragments, validate_request_context
     with latency_span("request.plan_authorization"):
@@ -1372,9 +1362,8 @@ async def _build_projected_llm_messages(
         if request_material.workflow_context:
             # A tool's screenshot becomes a user-role message on the wire. Attach
             # the form to the canonical input before those image carriers exist.
-            input_id = r.last_user.id
-            user_prefixes[input_id] = "\n\n".join(filter(None, (
-                request_material.workflow_context, user_prefixes.get(input_id))))
+            user_prefixes[anchor_id] = "\n\n".join(filter(None, (
+                request_material.workflow_context, user_prefixes.get(anchor_id))))
     user_positions = {}
     result = _to_llm_messages(
         projected_messages,
@@ -1391,10 +1380,10 @@ async def _build_projected_llm_messages(
     # while this turn's steps add messages after it. Compaction
     # never sees it: a summary must not outlive a later forget.
     if not for_compaction:
-        input_position = user_positions.get(r.last_user.id)
+        input_position = user_positions.get(anchor_id)
         if input_position is not None:
             fragments = [c.fragment for c in request_material.contributions if c.fragment]
-            fragments.extend([text async for text in revision_fragments(r.last_user, r.ctx) if text])
+            fragments.extend([text async for text in revision_fragments(r.turn_input, r.ctx) if text])
             if fragments:
                 result = _prepend_to_user(result, input_position, "\n\n".join(reversed(fragments)))
     if not for_compaction and r.step > 1:
@@ -1706,7 +1695,7 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
     prepare = functools.partial(
         _prepare_provider_attempt, material, provider_step, r.ctx, scope=scope,
         model_id=r.model_id, assert_current=r.lease.assert_current,
-        message_id=r.assistant_info.id, turn_id=r.last_user.id, step=r.step, prefix=r.request_prefix,
+        message_id=r.assistant_info.id, turn_id=r.turn_input.id, step=r.step, prefix=r.request_prefix,
         portable_base=tuple(r.ctx._native_portable_system) if provider_step.native_plan is not None else None,
         budget=r.main_budget, pressure=r.pressure, view=r.assistant_view, admit=admit,
         project=functools.partial(_build_projected_llm_messages, r, todo_notices=material.todo_notice_snapshot,
@@ -1720,7 +1709,6 @@ async def _run_provider_step(r: _Run) -> "_StepFlow | None":
         provider_step.result, provider_step.retries = await _run_provider_attempts(
             functools.partial(_attempt_provider_step, r, prepare, attempt_parts),
             functools.partial(_checkpoint_provider_retry, r),
-            max_retries=MAX_LLM_RETRIES,
             abort=r.abort,
             before_attempt=functools.partial(
                 _before_provider_attempt, provider_step, prepare=prepare,

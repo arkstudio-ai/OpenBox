@@ -25,11 +25,25 @@ class TurnToolState:
     workflows: dict = field(default_factory=dict)
     reuse_scope: tuple[str, str] | None = None
     used_ids: set[str] = field(default_factory=set)
+    prompt_skills: frozenset[str] | None = None
 
     def reuse_for(self, scope):
         if scope != self.reuse_scope:
             self.used_ids.clear()
             self.reuse_scope = scope
+
+    def skills_for_prompt(self, runtime: ToolRuntime) -> frozenset[str]:
+        """The model-invocable Skills the base system prompt describes, frozen at the run's first step.
+
+        A deferred catalogue offers none until the model searches or loads a
+        Skill; reading the step's loader after that would rewrite the system
+        message that heads every cached prefix. Each turn starts from the same
+        catalogue, so the prompt is also the same across turns.
+        """
+        if self.prompt_skills is None:
+            self.prompt_skills = (runtime.execution_lookup["skill"].model_invocable_names
+                                  if {"skill", "bash"} <= runtime.step_executable_ids else frozenset())
+        return self.prompt_skills
 
 
 @dataclass(frozen=True, slots=True)

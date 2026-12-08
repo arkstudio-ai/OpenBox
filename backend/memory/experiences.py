@@ -4,6 +4,7 @@ Reading/loading a skill is never execution success. Enabled procedures remain
 subject to normal tool and membership authorization; nothing here runs a tool
 or publishes a marketplace release.
 """
+import asyncio
 from datetime import datetime, timezone
 from hashlib import sha256
 from io import BytesIO
@@ -15,12 +16,15 @@ from sqlalchemy import select
 
 from core.config import get_config
 from core.identifier import ascending
+from core.log import create_logger
 from db.base import get_db_session
 from db.models.memory_protocol import MemoryExperience
 from memory.policy import MemoryAccessDenied, resolve_access_scope
 from memory.service import MemoryConflict, lock_memory_authority, read_source_in_scope
 from memory.versions import changed
 from memory.redaction import json_hash, sensitive_kind
+
+log = create_logger("memory.experiences")
 
 
 class Procedure(BaseModel):
@@ -149,7 +153,8 @@ async def review(*, user_id, workspace_id, identity, expected_revision, passed, 
 
 
 def archive(row):
-    name = "experience-" + row.id[-20:].lower()
+    from skill.providers.sandbox import experience_skill_name
+    name = experience_skill_name(row.id)
     value = row.content
     text = "---\nname: " + name + "\ndescription: " + json.dumps(value["title"], ensure_ascii=False) + "\n---\n\n"
     text += ("# " + value["title"] + "\n\nApplicable conditions:\n" + value["conditions"] + "\n\n"
@@ -209,6 +214,45 @@ async def retire(*, user_id, workspace_id, identity, expected_revision):
         row.state, row.revision, row.updated_at = "retired", row.revision + 1, datetime.now(timezone.utc)
         await changed(db, user_id)
         return view(row, sources_available=await sources_current(db, scope, row.source_refs))
+
+
+async def remove_revoked_copies(client, user_id, workspace_id, installed) -> list[str]:
+    """Uninstall desktop experience copies that no longer hold a live grant.
+
+    ``installed`` is the desktop's Skill listing. The personal library lists
+    an experience Skill only while it is enabled with current evidence, so any
+    other experience copy is left over from a retirement or a revoked source.
+    The desktop provider already hides such copies from the agent; this only
+    removes the files.
+    """
+    from skill.providers.sandbox import is_experience_package
+    from skill.user_library import list_owned_skills
+
+    live = {row["install_dir"] for row in await list_owned_skills(user_id, workspace_id, catalogue_only=True)}
+    removed = []
+    for row in installed:
+        install_dir = row.get("install_dir")
+        if (isinstance(install_dir, str) and install_dir and install_dir not in live
+                and row.get("source", "container") == "container" and is_experience_package(row)):
+            await client.uninstall_skill(install_dir)
+            removed.append(install_dir)
+    return removed
+
+
+async def remove_retired_copies(user_id, workspace_id):
+    """Run after a retirement has committed and been answered.
+
+    A stopped or unreachable desktop keeps its copy until the next Skill page
+    sync, which calls remove_revoked_copies again.
+    """
+    from sandbox.manager import sandbox_manager
+    try:
+        async with asyncio.timeout(120):
+            client = await sandbox_manager.get_client_any(user_id=user_id, workspace_id=workspace_id)
+            if client is not None:
+                await remove_revoked_copies(client, user_id, workspace_id, await client.list_skills() or [])
+    except Exception as exc:
+        log.info("Retired experience copy left on the desktop error_type=%s", type(exc).__name__)
 
 
 async def read_enabled(db, scope, *, query="", offset=0, refs=(), matched_only=False):

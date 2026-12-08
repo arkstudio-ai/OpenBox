@@ -81,6 +81,7 @@ async def _picture(key: str) -> str:
 async def read(row, ctx) -> str:
     """Have the vision model describe the example's look; raises when it cannot."""
     from agent.model.llm import stream_llm, vision_reasoning_variant
+    from agent.model.provider_retry import stream_with_policy
     from assets.descriptions import caption_model
     output = readable(row)
     if output is None:
@@ -90,10 +91,10 @@ async def read(row, ctx) -> str:
     image = await _picture(str(output["oss_key"]))
     pieces, finished, started = [], False, time.monotonic()
     async with asyncio.timeout(READ_SECONDS):
-        async with aclosing(stream_llm(None, [SYSTEM],
-                                       [{"role": "user", "content": "请写这张图的样子说明。", "_images": [image]}],
-                                       {}, model, ctx, billing_kind="asset_description", variant=variant,
-                                       max_output_tokens=700, visual_inspection=True)) as stream:
+        async with aclosing(stream_with_policy(lambda: stream_llm(
+                None, [SYSTEM], [{"role": "user", "content": "请写这张图的样子说明。", "_images": [image]}],
+                {}, model, ctx, billing_kind="asset_description", variant=variant,
+                max_output_tokens=700, visual_inspection=True))) as stream:
             async for event in stream:
                 if event["type"] == "text_delta":
                     pieces.append(event["text"])

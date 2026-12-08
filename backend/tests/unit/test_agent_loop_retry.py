@@ -13,6 +13,7 @@ from agent.loop import (
     _prepare_checkpointed_provider_attempt,
     _run_provider_attempts,
 )
+from agent.model.retry import RetryPolicy
 from agent.processor import StepOutcome, StepResult
 from models.message import StepFinishPart
 from session.agent_event_log import (
@@ -21,6 +22,11 @@ from session.agent_event_log import (
     model_tool_definition_digest,
 )
 from tests.unit.test_durable_questions import state  # noqa: F401
+
+
+def _policy(attempts=5, delay=0.0, **fields):
+    """A policy that waits a constant ``delay`` before every retry."""
+    return RetryPolicy(attempts=attempts, initial_delay=delay, backoff_factor=1.0, jitter=0.0, **fields)
 
 
 @pytest.mark.parametrize("cancellable", [False, True])
@@ -46,8 +52,8 @@ async def test_retry_wait_is_visible_without_hiding_it_as_network_time(cancellab
         now[0] += delay
 
     try:
-        result, retries = await _run_provider_attempts(attempt, checkpoint, max_retries=1,
-            sleep=sleep, delay_for=lambda *_: 2, abort=asyncio.Event() if cancellable else None)
+        result, retries = await _run_provider_attempts(attempt, checkpoint, policy=_policy(1, 2),
+            sleep=sleep, abort=asyncio.Event() if cancellable else None)
         assert result.finish_reason == "stop" and retries == 1
         assert timing.spans["provider.retry_backoff"]["internal_ms"] == pytest.approx(2000)
         assert timing.spans["provider.retry_backoff"]["provider_wait_ms"] == 0
@@ -81,9 +87,8 @@ async def test_pre_stream_retries_reuse_one_logical_step_until_success():
     result, retries = await _run_provider_attempts(
         attempt,
         checkpoint,
-        max_retries=5,
+        policy=RetryPolicy(attempts=5, initial_delay=0.1, backoff_factor=2.0, jitter=0.0),
         sleep=sleep,
-        delay_for=lambda number, _error: number / 10,
     )
 
     assert result.outcome is StepOutcome.CONTINUE
@@ -111,8 +116,7 @@ async def test_productive_long_streams_keep_bounded_replays(monkeypatch):
         pass
     async def sleep(delay):
         elapsed[0] += delay
-    result, retries = await _run_provider_attempts(attempt, checkpoint, max_retries=5, sleep=sleep,
-                                                  delay_for=lambda *_: 2)
+    result, retries = await _run_provider_attempts(attempt, checkpoint, policy=_policy(5, 2), sleep=sleep)
     assert retries == 2 and result.outcome is StepOutcome.ERROR
 
 
@@ -139,9 +143,8 @@ async def test_exhaustion_returns_the_final_failure_for_terminal_closure():
     result, retries = await _run_provider_attempts(
         attempt,
         checkpoint,
-        max_retries=2,
+        policy=_policy(2),
         sleep=no_sleep,
-        delay_for=lambda _number, _error: 0,
     )
 
     # Initial request + exactly two retries. The caller receives the final
@@ -165,8 +168,8 @@ async def test_stalled_gateway_stops_retrying_when_elapsed_budget_is_spent(monke
         checkpoints.append(args)
     async def sleep(delay):
         elapsed[0] += delay
-    result, retries = await _run_provider_attempts(attempt, checkpoint, max_retries=5,
-        sleep=sleep, delay_for=lambda *_: 2, retry_window_seconds=120)
+    result, retries = await _run_provider_attempts(attempt, checkpoint, policy=_policy(5, 2, window_seconds=120),
+        sleep=sleep)
     assert len(calls) == 2 and retries == 1 and len(checkpoints) == 1
     assert result.error == "gateway stalled"
 
@@ -194,16 +197,16 @@ async def test_retry_delay_receives_the_original_provider_exception():
     async def no_sleep(_delay):
         return None
 
-    def delay_for(_number, error):
-        received.append(error)
-        return 0
+    class Recording(RetryPolicy):
+        def delay(self, attempt, error=None, rand=None):
+            received.append(error)
+            return 0
 
     result, retries = await _run_provider_attempts(
         attempt,
         checkpoint,
-        max_retries=1,
+        policy=Recording(attempts=1),
         sleep=no_sleep,
-        delay_for=delay_for,
     )
 
     assert result.outcome is StepOutcome.CONTINUE
@@ -232,8 +235,7 @@ async def test_retry_backoff_is_interrupted_by_abort():
         _run_provider_attempts(
             attempt,
             checkpoint,
-            max_retries=5,
-            delay_for=lambda *_args: 60,
+            policy=_policy(5, 30),
             abort=abort,
         ),
         timeout=0.5,
@@ -263,9 +265,8 @@ async def test_every_provider_attempt_rechecks_generation_fence():
     result, retries = await _run_provider_attempts(
         lambda: _pop(outcomes),
         lambda *_args: _noop(),
-        max_retries=2,
+        policy=_policy(2),
         sleep=no_sleep,
-        delay_for=lambda *_args: 0,
         before_attempt=before_attempt,
     )
 
@@ -376,9 +377,8 @@ async def test_todo_notice_is_preserved_for_retry_and_acknowledged_once():
     result, retries = await _run_provider_attempts(
         attempt,
         lambda *_args: _noop(),
-        max_retries=1,
+        policy=_policy(1),
         sleep=lambda _delay: _noop(),
-        delay_for=lambda *_args: 0,
         abort=abort,
     )
 
@@ -518,7 +518,7 @@ async def test_interrupted_stream_refreezes_a_selected_skill_after_it_changes(st
     from tests.replay import harness
 
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
-    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "delay_for", lambda *_: 0)
+    monkeypatch.setitem(loop._run_provider_attempts.__kwdefaults__, "policy", _policy())
     workdir = tmp_path / "workdir"
     content = "---\nname: guide\ndescription: Demo guide\n---\nOLD_SELECTED_BODY"
     model = harness.ScriptedModel.__call__

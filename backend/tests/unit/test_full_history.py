@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import select, text
 
 from core.identifier import ascending
@@ -20,6 +21,7 @@ from db.models.message import Message as MessageORM
 from db.models.part import Part as PartORM
 from db.repository.user_repo import PgUserRepo
 from session.session import create_session, create_user_message, get_messages
+from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 
 
 async def _account():
@@ -120,11 +122,12 @@ async def test_the_http_route_keeps_its_200_row_page(monkeypatch):
     assert (seen["offset"], seen["limit"]) == (0, 200)
 
 
+@pytest.mark.usefixtures("production_tokenizer")
 async def test_prune_reaches_outputs_past_the_first_200_messages():
     from agent.compaction import prune_tool_outputs
 
     user_id, session = await _account()
-    ids = await _seed(session.id, user_id, turns=130, tool_output="x" * 8_000)  # 2k tokens each
+    ids = await _seed(session.id, user_id, turns=130, tool_output=" x" * 2_000)  # 2k tokens each
 
     await prune_tool_outputs(session.id, user_id=user_id)
 

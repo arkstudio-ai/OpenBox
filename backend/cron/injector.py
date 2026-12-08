@@ -175,7 +175,7 @@ async def _check_and_compact_if_needed(
 ) -> None:
     """Check if injecting would overflow context, compact if needed."""
     from session.session import get_session
-    from agent.context.compaction import is_overflow, get_model_context_limit
+    from agent.context.compaction import get_model_context_limit
     from models.message import TokenUsage
 
     session = await get_session(session_id, user_id=user_id)

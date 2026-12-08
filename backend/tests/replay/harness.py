@@ -23,7 +23,9 @@ are served in request order, including compaction requests. A tool entry is
 entry with its name and arguments (calls from one reply run concurrently, and
 their bodies may start in either order; the loop still persists them in call
 order) and a call with no entry fails the case. ``answers`` reply to question cards,
-``approvals`` to permission requests. Optional: ``config`` (``permission``,
+``approvals`` to permission requests. A turn may also carry the user
+message's ``format`` (structured output) and ``origin_ref`` (a human input's
+reference, e.g. its device locale). Optional: ``config`` (``permission``,
 ``tool_exposure``, ``memory``), ``skills`` (name -> SKILL.md text),
 ``report_prefix``.
 
@@ -361,9 +363,13 @@ async def run_case(case: dict, monkeypatch, workdir: Path) -> dict:
         model.replies = list(turn.get("replies") or [])
         tools.results = list(turn.get("tools") or [])
         selection = turn.get("selected_skills")
+        reference = dict(turn.get("origin_ref") or {})
+        if selection is not None:
+            reference["selected_skills"] = selection
+        if reference:
+            reference["actor_user_id"] = USER
         await create_user_message(SESSION, turn["user"], agent=turn.get("agent", "build"), model=config.model, user_id=USER,
-            origin="human" if selection is not None else "unknown",
-            origin_ref={"actor_user_id": USER, "selected_skills": selection} if selection is not None else None)
+            output_format=turn.get("format"), origin="human" if reference else "unknown", origin_ref=reference or None)
         await _run_turn(turn, permissions)
         if mismatches:
             raise ScriptMismatch("; ".join(mismatches))

@@ -18,6 +18,7 @@ from db.models.audit_log import AuditLog
 from db.models.catalog_override import CatalogOverride
 from db.models.notification import Notification
 from db.models.user import User
+from db.models.user_skill import UserSkill
 from db.repository.user_repo import PgUserRepo
 from skill import user_library
 
@@ -421,7 +422,15 @@ async def test_review_detail_survives_awkward_archives(store):
         {f"{bare_slug}/": "", f"{bare_slug}/readme.md": "no manifest"}
     ))
     junk_slug = f"junk-{store.suffix}"
-    junk = await _submit(author, junk_slug, b"this was never a zip file")
+    junk = await _submit(author, junk_slug, _zip({f"{junk_slug}/SKILL.md": SKILL_MD}))
+    # Saving now refuses a non-ZIP, so plant one the way a legacy row holds it.
+    async with get_db_session() as session:
+        await session.execute(
+            sqlalchemy.update(UserSkill)
+            .where(UserSkill.id == junk.removeprefix("community:"))
+            .values(archive_data=b"this was never a zip file",
+                    published_archive_data=b"this was never a zip file")
+        )
 
     async with _client(store.admin) as client:
         crowded_detail = await client.get(f"/api/admin/skills/review/{crowded}")

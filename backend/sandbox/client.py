@@ -239,6 +239,11 @@ def refused_before_send(exc: BaseException) -> str | None:
     return refused if isinstance(refused, str) else None
 
 
+def stops_command(request: httpx.Request) -> bool:
+    """Whether ``request`` stops a running command (``kill_command``): cleanup, never input."""
+    return request.method == "POST" and request.url.path == "/kill"
+
+
 @dataclass
 class ExecuteResult:
     """Result of a command execution."""
@@ -564,13 +569,18 @@ class SandboxClient:
         from question.runtime import assert_current
         from agent.driver import _current_lease
 
-        await assert_current("tool")
-        lease = _current_lease.get()
-        if lease is not None:
-            await lease.assert_current()
-            if request.url.path != "/desktop/lease/release":
-                from assistant.scheduling import require_runnable
-                await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)
+        # Stopping a command is cleanup, not a new effect: it must still reach
+        # the sandbox after Stop or a takeover revoked the run that started the
+        # command, so the run fence is skipped. Tenant and resource checks below
+        # still apply.
+        if not stops_command(request):
+            await assert_current("tool")
+            lease = _current_lease.get()
+            if lease is not None:
+                await lease.assert_current()
+                if request.url.path != "/desktop/lease/release":
+                    from assistant.scheduling import require_runnable
+                    await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)
         # Direct platform clients and cached clients can bypass the manager.
         # The persisted Driver/trace Session, not a workspace scope header,
         # decides: the assistant's own conversation never uses this runtime.
@@ -995,13 +1005,14 @@ print(json.dumps(out))
         return result.stdout
 
     async def kill_command(self, pid: int) -> None:
-        """Kill a running command by PID via the action server."""
-        try:
-            async with self._client(timeout=5) as client:
-                resp = await client.post("/kill", json={"pid": pid})
-                resp.raise_for_status()
-        except Exception as e:
-            log.warning(f"Failed to kill process {pid}: {e}")
+        """Kill a running command by PID via the action server; raises when that fails.
+
+        Sent even after the run that started the command was revoked (see
+        ``_authorize_request``).
+        """
+        async with self._client(timeout=5) as client:
+            resp = await client.post("/kill", json={"pid": pid})
+            resp.raise_for_status()
 
     async def alive(self) -> bool:
         """Check if the sandbox is alive."""
@@ -1426,22 +1437,40 @@ print(json.dumps(out))
             raise RuntimeError("WUYING skill export returned an invalid response") from exc
 
     async def download_skill_archive(self, name: str) -> bytes:
-        """Download a user skill as a ZIP archive."""
+        """Download a user skill as a ZIP archive, at most the stored-archive limit.
+
+        The desktop is user-controlled and every caller persists the bytes,
+        so reading stops as soon as they exceed what the archive policy
+        (skill/archive.py) would accept.
+        """
         encoded_name = quote(name, safe="")
         try:
-            async with self._client(timeout=60.0) as client:
-                resp = await client.get(f"/skills/{encoded_name}/archive")
-                resp.raise_for_status()
-                return resp.content
+            return await self._bounded_skill_archive(f"/skills/{encoded_name}/archive")
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in {404, 405}:
                 raise
 
         exported = await self._legacy_export_skill_archive(name)
+        return await self._bounded_skill_archive("/download", params={"path": exported["path"]})
+
+    async def _bounded_skill_archive(self, path: str, *, params: dict | None = None) -> bytes:
+        from skill import archive as skill_archive
+
+        limit = skill_archive.SKILL_ARCHIVE_MAX_COMPRESSED_BYTES
+        too_large = skill_archive.SkillArchiveValidationError(
+            "compressed_too_large", "Skill ZIP exceeds the compressed size limit")
         async with self._client(timeout=60.0) as client:
-            resp = await client.get("/download", params={"path": exported["path"]})
-            resp.raise_for_status()
-            return resp.content
+            async with client.stream("GET", path, params=params) as resp:
+                resp.raise_for_status()
+                declared = resp.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > limit:
+                    raise too_large
+                body = bytearray()
+                async for chunk in resp.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > limit:
+                        raise too_large
+                return bytes(body)
 
     async def export_skill_archive(self, name: str) -> dict:
         """Export a user skill ZIP into the sandbox workspace."""

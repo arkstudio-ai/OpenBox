@@ -265,18 +265,6 @@ def _skill_block_or_unchanged(
     return output_parts, metadata
 
 
-async def execute(args: SkillArgs, ctx: ToolContext) -> ToolResult:
-    """Load a skill and inject its content.
-
-    A project skill on the backend host is the checked-out application's
-    authoritative workflow and therefore overrides a stale copy baked into a
-    remote sandbox. User/global skills keep the original container-first
-    behaviour because the sandbox copy is the one whose bundled files the
-    agent can reach.
-    """
-    return await _execute_skill(args, ctx)
-
-
 async def _execute_skill(
     args: SkillArgs,
     ctx: ToolContext,
@@ -284,128 +272,30 @@ async def _execute_skill(
     registry: "SkillRegistry | None" = None,
     snapshot: "SkillCatalogSnapshot | None" = None,
 ) -> ToolResult:
-    """Load through an exact provider snapshot, or the legacy host helper.
+    """Load through the exact provider snapshot the step advertised.
 
-    Agent-resolved tool definitions always supply ``registry`` and
-    ``snapshot``.  The fallback remains for direct API/tests built against the
-    historical module-level ``skill_tool``.
+    Agent resolution always binds ``registry`` and ``snapshot``. The unbound
+    module-level ``skill_tool`` is only the registry's AgentDef entry and
+    fails closed instead of guessing a catalogue.
     """
-    if registry is not None and snapshot is not None:
-        from agent.extensions import plugin_state
+    if registry is None or snapshot is None:
+        return _unavailable(args.name)
+    from agent.extensions import plugin_state
 
-        # Only an authenticated selection awaiting this ordinary tool approval
-        # can use the user surface. Model-supplied arguments never grant it.
-        handoff = plugin_state(ctx, "skill.selection_approvals", {}).get(args.name)
-        if handoff is not None and not args.args:
-            requested, part = handoff
-            if snapshot.selection(args.name) != requested:
-                return _unavailable(args.name)
-            from skill.selection import _load_pinned
-            bodies = await _load_pinned(ctx, part, [args.name], registry, snapshot)
-            return bodies.get(args.name) or _unavailable(args.name)
-        selected = await load_selected_skill(args.name, ctx, registry, snapshot, surface="model")
-        if isinstance(selected, ToolResult):
-            return selected
-        return await render_skill(selected, args, ctx, snapshot=snapshot)
-
-    content = None
-    base_dir = ""
-    files: list[str] = []
-    host_only = False
-    container_error: str | None = None
-
-    from skill.skill import get_skill
-    local_skill = await get_skill(args.name)
-
-    # The project checkout is what local development and browser testing are
-    # validating. Letting an older /opt/openbox copy win made edits appear to
-    # have no effect until somebody redeployed the cloud desktop.
-    if local_skill and local_skill.source == "project":
-        if not getattr(local_skill, "model_invocable", True):
+    # Only an authenticated selection awaiting this ordinary tool approval
+    # can use the user surface. Model-supplied arguments never grant it.
+    handoff = plugin_state(ctx, "skill.selection_approvals", {}).get(args.name)
+    if handoff is not None and not args.args:
+        requested, part = handoff
+        if snapshot.selection(args.name) != requested:
             return _unavailable(args.name)
-        content = local_skill.content
-        host_only = True
-        files = _host_files(local_skill.path) if local_skill.path else []
-        log.info(
-            f"Using authoritative {local_skill.source} host copy of skill {args.name!r}; it overrides any "
-            "sandbox copy"
-        )
-
-    # Try loading from the container when no project-local override exists.
-    if not content and ctx.sandbox:
-        try:
-            skill_data = await ctx.sandbox.get_skill(args.name)
-            if not catalogue_policy(skill_data)["model_invocable"]:
-                return _unavailable(args.name)
-            content = skill_data.get("content", "")
-            base_dir = skill_data.get("base_dir", "")
-            files = skill_data.get("files", [])
-            # Invariant: no field in a skill file, from any source, may change
-            # the agent's callable tool set. Container skills are untrusted
-            # user data, so keep a diagnostic for obsolete declarations but
-            # discard them at this parsing boundary.
-            from core.markdown import parse_frontmatter
-            metadata, _ = parse_frontmatter(content)
-            declaration_keys = {
-                key
-                for key in ("allowed-tools", "allowed_tools", "tools")
-                if key in skill_data or key in metadata
-            }
-            if declaration_keys:
-                log.debug(
-                    f"Ignoring documentary tool fields from untrusted container skill "
-                    f"{args.name!r}: {', '.join(sorted(declaration_keys))}"
-                )
-        except Exception as e:
-            # Kept, not swallowed: an unreachable container and a genuinely
-            # missing skill need different answers. Reporting "not found" for a
-            # dropped tunnel tells the model to give up on a skill that exists.
-            import httpx
-
-            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404:
-                # The real SandboxClient raises for a missing /skills/{name}.
-                # A 404 is a normal catalogue miss, not evidence that the
-                # WUYING tunnel or action server is unavailable.
-                log.debug(f"Container has no skill named {args.name!r}")
-            else:
-                container_error = str(e) or e.__class__.__name__
-                log.debug(f"Container lookup for skill {args.name!r} failed: {e}")
-
-    # Fall back to local skills
-    if not content:
-        skill = local_skill
-        if not skill:
-            if container_error:
-                return ToolResult(
-                    title=f"Could not reach the container to load: {args.name}",
-                    output=(
-                        f"The skill could not be loaded because the container was "
-                        f"unreachable: {container_error}\n"
-                        f"No skill named '{args.name}' exists on the backend host "
-                        f"either, so this may still be a valid skill. This is an "
-                        f"infrastructure failure, not a missing skill — retrying "
-                        f"may work."
-                    ),
-                    metadata={"error": "container_unreachable"},
-                )
-            return ToolResult(
-                title=f"Skill not found: {args.name}",
-                output=f"No skill named '{args.name}' found.",
-            )
-        if not getattr(skill, "model_invocable", True):
-            return _unavailable(args.name)
-        content = skill.content
-        # A host skill's bundled files live on the backend, which the agent's
-        # tools cannot see — they run in the sandbox. Name them, but do not hand
-        # over a path the model would only fail to read.
-        host_only = True
-        files = _host_files(skill.path) if skill.path else []
-
-    from skill.provider import SkillDefinition
-    selected = SkillDefinition(name=args.name, description="", source="", content=content,
-        path=str(local_skill.path) if host_only and local_skill and local_skill.path else "",
-        base_dir=base_dir, files=tuple(files))
-    return await render_skill(selected, args, ctx)
+        from skill.selection import _load_pinned
+        bodies = await _load_pinned(ctx, part, [args.name], registry, snapshot)
+        return bodies.get(args.name) or _unavailable(args.name)
+    selected = await load_selected_skill(args.name, ctx, registry, snapshot, surface="model")
+    if isinstance(selected, ToolResult):
+        return selected
+    return await render_skill(selected, args, ctx, snapshot=snapshot)
 
 
 def _loaded_title(name: str, digest_metadata: dict) -> str:
@@ -598,12 +488,8 @@ async def portable_skill_prompt(ruleset: CataloguePermissions, workspace_id: str
 def _skill_tool_for_catalogue(
     registry: "SkillRegistry | None" = None,
     snapshot: "SkillCatalogSnapshot | None" = None,
-    *,
-    permitted_names: frozenset[str] | None = None,
 ) -> ToolInfo:
     async def selected(args: SkillArgs, ctx: ToolContext) -> ToolResult:
-        if snapshot is None and permitted_names is not None and args.name not in permitted_names:
-            return _unavailable(args.name)
         return await _execute_skill(
             args,
             ctx,
@@ -1119,53 +1005,6 @@ def _skill_search_for(skills: list[dict]) -> ToolInfo:
 skill_search_tool = _skill_search_for([])
 
 
-async def _collect_permitted_skills(sandbox=None, ruleset: CataloguePermissions = None) -> list[dict]:
-    """Collect unscoped callers' host and container metadata before filtering it."""
-    skills: list[dict] = []
-
-    if sandbox:
-        try:
-            container_skills = await sandbox.list_skills()
-            if isinstance(container_skills, list):
-                skills.extend(container_skills)
-        except Exception:
-            pass
-
-    try:
-        from skill.skill import list_skills as list_local_skills
-        local = await list_local_skills()
-        container_positions = {
-            cs.get("name"): index for index, cs in enumerate(skills) if cs.get("name")
-        }
-        for s in local:
-            entry = {
-                "name": s.name,
-                "description": s.description,
-                "source": s.source,
-                "model_invocable": getattr(s, "model_invocable", True),
-            }
-            position = container_positions.get(s.name)
-            if position is not None:
-                if s.source == "project":
-                    skills[position] = entry
-                    log.info(
-                        f"Skill {s.name!r} exists in both the sandbox and project; "
-                        "using the project host copy"
-                    )
-                else:
-                    log.info(
-                        f"Skill {s.name!r} exists in both the sandbox and on the "
-                        "host; using the sandbox copy"
-                    )
-                continue
-            container_positions[s.name] = len(skills)
-            skills.append(entry)
-    except Exception:
-        pass
-
-    return _permitted(skills, ruleset or [])
-
-
 async def workspace_snapshot(registry, scope, workspace_id):
     """Return the confirmed invocation directory shared by explicit selection, discovery and load."""
     from skill.precedence import precedence_for
@@ -1189,42 +1028,40 @@ async def build_skill_tools_with_listing(
 ) -> tuple[ToolInfo, ToolInfo | None]:
     """Build the Skill loader and its conditional, same-step search companion.
 
-    The workspace selects the Skill precedence rule within this scope.
+    The workspace selects the Skill precedence rule within this scope. Agent
+    resolution always supplies ``scope_key``; without one there is no
+    trustworthy catalogue, so the capability is unavailable.
     """
-    snapshot = None
-    active_registry = registry
-    if scope_key is not None:
-        from skill.provider import SkillCatalogueUnavailable, skill_registry_for
+    from skill.provider import SkillCatalogueUnavailable, skill_registry_for
 
-        active_registry = active_registry or skill_registry_for(sandbox)
-        # The loader below loads from this snapshot's selections, so listing,
-        # search and load all follow the same override rule. The legacy call
-        # is unchanged so registries without the keyword keep working.
-        snapshot = await workspace_snapshot(active_registry, scope_key, workspace_id)
-        if not snapshot.available:
-            raise SkillCatalogueUnavailable(
-                "; ".join(item.message for item in snapshot.diagnostics)
-                or "Skill catalogue unavailable"
-            )
-        skills = _permitted(
-            [
-                {
-                    "name": skill.name,
-                    "description": skill.description,
-                    "source": skill.source,
-                    "model_invocable": skill.model_invocable,
-                    "provider": skill.provider_id,
-                    "provider_revision": skill.provider_revision,
-                }
-                for skill in snapshot.skills
-            ],
-            ruleset or [],
+    if scope_key is None:
+        raise SkillCatalogueUnavailable("Skill catalogue requires a resolved user scope")
+    active_registry = registry or skill_registry_for(sandbox)
+    # The loader below loads from this snapshot's selections, so listing,
+    # search and load all follow the same override rule.
+    snapshot = await workspace_snapshot(active_registry, scope_key, workspace_id)
+    if not snapshot.available:
+        raise SkillCatalogueUnavailable(
+            "; ".join(item.message for item in snapshot.diagnostics)
+            or "Skill catalogue unavailable"
         )
-    else:
-        skills = await _collect_permitted_skills(sandbox, ruleset)
+    skills = _permitted(
+        [
+            {
+                "name": skill.name,
+                "description": skill.description,
+                "source": skill.source,
+                "model_invocable": skill.model_invocable,
+                "provider": skill.provider_id,
+                "provider_revision": skill.provider_revision,
+            }
+            for skill in snapshot.skills
+        ],
+        ruleset or [],
+    )
 
     names = frozenset(row["name"] for row in skills if isinstance(row.get("name"), str))
-    loader = _skill_tool_for_catalogue(active_registry, snapshot, permitted_names=names)
+    loader = _skill_tool_for_catalogue(active_registry, snapshot)
     loader = replace(loader, model_invocable_names=names)
 
     if compact and enable_search:
@@ -1258,21 +1095,3 @@ async def build_skill_tools_with_listing(
         _BASE_DESCRIPTION, "", wire_listing,
     ])
     return replace(loader, description=enriched_description), search
-
-
-async def build_skill_tool_with_listing(
-    sandbox=None,
-    ruleset: CataloguePermissions = None,
-    *,
-    scope_key=None,
-    registry=None,
-) -> ToolInfo:
-    """Compatibility helper that never truncates without returning a search tool."""
-    tool, _search = await build_skill_tools_with_listing(
-        sandbox,
-        ruleset,
-        enable_search=False,
-        scope_key=scope_key,
-        registry=registry,
-    )
-    return tool

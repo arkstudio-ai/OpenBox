@@ -1,21 +1,18 @@
-"""Retry logic with exponential backoff."""
+"""The retry policy of a model call: which failures are retried, how often and how long to wait.
+
+``agent.model.provider_retry`` applies it. Whether a failure is transient is
+decided from the stable failure code the adapters give it
+(``agent.model.adapter.classify_model_error``), not from its type or text.
+"""
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import random
 import re
-import httpx
 
 from core.log import create_logger
 
 log = create_logger("agent.retry")
-
-RETRY_INITIAL_DELAY = 2.0  # seconds
-RETRY_BACKOFF_FACTOR = 2
-RETRY_MAX_DELAY = 30.0  # seconds
-MAX_RETRIES = 10
-# Without jitter every caller that hit the same rate limit retries on the same
-# tick and stampedes the provider again. Spreads each delay over [1-f, 1+f].
-RETRY_JITTER_FACTOR = 0.25
 
 # Context overflow error patterns
 OVERFLOW_PATTERNS = [
@@ -46,17 +43,6 @@ class RetryableError(Exception):
 class ContextOverflowError(Exception):
     """Context window exceeded - do not retry, trigger compaction."""
     pass
-
-
-def _error_status_code(error: Exception) -> int | None:
-    """Best-effort HTTP status extraction across SDK exception shapes."""
-    value = getattr(error, "status_code", None)
-    if value is None:
-        value = getattr(getattr(error, "response", None), "status_code", None)
-    try:
-        return int(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
 
 
 def _error_headers(error: Exception) -> dict[str, str]:
@@ -98,115 +84,96 @@ def is_context_overflow(message: str) -> bool:
     return any(re.search(p, message, re.IGNORECASE) for p in OVERFLOW_PATTERNS)
 
 
-# Transient failures worth another attempt. Ported from opencode's
-# RETRYABLE_MESSAGE_PATTERNS, which covers considerably more ground than
-# matching a handful of substrings did — in particular the shapes that
-# OpenAI-compatible gateways return, where the real cause is wrapped in the
-# proxy's own message rather than surfacing as a status code.
-RETRYABLE_PATTERNS: list[tuple[str, re.Pattern]] = [
-    ("Rate limited", re.compile(
-        r"\b429\b|rate[ _-]?limit|rate increased too quickly|too many requests", re.I)),
-    ("Service unavailable", re.compile(
-        r"\b(500|502|503|504|524)\b|overloaded|service[ _-]?unavailable"
-        r"|internal (server )?error|server[ _-]?error|bad[ _-]?gateway"
-        r"|provider[ _-]?returned[ _-]?error", re.I)),
-    ("Network error", re.compile(
-        r"terminated|fetch failed|failed to fetch|network error|upstream connect"
-        r"|connection (error|refused|reset|lost|aborted)|socket hang up"
-        r"|reset before headers|getaddrinfo|remote (end )?closed"
-        r"|enotfound|eai_again|econnrefused|econnreset|etimedout", re.I)),
-    ("Timeout", re.compile(
-        r"^timeout$|\b(request|response|connection|network|stream|read)[ _-]?"
-        r"(timeout|timed out|time out)\b|read timeout", re.I)),
-    ("Resource exhausted", re.compile(
-        r"try your request again|retry your request|resource[ _-]?exhausted", re.I)),
-]
+#: Failure codes worth another attempt, with the label a retry shows for each.
+#: ``interrupted`` is a stream that closed cleanly after partial output but
+#: without the provider's finish marker (a gateway idle timeout or rolling
+#: restart): it is replayed exactly like a dropped connection.
+RETRY_LABELS = {
+    "rate_limit": "Rate limited",
+    "unavailable": "Service unavailable",
+    "network": "Network error",
+    "timeout": "Timeout",
+    "interrupted": "Stream interrupted",
+}
 
 
 def is_retryable(error: Exception) -> str | None:
-    """Check if an error is retryable. Returns a display message or None."""
-    from agent.model.stream_deadline import ModelResponseDeadline
-    if isinstance(error, (ContextOverflowError, ModelResponseDeadline)):
-        return None
-
-    # httpx commonly raises these with an empty message. Classify the transport
-    # type so a request that has not produced any events can use the existing
-    # bounded retry budget. The processor still refuses to replay partial output.
-    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
-        return "Timeout"
-    if isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError)):
-        return "Network error"
-
-    msg = str(error).lower()
-
-    status_code = _error_status_code(error)
-    if status_code in (429, 503, 529):
-        return "Rate limited" if status_code == 429 else "Service unavailable"
-    if status_code in (500, 502, 504, 524):
-        if status_code == 502:
-            return "Bad gateway"
-        return "Service unavailable"
-
-    if isinstance(error, RetryableError):
-        if "overloaded" in msg:
-            return "Provider is overloaded"
-        return str(error)
-
-    for label, pattern in RETRYABLE_PATTERNS:
-        if pattern.search(msg):
-            return label
-
-    return None
+    """The retry label of a failure the policy retries, or None."""
+    from agent.model.adapter import classify_model_error
+    return RETRY_LABELS.get(classify_model_error(error))
 
 
-def _jitter(seconds: float, rand: float) -> float:
-    """Spread a delay over [1-f, 1+f] of its nominal value."""
-    return seconds * (1.0 + RETRY_JITTER_FACTOR * (2.0 * rand - 1.0))
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Every tunable of the transport retries of one model call, in one place."""
+
+    #: Retries after the first attempt before the last failure is returned.
+    attempts: int = 5
+    #: Of those, replays of a stream that had already produced provisional
+    #: output. Tools only run after a stream finished, so such a response has
+    #: caused no side effects yet (measured 2026-11-17 on MiniMax via Bailian:
+    #: HTTP 200, 2-4k output tokens, then "Internal server error. Please retry
+    #: your request."), but each replay is paid for again.
+    stream_replays: int = 2
+    #: An unreachable gateway must not keep a call retrying for many minutes.
+    #: A replayed stream's own running time does not count against it.
+    window_seconds: float = 180.0
+    initial_delay: float = 2.0
+    backoff_factor: float = 2.0
+    #: Cap of an invented delay; a server's Retry-After is honoured uncapped.
+    max_delay: float = 30.0
+    #: Without jitter every caller that hit the same rate limit retries on the
+    #: same tick and stampedes the provider again. Spreads each invented delay
+    #: over [1-f, 1+f].
+    jitter: float = 0.25
+    #: The first retry after a connection/TLS failure proven to have happened
+    #: before the request was sent (``agent.model.gateway.PreDispatchFailure``)
+    #: waits in this range: there is no upstream pressure to back off from.
+    presend_delay: tuple[float, float] = (0.1, 0.25)
+
+    def _jittered(self, seconds: float, rand: float) -> float:
+        return seconds * (1.0 + self.jitter * (2.0 * rand - 1.0))
+
+    def delay(self, attempt: int, error: Exception | None = None, rand: float | None = None) -> float:
+        """Seconds to wait before retry number ``attempt`` (from 1) after ``error``.
+
+        ``rand`` is injectable so the schedule can be asserted in tests; it
+        defaults to random.random(). A server-supplied retry-after is honoured
+        verbatim — jitter is only applied to delays we invented ourselves.
+        """
+        if rand is None:
+            rand = random.random()
+        headers = _error_headers(error) if error is not None else {}
+        if headers:
+            # 1. retry-after-ms
+            if "retry-after-ms" in headers:
+                try:
+                    return max(0.0, float(headers["retry-after-ms"]) / 1000.0)
+                except (TypeError, ValueError):
+                    pass
+            # 2. retry-after (seconds)
+            if "retry-after" in headers:
+                seconds = _retry_after_seconds(headers["retry-after"])
+                if seconds is not None:
+                    return seconds
+            # Preserve the existing custom RetryableError contract: an API that
+            # supplied headers but omitted Retry-After gets an uncapped schedule.
+            if isinstance(error, RetryableError) and error.headers:
+                return self._jittered(self.initial_delay * (self.backoff_factor ** (attempt - 1)), rand)
+
+        # Only the first retry is shortened; an ongoing outage uses normal backoff.
+        from agent.model.gateway import PreDispatchFailure
+        if (attempt == 1 and not headers and isinstance(
+                getattr(error, "_openbox_pre_dispatch", None), PreDispatchFailure)):
+            low, high = self.presend_delay
+            return low + (high - low) * max(0.0, min(1.0, rand))
+
+        # No headers, exponential backoff with cap
+        return self._jittered(
+            min(self.initial_delay * (self.backoff_factor ** (attempt - 1)), self.max_delay),
+            rand,
+        )
 
 
-def retry_delay(attempt: int, error: Exception | None = None, rand: float | None = None) -> float:
-    """Calculate retry delay in seconds.
-
-    `rand` is injectable so the schedule can be asserted in tests; it defaults
-    to random.random(). A server-supplied retry-after is honoured verbatim —
-    jitter is only applied to delays we invented ourselves.
-    """
-    if rand is None:
-        rand = random.random()
-    headers = _error_headers(error) if error is not None else {}
-    if headers:
-        # 1. retry-after-ms
-        if "retry-after-ms" in headers:
-            try:
-                return max(0.0, float(headers["retry-after-ms"]) / 1000.0)
-            except (TypeError, ValueError):
-                pass
-        # 2. retry-after (seconds)
-        if "retry-after" in headers:
-            seconds = _retry_after_seconds(headers["retry-after"])
-            if seconds is not None:
-                return seconds
-        # Preserve the existing custom RetryableError contract: an API that
-        # supplied headers but omitted Retry-After gets an uncapped schedule.
-        if isinstance(error, RetryableError) and error.headers:
-            return _jitter(
-                RETRY_INITIAL_DELAY * (RETRY_BACKOFF_FACTOR ** (attempt - 1)),
-                rand,
-            )
-
-    # An observed connection/TLS failure before sending the model request
-    # has no upstream rate-limit or processing pressure to back off from.
-    # Only the first retry is shortened; an ongoing outage uses normal backoff.
-    from agent.model.gateway import PreDispatchFailure
-    if (attempt == 1 and not headers and isinstance(
-            getattr(error, "_openbox_pre_dispatch", None), PreDispatchFailure)):
-        return 0.1 + 0.15 * max(0.0, min(1.0, rand))
-
-    # No headers, exponential backoff with cap
-    return _jitter(
-        min(
-            RETRY_INITIAL_DELAY * (RETRY_BACKOFF_FACTOR ** (attempt - 1)),
-            RETRY_MAX_DELAY,
-        ),
-        rand,
-    )
+#: The policy every model call uses unless its caller passes another.
+PROVIDER_RETRY_POLICY = RetryPolicy()

@@ -105,12 +105,18 @@ async def test_skill_loading_uses_the_resolved_snapshot_and_arguments():
     assert seen == [{"skill": "permitted-name"}]
 
 
-async def test_compact_skill_description_keeps_permission_filtered_search(monkeypatch):
+async def test_compact_skill_description_keeps_permission_filtered_search():
+    from skill.provider import ScopeKey
+    from skill.registry import SkillCandidate, SkillRegistry
+    from tests.unit.test_skill_provider_lifecycle import MemoryProvider
     from tool import skill_tool as mod
-    async def permitted(*args):
-        return [{"name": "allowed", "description": "video workflow", "source": "test"}]
-    monkeypatch.setattr(mod, "_collect_permitted_skills", permitted)
-    loader, search = await mod.build_skill_tools_with_listing(compact=True)
+
+    scope = ScopeKey(user_id="u")
+    registry = SkillRegistry()
+    registry.register(MemoryProvider("memory", 10, [SkillCandidate(
+        name="allowed", description="video workflow", source="test", scope=ScopeKey(),
+        locator="allowed", stable_id="allowed")]))
+    loader, search = await mod.build_skill_tools_with_listing(compact=True, scope_key=scope, registry=registry)
     assert "allowed" not in loader.description and len(loader.description) < 450
     from agent.model.tool_payload import build_tool_definitions
     async def unused_load():

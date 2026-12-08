@@ -57,7 +57,11 @@ async def skill_loaded(session_id: str, skill: str) -> bool:
         if not isinstance(data, dict) or data.get("tool") != "skill" or data.get("status") != "completed":
             continue
         arguments = data.get("input") if isinstance(data.get("input"), dict) else {}
-        if skill_call_name(arguments) == skill and str(data.get("title") or "").startswith("Loaded skill"):
+        metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        # Every successful load records its body digest (skill/skill_tool.py);
+        # a failed one (unknown name, stale catalogue) has none.
+        digest = metadata.get("skill_sha256")
+        if skill_call_name(arguments) == skill and isinstance(digest, str) and digest:
             return True
     return False
 

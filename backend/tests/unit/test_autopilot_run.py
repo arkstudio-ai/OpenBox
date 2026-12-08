@@ -111,9 +111,12 @@ async def test_no_run_and_validation():
 
 
 async def test_skill_is_loaded_and_names_the_tools():
-    from skill import skill as sk
 
-    names = {s.name: s for s in await sk.list_skills()}
+    from skill.provider import ScopeKey, skill_registry_for
+
+    registry = skill_registry_for(None)
+    snapshot = await registry.snapshot(ScopeKey())
+    names = {s.name: await registry.load(snapshot, s.name, scope=ScopeKey()) for s in snapshot.skills}
     assert "marketing-autopilot" in names
     body = names["marketing-autopilot"].content
     for tool in ("autopilot_run", "hot_trends", "video_analyze", "video_generate", "video_compose", "desktop_publish", "douyin_publish", "cron"):

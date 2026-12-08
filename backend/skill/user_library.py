@@ -4,7 +4,9 @@ The executable copy of a personal skill lives in the user's sandbox.  This
 module stores a bounded snapshot of that copy so ownership, publication and
 store-install provenance survive sandbox restarts.  It deliberately does not
 load skill instructions into an agent context; discovery/loading remains the
-responsibility of :mod:`skill.skill` and happens only when a skill is used.
+responsibility of the Skill registry (:mod:`skill.provider`) and happens only
+when a skill is used. Which record owns a desktop package is decided in
+:mod:`skill.ownership`, for the agent and the Skill page alike.
 
 Every public function returns ordinary dictionaries.  Archive bytes are
 excluded unless a trusted download/install path explicitly asks for them.
@@ -22,7 +24,7 @@ from hashlib import sha256
 from itertools import groupby
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, delete, func, literal, or_, select
+from sqlalchemy import ColumnElement, and_, delete, exists, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, load_only
@@ -38,6 +40,7 @@ from db.models.skill_install import SkillInstall
 from db.models.user import User
 from db.models.user_skill import UserSkill
 from skill.catalog import catalog_entry_origin, catalog_index
+from skill.ownership import PackageOwners
 
 
 COMMUNITY_PREFIX = "community:"
@@ -660,7 +663,10 @@ async def list_owned_skills(
             UserSkill.id, UserSkill.workspace_id, UserSkill.name, UserSkill.install_dir,
             UserSkill.version, UserSkill.updated_at, UserSkill.metadata_data, UserSkill.archive_sha256,
             raiseload=True,
-        ))
+        )).add_columns(exists().where(
+            SkillInstall.user_id == user_id, SkillInstall.kind == "skill",
+            SkillInstall.install_dir == UserSkill.install_dir,
+        ).label("store_claimed"))
     else:
         statement = statement.options(
             defer(UserSkill.archive_data, raiseload=True), defer(UserSkill.published_archive_data, raiseload=True),
@@ -687,9 +693,10 @@ async def list_owned_skills(
             listing.append(item)
         policies = await _listing_policies(session, user_id, [item[0] for item in listing])
         if catalogue_only:
-            return [{"id": row.id, "name": row.name, "install_dir": row.install_dir,
-                     "version": row.version, "updated_at": _iso(row.updated_at), **policies[row.id]}
-                    for row, *_ in listing]
+            return [{"id": item[0].id, "name": item[0].name, "install_dir": item[0].install_dir,
+                     "version": item[0].version, "updated_at": _iso(item[0].updated_at),
+                     "store_claimed": bool(item.store_claimed), **policies[item[0].id]}
+                    for item in listing]
         return [_snapshot_dict(item[0], has_draft=item.has_draft, released=item.released,
                                policy=policies[item[0].id]) for item in listing]
 
@@ -1456,10 +1463,7 @@ async def annotate_installed_skills(
             ).scalars()
         )
 
-    personal_by_dir = {row.install_dir: row for row in personal}
-    personal_by_name = {row.name: row for row in personal}
-    store_by_dir = {row.install_dir: row for row in store_installs}
-    store_by_name = {row.name: row for row in store_installs}
+    owners = PackageOwners(personal=personal, store=store_installs)
 
     annotated: list[dict[str, Any]] = []
     for raw_skill in installed_skills:
@@ -1469,42 +1473,15 @@ async def annotate_installed_skills(
         install_dir = (
             skill.get("install_dir") if isinstance(skill.get("install_dir"), str) else ""
         )
-
+        personal_row = store_row = None
         if source == "builtin":
             category = "builtin"
-            personal_row = None
-            store_row = None
         elif source != "container":
             category = "host"
-            personal_row = None
-            store_row = None
         else:
-            # Exact install-directory provenance wins.  Falling back to the
-            # display name is only needed for older scanners with no directory.
-            personal_row = (
-                personal_by_dir.get(install_dir)
-                if install_dir
-                else personal_by_name.get(name)
-            )
-            store_row = (
-                store_by_dir.get(install_dir)
-                if install_dir
-                else store_by_name.get(name)
-            )
-            # A recorded store install is the strongest evidence for the live
-            # directory.  This matters after an author uninstalls a personal
-            # copy but keeps its durable/public snapshot, then installs a
-            # community package using the same slug: the old ownership record
-            # must not relabel the new filesystem copy as personal.
-            if store_row is not None:
-                category = "store"
-            elif personal_row is not None:
-                category = "personal"
-            else:
-                # A filesystem copy is not proof of authorship.  Older/manual
-                # installs have no durable provenance, so keep them distinct
-                # instead of offering another person's skill as "personal".
-                category = "installed"
+            category, record = owners.owner(name=name, install_dir=install_dir)
+            personal_row = record if category == "personal" else None
+            store_row = record if category == "store" else None
 
         skill["category"] = category
         # Moderation state travels with the author's own copy so their list can

@@ -787,14 +787,19 @@ async def test_skill_loaded_reads_the_conversations_own_completed_skill_calls(ar
     assert await _real_skill_loaded(session.id, "menu-maker") is False
     um = await create_user_message(session_id=session.id, text="做菜单", user_id=owner)
     am = await create_assistant_message(session.id, um.id, user_id=owner)
-    for skill, status, title in (("poster-maker", "completed", "Loaded skill: poster-maker"),
-                                 ("menu-maker", "error", "Skill not found: menu-maker")):
-        await save_part(ToolPartData(tool="skill", call_id="c" + uuid4().hex[:6], status=status, title=title,
-                                     input={"skill": skill}, session_id=session.id, message_id=am.id),
+    for skill, status, metadata in (("poster-maker", "completed", {"skill_sha256": "a" * 64}),
+                                    ("menu-maker", "error", {}),
+                                    # A completed reply without a body digest is not a load.
+                                    ("menu-maker", "completed", {"error": "skill_snapshot_stale"})):
+        await save_part(ToolPartData(tool="skill", call_id="c" + uuid4().hex[:6], status=status, title="any title",
+                                     input={"skill": skill}, metadata=metadata,
+                                     session_id=session.id, message_id=am.id),
                         is_new=True, user_id=owner)
-    assert await _real_skill_loaded(session.id, "menu-maker") is False  # another skill, and a failed load
+    assert await _real_skill_loaded(session.id, "menu-maker") is False  # another skill, and failed loads
+    # The title is display text; the recorded body digest is what counts.
     await save_part(ToolPartData(tool="skill", call_id="c" + uuid4().hex[:6], status="completed",
-                                 title="Loaded skill: menu-maker", input={argument: "menu-maker"},
+                                 title="Skill changed; refresh required", input={argument: "menu-maker"},
+                                 metadata={"skill_sha256": "b" * 64},
                                  session_id=session.id, message_id=am.id), is_new=True, user_id=owner)
     assert await _real_skill_loaded(session.id, "menu-maker") is True
 

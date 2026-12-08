@@ -676,7 +676,6 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     from pathlib import Path
 
     import core.config as config_mod
-    import skill.skill as sk
     from agent.agent import get_agent
     from agent.tools.prompt_visibility import (
         build_tool_visibility_fragment,
@@ -700,8 +699,6 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     registry.register_builtin_tools(load_custom=False)
     # The shipped built-in Skills of this checkout.
     monkeypatch.chdir(Path(__file__).resolve().parents[2])
-    for name, value in (("_skills", {}), ("_loaded", False), ("_fingerprint", ()), ("_last_check", 0.0)):
-        monkeypatch.setattr(sk, name, value)
 
     resolved = await resolve_step_tools(
         get_agent("build"), None, [], user_id="u1", project_id="", workdir="/workspace", include_discovery=True,

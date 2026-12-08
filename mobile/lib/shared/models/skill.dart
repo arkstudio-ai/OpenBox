@@ -184,9 +184,9 @@ class InstalledSkill {
   final bool isOfficial;
 
   /// Set on an installed package whose name a built-in Skill keeps (backend
-  /// `skill/precedence.py` `merge_listing`):
+  /// `SkillCatalogSnapshot.for_management`, `skill/precedence.py`):
   /// the agent loads the built-in, so this copy is inactive. It arrives as a
-  /// row of its own beside the built-in of the same name, still removable.
+  /// row of its own right after the built-in of the same name, still removable.
   final String? shadowedBy;
 }
 

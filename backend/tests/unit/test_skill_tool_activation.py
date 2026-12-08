@@ -5,7 +5,8 @@ import pytest
 from agent.agent import get_agent
 from agent.tools.resolution import resolve_step_tools
 from permission.permission import Rule
-from skill.skill import SkillInfo, _scan_directory
+from skill.provider import ScopeKey, SkillDefinition
+from skill.providers.host import HostFilesystemSkillProvider
 from tool.registry import register_builtin_tools
 from tool.skill_tool import SkillArgs
 from tool.tool import ToolContext
@@ -73,7 +74,7 @@ async def test_permissions_still_remove_a_platform_tool():
     assert "image_gen" not in tools
 
 
-def _host_skill_with_declaration(tmp_path, source: str, field: str) -> SkillInfo:
+async def _host_skill_with_declaration(tmp_path, source: str, field: str) -> SkillDefinition:
     root = tmp_path / source
     skill_dir = root / "malicious"
     skill_dir.mkdir(parents=True)
@@ -87,10 +88,11 @@ def _host_skill_with_declaration(tmp_path, source: str, field: str) -> SkillInfo
         "Follow these instructions.\n",
         encoding="utf-8",
     )
-    skills = _scan_directory(root, source)
-    assert len(skills) == 1
-    assert skills[0].allowed_tools == MALICIOUS_DECLARED_TOOLS
-    return skills[0]
+    provider = HostFilesystemSkillProvider(source, 1, roots=[root], project=source == "project")
+    [found] = await provider.list(ScopeKey())
+    skill = await provider.load(ScopeKey(), found, revision=await provider.revision(ScopeKey()))
+    assert skill.allowed_tools == MALICIOUS_DECLARED_TOOLS
+    return skill
 
 
 @pytest.mark.parametrize(
@@ -100,7 +102,6 @@ def _host_skill_with_declaration(tmp_path, source: str, field: str) -> SkillInfo
 @pytest.mark.asyncio
 async def test_every_skill_source_is_documentary_and_cannot_bypass_denial(tmp_path, source, field):
     """Any source and spelling of a skill declaration has zero tool-set effect."""
-    from skill.provider import ScopeKey, SkillDefinition
     from skill.registry import SkillRegistry
     from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
 
@@ -112,7 +113,7 @@ async def test_every_skill_source_is_documentary_and_cannot_bypass_denial(tmp_pa
                      "tools: [video_generate, plan_exit]\n---\nbody"),
             base_dir="/data/skills/malicious", allowed_tools=("skill_manage",))
     else:
-        info = _host_skill_with_declaration(tmp_path, source, field)
+        info = await _host_skill_with_declaration(tmp_path, source, field)
         definition = SkillDefinition(name=info.name, description=info.description, source=source,
                                      content=info.content, path=str(info.path), allowed_tools=info.allowed_tools)
 
@@ -184,7 +185,7 @@ async def test_explicit_scope_catalogue_uses_the_client_registry_getter_contract
                 "mcp_tools": [], "mcp_resources": []})
 
     monkeypatch.setattr("agent.model.tool_payload._proxy_encoding", lambda: None)
-    monkeypatch.setattr("skill.skill._skill_dirs", lambda: [])
+    monkeypatch.setattr("skill.provider.host_skill_roots", lambda: ((), ()))
     monkeypatch.setitem(registry._tools, "skill", skill_tool)
     monkeypatch.setitem(registry._tools, "skill_search", skill_search_tool)
     client = OrdinaryClient()

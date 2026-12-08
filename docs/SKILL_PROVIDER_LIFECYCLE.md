@@ -6,7 +6,7 @@ session state; providers never infer a project from the backend process cwd.
 
 ## Provider contract
 
-The public `skill.provider` entry point assembles the default sources. The registry defines the `SkillProvider` contract. [Assembly](../backend/skill/provider.py) · [Registry](../backend/skill/registry.py)
+The public `skill.provider` entry point assembles a registry from the registered sources. The registry defines the `SkillProvider` contract. [Assembly](../backend/skill/provider.py) · [Registry](../backend/skill/registry.py)
 
 - stable `id` and integer `rank`;
 - `revision(scope)` and `observe(scope)` for body-free discovery;
@@ -35,26 +35,84 @@ retain their own visibility rules. [Prompt assembly](../backend/agent/prompts/sy
 
 The provider implementations own their source reads and revisions. The registry owns selection, scope checks and invalidation. [Host filesystem](../backend/skill/providers/host.py) · [Sandbox catalogue](../backend/skill/providers/sandbox.py) · [Personal library](../backend/skill/providers/personal.py)
 
-The standard registry (`create_default_skill_registry`) mounts five sources
-(corrected 2026-11-29; an earlier version of this table listed four, with the
-built-ins ranked last, which the code never did):
+A source is registered with `skill.providers.register_provider(create)`.
+`create_default_skill_registry` calls every registered factory in
+registration order for each registry it builds, the host registry
+(`sandbox=None`) and each sandbox's. A factory gets the sandbox and the
+providers made before it for that registry, and returns a provider or `None`.
+Registering the same factory again keeps its place, and the returned call
+removes it. A registration reaches registries built after it; a registry
+already cached on a sandbox keeps its providers. The Skill package keeps this
+list itself: it is not a kernel extension point. [Source list](../backend/skill/providers/__init__.py)
 
-| Provider | What | Candidate scope | Rank | Layer |
-|---|---|---|---:|---|
-| `host-project` | session workdir dirs on the backend host (`.openbox/skills`, ...) | exact workdir | 100 | `project` |
-| `host-builtin` | the backend checkout's built-ins (cwd `.openbox/skills`, ...) | project (user without a project) | 200 | `platform` |
-| `personal-user-library` | owner-filtered personal library, projected through the sandbox | user | 200 | `user` |
-| `wuying-scoped` | tenant-scoped Action Server catalogue | user | 400 | `user` |
-| `host-global` | operator dirs (`~/.config/openbox/skills`, ...) | global | 600 | `global` |
+The production plugins register four standard sources, in this order
+(`register_standard_providers`, called by `BuiltinToolsPlugin` in
+[tool/catalogs/builtin.py](../backend/tool/catalogs/builtin.py)): `host-global`,
+`host-builtin`, then, for a sandbox's registry only, `wuying-scoped` and
+`personal-user-library`, which reads through that sandbox provider:
+
+| Provider | What | Candidate scope | Rank | Layer | Trust |
+|---|---|---|---:|---|---|
+| `host-builtin` | the backend checkout's built-ins (cwd `.openbox/skills`, ...) | project (user without a project) | 200 | `platform` | host |
+| `personal-user-library` | owner-filtered personal library, projected through the sandbox | user | 200 | `user` | sandbox |
+| `wuying-scoped` | tenant-scoped Action Server catalogue | user | 400 | `user` | sandbox |
+| `host-global` | operator dirs (`~/.config/openbox/skills`, ...) | global | 600 | `global` | host |
+
+The former `host-project` source scanned the session's workdir on the backend
+host. That directory lives in the sandbox, so in production the scan read a
+path that does not exist there, and a path that did resolve would have turned
+workspace files into trusted host text. It was removed on 2026-12-08.
+
+Each candidate states its `trust` and `resource_base`. Only `host` rows can
+serve while a desktop is offline. For a checkout built-in, `resource_base` is
+`/opt/openbox/skills/<name>`, where the sandbox has its runtime files; another
+host Skill's files are not reachable from the agent's tools. A desktop row's
+base directory is known when its body is loaded.
 
 Override rule (`skill/precedence.py`): built-in names are reserved
 (`platform` layer first), then `project` > `user` > `global`. Inside a layer
 the nearest scope wins, then the lower rank, the provider id and the provider
 candidate stable id. A project-directory Skill named like a built-in therefore
 does not replace the built-in. The agent's listing, `skill_search` and the
-loader read the same snapshot, so all three follow the rule;
-`skill.precedence.merge_listing` gives the app's Skill page the same rule.
-Every discarded duplicate is reported as a deterministic conflict diagnostic.
+loader read the same snapshot, so all three follow the rule. Every discarded
+duplicate is reported as a deterministic conflict diagnostic.
+
+## Management view and the Skill page
+
+`SkillCatalogSnapshot.for_management()` lists every package of the same
+snapshot, the rows neither surface may invoke included. Each name's winner
+comes first, followed by the copies it shadows, each with the winner's
+provider id in `shadowed_by`. Every row names its provider and owner:
+`platform` (a reserved built-in), `operator` (another backend host directory),
+`personal` (the user's library) or `desktop` (installed without a library
+record). `for_invocation()` stays the agent's view: winners that may be
+invoked.
+
+The Skill page (`GET /api/agent/skill`) and the Assistant status tool read
+the management view. The page lists rows by name, each name's winner before
+the copies it shadows. A desktop package that a built-in shadows keeps its own
+row marked `shadowed_by: "builtin"`, so the user can still remove it. Host
+copies that lose are left out because they are not the user's to manage.
+Library rows that never reached the desktop come first. Each row carries its
+`provider`. Reading the page does not write to the desktop.
+
+`POST /api/agent/skill/sync` restores personal packages whose durable archive
+is restorable and whose directory and name are free on the desktop. It then
+removes experience copies whose grant was retired or revoked, and returns
+`{"restored": [...], "removed": [...]}`. Web and mobile call it before each
+listing, so a replaced desktop recovers when the page opens. A failed sync
+still lists, and a lost package then shows as a library-only row. The sync is
+an explicit request, not a desktop-ready hook, because the local Docker, WUYING
+and pool backends share no ready event. Running it on every activation would
+also upload archives on runs that never open the page. [Page and
+sync](../backend/api/metadata.py)
+
+One ownership rule, `skill/ownership.py`, decides which record owns a desktop
+package. The personal provider and the page annotation that publish, download
+and uninstall rely on both use it. The install directory is the identity;
+only a row reported without a directory is matched by name. Only a user
+install (desktop source `container`) can be owned, and a recorded store
+install beats a library row for its directory.
 
 ## Snapshot and loading invariant
 
@@ -81,7 +139,7 @@ The winning package can declare two independent YAML frontmatter flags. Omitting
 | `user-invocable: false` | Yes | No |
 | Both of the above | No | No |
 
-The flags accept booleans and the case-insensitive spellings `true/false`, `yes/no`, `on/off` and `1/0`. An invalid flag closes both invocation surfaces. The installation management list retains restricted packages. In an existing workspace chat the mention picker resolves project overrides in the session’s working directory. The Assistant picker uses the host providers available to its fixed session and project. Personal packages that require desktop loading remain in workspace management. Older personal snapshots recover omitted policy metadata from the archived SKILL.md without contacting the desktop. Old desktop directories with a package digest obtain the flags from the matching manifest generation once per changed catalogue. Body loading rechecks the policy before returning instructions.
+The flags accept booleans and the case-insensitive spellings `true/false`, `yes/no`, `on/off` and `1/0`. An invalid flag closes both invocation surfaces. The installation management list retains restricted packages. The Assistant picker uses the host providers available to its fixed session and project. Personal packages that require desktop loading remain in workspace management. Older personal snapshots recover omitted policy metadata from the archived SKILL.md without contacting the desktop. Old desktop directories with a package digest obtain the flags from the matching manifest generation once per changed catalogue. Body loading rechecks the policy before returning instructions.
 
 Web and mobile send an optional `selected_skills` list of up to 32 names alongside the user's text. Acceptance binds the selection to an authenticated human message. Quoted names, tool output and text such as `@skill:poster-maker` carry ordinary text semantics. Removing a selection before sending removes it from the request. If the Inbox claims several messages at one step boundary, each selected workflow in that batch is projected once.
 
@@ -91,7 +149,7 @@ Before summarizing history, the projection checks the combined size of the autho
 
 For ordinary language tasks, portable and native tool search offer a permission-filtered catalogue of common built-ins. The directory is budgeted with the other prompt material and capped at 3,000 characters. Installed workflows remain searchable by name or description through the bounded `skill_search` tool. Chinese queries also match adjacent character pairs in the permitted names and descriptions. The model can load a result with `skill(name=...)` or answer an ordinary question directly. The loader publishes `name` in its schema. Old calls using `skill` resolve the same target for permissions, history and reloads. A call supplying conflicting values fails validation. Sandbox catalogues without an explicit generation use the same directory fingerprint during discovery and loading. [Discovery and catalogue bounds](../backend/skill/skill_tool.py) · [Desktop provider revisions](../backend/skill/providers/sandbox.py)
 
-Loading `dev-browser` reads its instructions without starting Chrome or taking the desktop lease. A permitted `browser_action` or the documented dev-browser shell invocation prepares the selected browser before sending the script. The relay status command can check the effective identity first. Use `computer(action="open_browser")` for an explicit open request or before running a custom shell wrapper. [Desktop workflow](../container/dev-browser/SKILL.md)
+Loading `dev-browser` reads its instructions without starting Chrome or taking the desktop lease. A permitted `browser_action` or the documented dev-browser shell invocation prepares the selected browser before sending the script. The relay status command can check the effective identity first. Use `computer(action="open_browser")` for an explicit open request or before running a custom shell wrapper. The loader replaces an eager-start factory copy's body with the managed runtime's and appends the platform's startup and workflow notes ([dev-browser contract](../backend/skill/dev_browser.py)). [Desktop workflow](../container/dev-browser/SKILL.md)
 
 
 ## Cache and lifecycle
@@ -102,7 +160,7 @@ task. Each request can reuse its complete scoped snapshot. For fixed host instal
 
 The desktop provider validates each catalogue row on its own. A row whose name or installation directory the registry would reject is dropped with a `sandbox_skill_rejected` diagnostic naming the package, and the other rows stay listed. The Action Server refuses such names at install time. [Desktop provider](../backend/skill/providers/sandbox.py)
 
-The personal library reads ownership, invocation policy and linked experience grants in one metadata query. Each observation rechecks the evidence for enabled experience-backed Skills. Experience Skills (`experience-<id>`) reach the Agent only through the personal provider while their grant is live; the desktop provider omits those directories, so a retired or revoked copy left on a desktop is not loadable. Retiring an experience uninstalls its desktop copy in the background, and the Skill page sync removes copies whose grant was revoked. [Experiences](../backend/memory/experiences.py) Saving a new or changed draft records its effective invocation flags. For an older draft missing those flags, the reader fetches the matching draft ZIP on demand and caches only the flags by digest and installation directory. [Personal library](../backend/skill/user_library.py)
+The personal library reads ownership, invocation policy and linked experience grants in one metadata query. Each observation rechecks the evidence for enabled experience-backed Skills. Experience Skills (`experience-<id>`) reach the Agent only through the personal provider while their grant is live; the desktop provider omits those directories, so a retired or revoked copy left on a desktop is not loadable. Retiring an experience uninstalls its desktop copy in the background, and the Skill page sync (`POST /api/agent/skill/sync`) removes copies whose grant was revoked. [Experiences](../backend/memory/experiences.py) Saving a new or changed draft records its effective invocation flags. For an older draft missing those flags, the reader fetches the matching draft ZIP on demand and caches only the flags by digest and installation directory. [Personal library](../backend/skill/user_library.py)
 
 Simultaneous revision checks share work for the same scope, registry generation and supplied desktop observation. A subsequent check reads current revisions again. Disposal cancels and joins pending revision and catalogue reads before releasing the providers. [Lifecycle regressions](../backend/tests/unit/test_skill_provider_lifecycle.py)
 
@@ -124,18 +182,18 @@ Each tenant-scoped `SandboxClient` carries its own registry
 (`skill_registry_for`), and host-only callers share one process registry;
 there is no process-global tenant map. A client's registry lives as long as
 that client object. No runtime client teardown disposes it:
-`dispose_skill_registry_for` and `SkillRegistry.dispose()` serve test teardown
-and the per-call registries of the scoped `skill.skill.get_skill()` /
-`list_skills()` forms. The unscoped host-only `skill.skill.list_skills()`
-remains for management integrations (the Skill page and the Assistant status
-tool). Agent resolution always uses the scoped provider API; a `skill` tool
-resolved without a scope offers no Skills and loads none.
+`dispose_skill_registry_for` and `SkillRegistry.dispose()` serve test teardown.
+The resident built-in catalogue reads the step snapshot's `host` rows; a
+deferred step without a snapshot reads the host-only registry. The former
+process cache of host Skills (`skill/skill.py`) was removed on 2026-12-08.
+Agent resolution always uses the scoped provider API; a `skill` tool resolved
+without a scope offers no Skills and loads none.
 
 ## 工具和技能的维护边界
 
 内置技能及其资源由 [backend/.openbox/skills](../backend/.openbox/skills) 提供；工具可见性、延迟加载和调用准入分别由[工具注册](../backend/tool/framework/registry.py)与[工具流水线](kernel-refactor/tool-pipeline.md)承接。涉及口播视频的交互、素材与交付要求见[视频技能](../backend/.openbox/skills/video-production/SKILL.md)。已移除的 SkillJob 设计保存在[当时的移除决定](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/archive/SKILL_SCRIPT_RUNTIME_REBUILD_PLAN.md)。
 
-内置 Skill 可在前置元数据的 `inline-references` 列出要随正文展示的 Markdown 文件名。加载器从该 Skill 的 `references/` 读取。MiniMax H3（云端或已部署的 ComfyUI）通过此声明提供提示词和 API 指南，两份 ComfyUI 运行工作流 JSON 随视频适配器打入 wheel。调整指南或停用 Skill 后，供应商仍可构图并处理已有作业。[H3 声明](../backend/.openbox/skills/minimax-h3/SKILL.md) · [加载器](../backend/skill/skill_tool.py) · [运行资源](../backend/video/providers/workflows/)
+内置 Skill 可在前置元数据的 `inline-references` 列出要随正文展示的 Markdown 文件名。主机提供方在加载时从该 Skill 的 `references/` 读取这些文件，并列出包内文件名；加载器只负责排版，不读主机文件。MiniMax H3（云端或已部署的 ComfyUI）通过此声明提供提示词和 API 指南，两份 ComfyUI 运行工作流 JSON 随视频适配器打入 wheel。调整指南或停用 Skill 后，供应商仍可构图并处理已有作业。[H3 声明](../backend/.openbox/skills/minimax-h3/SKILL.md) · [主机提供方](../backend/skill/providers/host.py) · [运行资源](../backend/video/providers/workflows/)
 
 ## 商店发布与已安装副本
 

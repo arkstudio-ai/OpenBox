@@ -148,6 +148,20 @@ def test_sandbox_plane_tools_and_skill_text_never_appear(build_tools):
         assert leaked not in text
 
 
+def test_the_prompt_reads_skills_from_whichever_tool_declares_the_loader_exposure():
+    """agent/tools/step_catalogue.py names no tool: the loader is found by its declaration."""
+    from agent.tools.step_catalogue import TurnToolState
+
+    loader = SimpleNamespace(exposure="loader", model_invocable_names=frozenset({"poster"}))
+    other = SimpleNamespace(exposure="default", model_invocable_names=frozenset({"ignored"}))
+    runtime = SimpleNamespace(step_executable_ids=frozenset({"workflows", "bash", "read"}),
+                              execution_lookup={"workflows": loader, "bash": other, "read": other})
+    assert TurnToolState().skills_for_prompt(runtime) == {"poster"}
+    # The workflows run through the shell; without it the prompt describes none.
+    runtime.step_executable_ids = frozenset({"workflows"})
+    assert TurnToolState().skills_for_prompt(runtime) == frozenset()
+
+
 def test_nothing_is_listed_without_capability_search(build_tools):
     tools = build_tools([Rule(permission="capability_search", pattern="*", action="deny")])
     assert "capability_search" not in tools

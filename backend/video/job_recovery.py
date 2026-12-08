@@ -497,20 +497,15 @@ async def _legacy_exchange(db, session, job):
 
 
 async def _finish_legacy_reply(db, session, child):
-    from bus import bus
-    from bus.events import MESSAGE_UPDATED
-    from question.runtime import after_commit
-    from session.agent_event_log import append_message_events_locked
-    from session.session import record_projection_in_tx
+    from session import transcript_writer
 
-    child.finish = "stop"
-    await db.flush()
-    await append_message_events_locked(db, session, child, operation="updated", run_fence=None)
     message = {"id": child.id, "role": "assistant", "finish": "stop"}
-    await record_projection_in_tx(db, session.id, session.user_id, "message.committed",
-        {"message": {**message, "session_id": session.id}, "operation": "updated"}, message_id=child.id)
-    after_commit(db, lambda: bus.publish(MESSAGE_UPDATED, {
-        "userId": session.user_id, "sessionId": session.id, "message": message}))
+    await transcript_writer.append(db, session, transcript_writer.MessageUpdated(
+        child, {"finish": "stop"},
+        fact=transcript_writer.Fact("message.committed",
+            {"message": {**message, "session_id": session.id}, "operation": "updated"}),
+        announce=message,
+    ))
 
 
 async def deliver_superseded(job, *, legacy_workers_stopped=False) -> bool:

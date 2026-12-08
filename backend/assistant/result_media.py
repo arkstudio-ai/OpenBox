@@ -3,7 +3,6 @@
 The original asset remains in its project. Only a file-part reference is
 copied, in the same transaction as the report receipt and canonical events.
 """
-from datetime import datetime, timezone
 
 from sqlalchemy import exists, select
 
@@ -76,8 +75,7 @@ async def attach_report_media_locked(db, main, message, result, *, run_fence) ->
     from assistant.policy import AssistantError
     from assistant.results import validate_result_source
     from db.models.project import Project
-    from session.agent_event_log import append_part_event_locked
-    from session.session import record_projection_in_tx
+    from session import transcript_writer
 
     try:
         task, parts = await validate_result_source(db, result, user_id=main.user_id,
@@ -105,13 +103,9 @@ async def attach_report_media_locked(db, main, message, result, *, run_fence) ->
         part = FilePart(path=source.data.get("path") or asset.name, mime_type=asset.mime,
             asset_id=asset.id, size=asset.size, relation=relation,
             session_id=main.id, message_id=message.id)
-        data = part.model_dump(mode="json")
-        row = Part(id=part.id, message_id=message.id, session_id=main.id,
-            user_id=main.user_id, type="file", data=data, created_at=datetime.now(timezone.utc))
-        db.add(row)
-        await db.flush()
-        await append_part_event_locked(db, main, row, message, operation="created", run_fence=run_fence)
-        await record_projection_in_tx(db, main.id, main.user_id, "part.committed",
-            {"part": row.data, "operation": "created"}, message_id=message.id, part_id=part.id)
+        # Announced by update_message_info once the report commits.
+        row = await transcript_writer.append(db, main, transcript_writer.PartCreated(
+            part.model_dump(mode="json"), message=message, record=True,
+        ), run_fence=run_fence)
         created.append({key: value for key, value in row.data.items() if key not in {"session_id", "message_id"}})
     return created

@@ -26,8 +26,12 @@ def question_continuation(kind: str | None) -> ContinuationHandler | None:
 
 @dispatcher("propagate")
 def continuation_asked_from(tool: str | None) -> str | None:
-    """The registered kind whose ``tools`` name this tool (its own call asks it), or None."""
-    for kind, handler in extensions().question_continuations.items():
+    """The kind a question filed from this tool's own call resumes: ``question`` for a registered
+    question tool, the registered kind whose ``tools`` name it, or None."""
+    registry = extensions()
+    if tool in registry.question_tools:
+        return "question"
+    for kind, handler in registry.question_continuations.items():
         if tool in getattr(handler, "tools", ()):
             return kind
     return None

@@ -402,6 +402,8 @@ class AssistantPlugin:
         registry.add_tool_admission(TurnBudgetAdmission())
         registry.add_tool_wrapper(TurnDeadline())
         registry.add_question_continuation(PlanReviewContinuation())
+        from assistant.confirmations import CARD_TOOLS
+        registry.add_question_tools(CARD_TOOLS)
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
         # --- Outcomes: exception outcomes, the Task hold check, the run reservation

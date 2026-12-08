@@ -79,6 +79,8 @@ class VideoToolPacks:
         from video.tools.model_card import CARD
         from video.review_quote import VideoReviewQuote
         registry.add_card_kind(CARD)
+        # Asking for another video model than the conversation's files the switch card.
+        registry.add_question_tools({"video_generate"})
         registry.add_question_interaction(VideoReviewQuote())
         registry.add_tool_catalog(VideoToolCatalog())
         registry.add_tool_pack(IntentToolPack("video", CLIP, VIDEO))

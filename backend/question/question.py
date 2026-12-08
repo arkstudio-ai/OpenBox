@@ -19,40 +19,17 @@ from db.models.session import Session
 from question import runtime
 
 
-#: The tools whose own part may carry a durable question of a kernel kind,
-#: mapped to the continuation kind their answer resumes. A tool that files a
-#: question through ``ask()`` MUST appear here, or in the ``tools`` of the
-#: registered ContinuationHandler of its kind (``plan_exit``, the memory cards),
-#: or the tool call's part fails the guard below and the question is never
-#: delivered. (The guard doubles as the batch check: a batch-wrapped call's part
-#: is the ``batch`` tool, which is absent here.)
-#: `desktop_takeover` files an ordinary question, so it resumes as "question".
+#: The kernel's tools whose own part may carry a durable question, mapped to
+#: the continuation kind their answer resumes. A tool that files a question
+#: through ``ask()`` MUST appear here, among a product's registered question
+#: tools (``KernelExtensions.add_question_tools``: a card, a confirmation) or
+#: in the ``tools`` of the registered ContinuationHandler of its kind
+#: (``plan_exit``, the memory cards), or the tool call's part fails the guard
+#: below and the question is never delivered. (The guard doubles as the batch
+#: check: a batch-wrapped call's part is the ``batch`` tool, named nowhere.)
 QUESTION_TOOL_CONTINUATIONS: dict[str, str] = {
     "question": "question",
     "plan_enter": "plan_enter",
-    "desktop_takeover": "question",
-    # Writing into a workspace-visible conversation, answering for the user and
-    # deleting on the user's request ask a confirmation card first
-    # (assistant.confirmations).
-    "tasks.followup": "question",
-    "tasks.submit": "question",
-    "assets.attach": "question",
-    "requests.answer": "question",
-    "requests.revise": "question",
-    "projects.delete": "question",
-    "sessions.delete": "question",
-    "tasks.delete": "question",
-    # Asking for another video model than the conversation's files a
-    # switch card (tool.video_model_card).
-    "video_generate": "question",
-    # The Light example card: which finished piece this one should look like
-    # (tool.example_pick).
-    "example_pick": "question",
-    # The same card, filed by the server when the agent went past the step
-    # (light.example_gate); `question` above is the third tool it can stand on.
-    "media_template": "question",
-    "image_gen": "question",
-    "footage_analyze": "question",
 }
 
 

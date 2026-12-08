@@ -104,9 +104,10 @@ _EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "t
                 "execution_space": None, "model_meter": None, "file_delivery": None}
 #: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
 _SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
-                    "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None}
+                    "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None,
+                    "question_tools": None}
 #: Slots that hold names (a frozenset of strings), each name one registration.
-_NAME_SLOTS = frozenset({"reaction_reasons", "evidence_kinds"})
+_NAME_SLOTS = frozenset({"reaction_reasons", "evidence_kinds", "question_tools"})
 
 
 def _slot_interface(slot: str) -> str | None:
@@ -178,6 +179,8 @@ class KernelExtensions:
     #: Agent event kinds a product appends as evidence only: no projection is built from them
     #: (session/agent_event_log.py keeps the kernel's own).
     evidence_kinds: frozenset[str] = frozenset()
+    #: Tools whose own call may file an ordinary question (it resumes as ``question``).
+    question_tools: frozenset[str] = frozenset()
     plugins: tuple[Plugin, ...] = ()
     #: Plugins added with ``required=True``: the product cannot run without them.
     required_plugins: frozenset[str] = frozenset()
@@ -343,7 +346,26 @@ class KernelExtensions:
         for other in self.question_continuations.values():
             if set(tools) & set(getattr(other, "tools", ())):
                 raise ValueError(f"question continuation {handler.kind!r} names a tool {other.kind!r} names")
+        if set(tools) & self.question_tools:
+            raise ValueError(f"question continuation {handler.kind!r} names a registered question tool")
         self.question_continuations = {**self.question_continuations, handler.kind: handler}
+
+    def add_question_tools(self, tools) -> None:
+        """Tools of this product whose own call may file an ordinary question (a card, a confirmation).
+
+        Its answer resumes as ``question``. ``question.ask`` refuses a question
+        filed from any other tool's call, unless a registered continuation
+        names that tool in its ``tools``.
+        """
+        self._open()
+        tools = frozenset(tools)
+        if not all(isinstance(tool, str) and 1 <= len(tool) <= 128 for tool in tools):
+            raise IncompleteRegistration(f"question tools must be tool ids: {sorted(map(repr, tools))}")
+        taken = tools & (self.question_tools | {tool for handler in self.question_continuations.values()
+                                                for tool in getattr(handler, "tools", ())})
+        if taken:
+            raise ValueError(f"question tools already registered: {', '.join(sorted(taken))}")
+        self.question_tools = self.question_tools | tools
 
     def add_answer_interpreter(self, interpreter: AnswerInterpreter) -> None:
         self._open()

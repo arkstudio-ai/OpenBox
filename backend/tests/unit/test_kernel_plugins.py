@@ -118,7 +118,7 @@ def _rendered_without(monkeypatch, dropped):
     ("project", "`project.brief`"),
     ("platform.tool_packs", "`platform.delivery`"),
     ("video", "`video_model_switch`"),
-    ("image", "`image_gen`"),
+    ("image", "`image_gen`（`reconcile`）"),  # Light names image_gen too, as a question tool
     ("trends", "`tool_catalogs`：`trends`"),
     ("publish", "`publish.douyin`"),
     ("autopilot", "`tool_catalogs`：`autopilot`"),

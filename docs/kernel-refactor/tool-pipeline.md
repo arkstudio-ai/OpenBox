@@ -138,6 +138,7 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 - 内核只认 `question` 和 `plan_enter` 两种（`KERNEL_CONTINUATIONS`），其余种类由产品注册 `ContinuationHandler.apply_locked(db, session, row, answer)`，答复和拒绝都交给它。
 - 答复了的 `question` 先按 `order` 交给 `AnswerInterpreter.interpret_locked`，第一个非 None 的结果生效；都不认领时用内核原来的文字。
 - 卡片种类（`question/cards.py`）从注册表读；`cards.register()` 还在，只给运行时登记（测试）用。
+- 哪些工具的调用能发普通提问（卡片、确认）由产品登记（`add_question_tools`），答复按 `question` 续跑。内核只列自己的 `question` 和 `plan_enter`；没登记的工具发提问会被拒绝。
 
 | 注册 | 内容 | 谁注册 |
 |---|---|---|
@@ -147,6 +148,7 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 | 解读 100 / 200 / 300 | Task 准备的选择、放置位置、确认卡 | `AssistantPlugin` |
 | 解读 400 | 桌面接管卡 | `ProductToolsPlugin`（`tool/product_plugin.py`） |
 | 卡片种类 | `video_model_switch`、`light_example_pick` | `ProductToolsPlugin` |
+| 提问工具 | 确认卡的 8 个工具；`example_pick`、`media_template` 和样例卡拦下的 `image_gen`、`footage_analyze`；`video_generate`；`desktop_takeover` | `AssistantPlugin`、`LightPromptPlugin`、`VideoToolPacks`、`ProductToolsPlugin` |
 
 顺序就是原来分支的顺序。所有处理器都在锁住会话的那个事务里运行，拿到的是同一个 `db`，调用位置和原来完全一样；代码是原样搬过去的（`memory/continuations.py`、`assistant/plugin.py`、`tool/desktop_takeover.py`）。没注册的种类：拒绝时得到通用的"Question skipped"，答复时报"Unknown saved question continuation"，和原来遇到未知种类一样。
 

@@ -24,6 +24,16 @@ from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 pytestmark = pytest.mark.usefixtures("production_tokenizer")
 
 
+def _window(monkeypatch, limit):
+    """One context window for the compaction threshold and the output allowance it reserves.
+
+    The product chat model declares a 1.05M window; a smaller one also caps
+    its output allowance at half the window (agent.model.capabilities).
+    """
+    monkeypatch.setattr(compaction, "get_model_context_limit", limit)
+    monkeypatch.setattr("agent.model.capabilities.get_model_context_limit", limit)
+
+
 @pytest.mark.parametrize("trigger", ["automatic", "provider-overflow", "manual"])
 async def test_compaction_and_continuation_use_the_fixed_model(
     state, long_chat, monkeypatch, trigger,
@@ -39,9 +49,7 @@ async def test_compaction_and_continuation_use_the_fixed_model(
     ))
     get_config().mcp_filter_model = "test/unrelated-helper"
     # Give the fixed model a different limit from the historical models.
-    monkeypatch.setattr(compaction, "get_model_context_limit", lambda model: (
-        60000 if model == PRODUCT_CHAT_MODEL else 128000
-    ))
+    _window(monkeypatch, lambda model: 60000 if model == PRODUCT_CHAT_MODEL else 128000)
     ids = await _seed("s1", "u1", turns=5)
     if trigger == "automatic":
         # The old user turn exceeds 80% of the agent's window, but fits the
@@ -86,7 +94,7 @@ async def test_compaction_and_continuation_use_the_fixed_model(
 async def test_automatic_compaction_uses_fresh_usage_and_does_not_repeat_after_success(
     state, long_chat, monkeypatch, previous_input, fresh_input,
 ):
-    monkeypatch.setattr(compaction, "get_model_context_limit", lambda _: 128000)
+    _window(monkeypatch, lambda _: 128000)
     ids = await _seed("s1", "u1", turns=5)
     async with get_db_session() as db:
         await db.execute(update(Message).where(Message.id == ids[-1]).values(

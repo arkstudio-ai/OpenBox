@@ -24,8 +24,11 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # 31 / 169: TurnHook's request check and revision fragment became a context source's
     # projection and per-turn contribution when plan mode became one plugin (重构 3).
     # 31 / 170: turn.stopping's ``stopping`` took the loop's cron result flush (重构 17).
+    # 31 / 176: the execution space provider opens, refuses, prepares, finishes, fills and
+    # releases a session's space: what the loop, the Inbox, session deletion and snapshots
+    # imported from the sandbox (重构 20). The kernel imports no sandbox module.
     assert len(interfaces) <= 31
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 170
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 176
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.
@@ -33,7 +36,7 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
         declared = {name for cls in protocol.__mro__ if cls.__module__ == contracts.__name__
                     for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}
         assert not declared.difference(interface.methods, interface.optional), interface.protocol
-    assert len(_Run.__slots__) <= 75
+    assert len(_Run.__slots__) <= 73
     assert len(_StepRequest.__slots__) <= 15
     assert len(_StepReply.__slots__) <= 5
     assert len(_ProviderStep.__slots__) <= 17

@@ -60,6 +60,7 @@
 | [`registry`](../../backend/agent/extensions/registry.py) | `KernelExtensions.mount` | `KernelExtensions.start_background`、`KernelExtensions.stop_background`、`KernelExtensions.shutdown` |  | `KernelExtensions.startup` |
 | [`runs`](../../backend/agent/extensions/runs.py) | `effect_adapters`、`handled_claim_kinds`、`require_handled_claims`、`hold_locked`、`require_unheld_locked`、`hold_of`、`require_unheld`、`choose_agent`、`chat_route`、`follow_through_reminder`、`run_stopping` | `run_recovery_phase`、`run_recovery_hooks`、`refusal_of`、`outcome_of`、`refused`、`observe` |  |  |
 | [`sessions`](../../backend/agent/extensions/sessions.py) | `session_kind`、`agent_session_kind`、`reserved_agents`、`owner_only_kinds`、`reserved_tools`、`guard_history_part`、`session_created_locked`、`suggestion_context`、`reaction_reasons`、`evidence_kinds` |  |  |  |
+| [`spaces`](../../backend/agent/extensions/spaces.py) | `open_execution_space`、`prepare_execution_space`、`finish_execution_space`、`transfer_assets`、`release_execution_space` | `execution_space_refusal` |  |  |
 | [`tools`](../../backend/agent/extensions/tools.py) | `catalog_tools`、`spending_tools`、`pack_tools`、`check_before_call`、`before_tool_call`、`admit_tool_call`、`run_tool_call`、`tool_restrictions` | `stops_tool_call` | `admit_pack_tools` |  |
 <!-- /generated:failure-policies -->
 
@@ -289,7 +290,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 
 ## 第二轮：工具流水线、内置工具目录、提问续跑、执行空间（2026-11-29）
 
-新增的接口（`ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolFinisher`（没有实现者，2026-12 删除）、`ToolCatalog`、`ContinuationHandler`、`AnswerInterpreter`、卡片种类、`ExecutionSpace`）、调用时机、顺序、事务和已注册的值见 `docs/kernel-refactor/tool-pipeline.md`。`MemoryCleanup` 多注册了 `memory_forget` 续跑，`MemoryPlugin` 多注册了 `memory_proposal` 续跑。
+新增的接口（`ToolGuard`、`ToolAdmission`、`ToolWrapper`、`ToolFinisher`（没有实现者，2026-12 删除）、`ToolCatalog`、`ContinuationHandler`、`AnswerInterpreter`、卡片种类、`ExecutionSpace`（2026-12 改为 `ExecutionSpaceProvider`））、调用时机、顺序、事务和已注册的值见 `docs/kernel-refactor/tool-pipeline.md`。`MemoryCleanup` 多注册了 `memory_forget` 续跑，`MemoryPlugin` 多注册了 `memory_proposal` 续跑。
 
 ## 工具包的两个可选方法（第二轮 B3、B4，2026-11-29）
 

@@ -143,7 +143,8 @@ class KernelExtensions:
     answer_interpreters: tuple[AnswerInterpreter, ...] = ()
     #: ``question.cards.CardKind`` by kind.
     card_kinds: Mapping[str, Any] = field(default_factory=dict)
-    #: ``agent.execution_space.ExecutionSpace``; None means every call uses ``ctx.sandbox``.
+    #: ``agent.execution_space.ExecutionSpaceProvider``; None: a run opens no space, and a
+    #: call's file system and process runner are its ``ctx.sandbox``.
     execution_space: Any = None
     context_sources: tuple[ContextSource, ...] = ()
     settlement_participants: tuple[SettlementParticipant, ...] = ()

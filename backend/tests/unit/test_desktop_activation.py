@@ -361,30 +361,46 @@ async def test_expiry_during_setup_revokes_on_next_sweep(account):
     ecd.disconnect_desktop_sessions.assert_awaited_once()
 
 
-@pytest.mark.parametrize("unavailable", ["free", "preparing"])
+#: What the run records and tells the model for each way its desktop is unavailable.
+_UNAVAILABLE = {
+    "free": SandboxSubscriptionRequired().payload,
+    "preparing": {"code": "DESKTOP_NOT_READY", "state": "creating",
+                  "detail": "无影云正在准备或暂不可用。普通对话可继续，sandbox 准备好后请重试执行。"},
+    "assigning": {"code": "DESKTOP_NOT_READY", "state": "assigning",
+                  "detail": "无影云正在完成分配。普通对话可继续，桌面就绪后请重试执行。"},
+}
+
+
+@pytest.mark.parametrize("unavailable", ["free", "preparing", "assigning"])
 async def test_real_agent_loop_can_reply_without_sandbox(account, monkeypatch, unavailable):
     from agent import loop, processor
     from sandbox import sandbox_manager
     from sandbox.wuying_desktop_service import DesktopNotReady
     from session.session import create_session, create_user_message, get_messages
 
-    if unavailable == "preparing":
+    if unavailable != "free":
         await order_for(account)
     # kv_store is migration-owned, not part of ORM create_all in the fixture.
     async with get_db_session() as db:
         await db.execute(text("CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)"))
     session = await create_session(user_id=account.user_id, title="Plain chat", model="gpt-5.6-luna")
     await create_user_message(session_id=session.id, text="你好", agent="build", model=session.model, user_id=account.user_id)
-    denied = SandboxSubscriptionRequired() if unavailable == "free" else DesktopNotReady({"state": "creating"})
-    monkeypatch.setattr(sandbox_manager, "get_client", AsyncMock(side_effect=denied))
+    if unavailable == "assigning":
+        # A pooled desktop still finishing its claim answers, but admits no tools yet.
+        monkeypatch.setattr(sandbox_manager, "get_client", AsyncMock(return_value=SimpleNamespace(desktop_id="d1")))
+        monkeypatch.setattr("sandbox.wuying_desktop_service.unsettled_pool_state", AsyncMock(return_value="assigning"))
+    else:
+        denied = SandboxSubscriptionRequired() if unavailable == "free" else DesktopNotReady(
+            {"state": "creating", "api_key": "never-copy-this"})
+        monkeypatch.setattr(sandbox_manager, "get_client", AsyncMock(side_effect=denied))
     monkeypatch.setattr(loop, "_ensure_title", AsyncMock())
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
     calls = []
     async def stream(**kwargs):
         calls.append(kwargs)
         assert kwargs["ctx"].sandbox is None
-        assert kwargs["ctx"].sandbox_error["code"] == (
-            "SANDBOX_SUBSCRIPTION_REQUIRED" if unavailable == "free" else "DESKTOP_NOT_READY")
+        assert kwargs["ctx"].sandbox_error == _UNAVAILABLE[unavailable]
+        assert "Sandbox availability: " + _UNAVAILABLE[unavailable]["detail"] in str([kwargs["system"], kwargs["messages"]])
         yield {"type": "text_delta", "text": "你好，可以正常聊天。"}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 1, "output": 1}}
     monkeypatch.setattr(processor, "stream_llm", stream)

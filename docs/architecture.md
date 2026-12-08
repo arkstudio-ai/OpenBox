@@ -33,7 +33,7 @@ Agent 循环之外只要完整答复的调用方（会话标题、bash 空闲判
 
 用户点选的 Skill 由历史投影插件按当前权限送入本轮模型请求，点选与模型自主调用分别准入。同一回合的补充输入和压缩续跑均重新核验选择，内置条目只在来源及覆盖关系仍可确认时进入正文。所选正文自身达到当前模型的输入预算时，直接提示减少所列选择。自动压缩后，插件通过 Driver 触发消息和已消费的输入批次找回本轮选择，重新核验来源、正文和权限。Skill 目录、搜索和工具准入共用同一权限判断，平台规则或父 Agent 禁止的 Skill 不会出现在目录中。普通任务可以根据短目录直接用 `skill` 加载，或先用 `skill_search` 搜索用户安装的工作流。[Skill 生命周期](SKILL_PROVIDER_LIFECYCLE.md) · [选择投影](../backend/skill/selection.py)
 
-每次 provider 尝试冻结工具的规范 ID、可执行范围、线上别名、绑定摘要和方言。便携发现模式中，本步搜索结果从下一步才可调用。批量子调用同样先解析本次请求的别名，再检查权限和执行范围。路径审批和实际文件读写、命令启动与取消绑定到当次执行空间。[工具绑定](../backend/agent/tools/runtime.py) · [工具流水线](kernel-refactor/tool-pipeline.md) · [执行空间](../backend/agent/execution_space.py)
+每次 provider 尝试冻结工具的规范 ID、可执行范围、线上别名、绑定摘要和方言。便携发现模式中，本步搜索结果从下一步才可调用。批量子调用同样先解析本次请求的别名，再检查权限和执行范围。路径审批和实际文件读写、命令启动与取消绑定到当次执行空间。执行空间由插件注册的提供者打开、准备、收尾、接收附件和释放，打不开时由它说明原因，运行继续普通对话，内核不导入沙箱模块。[工具绑定](../backend/agent/tools/runtime.py) · [工具流水线](kernel-refactor/tool-pipeline.md) · [执行空间](../backend/agent/execution_space.py)
 
 Light 为海报、视频等制作会话选择工作流，将按钮动作、工具白名单、输出语言和回执结算放在同一产品内。海报文案保存后才能结束准备；已生成海报需要模型检查成图再交付。视频按模板检查工具、动作和终态，暂停时保留原始错误。普通聊天沿用语言提示并隐藏按钮专用工具。[Light 工作流](../backend/light/workflow.py) · [工作流选择](../backend/agent/tools/catalogue_sources.py)
 

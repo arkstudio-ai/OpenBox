@@ -27,8 +27,8 @@ async def _require_no_run(session_id: str) -> None:
 
 
 async def _sandbox(session_id: str, user_id: str):
-    from sandbox import sandbox_manager
-    return await sandbox_manager.get_client(session_id, user_id=user_id)
+    from agent.extensions import open_execution_space
+    return await open_execution_space(session_id, user_id)
 
 
 async def _begin_restore(session_id: str, user_id: str, *, operation: str,

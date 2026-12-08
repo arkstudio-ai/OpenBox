@@ -1,16 +1,23 @@
-"""The file and process interfaces a tool executes through (docs/KERNEL_DSH_COMPARISON_20261128.md section 8).
+"""Where a session's tools execute, and the file and process interfaces they execute through
+(docs/KERNEL_DSH_COMPARISON_20261128.md section 8).
+
+The registered ``ExecutionSpaceProvider`` (``KernelExtensions.set_execution_space``)
+opens a session's execution space for a run, prepares it before the first
+tool, transfers attachments into it and releases it when the session is
+deleted; ``refusal`` reads why it is unavailable. The run keeps the opened
+space as ``ctx.sandbox``. With no provider registered a run has no space.
 
 A tool reads and writes files through ``ctx.files`` and runs commands through
-``ctx.processes`` instead of reaching into the sandbox client. Both protocols
+``ctx.processes`` instead of reaching into the space. Both protocols
 describe operations implemented by the sandbox client over the shipped Action
 Server routes. Modification time and removal also belong to the file system,
 so file tools never run a shell in a different namespace to inspect a file.
+Which objects a call gets is the provider's ``files`` and ``processes``; with
+none registered both are the call's ``ctx.sandbox``.
 
-Which objects a call gets is decided by the registered execution space
-(``KernelExtensions.set_execution_space``); with none registered both are the
-call's ``ctx.sandbox``, which is what every tool used before. The kernel never
-imports the sandbox package: the value types a caller builds (``PathTarget``)
-live here, and the results are described structurally.
+The kernel never imports the sandbox package: the value types a caller builds
+(``PathTarget``, ``SpaceRefusal``, ``AssetDeliveryError``) live here, and the
+results are described structurally.
 
 The resource fence around sandbox requests (``sandbox.resource_operation``)
 belongs to the client's transport, not to these interfaces: another
@@ -23,7 +30,7 @@ import shlex
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Protocol, runtime_checkable
+from typing import Any, AsyncIterator, Mapping, Protocol, Sequence, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -143,14 +150,78 @@ async def remove_file(files, path: str) -> None:
         await shell_remove_file(files, path)
 
 
-class ExecutionSpace(Protocol):
-    """Chooses the file system and the process runner of one tool call.
+@dataclass(frozen=True, slots=True)
+class SpaceRefusal:
+    """Why a session's execution space cannot serve it now (``ExecutionSpaceProvider.refusal``).
 
-    Optional ``kind(ctx) -> str``: what kind of space the call runs in when it
-    has one, for spaces whose calls differ in kind (``execution_space_kind``).
+    The run goes on as plain conversation: it records ``evidence``
+    (``ctx.sandbox_error``, ``code`` and ``detail`` among it) and tells the
+    model ``detail``. ``retryable`` False: it lasts until the person acts (a
+    subscription), so an attachment waiting for it settles instead of retrying.
+    """
+
+    code: str
+    detail: str
+    evidence: Mapping[str, Any]
+    retryable: bool
+
+
+class AssetDeliveryError(RuntimeError):
+    """Claimed input cannot run before its attachments are in the execution space.
+
+    Raised by ``ExecutionSpaceProvider.transfer`` and by the Inbox's own
+    checks; ``code`` is one the Inbox records (``agent.inbox``), and False
+    ``retryable`` settles the input instead of trying again.
+    """
+
+    def __init__(self, *, expected_asset_ids, missing_asset_ids, code="delivery_failed", retryable=True):
+        self.expected_asset_ids = tuple(expected_asset_ids)
+        self.missing_asset_ids = tuple(missing_asset_ids)
+        self.code = code
+        self.retryable = retryable
+        super().__init__("Attachment delivery incomplete")
+
+
+class ExecutionSpaceProvider(Protocol):
+    """Opens a session's execution space and chooses the file system and process runner of each call.
+
+    The space ``open`` returns is the run's ``ctx.sandbox`` and is what
+    ``prepare`` and ``finish`` receive. Optional ``kind(ctx) -> str``: what
+    kind of space the call runs in when it has one, for spaces whose calls
+    differ in kind (``execution_space_kind``).
     """
 
     name: str
+
+    async def open(self, session_id: str, user_id: str, *, run=None) -> Any:
+        """``session_id``'s space for ``user_id``; None when it has none.
+
+        ``run`` is the Session a run opens it for: the space then checks up
+        front what the run's tools will need, and leaves the session's
+        directory to ``prepare``. Raises what ``refusal`` reads when the space
+        is unavailable; anything else reaches the caller.
+        """
+
+    def refusal(self, error: BaseException) -> SpaceRefusal | None:
+        """``error`` as the space being unavailable, else None. No I/O: it runs in exception handlers."""
+
+    async def prepare(self, space, session_id: str) -> None:
+        """Before a run's first tool that needs it: the session's working directory in ``space``."""
+
+    async def finish(self, space) -> None:
+        """The run that opened ``space`` completed its turn: what only that turn needed may be reclaimed."""
+
+    async def transfer(self, session_id: str, user_id: str, asset_ids: Sequence[str], *,
+                       expected_asset_ids: Sequence[str], delivery_id: str | None = None) -> None:
+        """Put claimed input's attachments into the session's space, each once per origin.
+
+        ``delivery_id`` is the Inbox item that carries them; without one the
+        run's trigger message does. Raises ``AssetDeliveryError`` or what
+        ``refusal`` reads when they cannot all land.
+        """
+
+    async def release(self, session_id: str, user_id: str) -> None:
+        """The session is deleted: drop what this process holds for it in its space."""
 
     def files(self, ctx) -> FileSystem | None: ...
 

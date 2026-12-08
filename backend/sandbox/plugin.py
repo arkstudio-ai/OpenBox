@@ -3,7 +3,9 @@
 The tool hook that fences every sandbox request a tool body makes
 (``sandbox.resource_operation.run_tool_resource_scope``), the outermost
 ``tool.around`` the body, as ``define_tool`` called it before; the execution
-space; the effect adapters of the desktop requests it sends; the evidence
+space provider (``SandboxExecutionSpace``: opening a run's space, reading its
+refusals, preparing the session directory, releasing the managed cache,
+delivering attachments and releasing a deleted session); the effect adapters of the desktop requests it sends; the evidence
 kind its runtime operations append; and the system prompt's sections about
 the workspace (sandbox/prompt.py). Its lifecycle reconciles the provider,
 starts the desktop activation sweep and Wuying's fleet patrol, and releases
@@ -31,10 +33,80 @@ class ToolResourceScope:
         return await run_tool_resource_scope(call.ctx, call.tool_id, call.args, proceed)
 
 
+#: Why a run talks without its desktop (``SpaceRefusal.detail``); clients and prompts show them as written.
+DESKTOP_ASSIGNING = "无影云正在完成分配。普通对话可继续，桌面就绪后请重试执行。"
+DESKTOP_NOT_READY = "无影云正在准备或暂不可用。普通对话可继续，sandbox 准备好后请重试执行。"
+
+
+class DesktopAssigning(Exception):
+    """A pooled desktop still finishing its claim answers on its channel but admits no tools yet."""
+
+    def __init__(self, state: str):
+        super().__init__(state)
+        self.state = state
+
+
 class SandboxExecutionSpace:
-    """File and process operations in the disposable sandbox or bound physical desktop."""
+    """The disposable sandbox or the bound physical desktop, through the sandbox manager.
+
+    Each method resolves the sandbox function when it is called, so a test
+    that patches ``sandbox_manager`` or a sandbox module still reaches it.
+    """
 
     name = "sandbox"
+
+    async def open(self, session_id, user_id, *, run=None):
+        from sandbox import sandbox_manager
+        if run is None:
+            return await sandbox_manager.get_client(session_id, user_id=user_id)
+        from sandbox.entitlement import require_sandbox_subscription, subscription_sandbox_enabled
+        if subscription_sandbox_enabled():
+            await require_sandbox_subscription(run.workspace_id)
+        # A conversation needs the scoped catalogue, not a health round trip
+        # or the directory; ``prepare`` makes the directory before a tool.
+        client = await sandbox_manager.get_client(session_id, user_id=user_id, prepare=False)
+        if client is not None and getattr(client, "desktop_id", ""):
+            from sandbox.wuying_desktop_service import unsettled_pool_state
+            unsettled = await unsettled_pool_state(client.desktop_id)
+            if unsettled is not None:
+                raise DesktopAssigning(unsettled)
+        return client
+
+    def refusal(self, error):
+        from agent.execution_space import SpaceRefusal
+        from sandbox.entitlement import SandboxSubscriptionRequired
+        from sandbox.privacy import PrivateRuntimeUnavailable
+        from sandbox.wuying_desktop_service import DesktopNotReady
+        if isinstance(error, SandboxSubscriptionRequired):
+            return SpaceRefusal(error.code, error.detail, error.payload, retryable=False)
+        if isinstance(error, (DesktopAssigning, DesktopNotReady)):
+            # A not-ready status payload can hold instance credentials and
+            # endpoints: only its state is kept.
+            assigning = isinstance(error, DesktopAssigning)
+            detail = DESKTOP_ASSIGNING if assigning else DESKTOP_NOT_READY
+            state = error.state if assigning else error.payload.get("state")
+            return SpaceRefusal("DESKTOP_NOT_READY", detail,
+                                {"code": "DESKTOP_NOT_READY", "state": state, "detail": detail}, retryable=True)
+        if isinstance(error, PrivateRuntimeUnavailable):
+            return SpaceRefusal(error.code, error.payload["detail"], error.payload, retryable=False)
+        return None
+
+    async def prepare(self, space, session_id):
+        from sandbox import sandbox_manager
+        await sandbox_manager.ensure_session_dir(space, session_id)
+
+    async def finish(self, space):
+        from sandbox.managed_cache import release_completed
+        await release_completed(space)
+
+    async def transfer(self, session_id, user_id, asset_ids, *, expected_asset_ids, delivery_id=None):
+        from sandbox import assets
+        await assets.deliver_asset_ids(session_id, user_id, asset_ids, expected_asset_ids=expected_asset_ids,
+                                       delivery_id=delivery_id)
+
+    async def release(self, session_id, user_id):
+        from sandbox import sandbox_manager
+        await sandbox_manager.release(session_id, user_id=user_id)
 
     def files(self, ctx):
         return ctx.sandbox

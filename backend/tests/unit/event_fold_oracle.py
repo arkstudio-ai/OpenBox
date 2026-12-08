@@ -16,6 +16,7 @@ import hashlib
 import re
 from typing import Any
 
+from agent.extensions import evidence_kinds
 from models.message import MessageWithParts
 from session.agent_event_log import (
     EVENT_SCHEMA_VERSION,
@@ -192,7 +193,9 @@ def oracle_public(
         # compaction replacement describes which projected Surface range its
         # summary shadows, while the compatible SQL Surface continues to keep
         # the visible transcript rows.  Fork lineage likewise never inserts or
-        # removes a Message by itself.
+        # removes a Message by itself.  Products register their evidence kinds
+        # (refactor 24): the kernel's own are listed here. Evidence of a kind
+        # this reader does not know is skipped when it is marked ignorable.
         if kind in {
             "turn.started",
             "turn.finished",
@@ -202,52 +205,13 @@ def oracle_public(
             "surface.model_import",
             "provider.transcript",
             "model.requested",
-            "resource.runtime_requested",
-            "resource.observed",
             "attachment.delivery_failed",
             "session.forked",
             "inbox.accepted",
             "inbox.claimed",
             "inbox.canceled",
             "inbox.settled",
-            "assistant.submission.accepted",
-            "assistant.isolation.created",
-            "assistant.task.linked",
-            "assistant.queue.claimed",
-            "assistant.continuation.queued",
-            "assistant.continuation.resolved",
-            "assistant.continuation.sources_projected",
-            "assistant.budget.started",
-            "assistant.budget.request",
-            "assistant.budget.tool",
-            "assistant.task.changed",
-            "assistant.submission.applied",
-            "assistant.control.changed",
-            "assistant.request.changed",
-            "assistant.permission.asked",
-            "assistant.permission.closed",
-            "assistant.request.displayed",
-            "assistant.control.accepted",
-            "assistant.control.observed",
-            "assistant.control.resumed",
-            "assistant.control.blocked",
-            "assistant.execution.completed",
-            "assistant.result.accepted",
-            "assistant.result.processed",
-            "assistant.report.failed",
-            "assistant.report.sources_read",
-            "assistant.report.sources_projected",
-            "assistant.result.sources_read",
-            "assistant.history.read",
-            "assistant.business.read",
-            "assistant.message.committed",
-            "assistant.context.consumed",
-            "assistant.decision.proposed",
-            "assistant.decision.recorded",
-            "assistant.compaction.requested",
-            "assistant.compaction.consumed",
-            "assistant.compaction.committed",
-        }:
+        } or kind in evidence_kinds() or payload.get("ignorable") is True:
             continue
         raise AgentEventProjectionError(f"unsupported Agent event kind: {kind}")
 

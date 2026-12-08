@@ -27,6 +27,41 @@ def test_the_entry_point_registers_what_the_kernel_used_to_import():
     assert set(registry.card_kinds) == {"video_model_switch", "light_example_pick", "media_template_save"}
 
 
+def test_each_product_registers_the_tools_whose_own_call_files_its_cards():
+    from question.question import QUESTION_TOOL_CONTINUATIONS, _tool_continuation
+
+    assert QUESTION_TOOL_CONTINUATIONS == {"question": "question", "plan_enter": "plan_enter"}
+    registry = main._build_kernel_extensions(None)
+    owners = {item.name: item.plugin for item in registry.registrations if item.slot == "question_tools"}
+    assert owners == {
+        "desktop_takeover": "tool.products", "video_generate": "video",
+        **dict.fromkeys(("tasks.followup", "tasks.submit", "assets.attach", "requests.answer", "requests.revise",
+                         "projects.delete", "sessions.delete", "tasks.delete"), "assistant"),
+        **dict.fromkeys(("example_pick", "media_template", "image_gen", "footage_analyze"), "light.prompt"),
+    }
+    with ext.use(registry):
+        assert {_tool_continuation(tool) for tool in owners} == {"question"}
+        assert _tool_continuation("batch") is None
+    with ext.use(ext.KernelExtensions()):
+        assert _tool_continuation("tasks.followup") is None and _tool_continuation("question") == "question"
+
+
+def test_a_question_tool_resumes_one_kind():
+    registry = ext.KernelExtensions()
+    registry.add_question_tools({"card_tool"})
+    with pytest.raises(ValueError, match="already registered"):
+        registry.add_question_tools({"card_tool"})
+    with pytest.raises(ValueError, match="registered question tool"):
+        registry.add_question_continuation(SimpleNamespace(kind="custom", apply_locked=_apply_nothing,
+                                                           tools=frozenset({"card_tool"})))
+    registry.add_question_continuation(SimpleNamespace(kind="custom", apply_locked=_apply_nothing,
+                                                       tools=frozenset({"custom_tool"})))
+    with pytest.raises(ValueError, match="already registered"):
+        registry.add_question_tools({"custom_tool"})
+    with pytest.raises(TypeError, match="tool ids"):
+        registry.add_question_tools({""})
+
+
 def test_the_forget_card_stays_with_the_cleanup_unit():
     from memory.plugin import MemoryCleanup
     registry = ext.KernelExtensions().add(MemoryCleanup())

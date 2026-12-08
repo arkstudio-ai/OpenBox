@@ -1,6 +1,6 @@
 # 权限审批改成持久的提问卡片
 
-- 状态：草案
+- 状态：已采纳
 - 负责模块：权限（`backend/permission/permission.py`、`backend/agent/tools/permission.py`）、提问（`backend/question/`）、助理（`backend/assistant/`）、Web 与 Flutter 聊天
 - 基于：`v2@67c07576` · 关联：[v2 审查修复](v2-review-fixes.md#八会话恢复与子-agent)的重构 25「持久审批」，[实施顺序](v2-review-fixes.md#实施顺序)第 6 批；缺陷 28（「始终允许」的范围）；依赖[一个运行只有一个租约](run-single-lease.md)
 
@@ -137,7 +137,7 @@ Task 会话里的审批卡片经 `bind_question_locked` 绑定到 Task，回复�
 - 助理请求读取里的 `permission` 分支（[request_reads.py:68-73](../../backend/assistant/request_reads.py#L68-L73)）和 `api/assistant.py` 的 `kind="permission"`（[assistant.py:412](../../backend/api/assistant.py#L412)、[435](../../backend/api/assistant.py#L435)）。为旧 App，`kind=permission` 在过渡发布里返回空列表。
 - 助理对话里「好」「不行」的判断（[request_reply.py:56-60](../../backend/assistant/request_reply.py#L56-L60)）改为对 `approval` 卡片选「允许一次」或「拒绝」。
 
-助理写的账户级规则（`project_id IS NULL`）已经在库里，`_rules_for` 仍会读它们（[permission.py:119-124](../../backend/permission/permission.py#L119-L124)）。是否清理见待拍板。
+助理写的账户级规则（`project_id IS NULL`）已经在库里，`_rules_for` 仍会读它们（[permission.py:119-124](../../backend/permission/permission.py#L119-L124)）。处理办法见下文「已定」。
 
 ### 删除的内核部分
 
@@ -222,12 +222,14 @@ Task 会话里的审批卡片经 `bind_question_locked` 绑定到 Task，回复�
 - 交付时更新[内核架构](../architecture.md#事务与恢复)：审批是持久卡片，与提问同一条恢复路径。更新[插件契约](../kernel-refactor/plugin-interfaces.md)，删去 `ApprovalInteraction`。在[修复计划](v2-review-fixes.md)的重构 25 下记录落地提交。
 - 实际提交、验证环境和结果在实施时填入本节。
 
-待拍板：
+已定（2026-12-08，按「自主决定」的授权）：
 
-| 问题 | 由谁或凭什么决定 |
-|---|---|
-| 活着时 5 分钟到点是失败（本稿）还是挂起 | 负责人。挂起需要先有准备阶段挂起的测试 |
-| /v1 合作方能否看到并回答审批卡片 | 产品与合作方对接人。开放就更新合作方文档；不开放就在 `public.py` 过滤 `kind == "approval"`，合作方会话的审批仍到点失败 |
-| 定时任务会话的审批 | 定时任务没有人在看。建议与今天一样到点失败；若要等人回答，需要通知能到达定时任务的主人，`question_waiting` 目前跳过 `cron` 会话 |
-| 助理以前写的账户级规则（`project_id IS NULL`）是否清理或改成项目级 | 与缺陷 28 一起定。先查 gw2 上这类行的数量 |
-| 届时是否已改蓝绿切换 | 运维。若已改，D1 之前先发「未知续跑类型改为稍后重试」的小改动 |
+| 问题 | 决定 | 理由 |
+|---|---|---|
+| 活着时 5 分钟到点是失败还是挂起 | 按本稿，到点失败 | 与今天的行为一致。挂起要先有准备阶段挂起的测试，留给以后单独评估 |
+| /v1 合作方能否看到并回答审批卡片 | 不开放。`public.py` 过滤 `kind == "approval"`，合作方会话的审批仍到点失败 | 今天 /v1 没有权限接口，合作方本来就答不了。开放属于合作方接口的变化，需要产品和合作方对接人同意，并同步更新合作方文档 |
+| 定时任务会话的审批 | 到点失败，与今天一样 | 定时任务没有人在看，`question_waiting` 也跳过 `cron` 会话。让它等人回答，需要先有能通知到任务主人的渠道 |
+| 助理以前写的账户级规则（`project_id IS NULL`）怎么处理 | 不做数据迁移，存量规则照旧作为账户级规则生效，与缺陷 28 对存量规则的兼容一致。本批起，助理 Task 的审批改走卡片，「始终允许」写入会话的项目 | 清理会悄悄收回用户已经给过的授权。发布时在 gw2 上数一下这类规则，作为以后要不要清理的依据 |
+| 届时是否已改蓝绿切换 | 不论是否切换，D1 之前都先发「未知续跑类型改为稍后重试」 | 改动很小，停机切换下也无害，免得发布前再确认一次切换方式 |
+
+缺陷 28 还剩一项随本稿实施：「始终允许」按执行空间区分。`permission_rules` 新增一列，记录写入规则时会话的执行空间种类（本地沙箱、云桌面），新规则只回答同一种执行空间里的询问。存量规则这一列为空，仍对所有执行空间生效。

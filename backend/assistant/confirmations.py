@@ -29,6 +29,13 @@ EXPIRES_AFTER = timedelta(minutes=10)
 #: the same turn expires first, so the resumed call always falls within it.
 ANSWER_VALID_FOR = timedelta(minutes=30)
 SEND_TOOLS = frozenset({"tasks.followup", "assets.attach"})
+#: Writing into a workspace-visible conversation, answering for the user and
+#: deleting on the user's request ask a confirmation card first: the tools
+#: whose own call files it (registered as question tools).
+CARD_TOOLS = frozenset({
+    *SEND_TOOLS, "tasks.submit", "requests.answer", "requests.revise",
+    "projects.delete", "sessions.delete", "tasks.delete",
+})
 
 
 async def confirmed_sends(db, ctx, *, scope_only=False, inputs=None):

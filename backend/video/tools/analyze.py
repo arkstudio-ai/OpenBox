@@ -312,8 +312,9 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
                     purpose: str = "video_analyze") -> tuple[str, dict[str, Any], Any]:
     """One vision call through the model profile, metered as video_analyze.
 
-    Returns ``(report text, usage, credits)``. The kind draws on the GPT
-    quota (billing.meter), never on credits, so ``credits`` is None.
+    Returns ``(report text, usage, credits)``. ``credits`` is what the VIDEO
+    ledger charged (a partner or autopilot session) and None when the call
+    drew on the GPT quota, whose receipt exposes no credits.
     """
     from video.vision_contract import ReportTruncated, report
 
@@ -328,7 +329,9 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
                                        metered=True)
     except ReportTruncated as exc:
         raise AnalysisParseError(str(exc)) from exc
-    return text, {k: v for k, v in reply.usage.items() if k not in ("cost", "credits")}, None
+    charged = reply.usage.get("credits")
+    return (text, {k: v for k, v in reply.usage.items() if k not in ("cost", "credits")},
+            Decimal(charged) if charged is not None else None)
 
 
 # ── job plumbing ─────────────────────────────────────────────────────────────

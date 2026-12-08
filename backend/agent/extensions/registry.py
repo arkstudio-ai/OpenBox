@@ -8,7 +8,7 @@ from typing import Any, Callable, Iterator, Mapping
 from core.log import create_logger
 from .contracts import (
     AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
-    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectReconciler, FileDelivery,
+    CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectAdapter, FileDelivery,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
@@ -99,7 +99,10 @@ _EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "t
                 "chat_router": None}
 #: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
 _SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
-                    "recovery_groups": "recovery hook", "reaction_reasons": None}
+                    "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None,
+                    "question_tools": None, "spending_tools": None}
+#: Slots that hold names (a frozenset of strings), each name one registration.
+_NAME_SLOTS = frozenset({"reaction_reasons", "evidence_kinds", "question_tools"})
 
 
 def _slot_interface(slot: str) -> str | None:
@@ -170,6 +173,13 @@ class KernelExtensions:
     auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
     #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
     reaction_reasons: frozenset[str] = frozenset()
+    #: Agent event kinds a product appends as evidence only: no projection is built from them
+    #: (session/agent_event_log.py keeps the kernel's own).
+    evidence_kinds: frozenset[str] = frozenset()
+    #: Tools whose own call may file an ordinary question (it resumes as ``question``).
+    question_tools: frozenset[str] = frozenset()
+    #: ``(actions, the action a call that names none means)`` by tool: the calls that spend credits.
+    spending_tools: Mapping[str, tuple[frozenset[str], str | None]] = field(default_factory=dict)
     plugins: tuple[Plugin, ...] = ()
     #: Plugins added with ``required=True``: the product cannot run without them.
     required_plugins: frozenset[str] = frozenset()
@@ -182,7 +192,8 @@ class KernelExtensions:
     recovery_groups: dict[RecoveryPhase, tuple[RecoveryHook, ...]] = field(default_factory=dict)
     inbox_handlers: dict[type, tuple[InboxSubscription, ...]] = field(default_factory=dict)
 
-    effect_reconcilers: Mapping[str, EffectReconciler[Any, Any]] = field(default_factory=dict)
+    #: ``EffectAdapter`` by the ``adapter`` name its effects are prepared with.
+    effect_adapters: Mapping[str, EffectAdapter[Any, Any]] = field(default_factory=dict)
     #: ``agent.model.adapter.ModelAdapter`` by ``ModelProfile.channel``; a channel
     #: registered here replaces the built-in adapter of that name.
     model_adapters: Mapping[str, Any] = field(default_factory=dict)
@@ -195,13 +206,20 @@ class KernelExtensions:
         _checked(adapter, "model adapter")
         self.model_adapters = {**self.model_adapters, channel: adapter}
 
-    def add_effect_reconciler(self, adapter: str, reconciler: EffectReconciler[Any, Any]) -> None:
-        """Bind the reconciler before a worker can claim any external effects."""
+    def add_effect_adapter(self, adapter: EffectAdapter[Any, Any]) -> None:
+        """Bind an adapter before a worker can prepare, dispatch or reconcile its effects."""
         self._open()
-        if adapter in self.effect_reconcilers:
-            raise ValueError(f"external-effect reconciler already registered: {adapter}")
-        _checked(reconciler, "effect reconciler")
-        self.effect_reconcilers = {**self.effect_reconcilers, adapter: reconciler}
+        _checked(adapter, "effect adapter")
+        name = adapter.name
+        # The ledger's bound on ExternalEffect.adapter.
+        if not isinstance(name, str) or not 1 <= len(name) <= 64:
+            raise IncompleteRegistration(f"effect adapter name {name!r} is not 1..64 characters")
+        for flag in ("owner_acknowledgeable", "can_reconcile_without_handle"):
+            if not isinstance(getattr(adapter, flag), bool):
+                raise IncompleteRegistration(f"effect adapter {name!r}: {flag} must be True or False")
+        if name in self.effect_adapters:
+            raise ValueError(f"external-effect adapter already registered: {name}")
+        self.effect_adapters = {**self.effect_adapters, name: adapter}
 
     def _open(self) -> None:
         if self._sealed:
@@ -245,8 +263,8 @@ class KernelExtensions:
             if slot in _EMPTY_SLOTS:
                 if value is not _EMPTY_SLOTS[slot]:
                     found.append(_entry(slot, _label(value), value))
-            elif slot == "reaction_reasons":
-                found += [_entry(slot, reason, reason) for reason in sorted(value)]
+            elif slot in _NAME_SLOTS:
+                found += [_entry(slot, name, name) for name in sorted(value)]
             elif slot in ("recovery_groups", "inbox_handlers"):
                 found += [_entry(slot, f"{getattr(key, 'name', None) or getattr(key, '__name__', key)}: {_label(item)}",
                                  item) for key, items in value.items() for item in items]
@@ -338,7 +356,43 @@ class KernelExtensions:
         for other in self.question_continuations.values():
             if set(tools) & set(getattr(other, "tools", ())):
                 raise ValueError(f"question continuation {handler.kind!r} names a tool {other.kind!r} names")
+        if set(tools) & self.question_tools:
+            raise ValueError(f"question continuation {handler.kind!r} names a registered question tool")
         self.question_continuations = {**self.question_continuations, handler.kind: handler}
+
+    def add_question_tools(self, tools) -> None:
+        """Tools of this product whose own call may file an ordinary question (a card, a confirmation).
+
+        Its answer resumes as ``question``. ``question.ask`` refuses a question
+        filed from any other tool's call, unless a registered continuation
+        names that tool in its ``tools``.
+        """
+        self._open()
+        tools = frozenset(tools)
+        if not all(isinstance(tool, str) and 1 <= len(tool) <= 128 for tool in tools):
+            raise IncompleteRegistration(f"question tools must be tool ids: {sorted(map(repr, tools))}")
+        taken = tools & (self.question_tools | {tool for handler in self.question_continuations.values()
+                                                for tool in getattr(handler, "tools", ())})
+        if taken:
+            raise ValueError(f"question tools already registered: {', '.join(sorted(taken))}")
+        self.question_tools = self.question_tools | tools
+
+    def add_spending_tool(self, tool: str, actions, *, default_action: str | None = None) -> None:
+        """Calls of ``tool`` whose ``action`` is one of ``actions`` spend credits.
+
+        ``default_action`` is what a call that names no action does. A skipped
+        or expired card stands against these calls until the person says
+        something new (question/skip_gate.py).
+        """
+        self._open()
+        actions = frozenset(actions)
+        if (not isinstance(tool, str) or not tool or not actions
+                or not all(isinstance(action, str) and action for action in actions)
+                or default_action is not None and not isinstance(default_action, str)):
+            raise IncompleteRegistration(f"spending tool {tool!r} must name its paying actions")
+        if tool in self.spending_tools:
+            raise ValueError(f"spending tool already registered: {tool}")
+        self.spending_tools = {**self.spending_tools, tool: (actions, default_action)}
 
     def add_answer_interpreter(self, interpreter: AnswerInterpreter) -> None:
         self._open()
@@ -498,6 +552,23 @@ class KernelExtensions:
     def add_reaction_reasons(self, reasons) -> None:
         self._open()
         self.reaction_reasons = self.reaction_reasons | frozenset(reasons)
+
+    def add_evidence_kinds(self, kinds) -> None:
+        """Agent event kinds this product appends as evidence only, before any session is read.
+
+        The event fold skips them; one it meets unregistered is refused unless the
+        event says it may be skipped (session/agent_event_log.py).
+        """
+        self._open()
+        kinds = frozenset(kinds)
+        for kind in kinds:
+            # The append limit (append_agent_event_locked) and a dotted product prefix.
+            if not isinstance(kind, str) or not 1 <= len(kind) <= 48 or "." not in kind:
+                raise IncompleteRegistration(f"evidence kind {kind!r} is not a dotted name of 1..48 characters")
+        taken = kinds & self.evidence_kinds
+        if taken:
+            raise ValueError(f"evidence kinds already registered: {', '.join(sorted(taken))}")
+        self.evidence_kinds = self.evidence_kinds | kinds
 
     def seal(self) -> None:
         self._sealed = True

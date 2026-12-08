@@ -67,11 +67,14 @@ async def _seed(prefix: str = "effect"):
 
 @contextmanager
 def reconciling(adapter: str, reconciler):
-    """The production plugins plus ``reconciler`` for ``adapter``, registered as a plugin does at startup."""
+    """The production plugins plus ``reconciler`` as the adapter named ``adapter``, registered
+    the way a product registers its EffectAdapter at startup."""
     from agent.extensions import use
     from kernel_plugins import production_extensions
     registry = production_extensions()
-    registry.add_effect_reconciler(adapter, reconciler)
+    reconciler.name = adapter
+    reconciler.owner_acknowledgeable = getattr(reconciler, "owner_acknowledgeable", False)
+    registry.add_effect_adapter(reconciler)
     with use(registry):
         yield
 
@@ -490,6 +493,83 @@ async def test_owner_acknowledgment_releases_only_parked_desktop_effects_and_nev
     with pytest.raises(effects.EffectNotDispatchableError):
         await effects.claim_effect_for_dispatch(again.snapshot.effect_id, retry)
     await second.release(session_status="idle")
+
+
+@pytest.mark.asyncio
+async def test_the_registered_adapter_admits_its_resource_and_says_whether_the_owner_may_release_it():
+    """The ledger knows no product's adapters: each registers its resource admission and owner release."""
+    from agent.extensions import use
+    from agent.resource_fence import ResourceFence
+    from kernel_plugins import production_extensions
+
+    checks = []
+
+    class Parked:
+        name, owner_acknowledgeable, can_reconcile_without_handle = "parked-fixture", True, False
+
+        async def validate_locked(self, db, fence, **check):
+            checks.append((fence, check))
+
+    class Queried:
+        name, owner_acknowledgeable, can_reconcile_without_handle = "queried-fixture", False, False
+
+    registry = production_extensions()
+    registry.add_effect_adapter(Parked())
+    registry.add_effect_adapter(Queried())
+    resource = ResourceFence("lease-fixture", 1, "automation", "workspace-fixture")
+    with use(registry):
+        user, project, session, lease, fence = await _seed("registered-adapter")
+
+        async def prepare(adapter, *, bound):
+            return await effects.prepare_effect(fence, adapter=adapter, provider="test-provider",
+                operation="create", logical_key=adapter, request_payload={}, project_id=project,
+                resource_fence=resource if bound else None)
+
+        with pytest.raises(effects.EffectNotDispatchableError, match="cannot admit a physical resource"):
+            await prepare("queried-fixture", bound=True)
+        rows = {}
+        for adapter, bound in (("parked-fixture", True), ("queried-fixture", False)):
+            prepared = await prepare(adapter, bound=bound)
+            claim = await effects.claim_effect_for_dispatch(prepared.snapshot.effect_id, fence)
+            await effects.mark_effect_submitting(claim)
+            await effects.record_effect_outcome_unknown(claim, error={"code": "response_lost"})
+            rows[adapter] = prepared.snapshot.effect_id
+        assert {checked for checked, _ in checks} == {resource}
+        scope = {"tenant_id": user, "session_id": session}
+        assert [check for _, check in checks[:2]] == [{**scope, "require_open": False}, scope]
+        sent = [check for _, check in checks if "effect" in check]
+        assert sent and sent[0]["effect"].id == rows["parked-fixture"] and sent[0]["consume"] is True
+        await lease.release(session_status="idle")
+        for adapter in rows:
+            assert await effects.recover_effect_once(rows[adapter]) == "manual_review"
+        async with get_db_session() as db:
+            released = await effects.acknowledge_parked_effects_locked(db, tenant_id=user,
+                session_ids=[session], actor_user_id=user, command_id="ack-command")
+        assert released == [rows["parked-fixture"]]
+        assert (await effects.get_effect(rows["queried-fixture"])).state == "manual_review"
+
+
+def test_an_effect_adapter_registers_once_with_both_flags():
+    from agent.extensions import IncompleteRegistration, KernelExtensions
+
+    class Adapter:
+        name, owner_acknowledgeable, can_reconcile_without_handle = "fixture", False, False
+
+    registry = KernelExtensions()
+    registry.add_effect_adapter(Adapter())
+    with pytest.raises(ValueError, match="already registered"):
+        registry.add_effect_adapter(Adapter())
+    for flaw in ({"owner_acknowledgeable": "yes"}, {"name": ""}, {"name": "x" * 65}):
+        broken = Adapter()
+        broken.__dict__.update(flaw)
+        with pytest.raises(IncompleteRegistration):
+            KernelExtensions().add_effect_adapter(broken)
+
+    class Unflagged:
+        name = "unflagged"
+
+    with pytest.raises(IncompleteRegistration, match="owner_acknowledgeable"):
+        KernelExtensions().add_effect_adapter(Unflagged())
 
 
 def test_database_lease_expressions_use_server_clocks_for_sqlite_and_postgres():

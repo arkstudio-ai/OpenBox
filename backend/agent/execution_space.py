@@ -18,6 +18,7 @@ implementation brings its own.
 """
 from __future__ import annotations
 
+import functools
 import shlex
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -234,6 +235,32 @@ class DesktopInputPreparation(Protocol):
     """Physical desktops capture original resource controls and observations before user approval."""
 
     async def prepare_computer(self, ctx, args: dict, *, part_id: str): ...
+
+
+@runtime_checkable
+class DesktopRequestContext(Protocol):
+    """A physical desktop binds each model request to its resource control and the observations it shows.
+
+    Called inside the transaction that checkpoints the request; no remote I/O.
+    ``images`` None: a runtime-only snapshot. None returned: nothing to bind.
+    """
+
+    async def capture_request_context_locked(self, db, session, *, images: list[dict] | None,
+                                             run_fence) -> dict | None: ...
+
+
+def request_context_capture(ctx, *, images: list[dict] | None, run_fence):
+    """What the request checkpoint calls to bind ``ctx``'s execution space, or None when it binds nothing.
+
+    A sandbox naming a physical desktop without the capture is refused, as
+    ``DesktopInputPreparation`` is for input.
+    """
+    sandbox = ctx.sandbox
+    if isinstance(sandbox, DesktopRequestContext):
+        return functools.partial(sandbox.capture_request_context_locked, images=images, run_fence=run_fence)
+    if isinstance(getattr(sandbox, "desktop_id", None), str) and sandbox.desktop_id:
+        raise RuntimeError("Physical desktop lacks model request context capture")
+    return None
 
 
 @runtime_checkable

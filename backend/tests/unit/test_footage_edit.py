@@ -692,3 +692,17 @@ async def test_simultaneous_video_probes_share_one_throttled_ims_request(monkeyp
     assert await second == {"duration_sec": 7.25, "original": True}
     assert (await media_probe.ensure_meta(aid, user_id=user["id"]))["duration_sec"] == 7.25
     assert len(attempts) == 2
+
+
+async def test_footage_analysis_refuses_a_chat_model_without_image_input(monkeypatch):
+    from tool.footage_analyze import FootageAnalyzeArgs, execute
+    from tool.tool import ToolContext
+
+    def gate(*_args, **_kwargs):
+        raise AssertionError("nothing is read or charged for a model that cannot see the clips")
+
+    monkeypatch.setattr("agent.vision.supports_vision", lambda model: model != "test/text-only")
+    monkeypatch.setattr("light.example_gate.before", gate)
+    result = await execute(FootageAnalyzeArgs(asset_ids=["clip"]),
+                           ToolContext(session_id="s", user_id="u", model_id="test/text-only"))
+    assert result.metadata == {"status": "failed", "error": "CHAT_MODEL_VISION_REQUIRED"}

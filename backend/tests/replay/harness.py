@@ -26,7 +26,7 @@ order) and a call with no entry fails the case. ``answers`` reply to question ca
 ``approvals`` to permission requests. A turn may also carry the user
 message's ``format`` (structured output) and ``origin_ref`` (a human input's
 reference, e.g. its device locale). Optional: ``config`` (``permission``,
-``tool_exposure``, ``memory``, ``models``), ``skills`` (name -> SKILL.md text),
+``tool_exposure``, ``memory``), ``skills`` (name -> SKILL.md text),
 ``report_prefix``.
 
 Seams (none is an attribute of ``agent.loop`` or ``agent.processor``):
@@ -267,12 +267,12 @@ def install_registry(monkeypatch, scripted: ScriptedTools) -> None:
 # -- Environment -------------------------------------------------------------
 
 def build_config(case: dict):
-    from core.config import AgentTuningConfig, MemoryConfig, ModelConfig, OpenBoxConfig
+    from core.config import AgentTuningConfig, MemoryConfig, OpenBoxConfig
 
     settings = case.get("config") or {}
     config = OpenBoxConfig()
     config.model = MODEL
-    config.models = [ModelConfig(**model) for model in settings.get("models", [])]
+    config.models = []
     if "permission" in settings:
         config.permission = settings["permission"]
     config.jwt_secret = ""

@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BossIP 首页改版设计稿（2026-12-07）</title>
+<!-- 设计稿静态导出，说明见同目录 README.md。示例数据均为示意。 -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#f8f8f6}
+a{color:inherit;text-decoration:none}
+summary::-webkit-details-marker{display:none}
+</style>
+</head>
+<body>
+<div style="background: #f8f8f6; color: #3e3929; font-family: Figtree, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif; min-width: 0; overflow-x: clip">
+
+<!-- 顶栏 -->
+<header style="position: sticky; top: 0; z-index: 10; background: rgba(248,248,246,0.92); border-bottom: 1px solid #eeece9">
+<div style="max-width: 1200px; margin: 0 auto; padding: 0 clamp(20px, 4vw, 48px); height: 68px; display: flex; align-items: center; gap: 24px">
+<a href="#top" style="display: flex; align-items: center; gap: 10px; flex: none">
+<span style="width: 32px; height: 32px; border-radius: 10px; background: #3e3929; color: #f8f8f6; display: grid; place-items: center; font-weight: 700; font-size: 17px">b</span>
+<span style="font-weight: 700; font-size: 19px; letter-spacing: -0.01em">BossIP</span>
+</a>
+<nav aria-label="页面导航" style="flex: 1 1 0; min-width: 0; max-width: calc((100vw - 820px) * 100); height: 40px; overflow: hidden; display: flex; flex-wrap: wrap; justify-content: center; gap: 0 28px; font-size: 15px; color: #55534d; line-height: 40px">
+<a href="#video">视频生成</a>
+<a href="#poster">海报图片</a>
+<a href="#autopilot">自动运营</a>
+<a href="#download">下载 App</a>
+<a href="#faq">常见问题</a>
+</nav>
+<div style="margin-left: auto; display: flex; align-items: center; gap: 18px; flex: none">
+<a href="https://ai.bossipai.com.cn/" style="font-size: 15px; color: #55534d">登录</a>
+<a href="https://ai.bossipai.com.cn/" style="height: 40px; padding: 0 18px; border-radius: 999px; background: #3e3929; color: #f8f8f6; display: inline-flex; align-items: center; font-size: 15px; font-weight: 500">免费开始</a>
+</div>
+</div>
+</header>
+
+<!-- 首屏 -->
+<section id="top" style="max-width: 1200px; margin: 0 auto; padding: clamp(40px, 7vw, 88px) clamp(20px, 4vw, 48px) clamp(48px, 7vw, 96px); display: flex; flex-wrap: wrap; align-items: center; gap: 48px">
+<div style="flex: 1 1 560px; min-width: 0">
+<p style="margin: 0 0 18px; font-size: 15px; font-weight: 600; color: #4c7553">给自媒体账号的 AI 内容工作台</p>
+<h1 style="margin: 0; font-size: clamp(30px, 3.4vw, 46px); line-height: 1.16; font-weight: 600; letter-spacing: -0.02em">视频、海报一句话生成，<br>账号每天自动更新。</h1>
+<p style="margin: 22px 0 0; font-size: clamp(16px, 1.3vw, 18px); line-height: 1.75; color: #55534d; max-width: 34em">选个模板或说个想法，BossIP 帮你出视频、出海报、配文案，做好直接发抖音。定好时间，它每天自动出片、自动发布，你只管看结果。</p>
+<div style="margin-top: 32px; display: flex; flex-wrap: wrap; gap: 12px">
+<a href="https://ai.bossipai.com.cn/" style="height: 50px; padding: 0 26px; border-radius: 999px; background: #3e3929; color: #f8f8f6; display: inline-flex; align-items: center; font-size: 16px; font-weight: 500">免费开始做视频</a>
+<a href="#download" style="height: 50px; padding: 0 22px; border-radius: 999px; background: #ffffff; border: 1px solid #dcdad3; display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 500">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>下载安卓 App</a>
+</div>
+<ul style="margin: 32px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 10px 24px; font-size: 14px; color: #55534d">
+<li style="display: flex; align-items: center; gap: 6px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4c7553" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>15 秒、30 秒或自定义时长</li>
+<li style="display: flex; align-items: center; gap: 6px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4c7553" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>海报先定文案再出图</li>
+<li style="display: flex; align-items: center; gap: 6px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4c7553" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>定时出片，做好直接发</li>
+</ul>
+</div>
+
+<div style="flex: 1 1 480px; min-width: 0; max-width: 540px; margin: 0 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 20px">
+<div style="flex: none; width: 270px; height: 560px; border-radius: 42px; background: #2c2820; padding: 9px; box-sizing: border-box; box-shadow: 0 30px 60px rgba(62,57,41,0.18)">
+<div style="height: 100%; border-radius: 34px; background: #f8f8f6; overflow: hidden; display: flex; flex-direction: column; padding: 24px 14px 0; box-sizing: border-box">
+<div style="display: flex; align-items: flex-end; justify-content: space-between">
+<div><div style="font-size: 11px; color: #64625b">下午好</div><div style="font-size: 19px; font-weight: 600; margin-top: 2px">我的账号</div></div>
+<span style="font-size: 10.5px; padding: 4px 8px; border-radius: 999px; background: #ffffff; border: 1px solid #eeece9; color: #55534d">1,280 积分</span>
+</div>
+<div style="font-size: 11.5px; font-weight: 600; margin: 16px 0 8px; color: #55534d">内容制作</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px">
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 14px; padding: 10px">
+<span style="width: 28px; height: 28px; border-radius: 8px; background: #3e3929; color: #f8f8f6; display: grid; place-items: center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"></rect><path d="M16 10l5-3v10l-5-3"></path></svg></span>
+<div style="font-size: 13px; font-weight: 600; margin-top: 8px">做视频</div><div style="font-size: 10.5px; color: #64625b; margin-top: 2px">模板一键成片</div>
+</div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 14px; padding: 10px">
+<span style="width: 28px; height: 28px; border-radius: 8px; background: #eff4ec; color: #3f6446; display: grid; place-items: center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M8.6 7.6L20 18M8.6 16.4L20 6"></path></svg></span>
+<div style="font-size: 13px; font-weight: 600; margin-top: 8px">你拍我剪</div><div style="font-size: 10.5px; color: #64625b; margin-top: 2px">拍几段就能剪</div>
+</div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 14px; padding: 10px">
+<span style="width: 28px; height: 28px; border-radius: 8px; background: #f4ebe3; color: #8a4f2d; display: grid; place-items: center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="M20 16l-5-5-9 9"></path></svg></span>
+<div style="font-size: 13px; font-weight: 600; margin-top: 8px">做海报</div><div style="font-size: 10.5px; color: #64625b; margin-top: 2px">先出文案再出图</div>
+</div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 14px; padding: 10px">
+<span style="width: 28px; height: 28px; border-radius: 8px; background: #f2f0ea; color: #55534d; display: grid; place-items: center"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"></path></svg></span>
+<div style="font-size: 13px; font-weight: 600; margin-top: 8px">做菜单</div><div style="font-size: 10.5px; color: #64625b; margin-top: 2px">拍照识别菜价</div>
+</div>
+</div>
+<div style="margin-top: 10px; background: #3e3929; color: #f8f8f6; border-radius: 14px; padding: 11px 12px">
+<div style="font-size: 12.5px; font-weight: 600">所有事都能省心托管</div><div style="font-size: 10.5px; color: #d9d5cb; margin-top: 3px">出片、发布，定好时间自动做</div>
+</div>
+<div style="font-size: 11.5px; font-weight: 600; margin: 14px 0 8px; color: #55534d">最近做的</div>
+<div style="display: flex; align-items: center; gap: 10px"><span style="width: 30px; height: 44px; border-radius: 6px; background: #5b4a3a; flex: none"></span><div><div style="font-size: 12px; font-weight: 600">新品开箱 · 0:15</div><div style="font-size: 10.5px; color: #3f6446; margin-top: 2px">已发布到抖音</div></div></div>
+<div style="display: flex; align-items: center; gap: 10px; margin-top: 8px"><span style="width: 30px; height: 44px; border-radius: 6px; background: #d9cbb4; flex: none"></span><div><div style="font-size: 12px; font-weight: 600">周末活动海报</div><div style="font-size: 10.5px; color: #8a4f2d; margin-top: 2px">待你确认</div></div></div>
+<div style="margin-top: auto; border-top: 1px solid #eeece9; display: flex; justify-content: space-around; padding: 10px 0 14px; font-size: 10.5px; color: #64625b"><span style="color: #3e3929; font-weight: 600">首页</span><span>助理</span><span>消息</span><span>我的</span></div>
+</div>
+</div>
+<div style="flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+<div style="background: #ffffff; border-radius: 16px; padding: 14px; box-shadow: 0 12px 30px rgba(62,57,41,0.12); display: flex; align-items: center; gap: 12px">
+<span style="flex: none; width: 34px; height: 34px; border-radius: 999px; background: #eff4ec; color: #3f6446; display: grid; place-items: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg></span>
+<div><div style="font-size: 14px; font-weight: 600">已发布到抖音</div><div style="font-size: 12px; color: #64625b; margin-top: 2px">新品开箱 · 0:15</div></div>
+</div>
+<div style="background: #ffffff; border-radius: 16px; padding: 14px; box-shadow: 0 12px 30px rgba(62,57,41,0.12); display: flex; align-items: center; gap: 12px">
+<span style="flex: none; width: 34px; height: 34px; border-radius: 999px; background: #f4ebe3; color: #8a4f2d; display: grid; place-items: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><path d="M20 16l-5-5-9 9"></path></svg></span>
+<div><div style="font-size: 14px; font-weight: 600">海报文案写好了</div><div style="font-size: 12px; color: #64625b; margin-top: 2px">周末尝鲜日 · 等你确认</div></div>
+</div>
+<div style="background: #ffffff; border-radius: 16px; padding: 14px; box-shadow: 0 12px 30px rgba(62,57,41,0.12)">
+<div style="display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: #4c7553"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>省心托管 · 已开启</div>
+<div style="font-size: 14px; line-height: 1.5; margin-top: 6px">每天 10:00 自动做一条新视频，做好直接发。</div>
+<div style="font-size: 12px; color: #64625b; margin-top: 6px">下一次：明天 10:00</div>
+</div>
+</div>
+</div>
+</section>
+
+<!-- 视频生成 -->
+<section id="video" style="max-width: 1200px; margin: 0 auto; padding: clamp(48px, 7vw, 96px) clamp(20px, 4vw, 48px)">
+<p style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #4c7553">视频生成</p>
+<h2 style="margin: 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.25; font-weight: 600; letter-spacing: -0.01em">一句话出片，不用学剪辑。</h2>
+<p style="margin: 14px 0 0; font-size: 17px; line-height: 1.7; color: #55534d; max-width: 40em">说清楚要什么，或者从模板中心挑一个照着做。脚本、镜头、字幕、配乐交给 BossIP，你只管挑满意的那条。</p>
+<div style="margin-top: 44px; display: flex; flex-wrap: wrap; gap: 40px; align-items: stretch">
+<div style="flex: 1 1 560px; min-width: 0; background: #eceae2; border-radius: 28px; padding: clamp(20px, 3vw, 36px); box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; justify-content: center; align-items: center; gap: clamp(8px, 1.6vw, 18px)">
+<div style="width: 27%; max-width: 150px; aspect-ratio: 9 / 16; border-radius: 14px; background: #5b4a3a; position: relative; overflow: hidden">
+<span style="position: absolute; left: 10px; bottom: 34px; right: 10px; font-size: 11px; color: #ffffff; font-weight: 600">今日上新 · 第 3 款</span>
+<span style="position: absolute; left: 10px; bottom: 10px; font-size: 10.5px; color: #ffffff; background: rgba(0,0,0,0.45); padding: 2px 6px; border-radius: 6px">0:15</span>
+</div>
+<div style="width: 32%; max-width: 178px; aspect-ratio: 9 / 16; border-radius: 16px; background: #2f3b33; position: relative; overflow: hidden; box-shadow: 0 20px 40px rgba(44,40,32,0.25)">
+<span style="position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%); width: 44px; height: 44px; border-radius: 999px; background: rgba(255,255,255,0.9); color: #2f3b33; display: grid; place-items: center"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"></path></svg></span>
+<span style="position: absolute; left: 12px; bottom: 38px; right: 12px; font-size: 12px; color: #ffffff; font-weight: 600">看懂这款咖啡机</span>
+<span style="position: absolute; left: 12px; bottom: 12px; font-size: 11px; color: #ffffff; background: rgba(0,0,0,0.45); padding: 2px 6px; border-radius: 6px">0:30</span>
+</div>
+<div style="width: 27%; max-width: 150px; aspect-ratio: 9 / 16; border-radius: 14px; background: #8a6f55; position: relative; overflow: hidden">
+<span style="position: absolute; left: 10px; bottom: 34px; right: 10px; font-size: 11px; color: #ffffff; font-weight: 600">店里的一天</span>
+<span style="position: absolute; left: 10px; bottom: 10px; font-size: 10.5px; color: #ffffff; background: rgba(0,0,0,0.45); padding: 2px 6px; border-radius: 6px">0:45</span>
+</div>
+</div>
+<div style="background: #ffffff; border-radius: 18px; padding: 16px 18px; display: flex; flex-wrap: wrap; gap: 14px 28px; font-size: 13.5px">
+<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"><span style="color: #64625b">时长</span><span style="padding: 5px 11px; border-radius: 999px; background: #3e3929; color: #f8f8f6">15 秒</span><span style="padding: 5px 11px; border-radius: 999px; border: 1px solid #dcdad3">30 秒</span><span style="padding: 5px 11px; border-radius: 999px; border: 1px solid #dcdad3">自定义</span></div>
+<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"><span style="color: #64625b">档位</span><span style="padding: 5px 11px; border-radius: 999px; border: 1px solid #dcdad3">省钱档</span><span style="padding: 5px 11px; border-radius: 999px; border: 1px solid #dcdad3">快速档</span><span style="padding: 5px 11px; border-radius: 999px; background: #3e3929; color: #f8f8f6">质量档 · 高清</span></div>
+</div>
+</div>
+<div style="flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 26px; justify-content: center">
+<div style="display: flex; gap: 16px"><span style="flex: none; width: 40px; height: 40px; border-radius: 12px; background: #ffffff; border: 1px solid #eeece9; display: grid; place-items: center; color: #4c7553"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2"></rect><path d="M16 10l5-3v10l-5-3"></path></svg></span><div><h3 style="margin: 0; font-size: 17px; font-weight: 600">挑模板，或者说个想法</h3><p style="margin: 6px 0 0; font-size: 15px; line-height: 1.65; color: #55534d">「做一条新品开箱视频」就能开工。缺什么信息，它会先问你。</p></div></div>
+<div style="display: flex; gap: 16px"><span style="flex: none; width: 40px; height: 40px; border-radius: 12px; background: #ffffff; border: 1px solid #eeece9; display: grid; place-items: center; color: #4c7553"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M8.6 7.6L20 18M8.6 16.4L20 6"></path></svg></span><div><h3 style="margin: 0; font-size: 17px; font-weight: 600">你拍我剪</h3><p style="margin: 6px 0 0; font-size: 15px; line-height: 1.65; color: #55534d">手机随手拍几段传上来，AI 挑镜头、配字幕、加转场和配乐，剪成能直接发的成片。</p></div></div>
+<div style="display: flex; gap: 16px"><span style="flex: none; width: 40px; height: 40px; border-radius: 12px; background: #ffffff; border: 1px solid #eeece9; display: grid; place-items: center; color: #4c7553"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg></span><div><h3 style="margin: 0; font-size: 17px; font-weight: 600">时长、档位自己定</h3><p style="margin: 6px 0 0; font-size: 15px; line-height: 1.65; color: #55534d">15 秒、30 秒或自定义时长；省钱档、快速档、质量档按需选，画质分标准和高清。</p></div></div>
+<div style="display: flex; gap: 16px"><span style="flex: none; width: 40px; height: 40px; border-radius: 12px; background: #ffffff; border: 1px solid #eeece9; display: grid; place-items: center; color: #4c7553"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"></path></svg></span><div><h3 style="margin: 0; font-size: 17px; font-weight: 600">满意的存成模板</h3><p style="margin: 6px 0 0; font-size: 15px; line-height: 1.65; color: #55534d">做得好的成片存进模板中心，下次照着做，账号风格不跑偏。</p></div></div>
+</div>
+</div>
+</section>
+
+<!-- 海报与图片 -->
+<section id="poster" style="max-width: 1200px; margin: 0 auto; padding: clamp(48px, 7vw, 96px) clamp(20px, 4vw, 48px); border-top: 1px solid #eeece9">
+<p style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #4c7553">海报与图片</p>
+<h2 style="margin: 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.25; font-weight: 600; letter-spacing: -0.01em">先把文案定好，再出图。</h2>
+<p style="margin: 14px 0 0; font-size: 17px; line-height: 1.7; color: #55534d; max-width: 40em">填主题、传素材，BossIP 先写好标题、副标题和正文给你改，确认了再出海报。</p>
+<div style="margin-top: 44px; display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 20px">
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 22px; padding: 22px; display: flex; flex-direction: column; gap: 16px">
+<div style="font-size: 13px; color: #64625b"><span style="font-weight: 700; color: #3e3929">1</span>  填主题和素材</div>
+<div style="background: #f8f8f6; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px">
+<div><div style="font-size: 11.5px; color: #64625b">主题</div><div style="margin-top: 4px; background: #ffffff; border: 1px solid #eeece9; border-radius: 10px; padding: 9px 10px">周末新品试吃，到店送小样</div></div>
+<div><div style="font-size: 11.5px; color: #64625b">素材</div><div style="margin-top: 6px; display: flex; gap: 8px"><span style="width: 52px; height: 52px; border-radius: 10px; background: #d9cbb4"></span><span style="width: 52px; height: 52px; border-radius: 10px; background: #b9c7b3"></span><span style="width: 52px; height: 52px; border-radius: 10px; border: 1px dashed #b7b5ae; display: grid; place-items: center; color: #8b8a84; font-size: 20px">+</span></div></div>
+</div>
+</div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 22px; padding: 22px; display: flex; flex-direction: column; gap: 16px">
+<div style="font-size: 13px; color: #64625b"><span style="font-weight: 700; color: #3e3929">2</span>  确认文案</div>
+<div style="background: #f8f8f6; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px">
+<div><div style="font-size: 11.5px; color: #64625b">标题</div><div style="margin-top: 4px; font-weight: 600; font-size: 16px">周末尝鲜日</div></div>
+<div><div style="font-size: 11.5px; color: #64625b">副标题</div><div style="margin-top: 4px">新品抢先试，到店就送</div></div>
+<div><div style="font-size: 11.5px; color: #64625b">正文</div><div style="margin-top: 4px; line-height: 1.55; color: #55534d">本周六日 10:00–18:00，到店报暗号「尝鲜」领取试吃小样一份。</div></div>
+</div>
+</div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 22px; padding: 22px; display: flex; flex-direction: column; gap: 16px">
+<div style="font-size: 13px; color: #64625b"><span style="font-weight: 700; color: #3e3929">3</span>  出海报</div>
+<div style="flex: 1; display: grid; place-items: center; background: #f8f8f6; border-radius: 14px; padding: 14px">
+<div style="width: 150px; aspect-ratio: 3 / 4; border-radius: 10px; background: #3e3929; color: #f8f8f6; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 14px 28px rgba(62,57,41,0.2)">
+<div style="height: 46%; background: #d9cbb4"></div>
+<div style="padding: 10px; display: flex; flex-direction: column; gap: 4px"><span style="font-size: 15px; font-weight: 700">周末尝鲜日</span><span style="font-size: 9.5px; color: #d9d5cb">新品抢先试，到店就送</span><span style="margin-top: 6px; font-size: 8.5px; color: #b7b5ae">周六日 10:00–18:00</span></div>
+</div>
+</div>
+</div>
+</div>
+<div style="margin-top: 20px; background: #ffffff; border: 1px solid #eeece9; border-radius: 22px; padding: 22px 26px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px">
+<span style="flex: none; width: 40px; height: 40px; border-radius: 12px; background: #f2f0ea; display: grid; place-items: center; color: #55534d"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"></path></svg></span>
+<div style="flex: 1 1 320px; min-width: 0"><h3 style="margin: 0; font-size: 17px; font-weight: 600">做菜单、价目表也一样</h3><p style="margin: 6px 0 0; font-size: 15px; line-height: 1.65; color: #55534d">拍一张旧菜单，自动识别菜名和价格；导入前可以批量改，再出一张新的。</p></div>
+</div>
+</section>
+
+<!-- 自动化运营 -->
+<section id="autopilot" style="background: #ffffff; border-top: 1px solid #eeece9; border-bottom: 1px solid #eeece9">
+<div style="max-width: 1200px; margin: 0 auto; padding: clamp(48px, 7vw, 96px) clamp(20px, 4vw, 48px)">
+<p style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #4c7553">自动化运营</p>
+<h2 style="margin: 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.25; font-weight: 600; letter-spacing: -0.01em">定好时间，<br>账号每天自动更新。</h2>
+<p style="margin: 14px 0 0; font-size: 17px; line-height: 1.7; color: #55534d; max-width: 42em">到点自动做一条新的，每次换个镜头，不重样。可以只出片等你确认，也可以做好直接发到抖音；结果推送到手机。</p>
+<div style="margin-top: 44px; display: flex; flex-wrap: wrap; gap: 24px; align-items: stretch">
+<div style="flex: 1 1 420px; min-width: 0; background: #f8f8f6; border: 1px solid #eeece9; border-radius: 24px; padding: 26px; box-sizing: border-box">
+<div style="display: flex; align-items: center; justify-content: space-between; gap: 12px"><h3 style="margin: 0; font-size: 18px; font-weight: 600">以后省心托管这个</h3><span style="font-size: 12.5px; padding: 5px 10px; border-radius: 999px; background: #eff4ec; color: #3f6446; font-weight: 600">已托管 · 每天 10:00</span></div>
+<div style="margin-top: 22px; display: flex; flex-direction: column; gap: 18px; font-size: 14px">
+<div><div style="font-size: 12.5px; color: #64625b; margin-bottom: 8px">什么时候</div><div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center"><span style="padding: 7px 14px; border-radius: 999px; background: #3e3929; color: #f8f8f6">每天</span><span style="padding: 7px 14px; border-radius: 999px; background: #ffffff; border: 1px solid #dcdad3">工作日</span><span style="padding: 7px 14px; border-radius: 999px; background: #ffffff; border: 1px solid #dcdad3">每周一</span><span style="padding: 7px 14px; border-radius: 10px; background: #ffffff; border: 1px solid #dcdad3; font-variant-numeric: tabular-nums">10:00</span></div></div>
+<div><div style="font-size: 12.5px; color: #64625b; margin-bottom: 8px">怎么做</div><div style="display: flex; flex-wrap: wrap; gap: 8px"><span style="padding: 7px 14px; border-radius: 999px; background: #ffffff; border: 1px solid #dcdad3">只出片</span><span style="padding: 7px 14px; border-radius: 999px; background: #3e3929; color: #f8f8f6">做好直接发</span></div></div>
+<div><div style="font-size: 12.5px; color: #64625b; margin-bottom: 8px">每次最多花</div><span style="display: inline-block; padding: 7px 14px; border-radius: 10px; background: #ffffff; border: 1px solid #dcdad3">30 积分</span></div>
+</div>
+</div>
+<div style="flex: 1 1 420px; min-width: 0; border: 1px solid #eeece9; border-radius: 24px; padding: 26px; box-sizing: border-box">
+<h3 style="margin: 0; font-size: 18px; font-weight: 600">最近自动做的</h3>
+<div style="margin-top: 14px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 14px; padding: 14px 0; border-bottom: 1px solid #f4f2ec"><span style="width: 36px; height: 54px; border-radius: 8px; background: #2f3b33; flex: none"></span><div style="flex: 1; min-width: 0"><div style="font-size: 15px; font-weight: 600">看懂这款咖啡机</div><div style="font-size: 12.5px; color: #64625b; margin-top: 3px">12 月 7 日 10:00 · 0:30</div></div><span style="font-size: 12.5px; padding: 4px 10px; border-radius: 999px; background: #eff4ec; color: #3f6446; white-space: nowrap">已发布到抖音</span></div>
+<div style="display: flex; align-items: center; gap: 14px; padding: 14px 0; border-bottom: 1px solid #f4f2ec"><span style="width: 36px; height: 54px; border-radius: 8px; background: #5b4a3a; flex: none"></span><div style="flex: 1; min-width: 0"><div style="font-size: 15px; font-weight: 600">今日上新 · 第 3 款</div><div style="font-size: 12.5px; color: #64625b; margin-top: 3px">12 月 6 日 10:00 · 0:15</div></div><span style="font-size: 12.5px; padding: 4px 10px; border-radius: 999px; background: #eff4ec; color: #3f6446; white-space: nowrap">已发布到抖音</span></div>
+<div style="display: flex; align-items: center; gap: 14px; padding: 14px 0"><span style="width: 36px; height: 54px; border-radius: 8px; background: #8a6f55; flex: none"></span><div style="flex: 1; min-width: 0"><div style="font-size: 15px; font-weight: 600">店里的一天</div><div style="font-size: 12.5px; color: #64625b; margin-top: 3px">12 月 5 日 10:00 · 0:45</div></div><span style="font-size: 12.5px; padding: 4px 10px; border-radius: 999px; background: #f4ebe3; color: #8a4f2d; white-space: nowrap">待你确认</span></div>
+</div>
+</div>
+</div>
+<div style="margin-top: 24px; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px">
+<div style="display: flex; gap: 16px; padding: 22px; border-radius: 20px; background: #f8f8f6"><span style="flex: none; width: 40px; height: 40px; border-radius: 12px; background: #ffffff; display: grid; place-items: center; color: #4c7553"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"></rect><rect x="14" y="4" width="6" height="6" rx="1"></rect><rect x="4" y="14" width="6" height="6" rx="1"></rect><path d="M14 14h2v2h-2zM18 18h2v2h-2zM14 18h2"></path></svg></span><div><h3 style="margin: 0; font-size: 16px; font-weight: 600">扫码发抖音</h3><p style="margin: 6px 0 0; font-size: 14.5px; line-height: 1.65; color: #55534d">授权抖音账号后，助手把视频、标题、话题准备好，出一张二维码，用抖音扫一下就发出去。</p></div></div>
+<div style="display: flex; gap: 16px; padding: 22px; border-radius: 20px; background: #f8f8f6"><span style="flex: none; width: 40px; height: 40px; border-radius: 12px; background: #ffffff; display: grid; place-items: center; color: #4c7553"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path></svg></span><div><h3 style="margin: 0; font-size: 16px; font-weight: 600">云电脑直接发</h3><p style="margin: 6px 0 0; font-size: 14.5px; line-height: 1.65; color: #55534d">在云电脑里登录一次抖音创作者中心，之后助手自动填表、上传、点发布，全程不用你动手。</p></div></div>
+</div>
+</div>
+</section>
+
+<!-- 更多能力 -->
+<section style="max-width: 1200px; margin: 0 auto; padding: clamp(48px, 7vw, 96px) clamp(20px, 4vw, 48px)">
+<h2 style="margin: 0; font-size: clamp(24px, 2.6vw, 34px); line-height: 1.3; font-weight: 600">背后帮你干活的，<br>不止一个模型。</h2>
+<div style="margin-top: 32px; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px">
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 20px; padding: 22px"><span style="width: 36px; height: 36px; border-radius: 10px; background: #f2f0ea; display: grid; place-items: center; color: #3e3929"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"></rect><path d="M8 20h8M12 16v4"></path></svg></span><h3 style="margin: 14px 0 0; font-size: 16px; font-weight: 600">专属云电脑</h3><p style="margin: 6px 0 0; font-size: 14.5px; line-height: 1.65; color: #55534d">AI 在自己的云电脑里干活，登录过的网站保持登录，不占你的电脑。</p></div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 20px; padding: 22px"><span style="width: 36px; height: 36px; border-radius: 10px; background: #f2f0ea; display: grid; place-items: center; color: #3e3929"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3z"></path><path d="M5 17a3 3 0 013-3h11"></path></svg></span><h3 style="margin: 14px 0 0; font-size: 16px; font-weight: 600">记住你的账号</h3><p style="margin: 6px 0 0; font-size: 14.5px; line-height: 1.65; color: #55534d">聊天时自动记住账号定位、产品和常用说法，整理成知识库；也能上传资料。</p></div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 20px; padding: 22px"><span style="width: 36px; height: 36px; border-radius: 10px; background: #f2f0ea; display: grid; place-items: center; color: #3e3929"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"></path></svg></span><h3 style="margin: 14px 0 0; font-size: 16px; font-weight: 600">作品都在一处</h3><p style="margin: 6px 0 0; font-size: 14.5px; line-height: 1.65; color: #55534d">做过的视频、海报和素材都存在资源中心，随时下载、再用。</p></div>
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 20px; padding: 22px"><span style="width: 36px; height: 36px; border-radius: 10px; background: #f2f0ea; display: grid; place-items: center; color: #3e3929"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3z"></path><path d="M5 11a7 7 0 0014 0M12 18v3"></path></svg></span><h3 style="margin: 14px 0 0; font-size: 16px; font-weight: 600">张嘴就能安排</h3><p style="margin: 6px 0 0; font-size: 14.5px; line-height: 1.65; color: #55534d">打字、语音都行，也能直接打电话给助理，边忙边把活派出去。</p></div>
+</div>
+</section>
+
+<!-- 下载 App -->
+<section id="download" style="background: #3e3929; color: #f8f8f6">
+<div style="max-width: 1200px; margin: 0 auto; padding: clamp(56px, 7vw, 96px) clamp(20px, 4vw, 48px); display: flex; flex-wrap: wrap; gap: 48px; align-items: center">
+<div style="flex: 1 1 460px; min-width: 0">
+<p style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #b3c2ad">BossIP App</p>
+<h2 style="margin: 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.25; font-weight: 600">手机上也能出片、发布。</h2>
+<p style="margin: 14px 0 0; font-size: 17px; line-height: 1.7; color: #d9d5cb; max-width: 32em">和网页版同一个账号，作品、托管任务、聊天记录都同步。</p>
+<ul style="margin: 28px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 14px; font-size: 15.5px">
+<li style="display: flex; gap: 10px; align-items: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#b3c2ad" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>随手拍几段，直接在手机上剪</li>
+<li style="display: flex; gap: 10px; align-items: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#b3c2ad" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>做好了推送通知，等你确认再发</li>
+<li style="display: flex; gap: 10px; align-items: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#b3c2ad" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>按住说话，或者直接给助理打电话</li>
+</ul>
+</div>
+<div style="flex: 1 1 440px; min-width: 0; background: #ffffff; color: #3e3929; border-radius: 28px; padding: clamp(22px, 3vw, 32px); box-sizing: border-box">
+<div style="display: flex; align-items: center; gap: 14px">
+<span style="width: 56px; height: 56px; border-radius: 16px; background: #3e3929; color: #f8f8f6; display: grid; place-items: center; font-weight: 700; font-size: 26px; flex: none">b</span>
+<div><div style="font-size: 18px; font-weight: 600">BossIP 安卓版</div><div style="font-size: 13.5px; color: #64625b; margin-top: 3px">1.2.9 · 143 MB · 2026 年 12 月 1 日更新</div></div>
+</div>
+<a href="#download" style="margin-top: 22px; height: 54px; border-radius: 16px; background: #3e3929; color: #f8f8f6; display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 17px; font-weight: 600"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>下载安卓 APK</a>
+<div style="margin-top: 22px; padding-top: 22px; border-top: 1px solid #eeece9; display: flex; gap: 18px; align-items: center">
+<div style="flex: none; width: 112px; height: 112px; border-radius: 14px; border: 1.5px dashed #b7b5ae; display: grid; place-items: center; text-align: center; font-size: 12px; color: #64625b; line-height: 1.5">下载二维码<br>上线后生成</div>
+<div style="font-size: 14px; line-height: 1.65; color: #55534d"><div style="font-weight: 600; color: #3e3929">手机扫码下载</div>用手机浏览器扫码。微信里请点右上角「…」，选「在浏览器打开」。</div>
+</div>
+<div style="margin-top: 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: 14px; background: #f8f8f6; font-size: 14px">
+<span><span style="font-weight: 600">iPhone 版</span><span style="color: #64625b"> · 内测中</span></span>
+<span style="font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid #dcdad3; color: #64625b; white-space: nowrap">即将上线</span>
+</div>
+<p style="margin: 16px 0 0; font-size: 12.5px; line-height: 1.6; color: #64625b">首次安装需在手机设置里允许浏览器「安装未知应用」。新版本可直接覆盖安装，数据不丢。<a href="#download" style="text-decoration: underline">查看校验值</a></p>
+</div>
+</div>
+</section>
+
+<!-- 常见问题 -->
+<section id="faq" style="max-width: 1200px; margin: 0 auto; padding: clamp(48px, 7vw, 96px) clamp(20px, 4vw, 48px); display: flex; flex-wrap: wrap; gap: 32px 64px">
+<div style="flex: 1 1 280px; min-width: 0">
+<p style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #4c7553">常见问题</p>
+<h2 style="margin: 0; font-size: clamp(26px, 3vw, 40px); line-height: 1.25; font-weight: 600">开始之前，<br>大家常问这些。</h2>
+</div>
+<div style="flex: 2 1 520px; min-width: 0; border-top: 1px solid #dcdad3">
+<details open="" style="border-bottom: 1px solid #dcdad3; padding: 20px 0"><summary style="list-style: none; cursor: pointer; display: flex; justify-content: space-between; gap: 16px; font-size: 17px; font-weight: 600">不会剪辑、不会设计，能用吗？<span aria-hidden="true" style="color: #64625b">−</span></summary><p style="margin: 10px 0 0; font-size: 15px; line-height: 1.7; color: #55534d">能。说清楚想要什么或者挑个模板就行，缺的信息它会先问你。成片和海报出来后，你确认了再发。</p></details>
+<details style="border-bottom: 1px solid #dcdad3; padding: 20px 0"><summary style="list-style: none; cursor: pointer; display: flex; justify-content: space-between; gap: 16px; font-size: 17px; font-weight: 600">每天自动发，内容会不会重样？<span aria-hidden="true" style="color: #64625b">+</span></summary><p style="margin: 10px 0 0; font-size: 15px; line-height: 1.7; color: #55534d">每次都会换镜头重新做一条。不放心可以选「只出片」，做好先推给你看，确认了再发。</p></details>
+<details style="border-bottom: 1px solid #dcdad3; padding: 20px 0"><summary style="list-style: none; cursor: pointer; display: flex; justify-content: space-between; gap: 16px; font-size: 17px; font-weight: 600">能直接发到哪些平台？<span aria-hidden="true" style="color: #64625b">+</span></summary><p style="margin: 10px 0 0; font-size: 15px; line-height: 1.7; color: #55534d">目前支持发布到抖音：授权后扫码投稿，或者用云电脑里登录好的抖音创作者中心直接发。</p></details>
+<details style="border-bottom: 1px solid #dcdad3; padding: 20px 0"><summary style="list-style: none; cursor: pointer; display: flex; justify-content: space-between; gap: 16px; font-size: 17px; font-weight: 600">怎么收费？<span aria-hidden="true" style="color: #64625b">+</span></summary><p style="margin: 10px 0 0; font-size: 15px; line-height: 1.7; color: #55534d">按积分使用，视频的时长和档位不同，消耗的积分也不同；可以购买积分套餐。[套餐价格待定]</p></details>
+<details style="border-bottom: 1px solid #dcdad3; padding: 20px 0"><summary style="list-style: none; cursor: pointer; display: flex; justify-content: space-between; gap: 16px; font-size: 17px; font-weight: 600">安卓 App 怎么安装？<span aria-hidden="true" style="color: #64625b">+</span></summary><p style="margin: 10px 0 0; font-size: 15px; line-height: 1.7; color: #55534d">点「下载安卓 APK」或用手机浏览器扫码。第一次安装要在设置里允许浏览器安装未知应用；以后的新版本直接覆盖安装。</p></details>
+</div>
+</section>
+
+<!-- 结尾行动 -->
+<section style="max-width: 1200px; margin: 0 auto; padding: 0 clamp(20px, 4vw, 48px) clamp(56px, 7vw, 88px)">
+<div style="background: #ffffff; border: 1px solid #eeece9; border-radius: 32px; padding: clamp(36px, 5vw, 64px) 24px; text-align: center">
+<h2 style="margin: 0; font-size: clamp(24px, 2.8vw, 36px); line-height: 1.3; font-weight: 600">今天的第一条视频，<br>现在就能做。</h2>
+<div style="margin-top: 28px; display: flex; flex-wrap: wrap; justify-content: center; gap: 12px">
+<a href="https://ai.bossipai.com.cn/" style="height: 50px; padding: 0 26px; border-radius: 999px; background: #3e3929; color: #f8f8f6; display: inline-flex; align-items: center; font-size: 16px; font-weight: 500">免费开始</a>
+<a href="#download" style="height: 50px; padding: 0 22px; border-radius: 999px; background: #ffffff; border: 1px solid #dcdad3; display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 500"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>下载安卓 App</a>
+</div>
+</div>
+</section>
+
+<!-- 页脚 -->
+<footer style="border-top: 1px solid #eeece9">
+<div style="max-width: 1200px; margin: 0 auto; padding: 28px clamp(20px, 4vw, 48px) 40px; display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; justify-content: space-between; font-size: 13px; color: #64625b">
+<nav aria-label="法律信息" style="display: flex; flex-wrap: wrap; gap: 8px 20px"><a href="/legal/terms">用户服务协议</a><a href="/legal/privacy">隐私政策</a><a href="/legal/ai">人工智能服务说明</a><a href="/legal/disclaimer">风险提示与免责声明</a><a href="/legal/contact">联系与投诉</a></nav>
+<div style="display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center"><span>南宁贝之宝科技有限公司</span><span>桂ICP备2025071816号-2</span><span style="display: inline-flex; border: 1px solid #dcdad3; border-radius: 999px; overflow: hidden"><span style="padding: 3px 10px; background: #3e3929; color: #f8f8f6">中</span><span style="padding: 3px 10px">EN</span></span></div>
+</div>
+</footer>
+
+</div>
+</body>
+</html>

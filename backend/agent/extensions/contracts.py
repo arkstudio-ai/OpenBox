@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import (
     Any, AsyncIterator, Awaitable, Callable, ContextManager, Mapping, Protocol, Sequence,
@@ -269,18 +269,17 @@ class ToolPack(Protocol):
 
 
 # Tool pipeline (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
-# guards -> admissions -> (body clock starts) -> wrappers around the body -> finishers.
+# guards -> admissions -> (body clock starts) -> wrappers around the body.
 # Every stage runs in its own transaction or none, never in the caller's.
 #
 # Each runs once per call, wherever the call comes from. ``define_tool`` runs
-# all four for a call nobody dispatched (a direct call). ``ToolHooks``, which
+# all three for a call nobody dispatched (a direct call). ``ToolHooks``, which
 # dispatches every model, Batch and nested call, runs them itself
 # (``staged_tool_call``): the guards when it prepares the call (an early
 # refusal, before permission is asked) and again right before the admissions
 # (a hold committed while permission was asked still refuses the body), the
-# admissions once, the wrappers around the body once, and the finishers once,
-# on the body's result before truncation; a ``define_tool`` body it calls runs
-# none of them.
+# admissions once and the wrappers around the body once; a ``define_tool``
+# body it calls runs none of them again.
 
 
 @dataclass(frozen=True, slots=True)
@@ -1003,6 +1002,78 @@ class AgentChoice(Protocol):
     name: str
 
     async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class ReasoningProfile:
+    """Selectable effort ids for one exact model route, and what each sends.
+
+    A model's own controls are ``agent.model.profile.ModelProfile.reasoning``.
+    Values are model-owned rather than one global enum: DeepSeek's strongest
+    tier is ``max``, while recent GPT-5 models call the equivalent tier
+    ``xhigh``.  Keeping that distinction lets the API advertise only values
+    the selected model can actually honor. A chat route may offer other
+    controls on a model (``ChatStep.reasoning``), derived from the model's own
+    with ``unpinned``.
+    """
+
+    variants: tuple[str, ...] = ()
+    default_variant: str | None = None
+    #: Every effort the model honours (``variants`` and ``vision_variant``
+    #: among them), lowered to provider parameters.
+    wire: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: The effort the server picks for direct visual inspection.
+    vision_variant: str | None = None
+    #: A product tier fixes the effort: any requested variant is the default.
+    pinned: bool = False
+
+    def unpinned(self, default: str) -> "ReasoningProfile":
+        """These controls with every effort the model honours selectable, ``default`` unless named."""
+        variants = tuple(self.wire)
+        return replace(self, variants=variants, pinned=False,
+                       default_variant=default if default in variants else self.default_variant)
+
+
+@dataclass(frozen=True, slots=True)
+class ChatStep:
+    """The model one step of a conversation calls, and the reasoning it may choose there.
+
+    The loop binds it to the step's ``ToolContext.chat_step``; model calls read
+    ``reasoning`` from there.
+    """
+
+    model_id: str
+    variant: str | None
+    #: The reasoning controls offered on ``model_id``; None keeps the model's own.
+    reasoning: ReasoningProfile | None = None
+
+
+class ChatRoute(Protocol):
+    """One conversation's own route for a run, as its ``ChatRouter`` opened it.
+
+    ``model_id`` names the conversation's model until a step resolves its own.
+    ``step`` resolves a step from the turn's user message, the agent's own
+    model and a resumed compaction marker's message; ``step(user_message)``
+    alone gives the model of an auxiliary call such as the title.
+    """
+
+    model_id: str
+
+    def step(self, user_message, *, agent_model: str | None = None, compaction=None) -> ChatStep: ...
+
+
+class ChatRouter(Protocol):
+    """Takes a conversation off the product chat route; at most one is registered.
+
+    ``route`` is asked once per run and returns None for a conversation on the
+    product route. A routed run resolves each step's model through its route,
+    starts its context prefetch once that model is known, and generates its
+    title on the route's model at that model's own reasoning default.
+    """
+
+    name: str
+
+    async def route(self, session) -> ChatRoute | None: ...
 
 
 @dataclass(frozen=True, slots=True)

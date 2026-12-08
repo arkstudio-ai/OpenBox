@@ -10,8 +10,6 @@ from billing.plans import Plan
 from billing.service import BillingError
 from billing.subscriptions import CHINA, active_subscription, utc
 from db.models.billing import BillingRefund, PaymentOrder
-from reseller.coupons import CONFIRMED_COUPON_CLOSE
-
 CONFIRMED_UPGRADE_CLOSE = "confirmed_upgrade_close"
 
 
@@ -54,8 +52,6 @@ async def upgrade_offer(db: AsyncSession, workspace_id: str, source: Plan, targe
 async def find_open_upgrade(db: AsyncSession, workspace_id: str, subscription_id: str) -> PaymentOrder | None:
     return await db.scalar(select(PaymentOrder).where(
         PaymentOrder.workspace_id == workspace_id, PaymentOrder.kind == "subscription",
-        PaymentOrder.status.in_(("pending", "cancelled")),
-        PaymentOrder.cancellation_reason.is_distinct_from(CONFIRMED_UPGRADE_CLOSE),
-        PaymentOrder.cancellation_reason.is_distinct_from(CONFIRMED_COUPON_CLOSE),
+        PaymentOrder.status == "pending",
         type_coerce(PaymentOrder.product, JSON)["upgrade_from_subscription_id"].as_string() == subscription_id,
     ).order_by(PaymentOrder.created_at.desc()).limit(1))

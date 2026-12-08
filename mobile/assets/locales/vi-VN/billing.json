@@ -91,7 +91,6 @@
     }
   },
   "usage": {
-    "totalTokens": "Tổng token",
     "empty": "Chưa có lượt dùng mô hình nào",
     "balance": "Điểm video của không gian làm việc",
     "points": "{{value}} điểm",

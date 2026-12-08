@@ -19,8 +19,8 @@ from functools import lru_cache
 from typing import Any
 
 from agent.model.image_tokens import TileProfile
-from agent.model.profile import FAST_TIERS, ModelProfile, ReasoningProfile
-from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+from agent.model.profile import FAST_TIERS, ModelProfile, ReasoningProfile, within_window
+from core.config import PRODUCT_CHAT_EFFORTS, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
 from core.log import create_logger
 
 log = create_logger("agent.llm")
@@ -50,6 +50,8 @@ def seed_profile(model_id: str, declared: Mapping[str, Any] | None = None) -> Mo
     seeded = [name for name in (*_FROM_ID, *derived) if name not in fields]
     for name in seeded:
         fields[name] = derived[name] if name in derived else rules[name]
+    if "max_output" in seeded:
+        fields["max_output"] = within_window(fields["max_output"], fields["context_limit"])
     seeded.extend(name for name in ("channel", "reasoning") if name not in (declared or {}))
     if seeded and model_id and model_id not in _SEEDED:
         _SEEDED.add(model_id)
@@ -277,8 +279,12 @@ def _adaptive_claude(model: str) -> bool:
 
 
 def pinned_reasoning(variant: str) -> ReasoningProfile:
-    """A product tier's reasoning: the one ``variant``, and ``low`` to inspect a picture."""
-    return ReasoningProfile((variant,), variant, {value: {"reasoning_effort": value} for value in (variant, "low")},
+    """A product tier's reasoning: the one ``variant``, and ``low`` to inspect a picture.
+
+    The wire lists every effort the product chat model honours, so a chat
+    route can lift the pin (``ReasoningProfile.unpinned``).
+    """
+    return ReasoningProfile((variant,), variant, {value: {"reasoning_effort": value} for value in PRODUCT_CHAT_EFFORTS},
                             vision_variant="low", pinned=True)
 
 

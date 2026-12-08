@@ -6,7 +6,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from billing.denomination import video_ratio
-from billing.gpt_quota import quota_for_workspace
+from billing.gpt_quota import quotas_for_workspaces
 from billing.meter import VIDEO
 from db.models.billing import BillingSubscription, CreditBalance, CreditLedger, PaymentOrder
 from db.models.reseller import ResellerCoupon, ResellerCouponRedemption, ResellerCustomer, ResellerMember
@@ -53,8 +53,9 @@ async def customer_rows(db: AsyncSession, member: ResellerMember, at: datetime, 
     total = await db.scalar(select(func.count()).select_from(ResellerCustomer)
                             .join(Workspace, Workspace.id == ResellerCustomer.workspace_id).where(*scope))
     items = []
+    quotas = await quotas_for_workspaces(db, ids, at)
     for assignment, name, plan_id, ends_at, balance in rows:
-        quota = (await quota_for_workspace(db, assignment.workspace_id, at)).public()
+        quota = quotas[assignment.workspace_id].public()
         items.append({
             "workspace_id": assignment.workspace_id, "workspace_name": name,
             "sales_member_id": assignment.sales_member_id, "plan_id": plan_id or "free",

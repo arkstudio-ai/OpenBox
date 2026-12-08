@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react"
 import { Link, useLocation } from "react-router"
 import { useTranslation } from "react-i18next"
 import { paths } from "@/shared/router/paths"
+import { stateReturnPath } from "@/shared/router/returnPath"
 import { useRegister, useCompleteAuth, useLogtoConfig } from "@/features/auth/api/auth"
 import { useAuthErrorMessage } from "@/features/auth/lib/errors"
 import { TextField, PasswordField } from "@/features/auth/components/AuthFields"
@@ -15,7 +16,8 @@ export function RegisterForm() {
   const register = useRegister()
   const complete = useCompleteAuth()
   const toMessage = useAuthErrorMessage()
-  const { search } = useLocation()
+  const { search, state } = useLocation()
+  const from = stateReturnPath(state)
   // Region-separated deployments sign people up by e-mail: no account name to invent.
   const emailOnly = useLogtoConfig().data?.region_gate === true
 
@@ -50,7 +52,7 @@ export function RegisterForm() {
         username: emailOnly ? undefined : account.trim(),
         password,
         email: email.trim() || undefined,
-        ...readSignupAttribution(search),
+        ...readSignupAttribution(search, from),
       })
       await complete(result)
     } catch (err) {
@@ -110,7 +112,7 @@ export function RegisterForm() {
         {busy ? t("signingIn") : t("registerBtn")}
       </button>
 
-      <Link to={paths.login} className="text-a700 hover:text-ink mt-3.5 text-xs">
+      <Link to={{ pathname: paths.login, search }} state={{ from }} className="text-a700 hover:text-ink mt-3.5 text-xs">
         {t("haveAccount")}
       </Link>
     </form>

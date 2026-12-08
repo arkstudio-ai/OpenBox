@@ -11,10 +11,6 @@
   // Leave empty to use the default model.
   "mcp_filter_model": "openai/qwen3.8-flash",
 
-  // Optional model for next-step suggestions above the composer.
-  // Omit or leave empty to use the platform chat model.
-  // Uses the same provider/<model> routing and credentials as ordinary chat.
-  "suggestion_model": "",
   // Empty uses the lowest reasoning effort supported by the suggestion model.
   "suggestion_variant": "",
 

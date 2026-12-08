@@ -21,6 +21,9 @@ log = create_logger("video.compose_recovery")
 STALE_AFTER_SECONDS = 120
 LOOKBACK_DAYS = 7
 MAX_JOBS_PER_SWEEP = 10
+SWEEP_TIMEOUT_SECONDS = 2
+#: Workers the sweep may have running in this process at once.
+MAX_RECOVERY_WATCHERS = 20
 #: A watched cut is asked about this often (IMS renders a 60 s cut in 20 s–3 min).
 WATCH_INTERVAL_SECONDS = 4
 WATCH_LIMIT_SECONDS = 15 * 60
@@ -28,11 +31,14 @@ WATCH_LIMIT_SECONDS = 15 * 60
 BUSY_RECHECK_SECONDS = 5
 BUSY_STATUSES = frozenset({"busy", "retry", "compacting", "queued"})
 _watching: dict[str, asyncio.Task] = {}
+_watch_again: set[str] = set()
+_recovering: set[str] = set()
 #: Idempotency-key prefixes of compositions whose own driver delivers the result.
 SELF_DELIVERED_PREFIXES = ("first_video_text:", "light_autopilot:")
 
 
 async def sweep() -> int:
+    """Discover recovery work within a bounded tick and hand it to watchers."""
     from db import base as db_base
 
     if db_base._engine is None:
@@ -41,10 +47,11 @@ async def sweep() -> int:
 
     from db.base import get_db_session
     from db.models.video_job import VideoJob
-    from video.tools.compose import KIND, poll_compose_job
+    from light.wan_story import VERSION
+    from video import compose_receipts, ims_client
+    from video.tools.compose import KIND
 
     now = datetime.now(timezone.utc)
-    from video import compose_receipts, ims_client
     request = type_coerce(VideoJob.request_data, JSON)
     result = type_coerce(VideoJob.result_data, JSON)
     cutoff = now - timedelta(seconds=STALE_AFTER_SECONDS)
@@ -76,42 +83,41 @@ async def sweep() -> int:
                     advanced += 1
             except Exception as exc:
                 log.warning("IMS receipt lookup %s: %s", job.id, type(exc).__name__)
-    async with get_db_session() as db:
-        rows = (await db.execute(
-            select(VideoJob).where(
-                VideoJob.kind == KIND,
-                or_(VideoJob.status == "in_progress",
-                    result["ims_settlement_pending"].as_boolean().is_(True)),
-                VideoJob.provider_task_id.isnot(None),
-                VideoJob.updated_at < now - timedelta(seconds=STALE_AFTER_SECONDS),
-                VideoJob.updated_at >= now - timedelta(days=LOOKBACK_DAYS),
-            ).order_by(VideoJob.updated_at.asc()).limit(MAX_JOBS_PER_SWEEP)
-        )).scalars().all()
 
-    for job in rows:
-        try:
-            refreshed = await poll_compose_job(job)
-            if job.status == "in_progress" and refreshed is not None and refreshed.status in {"completed", "failed"}:
-                advanced += 1
-                log.info(f"Recovered stranded composition {job.id} to {refreshed.status}")
-                await wake_for(refreshed)
-        except Exception as exc:
-            log.debug(f"compose recovery for {job.id} failed: {type(exc).__name__}")
-            await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,))
-    # A crash after IMS settled but before the grouped tool attached its output
-    # leaves a completed job outside the in-progress scan. Only recover an approved full cut.
-    from light.wan_story import VERSION
-    async with get_db_session() as db:
-        finished = (await db.scalars(select(VideoJob).where(
-            VideoJob.kind == KIND, VideoJob.status == "completed", VideoJob.attached_message_id.is_(None),
-            VideoJob.idempotency_key.like(f"light:%:{VERSION}:final:%"),
-            VideoJob.completed_at < now - timedelta(seconds=STALE_AFTER_SECONDS),
-            VideoJob.completed_at >= now - timedelta(days=LOOKBACK_DAYS),
-        ).order_by(VideoJob.completed_at.desc()).limit(MAX_JOBS_PER_SWEEP))).all()
-    for job in finished:
-        if await _deliver_story(job):
-            advanced += 1
-    return advanced
+    due = now.isoformat()
+    watched_ids = [job_id for job_id, task in _watching.items() if not task.done()]
+    room = MAX_RECOVERY_WATCHERS - len(_recovering.intersection(watched_ids))
+    if room <= 0:
+        return advanced
+    # A preview delivery attempt records when it may be retried (its lease, then its back-off).
+    retry_at = result["preview_transfer"]["next_retry_at"].as_string()
+    try:
+        async with asyncio.timeout(SWEEP_TIMEOUT_SECONDS), get_db_session() as db:
+            job_ids = (await db.scalars(select(VideoJob.id).where(
+                VideoJob.kind == KIND,
+                # A failed delivery stays unbilled until a retry or payment delivers it.
+                or_(VideoJob.status == "in_progress",
+                    and_(result["ims_settlement_pending"].as_boolean().is_(True), VideoJob.status != "failed")),
+                VideoJob.provider_task_id.isnot(None),
+                VideoJob.updated_at >= now - timedelta(days=LOOKBACK_DAYS),
+                VideoJob.id.not_in(watched_ids),
+                or_(retry_at.is_(None), retry_at <= due),
+                or_(retry_at <= due, VideoJob.updated_at < now - timedelta(seconds=STALE_AFTER_SECONDS)),
+            ).order_by(VideoJob.updated_at.asc(), VideoJob.id).limit(MAX_JOBS_PER_SWEEP))).all()
+            # A process can stop after saving the render but before attaching
+            # the approved cut; revisit just that completed story pipeline.
+            finished_ids = (await db.scalars(select(VideoJob.id).where(
+                VideoJob.kind == KIND, VideoJob.status == "completed", VideoJob.attached_message_id.is_(None),
+                VideoJob.idempotency_key.like(f"light:%:{VERSION}:final:%"),
+                VideoJob.completed_at < now - timedelta(seconds=STALE_AFTER_SECONDS),
+                VideoJob.completed_at >= now - timedelta(days=LOOKBACK_DAYS),
+                VideoJob.id.not_in(watched_ids),
+            ).order_by(VideoJob.completed_at.desc(), VideoJob.id).limit(MAX_JOBS_PER_SWEEP))).all()
+    except TimeoutError:
+        log.warning("Composition recovery scan timed out")
+        return advanced
+    return advanced + sum(watch(job_id, immediate=True, recovery=True)
+                          for job_id in (*job_ids, *finished_ids)[:room])
 
 
 async def _deliver_story(job) -> bool:
@@ -155,48 +161,90 @@ async def wake_for(job) -> bool:
     return False
 
 
-def watch(job_id: str) -> None:
-    """Follow one submitted cut in this process and wake its chat the moment it settles.
+def watch(job_id: str, *, immediate: bool = False, recovery: bool = False) -> bool:
+    """Schedule a local worker; persisted claims fence attempts across processes.
 
-    The sweep above remains the fallback (a restart drops the watcher); a cut
-    the agent already attached is left alone.
+    A `recovery` worker asks the renderer once and leaves an unfinished render
+    to the next sweep, so a backlog of stuck renders is polled at the sweep's
+    pace. It stays for the watermark, whose attempts are already bounded.
     """
     if job_id in _watching and not _watching[job_id].done():
-        return
-    task = asyncio.create_task(_watch(job_id))
+        if immediate:
+            # A manual retry can be queued while the previous worker is
+            # still sending the failure notice for the earlier attempt.
+            _watch_again.add(job_id)
+        return False
+    task = asyncio.create_task(_watch(job_id, immediate=immediate, recovery=recovery),
+                               name=f"compose-delivery:{job_id}")
     _watching[job_id] = task
-    task.add_done_callback(lambda _t: _watching.pop(job_id, None) if _watching.get(job_id) is _t else None)
+    if recovery:
+        _recovering.add(job_id)
+    task.add_done_callback(lambda done: _watch_finished(job_id, done))
+    return True
 
 
-async def _watch(job_id: str) -> None:
+def _watch_finished(job_id: str, task: asyncio.Task) -> None:
+    if _watching.get(job_id) is not task:
+        return
+    _watching.pop(job_id)
+    _recovering.discard(job_id)
+    if job_id in _watch_again:
+        _watch_again.discard(job_id)
+        if not task.cancelled():
+            watch(job_id, immediate=True)
+
+
+async def _watch(job_id: str, *, immediate: bool = False, recovery: bool = False) -> None:
     from db.base import get_db_session
     from db.models.video_job import VideoJob
-    from video.tools.compose import poll_compose_job
+    from video import compose_receipts
+    from video.tools.compose import poll_compose_job, watermark_delay
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WATCH_LIMIT_SECONDS
-    job = None
+    delay = 0 if immediate else WATCH_INTERVAL_SECONDS
     try:
-        while loop.time() < deadline:
-            await asyncio.sleep(WATCH_INTERVAL_SECONDS)
+        while True:
+            if delay:
+                await asyncio.sleep(delay)
             async with get_db_session() as db:
                 job = await db.get(VideoJob, job_id)
             if job is None:
                 return
-            if job.status == "in_progress":
-                job = await poll_compose_job(job)
-            if job is not None and job.status != "in_progress":
+            if job.status != "in_progress":
+                if (job.result_data or {}).get("ims_settlement_pending"):
+                    # Settled already; only IMS's final receipt is still owed, and nobody waits on it.
+                    try:
+                        await poll_compose_job(job)
+                    except Exception as exc:
+                        log.debug(f"compose settlement for {job.id} failed: {type(exc).__name__}")
+                        await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,))
+                    return
                 break
-        if job is None or job.status == "in_progress":
-            return
-        # Let a running turn finish first: it may fetch (and attach) the cut itself.
-        while loop.time() < deadline and await _session_busy(job.session_id):
+            if loop.time() >= deadline and not (getattr(job, "result_data", None) or {}).get("protected_provider_completed"):
+                return
+            try:
+                job = await poll_compose_job(job)
+            except Exception:
+                # Back the job off the next sweep's stale scan.
+                await compose_receipts.transition(job, conditions=(VideoJob.updated_at == job.updated_at,))
+                raise
+            if job is None:
+                return
+            if job.status != "in_progress":
+                break
+            if recovery and not (getattr(job, "result_data", None) or {}).get("protected_provider_completed"):
+                return
+            retry_in = watermark_delay(getattr(job, "result_data", None) or {}, datetime.now(timezone.utc))
+            delay = min(retry_in, WATCH_INTERVAL_SECONDS) if retry_in else WATCH_INTERVAL_SECONDS
+        # The originating turn may still attach the cut before this worker does.
+        notify_deadline = max(deadline, loop.time() + BUSY_RECHECK_SECONDS)
+        while loop.time() < notify_deadline and await _session_busy(job.session_id):
             await asyncio.sleep(BUSY_RECHECK_SECONDS)
         async with get_db_session() as db:
             job = await db.get(VideoJob, job_id)
-        if job is None or job.attached_message_id:
-            return
-        await wake_for(job)
+        if job is not None and not job.attached_message_id:
+            await wake_for(job)
     except Exception as exc:  # the sweep still covers it
         log.warning(f"compose watcher for {job_id} stopped: {type(exc).__name__}: {exc}")
 

@@ -101,13 +101,6 @@ async def test_default_follows_chat_model_and_persists_part_and_event(chat):
     assert len(chat[4]) == 1
 
 
-@pytest.mark.parametrize("configured, expected", [("openai/cheap", "openai/cheap"), ("  ", "openai/chat-picked")])
-async def test_independent_model_or_empty_fallback(chat, monkeypatch, configured, expected):
-    monkeypatch.setattr(suggestions, "get_config", lambda: OpenBoxConfig(suggestion_model=configured))
-    await suggestions.generate_suggestions(chat[2], await completed(chat), "openai/chat-picked")
-    assert chat[4][0]["model_id"] == expected
-
-
 @pytest.mark.parametrize("address,expected", [("王老师", "王老师"), ("", "老板")])
 async def test_suggestions_read_current_identity_after_rename_or_clear(chat, address, expected):
     from assistant import profile
@@ -139,8 +132,7 @@ async def test_isolated_suggestions_do_not_load_account_identity(chat, monkeypat
 def test_openbox_json_config_support(tmp_path):
     path = tmp_path / "openbox.json"
     path.write_text('{"suggestion_model": "openai/independent"}')
-    assert OpenBoxConfig(**_load_json(path)).suggestion_model == "openai/independent"
-    assert OpenBoxConfig().suggestion_model == ""
+    assert "suggestion_model" not in OpenBoxConfig(**_load_json(path)).model_dump()
 
 
 @pytest.mark.parametrize("status", ["busy", "retry", "error", "waiting_input", "queued", "compacting"])

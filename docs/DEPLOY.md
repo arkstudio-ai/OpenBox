@@ -9,6 +9,64 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 该手册说明目标盘点、执行服务补丁、视频技能同步、验收和回滚；须先完成旧桌面兼容更新，
 再发布依赖新回执的 Web 后端。手册不是生产已发布记录。
 
+## 服务商端上线顺序
+
+1. 准备数据库备份和回滚方案，先停掉所有仍运行旧版本的后端进程及调度执行器，再启动迁移。旧进程写入的营销模板可能仍使用上一版预算单位，所以这次切换需要停机，避免滚动发布。完成迁移后才启动新版本及其 worker。若线上已有旧模板报 `AUTOPILOT_TEMPLATE_VERSION_UNSUPPORTED`，升级完后暂停旧任务，按视频积分重新确认预算并重建任务。
+2. 首次执行 `rm04a1b2c3d4` 前，将外部价目文件 `BILLING_RATES_FILE` 的 `credits_per_cny` 和外部套餐文件 `BILLING_PLANS_FILE` 的 `topup.credits_per_yuan` 都设成 `300`。迁移会在改写余额前核对两个值。该次余额换算使用迁移快照回滚。`rf07a1b2c3d4` 把旧营销预算乘 300 并标记版本 2，回退该迁移会还原为按元保存的版本 1。回退 `rf06a1b2c3d4` 会移除尚未接受的销售邀请，已确认的成员仍存于成员表。
+3. 同步现有云桌面上的 `footage-edit/SKILL.md`、`marketing-autopilot/SKILL.md` 和 `marketing-autopilot/references/recipes.md`。文件在仓库的 `backend/.openbox/skills/` 下。
+4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
+5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
+
+## 2026-12-08 11:18 gw2 → `20261208-template-attachments-d28487fb`（backend / Android）
+
+- `main@d28487fb` 包含两项修复。固定视频模板由后端解析镜头、任务和切点，并记录工具失败。移动端试做的高级自定义会话支持只发送附件。发布前通过 188 项后端和 8 项 Flutter 定向测试。
+- 在生产镜像 `openbox-backend:20261208-reseller-db77d82b` 上覆盖与该提交一致的 10 个运行文件。构建前校对生产底版文件，切换后逐文件校对 SHA-256。Compose 仅替换 backend 镜像，RDS 的 Alembic 版本为 `rf06a1b2c3d4`。
+- 按优先发布指令，于 11:17:49 暂停新对话和制作请求并重启 backend，11:18:30 恢复接单。首页在切换期间的采样均为 200，登录配置接口从 11:17:49 的 502 样本到 11:18:12 恢复 200。新容器 healthy，固定模板探针通过，香港 GPT 6.2 探针返回 200 和 `response.completed`。
+- [Android 1.2.19（146）](https://ai.bossipai.com.cn/#download) 已切换到正式签名包。官网版本清单、OSS 跳转和 206 范围下载已验证。公开 ZIP 解出的 APK SHA-256 为 `af0c5ca7f1c20fa27e9e8524e844ca99963a36cba940ff57a2e6288b3fd9e06a`。
+- 配置和经校验的业务库备份位于 `/opt/openbox/releases/20261208-template-attachments-d28487fb/before-20261208T030130Z.j4HsNI`。回退时持发布锁，恢复备份的 `.env` 并单独重建 backend。
+
+## 2026-12-08 08:47 gw2 恢复香港 LLM 中转（backend 配置）
+
+- 生产已挂载 `config/openbox.hk-newapi.json`。旧 `config/backend.env` 中非空的 `OPENBOX_BASE_URL` 和 `OPENBOX_API_KEY` 覆盖了香港地址与凭据，流量进入上海 New API 的 `openbox` 分组。该分组缺少 `gpt-6.2-sol` 上游，返回 503 `model_not_found`。
+- 将 [香港中转 Compose 配置](../deploy/gw2/docker-compose.hk-llm.yml)放到 `/opt/openbox`，追加为 `COMPOSE_FILE` 最后一项。它将后端的两个覆盖项同时置空，由挂载文件提供 `uee` 的地址与凭据。生效路由为 `host.docker.internal:18155/v1` → SSH 隧道 → 香港 New API。
+- 持有发布锁，配置与 RDS 业务库备份经校验。候选 Compose 与切换前的差异仅为后端清空这两个环境变量。执行租约和通话均为 0 后，使用原镜像 `openbox-backend:20261208-reseller-db77d82b` 单独重建后端。前端与轨迹 worker 保持原容器。
+- 候选和正式容器都从香港模型清单找到 `uee` 的 4 个已配置模型。GPT 6.2 Responses 流式探针均返回 200 和 `response.completed`。公网登录配置接口在 08:46:42 采样到 502，08:47:02 已恢复 200，官网首页探针返回 200。
+- 备份位于 `/opt/openbox/releases/20261208-hk-llm-restore/activation-20261208T004443Z.YJqgSR`。回滚时持发布锁，恢复备份的 `.env` 后单独重建 `backend`。恢复的是切换前的上海路由，GPT 6.2 仍需可用的上游渠道。后续发布的配置检查、模型探针与回滚见 [gw2 运维手册](../deploy/gw2/RUNBOOK.md#hong-kong-llm-relay)。
+
+## 2026-12-08 00:55 gw2 → `20261208-reseller-db77d82b`（backend / frontend / Android）
+
+- `main@db77d82b` 干净归档全量构建，后端和前端不再叠补丁。服务商端、双计量计费、成片水印和扫码建联首次上线。轨迹 worker 未动，仍是 `20261125-chat-retry-5b822d02-worker`。
+- 停机切换，后端不可用约 2 分 40 秒（00:51:50 至 00:54:34）。顺序：停旧后端，`pg_dump -Fc` 备份并用 `pg_restore -l` 校验，换镜像和价目文件，单独执行 `alembic upgrade head`，启动后端到 healthy，再换前端。切换前活跃执行租约和进行中的视频作业均为 0。
+- 数据库从 `mt9c5e7f2a4b` 升到 `rf06a1b2c3d4`，13 步迁移 3 秒完成。视频余额按 300 积分/元换算：82 个工作区合计 149,297.083807 变为 44,789,125.142215，与快照乘 300 逐位一致。
+- 价目文件以线上原文件为底，只把 `credits_per_cny` 改为 `300`，并补入仓库有、线上缺的 4 个对话模型和 `footage` 条目，线上原有价格未改。套餐文件未单独配置，使用镜像内置的 `billing/plans.json`。新文件在 `releases/20261208-reseller-db77d82b/billing-rates.json`。
+- 切换后：后端和前端 healthy，公网首页、`/get-app`、登录配置、环境接口和安卓版本清单均返回 200，未登录访问账单和服务商接口返回 401，启动后无 5xx。
+- 内置视频技能用 `ensure_desktop_video_skill` 推到现有云电脑，结果见 `releases/20261208-reseller-db77d82b/skill-sync.log`。`footage-edit` 和 `marketing-autopilot` 的说明由后端镜像提供，随后端生效。
+- Android 1.2.18（145）正式签名包已发布，APK SHA-256 为 `842e069ddf78b90ddf728e5b8925f37f60517a2912f60c571a159a394338f793`。
+- 备份位于 `releases/20261208-reseller-db77d82b/before-20261207T165150Z`（数据库转储、三份 compose 文件、环境文件）。回滚需要停后端，用新镜像执行 `alembic downgrade mt9c5e7f2a4b`（余额换算在切换后没有新账务时才允许回退），或直接恢复转储，再恢复备份里的 `docker-compose.override.yml`，启动 `openbox-backend:20261207-template-review` 和 `openbox-frontend-v2:20261207-template-review`。
+- 没有验证的：真实支付宝下单与退款、带券购买后的分润、成片水印、对话额度用尽提示，需要登录账号在线上走一遍。切换后日志里有 5 个工作区反复报 `Desktop activation failed … retained desktop missing from ECD`，是这些工作区留存的云电脑在云上已不存在，待排查是否为切换前就有。
+
+## 2026-12-07 16:34 gw2 → `20261207-template-review`（backend / frontend / Android）
+
+- `main@e4b5b780` 支持从原有模板草稿入口直接送审或确认试做后送审。管理员使用自己的试做会话，确认成品后可决定是否上架。
+- 生产镜像在当时运行的后端和前端镜像上叠加本次改动。RDS 从 `mw1a2b3c4d5e` 升至 `mt9c5e7f2a4b`，仓库中的分销迁移分支未在本次应用。切换按授权中止等待。第一次切换的探针误把需登录接口的 401 判为失败，自动回滚，随后改用公开样片探针重新发布。最终 backend 和 frontend 均 healthy，公网登录配置和样片接口回 200。
+- 定向回归通过后端 34 项、Web 6 项、Flutter 35 项。官网 [Android 1.2.15（142）](https://ai.bossipai.com.cn/#download) 已切到正式签名包，下载 ZIP 解出的 APK SHA-256 为 `592514644f702177d72d7740d10d0fbb66b8b49936e8c941fcd89137c00c5491`。
+- 备份位于 `/opt/openbox/releases/20261207-template-review/before-20261207T082441Z`。回滚时保留新增表和可空字段，后端使用认识新迁移版本的 `openbox-backend:20261207-template-review-rollback`，前端回到 `openbox-frontend-v2:20261207-android-oss-zip`。持发布锁逐个切换服务。
+
+## 2026-12-07 15:33 gw2 → `20261207-android-oss-zip`（frontend）
+
+- `main@074ed256` 将官网安卓安装包切换为 [OSS 公网 ZIP 直下](https://bossip-app-releases-sh.oss-cn-shanghai.aliyuncs.com/android/BossIP-1.2.13-140.zip)。新 ZIP 链接和旧 APK 链接都返回 302，ECS 仅处理跳转和版本清单。解压后的 APK 与原签名包 SHA-256 一致。
+- 已验证手机尺寸的下载入口、旧链接跳转、OSS 范围请求和公网登录配置。切换期间 15:32:20 至 15:33:24 的抽样仍返回 502，15:33:31 确认首页恢复，新 frontend 已 healthy。
+- 回滚时持有 `/opt/openbox/.deployment.lock`。恢复 `/opt/openbox/releases/20261207-android-oss-zip/before-20261207T073003Z/docker-compose.override.yml`，再运行 `docker compose up -d --no-deps --timeout 70 frontend`。上一镜像为 `20261207-homepage-android-r2`。
+
+## 2026-12-07 14:57 gw2 → `20261207-homepage-android-r2`（frontend）
+
+- 首页采用 [12 月 7 日设计稿](design/landing-redesign/README.md)的内容运营布局，接入三条线上剧情广告视频、两张图片模板和安卓下载区。首页代码在 `main@3685b41b`、`main@58abb583`。生产构建以 `78a80777` 的前端为基线，叠加本次首页和下载路由改动。
+- 正式签名包 BossIP Android 1.2.13（140）首次公开发布。专用 OSS 桶只对安装包与版本清单开放对象读取，官网通过 VPC 源站提供 [匿名下载](https://ai.bossipai.com.cn/api/downloads/android/BossIP-1.2.13-140.apk)。二维码固定指向 [官网安卓版下载区](https://ai.bossipai.com.cn/#download)。后续通过 [APK 发布脚本](../deploy/gw2/scripts/publish-android-apk.sh)上传新版并更新清单。
+- 前端切换前在回环候选实例验证静态资源与下载范围请求，并在发布锁下备份 Compose 配置和 RDS 业务库。只替换 frontend，切换期间出现过短时 502，最终所有现有服务均 healthy。
+- 公网 Chrome 实播三条样片、加载两张图片模板、检查二维码和下载安装入口。匿名下载整包 142,749,050 字节与正式签名包一致，SHA-256 为 `a22a11f774236ba007636a586e91e245d3ab24c9441475e1961c9dd642c97b57`。
+- 回滚时持有 `/opt/openbox/.deployment.lock`。恢复 `/opt/openbox/releases/20261207-homepage-android-r2/before-20261207T065448Z/docker-compose.override.yml`，再运行 `docker compose up -d --no-deps --timeout 70 frontend`。上一镜像为 `20261207-homepage-android`。
+
+## 2026-11-29 01:46 gw2 → `20261129-hotfix-33b2dd48`（只发 backend），找回 19 日热修，修项目目录回收
 
 当前 gw2 的拓扑、预检、发布、备份与回滚命令见 [gw2 运行手册](../deploy/gw2/RUNBOOK.md)。按日期查镜像、开关、发布验证及回滚标签，见[历次部署流水（含 2026-11-29 内核发布）](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/DEPLOY.md)。11 月 29 日 01:46 的 gw2 后端紧急发布及其回滚步骤见[该次发布记录](https://github.com/arkstudio-ai/OpenBox/blob/321a120fde2523fa76911615a9f32c1c1b9d239f/docs/DEPLOY.md)。无影平台及单桌面 dev-browser 修复命令也可在历次部署流水的 2026-09-07 小节回查。
 
@@ -32,9 +90,10 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 
 在 v2 中，本地 Docker 使用 `SANDBOX_PROVIDER=docker`（默认值），无影桌面使用 `wuying`。升级前请检查实际部署环境的配置。旧值 `kubernetes` 会在后端加载配置时触发校验错误。仍有工作区留在旧集群时，先用原版本导出并核对数据，再切换执行环境。
 
-发布 v2 前，在每个部署的后端进程环境核对以下三项。
+发布 v2 前，在每个部署的后端进程环境核对以下四项。
 
-- 模型目录的 `models[].max_tokens` 用于限制单次输出。上游模型 ID 精确匹配时，旧的 4096、8192 等低值会缩短回复。单独用 `context_limit` 设置上下文窗口。Anthropic 启用思考预算时，实际输出额度还要给思考预留空间。可在已加载目标环境变量的 `backend/` 中查看默认请求额度，命令只打印模型 ID 和 token 数。
+- 模型目录的 `models[].max_tokens` 是单次输出额度，按声明原样发送，可以高于内置值，须在供应商上限之内。上游模型 ID 精确匹配时，旧的 4096、8192 等低值会缩短回复。未声明时取产品档位或按模型 ID 推断的额度，且不超过上下文窗口的一半。单独用 `context_limit` 设置上下文窗口。Anthropic 启用思考预算时，实际输出额度还要给思考预留空间。可在已加载目标环境变量的 `backend/` 中查看默认请求额度，命令只打印模型 ID 和 token 数。
+- 模型名不再决定请求通道。未声明 `channel` 的模型一律走 Chat Completions，固定对话模型也走 Chat Completions。原先依赖 `gpt-5.x` 自动走 Responses API 的网关，须在该模型的 `models[]` 条目里声明 `"channel": "responses"`。仓库内的 `deploy/` 配置和示例配置都没有列出 `gpt-5.x` 模型。
 - `SANDBOX_PROVIDER` 接受 `docker`、`wuying`，忽略首尾空白和大小写。空环境变量保留配置文件的选择。
 - `AGENT_TUNING_WORKSPACES` 如有设置，须至少列出一个工作区。要将已打开的某项开关放到所有工作区，可显式写 `AGENT_TUNING_ROLLOUT_<开关>=all`。单开关名单优先于全局名单。
 

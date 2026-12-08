@@ -213,16 +213,47 @@ it("shows the three refund ratios and sends the exact previewed amount after rev
   enter("订单号", order.order_id)
   press("计算退款")
   expect(await screen.findByText("预计退款 ¥299.40")).toBeTruthy()
-  expect(screen.getByText("视频积分已用").nextElementSibling?.textContent).toBe("20%")
-  expect(screen.getByText("GPT 额度已用").nextElementSibling?.textContent).toBe("40%")
-  expect(screen.getByText("已过天数").nextElementSibling?.textContent).toBe("15%")
+  expect(screen.getByText("视频积分已用").nextElementSibling?.textContent).toBe("20.00%")
+  expect(screen.getByText("GPT 额度已用").nextElementSibling?.textContent).toBe("40.00%")
+  expect(screen.getByText("已过天数").nextElementSibling?.textContent).toBe("15.00%")
   expect(screen.getByText("采用的最高比例来自「GPT 额度已用」。")).toBeTruthy()
   expect(http.post).not.toHaveBeenCalled()
   press("发起退款")
+  const cancelled = within(await screen.findByRole("dialog"))
+  expect(cancelled.getByText(/¥299.40/)).toBeTruthy()
+  expect(http.post).not.toHaveBeenCalled()
+  fireEvent.click(cancelled.getByRole("button", { name: "取消" }))
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(http.post).not.toHaveBeenCalled()
+
+  press("发起退款")
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "确认" }))
   expect(await screen.findByText("退款已完成。")).toBeTruthy()
   expect(http.post).toHaveBeenCalledWith("/api/admin/billing/orders/ORDER-FIXTURE/refund", {
     expected_amount_fen: 29940,
   })
+})
+
+it("voids the pending refund request only after the operator confirms", async () => {
+  const requestId = "REFUND-FIXTURE"
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/refund-quote")) return { ...order, status: "pending", request_id: requestId }
+    throw new Error("Unexpected admin endpoint " + path)
+  })
+  vi.mocked(http.post).mockResolvedValueOnce({ order_id: order.order_id, request_id: requestId, status: "voided" })
+  show("refunds")
+  enter("订单号", order.order_id)
+  press("计算退款")
+  fireEvent.click(await screen.findByRole("button", { name: "作废退款请求" }))
+  const confirmation = within(await screen.findByRole("dialog"))
+  expect(confirmation.getByText(/支付宝确认尚未退款后才会作废/)).toBeTruthy()
+  expect(http.post).not.toHaveBeenCalled()
+  fireEvent.click(confirmation.getByRole("button", { name: "确认" }))
+  expect(await screen.findByText("退款请求已作废。")).toBeTruthy()
+  expect(http.post).toHaveBeenCalledExactlyOnceWith(`/api/admin/billing/orders/${order.order_id}/refund/void`, {
+    request_id: requestId,
+  })
+  expect(screen.queryByRole("button", { name: "作废退款请求" })).toBeNull()
 })
 
 it("blocks direct access for an authenticated non-platform user", async () => {

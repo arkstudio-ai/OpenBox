@@ -21,6 +21,9 @@ def _active_run(connection):
 
 
 def upgrade():
+    from billing.denomination import check_deployment_denomination
+
+    check_deployment_denomination(expected_ratio=_RATIO)
     connection = op.get_bind()
     if connection.dialect.name == "postgresql":
         op.execute("LOCK TABLE credit_balances IN ACCESS EXCLUSIVE MODE")

@@ -68,7 +68,7 @@ export function ResourceDetail({ resource, onDelete }: Props) {
             </span>
           </span>
         </div>
-        {["video", "image"].includes(resource.kind) && resource.source === "agent" && resource.sessionId &&
+        {resource.url && ["video", "image"].includes(resource.kind) && resource.source === "agent" && resource.sessionId &&
           <Link className="text-a700 text-xs underline underline-offset-2" to={`${paths.chat(resource.sessionId)}?templateAsset=${encodeURIComponent(resource.id)}`}>
             {t("skills:mediaTemplates.make")}
           </Link>}
@@ -85,6 +85,7 @@ export function ResourceDetail({ resource, onDelete }: Props) {
         <button
           type="button"
           onClick={() => window.open(resource.url, "_blank")}
+          disabled={!resource.url}
           className={ACTION}
           aria-label={t("actions.open")}
           title={t("actions.open")}
@@ -94,6 +95,7 @@ export function ResourceDetail({ resource, onDelete }: Props) {
         <button
           type="button"
           onClick={download}
+          disabled={!resource.url}
           className={ACTION}
           aria-label={t("actions.download")}
           title={t("actions.download")}
@@ -115,7 +117,7 @@ export function ResourceDetail({ resource, onDelete }: Props) {
         <p role="alert" className="text-dangerink px-5 py-2 text-xs">{t("actions.removeWatermarkFailed")}</p>
       )}
       <ResourceDescription key={resource.id} resource={resource} />
-      <ResourcePreview resource={resource} onDownload={download} />
+      {resource.url && <ResourcePreview resource={resource} onDownload={download} />}
     </section>
   )
 }

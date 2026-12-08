@@ -33,10 +33,59 @@ MODEL = "openai/qwen3.8-flash"  # priced, and served by the LiteLLM channel
 
 # -- Registration --------------------------------------------------------------
 
+async def test_api_key_conversations_keep_the_partner_route(monkeypatch):
+    from agent.extensions import ChatStep
+    from agent.model.profile import _get_variant_kwargs, model_profile
+    from billing.partner import route_reasoning
+    from billing.plugin import PartnerChatRouter
+    from core.config import PRODUCT_CHAT_MODEL, load_config
+
+    monkeypatch.setenv("OPENBOX_MODEL", "openai/qwen3.8-max")
+    monkeypatch.setenv("OPENBOX_PRODUCT_CHAT_TIERS", "false")
+    config = load_config()
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    router = PartnerChatRouter()
+    consumer = SimpleNamespace(id="s1", parent_id=None, api_key_id=None, model=PRODUCT_CHAT_MODEL, variant=None)
+    assert await router.route(consumer) is None
+    partner = SimpleNamespace(id="s2", parent_id=None, api_key_id="key", model="openai/qwen3.8-max", variant=None)
+    route = await router.route(partner)
+    assert route.model_id == "openai/qwen3.8-max"
+    assert route.step(SimpleNamespace(model=None, variant="low")) == ChatStep("openai/qwen3.8-max", "low")
+    # On the product model the partner contract offers low to xhigh, xhigh by default;
+    # consumer chat stays pinned to the product effort.
+    reasoning = route_reasoning(PRODUCT_CHAT_MODEL)
+    assert route_reasoning("openai/qwen3.8-max") is None
+    assert _get_variant_kwargs(PRODUCT_CHAT_MODEL, None, False, reasoning) == {"reasoning_effort": "xhigh"}
+    assert _get_variant_kwargs(PRODUCT_CHAT_MODEL, "high", False, reasoning) == {"reasoning_effort": "high"}
+    assert _get_variant_kwargs(PRODUCT_CHAT_MODEL, "high") == {"reasoning_effort": "medium"}
+    # The partner's efforts are the ones the product model's profile lists, unpinned.
+    own = model_profile(PRODUCT_CHAT_MODEL).reasoning
+    assert own.pinned and own.variants == ("medium",)
+    assert (reasoning.variants, reasoning.wire, reasoning.pinned) == (tuple(own.wire), own.wire, False)
+
+
+def test_a_step_route_reasoning_reaches_only_the_step_model(monkeypatch):
+    """A tool's call to another model from a partner step keeps that model's own reasoning."""
+    from agent.extensions import ChatStep
+    from agent.model import llm
+    from billing.partner import route_reasoning
+    from core.config import PRODUCT_CHAT_MODEL
+
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
+    ctx = ToolContext(chat_step=ChatStep(PRODUCT_CHAT_MODEL, None, route_reasoning(PRODUCT_CHAT_MODEL)))
+
+    def sent(model_id):
+        return llm._model_request(model_id, [], [], {}, variant=None, tool_choice=None, trace_ctx=ctx,
+                                  purpose="chat", cache_key="", max_output_tokens=None).variant_kwargs
+
+    assert sent(PRODUCT_CHAT_MODEL) == {"reasoning_effort": "xhigh"}
+    assert sent("deepseek/deepseek-v4-flash") == {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}
+
+
 def _billing_shape(registry):
     return ([plugin.name for plugin in registry.plugins if plugin.name == "billing"],
             type(registry.model_meter).__name__, getattr(registry.model_meter, "name", None),
-            [gate.name for gate in registry.answer_gates])
+            [gate.name for gate in registry.answer_gates], getattr(registry.chat_router, "name", None))
 
 
 def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_extensions):
@@ -44,7 +93,7 @@ def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_ex
     from tests.manual.agent_behavior_eval import eval_extensions
 
     production = main._build_kernel_extensions(None)
-    expected = (["billing"], "CreditMeter", "billing.usage_meter", ["billing.plan_quote"])
+    expected = (["billing"], "CreditMeter", "billing.usage_meter", ["billing.plan_quote"], "billing.partner_chat")
     assert _billing_shape(production) == expected
     assert _billing_shape(kernel_extensions) == expected
     assert _billing_shape(eval_extensions()) == expected

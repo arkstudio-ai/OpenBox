@@ -1,0 +1,11 @@
+{
+  "title": "Update available",
+  "body": "BossIP {{version}} is available on the official website.",
+  "later": "Later",
+  "download": "Go to download",
+  "check": "Check for updates",
+  "upToDate": "You’re using the latest version",
+  "checkFailed": "Couldn’t check for updates. Try again later.",
+  "openFailed": "Couldn’t open the website. Try again later.",
+  "purchaseRequired": "Update the app to continue purchasing."
+}

@@ -5,7 +5,7 @@ it; a failed or superseded generation falls back to the message's first
 line, or is skipped. Moved out of ``agent/loop.py`` unchanged; the loop
 re-exports these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
-from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+from core.config import PRODUCT_CHAT_MODEL
 from core.log import create_logger
 from models.message import MessageWithParts
 from session.session import set_session_title
@@ -14,8 +14,12 @@ from session.session import set_session_title
 log = create_logger("agent.loop")
 
 
-async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default") -> None:
-    """Generate a title with the product chat model, falling back to truncation."""
+async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default", *,
+                        route=None) -> None:
+    """Generate a title on the conversation's route, falling back to truncation.
+
+    ``route`` is the run's ``agent.extensions.ChatRoute``; None is the product route.
+    """
     try:
         text = ""
         for part in (user_msg.parts or []):
@@ -32,9 +36,9 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         # Try LLM-based title generation
         try:
-            title = await _generate_title_with_llm(
-                text, model_id=PRODUCT_CHAT_MODEL, session_id=session_id, user_id=user_id,
-            )
+            # A routed conversation titles on its route's model, at that model's own reasoning default.
+            model_id = PRODUCT_CHAT_MODEL if route is None else route.step(user_msg).model_id
+            title = await _generate_title_with_llm(text, model_id=model_id, session_id=session_id, user_id=user_id)
         except Exception as e:
             from question.runtime import RunRevoked
             if isinstance(e, RunRevoked):
@@ -61,7 +65,7 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 async def _generate_title_with_llm(
     user_text: str, *, model_id: str, session_id: str = "", user_id: str = "",
 ) -> str | None:
-    """Generate a session title with the product chat model.
+    """Generate a session title with ``model_id``, at its profile's default reasoning.
 
     The model's own output allowance: a thinking model needs room to reason before it writes.
     """
@@ -78,7 +82,7 @@ async def _generate_title_with_llm(
                     f"User message: {user_text[:500]}"
                 )},
             ],
-            billing_kind="title", variant=PRODUCT_CHAT_VARIANT,
+            billing_kind="title",
         )
 
         title = reply.text.strip()

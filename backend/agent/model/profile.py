@@ -10,7 +10,9 @@ A field comes from configuration when configuration declares it: the
 deployment's ``models[]`` entry first, then the product chat tier
 (``core.config.PRODUCT_CHAT_TIERS``). ``agent.model.capabilities.seed_profile``
 fills only what neither declares, from the model id, and says once per model
-which fields it filled. Declared fields always win.
+which fields it filled. Declared fields always win. The one output rule: a
+``models[]`` entry's ``max_tokens`` is the allowance as given; a tier's or a
+seeded allowance takes at most half the window (``within_window``).
 
 The profile is derived from the loaded configuration on each lookup (a scan
 of ``models[]`` and string rules), so a reloaded or replaced configuration is
@@ -18,36 +20,16 @@ read at once.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
+from agent.extensions.contracts import ReasoningProfile
 from core.log import create_logger
 
 log = create_logger("agent.llm")
 
 #: Reasoning tiers that keep the short response deadlines.
 FAST_TIERS = frozenset({None, "none", "minimal", "low"})
-
-
-@dataclass(frozen=True)
-class ReasoningProfile:
-    """Selectable effort ids for one exact model route, and what each sends.
-
-    Values are model-owned rather than one global enum: DeepSeek's strongest
-    tier is ``max``, while recent GPT-5 models call the equivalent tier
-    ``xhigh``. Keeping that distinction here lets the API advertise only
-    values the selected model can actually honor.
-    """
-
-    variants: tuple[str, ...] = ()
-    default_variant: str | None = None
-    #: Each variant (and ``vision_variant``) lowered to provider parameters.
-    wire: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
-    #: The effort the server picks for direct visual inspection.
-    vision_variant: str | None = None
-    #: A product tier fixes the effort: any requested variant is the default.
-    pinned: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,7 +77,7 @@ def model_profile(model_id: str) -> ModelProfile:
 
 def declared_fields(model_id: str) -> dict[str, Any]:
     """The profile fields configuration declares for ``model_id``, the ``models[]`` entry over the tier."""
-    from agent.model.capabilities import OUTPUT_TOKEN_MAX, pinned_reasoning
+    from agent.model.capabilities import pinned_reasoning
     from core.config import PRODUCT_CHAT_TIERS, get_config
 
     declared: dict[str, Any] = {}
@@ -110,17 +92,20 @@ def declared_fields(model_id: str) -> dict[str, Any]:
     entry = next((item for item in models if str(getattr(item, "id", "") or "") == model_id), None)
     if entry is None:
         return declared
-    tier_window = declared.get("context_limit")
     for name, config_name in (("channel", "channel"), ("context_limit", "context_limit"),
                               ("max_output", "max_tokens"), ("vision", "vision")):
         value = _set(entry, config_name)
         if value is not None:
             declared[name] = value
-    if tier_window and declared["context_limit"] < tier_window and _set(entry, "max_tokens") is None:
-        # An entry that narrows the tier's window narrows the tier's allowance
-        # with it: half the window, at most the built-in allowance.
-        declared["max_output"] = min(OUTPUT_TOKEN_MAX, max(256, declared["context_limit"] // 2))
+    if "max_output" in declared and _set(entry, "max_tokens") is None:
+        # The tier's allowance, like a seeded one, keeps within the entry's window.
+        declared["max_output"] = within_window(declared["max_output"], declared["context_limit"])
     return declared
+
+
+def within_window(allowance: int, window: int) -> int:
+    """An allowance configuration did not give: one response takes at most half the window."""
+    return min(allowance, max(256, window // 2))
 
 
 def _set(entry: Any, name: str) -> Any:
@@ -153,11 +138,16 @@ def reasoning_profile(model_id: str) -> ReasoningProfile:
     return model_profile(model_id).reasoning
 
 
-def validate_reasoning_variant(model_id: str, variant: str | None) -> str | None:
-    """Validate one explicit model-owned variant before provider I/O."""
+def validate_reasoning_variant(model_id: str, variant: str | None,
+                               reasoning: ReasoningProfile | None = None) -> str | None:
+    """Validate one explicit model-owned variant before provider I/O.
+
+    ``reasoning`` replaces the model's own controls: a conversation's chat
+    route may offer its own (``agent.extensions.ChatStep``).
+    """
     if variant is None:
         return None
-    reasoning = reasoning_profile(model_id)
+    reasoning = reasoning or reasoning_profile(model_id)
     if reasoning.pinned:
         return reasoning.default_variant
     value = variant.strip()
@@ -175,20 +165,24 @@ def vision_reasoning_variant(model_id: str) -> str | None:
     return reasoning_profile(model_id).vision_variant
 
 
-def _get_variant_kwargs(model_id: str, variant: str | None, visual_inspection: bool = False) -> dict:
+def _get_variant_kwargs(model_id: str, variant: str | None, visual_inspection: bool = False,
+                        reasoning: ReasoningProfile | None = None) -> dict:
     """Map a selected model-owned variant to provider-specific parameters.
 
-    Invalid historical values are dropped here as a final replay safeguard.
-    New API input is rejected earlier by :func:`validate_reasoning_variant`.
+    ``reasoning``: the controls a chat route offers on ``model_id`` (derived
+    from the model's own); None keeps the model's own. Invalid historical
+    values are dropped here as a final replay safeguard. New API input is
+    rejected earlier by :func:`validate_reasoning_variant`.
     """
-    reasoning = reasoning_profile(model_id)
-    if visual_inspection and reasoning.pinned:
-        return dict(reasoning.wire.get(reasoning.vision_variant) or {})
+    own = reasoning_profile(model_id)
+    if visual_inspection and own.pinned:
+        return dict(own.wire.get(own.vision_variant) or {})
+    reasoning = reasoning or own
     selected = variant or reasoning.default_variant
     if not selected:
         return {}
     try:
-        selected = validate_reasoning_variant(model_id, selected)
+        selected = validate_reasoning_variant(model_id, selected, reasoning)
     except ValueError:
         # Old messages may carry the former cross-model `max`/`xhigh` aliases.
         # Preserve replay without advertising or accepting those aliases on a

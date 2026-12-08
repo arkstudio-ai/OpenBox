@@ -10,13 +10,13 @@ no plugin at all.
 
 from .contracts import (
     AdmissionReceiptCheck, AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter,
-    AnsweredQuestion, ApprovalInteraction, AuxiliaryContext, CONTEXT_FAILURES,
+    AnsweredQuestion, ApprovalInteraction, AuxiliaryContext, CONTEXT_FAILURES, ChatRoute, ChatRouter, ChatStep,
     CONTEXT_FAILURE_RAISE, CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS, CallWrapper, Claim,
     ContextIsolation, ContextProvider, ContextRun, ContextStep, ContextTurn, ContinuationHandler,
     Contribution, FULL_HISTORY, FollowThrough, HistoryProjection, HoldCheck, HoldPoint, KindStep,
     Meter, ModelCall, ModelMeter, Outcome, OutcomeClassifier, PLAIN_SESSION_KIND,
     PROMPT_ORDER_PROJECT_BRIEF, PlainSessionKind, Plugin, PromptRequest, PromptSection,
-    QuestionInteraction, REFUSALS, ReadScope, RecordedDecision, Recorder, RecordingIdentity,
+    QuestionInteraction, REFUSALS, ReadScope, ReasoningProfile, RecordedDecision, Recorder, RecordingIdentity,
     RecoveryHook, Refusal, RunContinuation, RunParticipant, SessionCreation, SessionDefaults,
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
     SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolAdmission, ToolBody,
@@ -54,7 +54,7 @@ from .interactions import (
     take_question_reply, verify_decisions_locked,
 )
 from .runs import (
-    choose_agent, follow_through_reminder, handled_claim_kinds, hold_locked, hold_of, outcome_of,
+    chat_route, choose_agent, follow_through_reminder, handled_claim_kinds, hold_locked, hold_of, outcome_of,
     refusal_of, refused, require_handled_claims, require_unheld, require_unheld_locked,
     run_recovery_hooks,
 )

@@ -39,6 +39,8 @@ async def test_compaction_and_continuation_use_the_fixed_model(
     ))
     get_config().mcp_filter_model = "test/unrelated-helper"
     # Give the fixed model a different limit from the historical models.
+    # The fixed model declares a 1.05M window; a smaller one also keeps its
+    # output allowance within half the window (agent.model.profile).
     get_config().models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=60000)]
     monkeypatch.setattr(compaction, "get_model_context_limit", lambda model: (
         60000 if model == PRODUCT_CHAT_MODEL else 128000
@@ -164,9 +166,10 @@ async def test_failed_pressure_compaction_continues_while_the_request_fits(
 ):
     """A summary that fails past the 80% threshold leaves the turn on its original context."""
     from agent.context.pressure import PRESSURE_FAILED_NOTE
-
     from core.config import get_config
-    get_config().models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=200000)]
+
+    # The product model declares 128k of output; this case sizes the window with 32k.
+    get_config().models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=200000, max_tokens=32_000)]
     await _seed("s1", "u1", turns=5)
     calls, requests = [], []
 

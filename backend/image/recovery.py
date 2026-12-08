@@ -357,13 +357,18 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
 
-    from assets.watermark import delivery_link, protects_image_delivery
+    from assets.watermark import delivery_link, protects_image_delivery, requires_delivery_watermark
 
     oss = get_oss()
     for row, data in zip(rows, payloads, strict=True):
         mime, _ext = assets.detect_output(data, fallback_format)
         watermark = row.watermark
-        if not watermark and not row.transient and await protects_image_delivery(
+        if watermark:
+            # The workspace may have paid, or the session be an API one, since the reservation.
+            async with get_db_session() as db:
+                if not await requires_delivery_watermark(db, row.workspace_id, row.session_id):
+                    watermark = None
+        elif not row.transient and await protects_image_delivery(
             row.workspace_id, row.session_id, entries=("poster", "menu"),
         ):
             watermark = delivery_link(row.workspace_id, row.id, row.oss_key)
@@ -380,7 +385,7 @@ async def _project_reconciled_images(rows: list[Any], payloads: list[bytes], fal
                 update(FileAsset)
                 .where(FileAsset.id == row.id, FileAsset.user_id == row.user_id,
                        FileAsset.status.in_(("generating", "outcome_unknown", "uploading", "transfer_failed")))
-                .values(status="ready", mime=mime, size=size)
+                .values(status="ready", mime=mime, size=size, watermark=watermark)
                 .execution_options(synchronize_session=False)
             )
             if changed.rowcount != 1:

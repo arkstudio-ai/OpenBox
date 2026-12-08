@@ -36,11 +36,11 @@ class TaskArgs(BaseModel):
     )
     model: str | None = Field(
         default=None,
-        description="Legacy argument. The server assigns the child's model.",
+        description="Optional model for partner tasks, subject to the selected preset.",
     )
     reasoning: str | None = Field(
         default=None,
-        description="Legacy argument. The server assigns the child's reasoning effort.",
+        description="Optional reasoning effort for partner tasks when supported by the preset and provider.",
     )
     persona: str | None = Field(
         default=None,
@@ -149,6 +149,8 @@ async def execute(args: TaskArgs, ctx: ToolContext) -> ToolResult:
             with_subagent_composition,
         )
         from agent.subagent_composition import build_subagent_composition
+        from billing.partner import resolve_partner_turn
+        from billing.partner import follows_partner_route
         from core.config import get_config
 
         agent_def = copy(get_agent(args.subagent_type))
@@ -160,14 +162,20 @@ async def execute(args: TaskArgs, ctx: ToolContext) -> ToolResult:
         parent_authority = parse_subagent_authority(authority_for_spawn(
             getattr(ctx, "_subagent_authority_snapshot", None)
         ))
-        agent_def.model = PRODUCT_CHAT_MODEL
+        config = get_config()
+        partner = await follows_partner_route(parent_session)
+        inherited_model = None
+        if partner:
+            inherited_model, _ = resolve_partner_turn(parent_session.model, getattr(parent_session, "variant", None), config)
+        else:
+            agent_def.model = PRODUCT_CHAT_MODEL
         composition = build_subagent_composition(
             agent_def=agent_def,
             parent_tool_ids=parent_authority.tool_ids,
-            config=get_config(),
-            inherited_model=None,
-            requested_model=None,
-            reasoning=None,
+            config=config,
+            inherited_model=inherited_model,
+            requested_model=args.model if partner else None,
+            reasoning=args.reasoning if partner else None,
             persona=args.persona,
             requested_tools=args.tools,
             output_schema=args.output_schema,

@@ -60,15 +60,14 @@ async def credits_used(session_id: str) -> Decimal | None:
     still wants to see what a run would have cost.
     """
     async with get_db_session() as db:
-        total = await db.scalar(
-            select(func.sum(UsageEvent.credits)).where(
-                UsageEvent.session_id == session_id,
+        # Each event records the credits per CNY it was charged at; /v1 reports CNY.
+        rows = (await db.execute(
+            select(UsageEvent.credits_per_cny, func.sum(UsageEvent.credits)).where(
+                UsageEvent.session_id == session_id, UsageEvent.credits.is_not(None),
                 UsageEvent.status.in_(("charged", "shadow")),
-            )
-        )
-    if total is None:
-        return None
-    return total if isinstance(total, Decimal) else Decimal(str(total))
+            ).group_by(UsageEvent.credits_per_cny)
+        )).all()
+    return sum((Decimal(total) / ratio for ratio, total in rows), Decimal(0)) if rows else None
 
 
 @router.post("", status_code=201)
@@ -77,17 +76,18 @@ async def create_session(
     identity: dict = Depends(require_scope("sessions:write")),
 ):
     from agent.agent import default_agent_name
+    from billing.partner import resolve_partner_turn
     from auth.quota import check_session_quota
-    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, get_config
+    from core.config import get_config
 
     body = body or CreateSessionBody()
     config = get_config()
     quality = validate_quality(body.quality)
     video_model, video_resolution = resolve_quality(quality, config, body.resolution)
     await check_session_quota(identity["user_id"], config)
+    model, _ = resolve_partner_turn(None, None, config, context="v1 session")
     session = await session_mod.create_session(
-        model=PRODUCT_CHAT_MODEL,
-        variant=PRODUCT_CHAT_VARIANT,
+        model=model,
         agent=default_agent_name(),
         title=body.title,
         user_id=identity["user_id"],
@@ -160,12 +160,13 @@ async def list_sessions(
         credits: dict[str, Decimal] = {}
         busy: set[str] = set()
         if ids:
-            for session_id, total in (await db.execute(
-                select(UsageEvent.session_id, func.sum(UsageEvent.credits))
-                .where(UsageEvent.session_id.in_(ids), UsageEvent.status.in_(("charged", "shadow")))
-                .group_by(UsageEvent.session_id)
+            for session_id, ratio, total in (await db.execute(
+                select(UsageEvent.session_id, UsageEvent.credits_per_cny, func.sum(UsageEvent.credits))
+                .where(UsageEvent.session_id.in_(ids), UsageEvent.credits.is_not(None),
+                       UsageEvent.status.in_(("charged", "shadow")))
+                .group_by(UsageEvent.session_id, UsageEvent.credits_per_cny)
             )).all():
-                credits[session_id] = total if isinstance(total, Decimal) else Decimal(str(total))
+                credits[session_id] = credits.get(session_id, Decimal(0)) + Decimal(total) / ratio
             busy.update((await db.scalars(
                 select(VideoJob.session_id).where(
                     VideoJob.session_id.in_(ids), VideoJob.status.in_(tuple(VIDEO_JOB_IN_FLIGHT))

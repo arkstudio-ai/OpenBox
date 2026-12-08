@@ -39,7 +39,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 | [`inbox`](../../backend/agent/extensions/inbox.py) | `apply_inbox_locked`、`bind_voice_locked` |  |  |  |
 | [`interactions`](../../backend/agent/extensions/interactions.py) | `question_continuation`、`continuation_asked_from`、`answer_interpreters`、`card_kinds`、`check_answer_gates`、`accept_answer_locked`、`bind_question_locked`、`question_waiting_locked`、`question_deadline_changed`、`question_changed_locked`、`check_question_read`、`question_visible`、`take_question_reply`、`question_reply_owned_locked`、`question_resolved_locked`、`detached_keeper`、`question_superseded_locked`、`question_invalidated_locked`、`verify_decisions_locked`、`decision_failed_locked`、`decisions_applied_locked`、`inbox_resumer`、`answer_extras`、`read_run_continuation`、`run_reserved_locked`、`run_recovered_locked`、`run_released_locked`、`run_cancel_requested_locked`、`register_approval`、`approval_waiting`、`approval_resolved`、`take_approval_reply`、`refuse_approval_reply`、`consume_approval`、`approval_application_failed`、`close_approval` | `run_finished` |  |  |
 | [`registry`](../../backend/agent/extensions/registry.py) | `KernelExtensions.mount` | `KernelExtensions.start_background`、`KernelExtensions.stop_background`、`KernelExtensions.shutdown` |  | `KernelExtensions.startup` |
-| [`runs`](../../backend/agent/extensions/runs.py) | `handled_claim_kinds`、`require_handled_claims`、`hold_locked`、`require_unheld_locked`、`hold_of`、`require_unheld`、`choose_agent`、`follow_through_reminder`、`validate_request_context`、`revision_fragments` | `run_recovery_phase`、`run_recovery_hooks`、`refusal_of`、`outcome_of`、`refused` |  |  |
+| [`runs`](../../backend/agent/extensions/runs.py) | `handled_claim_kinds`、`require_handled_claims`、`hold_locked`、`require_unheld_locked`、`hold_of`、`require_unheld`、`choose_agent`、`chat_route`、`follow_through_reminder`、`validate_request_context`、`revision_fragments` | `run_recovery_phase`、`run_recovery_hooks`、`refusal_of`、`outcome_of`、`refused` |  |  |
 | [`sessions`](../../backend/agent/extensions/sessions.py) | `session_kind`、`agent_session_kind`、`reserved_agents`、`owner_only_kinds`、`reserved_tools`、`guard_history_part`、`session_created_locked`、`tool_restrictions`、`suggestion_context`、`reaction_reasons` |  |  |  |
 | [`tools`](../../backend/agent/extensions/tools.py) | `catalog_tools`、`pack_tools`、`check_before_call`、`check_tool_guards`、`admit_tool_call`、`run_tool_call`、`tool_control_exceptions` | `stops_tool_call` | `admit_pack_tools` |  |
 <!-- /generated:failure-policies -->
@@ -58,13 +58,13 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 | `assistant` | `prompt_sections`：`assistant.account_settings`<br>`tool_catalogs`：`assistant`<br>`tool_guards`：`assistant.scheduling`、`assistant.budget`<br>`tool_admissions`：`assistant.budget`<br>`tool_wrappers`：`assistant.budget.deadline`<br>`question_continuations`：`plan_exit`<br>`answer_interpreters`：`assistant.task_setup`、`assistant.placement`、`assistant.confirmation`<br>`outcome_classifiers`：`assistant`<br>`hold_checks`：`assistant.scheduling`<br>`run_participants`：`assistant.control`（`reserved_locked` `recovered_locked` `released_locked` `read_continuation`）、`assistant.report_stop`（`cancel_requested_locked`）<br>`agent_choices`：`assistant.plans`（`validate_request` `revision_fragment`）<br>`follow_throughs`：`assistant.follow_through`<br>`question_interactions`：`assistant.requests`（`bind_locked` `deadline_changed` `changed_locked` `check_read` `visible` `take_reply` `owns_reply_locked` `detachable` `finish_detached_locked` `superseded_locked` `verify_locked` `apply_failed_locked` `applied_locked` `resumes_through_inbox` `queue_resume_locked`）<br>`answer_extras`：`placement_project_name`<br>`approval_interactions`：`assistant.permission_requests`（`register` `take_reply` `refuse_reply` `consume` `application_failed` `close`）<br>`session_kinds`：`assistant`（`authorize_tool` `authorize_input_reference`）<br>`session_creations`：`assistant.isolation_birth`<br>`tool_restrictions`：`assistant.review_repair`、`assistant.task_recovery`<br>`auxiliary_contexts`：`assistant.identity`<br>`reaction_reasons`：`off_topic`、`tone`、`too_long`、`too_short`、`wrong`<br>`recovery_groups`：`BEFORE_DRIVER: resource_leases_held`、`BEFORE_INBOX_WAKE: assistant_results_recovered`、`BEFORE_INBOX_WAKE: assistant_controls_recovered`、`BEFORE_INBOX_WAKE: resource_commands_recovered`、`BEFORE_INBOX_WAKE: assistant_permissions_recovered`、`BEFORE_INBOX_WAKE: assistant_events_projected`<br>`inbox_handlers`：`VoiceInput: assistant.voice`、`NewInput: assistant.link`、`BindInput: assistant.review_baseline`、`ClaimBoundary: assistant.steering`、`SubmissionChanged: assistant.task_submission`、`TurnResult: assistant.task_result` |
 | `tool.products` | `answer_interpreters`：`desktop_takeover` |
 | `image` | `tool_catalogs`：`image`（`check_batch` `batch_guidance`）<br>`effect_reconcilers`：`image_gen` |
-| `light.prompt` | `prompt_sections`：`light.persona`<br>`tool_catalogs`：`light`（`turn_workflow` `fallback_workflow` `session_title` `use_asset_references`）<br>`card_kinds`：`light_example_pick`、`media_template_save` |
+| `light.prompt` | `prompt_sections`：`light.persona`<br>`tool_catalogs`：`light`（`turn_workflow` `fallback_workflow` `session_title` `use_asset_references`）<br>`card_kinds`：`light_example_pick`、`media_template_save`<br>`history_projections`：`light.fixed_template_skill` |
 | `platform.tool_packs` | `tool_packs`：`platform.planning`（`intent_packs` `resident_candidates`）、`platform.editing`（`intent_packs` `resident_candidates`）、`platform.web`（`intent_packs` `resident_candidates`）、`platform.browser`（`intent_packs` `resident_candidates`）、`platform.vision`（`intent_packs` `resident_candidates`）、`platform.delivery`（`intent_packs` `resident_candidates` `deliverable_asset_ids`）、`platform.automation`（`intent_packs` `resident_candidates`）、`platform.image`（`intent_packs` `resident_candidates`）、`platform.skill_admin`（`intent_packs` `resident_candidates`） |
 | `video` | `tool_catalogs`：`video`（`activity_reader`）<br>`tool_packs`：`video`（`intent_packs` `resident_candidates`）<br>`card_kinds`：`video_model_switch`<br>`question_interactions`：`video.review_quote`（`bind_locked` `resolved_locked`） |
 | `trends` | `tool_catalogs`：`trends` |
 | `publish` | `tool_catalogs`：`publish`、`publish.douyin` |
 | `autopilot` | `tool_catalogs`：`autopilot` |
-| `billing` | `recovery_hooks`：`billing.image_settlements`<br>`model_meter`：`billing.usage_meter`<br>`file_delivery`：`CompletionReward`<br>`answer_gates`：`billing.plan_quote` |
+| `billing` | `recovery_hooks`：`billing.image_settlements`<br>`model_meter`：`billing.usage_meter`<br>`file_delivery`：`CompletionReward`<br>`answer_gates`：`billing.plan_quote`<br>`chat_router`：`billing.partner_chat` |
 | `project` | `prompt_sections`：`project.brief` |
 | `notifications` | `run_participants`：`notifications.runs`（`finished`）<br>`question_interactions`：`notifications.questions`（`waiting_locked` `resolved_locked` `invalidated_locked`）<br>`approval_interactions`：`notifications.approvals`（`waiting` `resolved`） |
 
@@ -363,6 +363,34 @@ class FollowThrough(Protocol):         # 只在循环本来会再走一步时被
 助理参与者读取既有的 `assistant.control.resumed` 事件，返回跨代稳定的命令号、原触发消息标识和模型提示。主循环放行续跑首步并注入提示，恢复逻辑按本代查找回答。附件交付核对原触发消息，缺失或不匹配时终止，匹配时沿用同一命令的重试键。[变更设计与验收](../plans/run-continuation-binding.md)
 
 不注册任何插件时：没有异常有结局（内核的 `StepRefused` 除外），没有挂起，没有参与者，agent 由用户消息决定，不会多走一步。
+
+## 对话路由（2026-12-08）
+
+产品聊天固定走 `PRODUCT_CHAT_MODEL / PRODUCT_CHAT_VARIANT`。插件可以让某些对话改走自己的路由，注册表里最多一个。唯一的使用者是 `billing/plugin.py` 的 `PartnerChatRouter`：`/v1` 会话以及它派生的 Task 和定时会话按部署的合作方聊天配置解析模型（`billing.partner.PartnerRoute`）；在产品模型上解除档案的固定档位（`ReasoningProfile.unpinned`），可选档案列出的 `low` 到 `xhigh`，默认 `xhigh`。路由的推理档只作用于本步模型的请求，工具改调别的模型时用那个模型自己的档。
+
+```python
+@dataclass(frozen=True)
+class ChatStep:                        # 一步的模型、档位和该路由在这个模型上提供的推理档（ReasoningProfile，也从 agent.extensions 导出；None 用模型自己的）
+    model_id: str; variant: str | None; reasoning: ReasoningProfile | None = None
+
+class ChatRoute(Protocol):             # 一次运行里一条对话的路由
+    model_id: str                      # 步内模型解析前，这次运行标注用的模型
+    def step(self, user_message, *, agent_model=None, compaction=None) -> ChatStep: ...
+
+class ChatRouter(Protocol):
+    name: str
+    async def route(self, session) -> ChatRoute | None: ...    # None：走产品路由
+```
+
+| 调用点 | 时机与行为 |
+|---|---|
+| `_start_run` | 每次运行问一次 `chat_route(session)`，结果存在 `_Run.chat_route` |
+| `_claim_step_inputs` | 产品路由在这里开始上下文预取；有路由的对话推迟到本步模型解析之后，召回问题里的模型才与运行内一致 |
+| `_resolve_step_agent` | 解析出 agent 后调用 `step(last_user, agent_model=agent.model, compaction=待续压缩的消息)`，结果绑定到 `ToolContext.chat_step`；模型请求从这里读取 `reasoning` |
+| 标题 | `complete()` 调 `step(user_message)` 的模型，用该模型档案的默认推理档 |
+| 提前召回 | `memory/recall_ahead.py` 经 `agent.loop.routed_step` 按运行的方式（本轮 agent 的模型、待续压缩的消息）问同一条路由，提前召回才会被运行采纳 |
+
+`route` 和 `step` 的异常到运行。不注册路由时所有对话都走产品路由。
 
 ## 提问、审批和运行收尾的交互（第三波，2026-11-29）
 

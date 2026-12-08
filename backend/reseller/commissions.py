@@ -64,9 +64,12 @@ async def advance_commissions(db: AsyncSession, reseller_id: str, at: datetime) 
     ).values(status="available").execution_options(synchronize_session="fetch"))
 
 
-def commission_view(row: ResellerCommission) -> dict:
+def commission_view(row: ResellerCommission, *, at: datetime | None = None) -> dict:
+    status = row.status
+    if at is not None and status == "pending" and utc(row.available_at) <= at:
+        status = "available"
     return {
         "order_id": row.order_id, "reseller_id": row.reseller_id, "sales_member_id": row.sales_member_id,
-        "amount_fen": row.amount_fen, "status": row.status, "paid_at": row.paid_at,
+        "amount_fen": row.amount_fen, "status": status, "paid_at": row.paid_at,
         "available_at": row.available_at, "settled_at": row.settled_at, "reversed_at": row.reversed_at,
     }

@@ -253,6 +253,19 @@ def submission_rejection(exc: Exception, *, channel: str | None = None) -> dict[
     return detail
 
 
+def retryable_safety_refusal(job) -> bool:
+    """A shot JusuanHub refused at its safety check, before any task existed.
+
+    Only these may be replayed when the owner presses Retry: nothing was
+    created or charged, so the original request and provider key are safe.
+    """
+    error = (job.result_data or {}).get("submit_error") or {}
+    return (job.kind == "segment" and job.status == "failed" and not job.provider_task_id
+            and error.get("code") == "jusuanhub_content_safety_unavailable"
+            and error.get("http_status") == 503 and error.get("submission_outcome") == "rejected"
+            and error.get("retryable") is True)
+
+
 def submission_retry_delay(exc: Exception, *, channel: str | None = None) -> float | None:
     """Seconds before a single retry of a known pre-admission refusal.
 

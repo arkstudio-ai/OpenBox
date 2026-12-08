@@ -1,31 +1,30 @@
+import { Download } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { useStart } from "./useStart"
-import { Eyebrow } from "./LandingSection"
+import { LangPill } from "@/features/auth"
 import { LegalFooter } from "@/shared/legal/LegalLinks"
+import { useStart } from "./useStart"
 
 export function LandingOutro() {
   const { t } = useTranslation("landing")
   const start = useStart()
-
   return (
-    <>
-      <section className="mx-auto mt-23 max-w-[1080px] px-7">
-        <div className="border-hair bg-card flex flex-col items-center gap-4 rounded-2xl border px-10 py-12 text-center">
-          <Eyebrow>{t("final.eyebrow")}</Eyebrow>
-          <h2 className="max-w-[560px] text-3xl leading-tight text-pretty">{t("final.title")}</h2>
-          <button
-            type="button"
-            onClick={start}
-            className="bg-ink text-bg hover:bg-a800 mt-3 h-11 flex-none rounded-full px-6 text-base"
-          >
-            {t("final.cta")}
+    <div className="landing-wrap landing-outro">
+      <section className="landing-outro-cta">
+        <h2>{t("final.title")}</h2>
+        <div className="landing-actions">
+          <button type="button" className="landing-button landing-primary" onClick={start}>
+            {t("start")}
           </button>
+          <a className="landing-button" href="#download">
+            <Download size={17} aria-hidden />
+            {t("download.heroButton")}
+          </a>
         </div>
       </section>
-
-      <footer className="mx-auto mt-15 max-w-[1080px] px-7 pb-11.5">
+      <footer className="landing-footer">
         <LegalFooter />
+        <LangPill />
       </footer>
-    </>
+    </div>
   )
 }

@@ -203,7 +203,8 @@ async def test_compaction_resumes_only_its_original_selected_workflow(state, mon
             {"user": "Process the records in this workspace. " * 20, "selected_skills": ["guide"],
              "replies": [
                  {"tool_calls": [{"id": "read_tasks", "name": "todo_read", "arguments": {}}],
-                  "usage": {"prompt_tokens": 170000, "completion_tokens": 20}},
+                  # Past the product chat model's ~840k compaction threshold.
+                  "usage": {"prompt_tokens": 850000, "completion_tokens": 20}},
                  {"text": "Records checked."},
                  {"text": "Finished."},
              ]},

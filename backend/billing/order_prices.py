@@ -50,14 +50,14 @@ def subscription_price(plan: Plan, cycle: str, discount_bps: int = 0) -> OrderPr
 def upgrade_price(source: Plan, target: Plan, paid_fen: int, remaining: Decimal,
                   discount_bps: int = 0) -> OrderPrice:
     list_price = fen(Decimal(target.prices_fen["monthly"]) - Decimal(paid_fen) * remaining)
-    settlement = fen(Decimal(target.settlement_price_fen - source.settlement_price_fen) * remaining)
-    fee = fen(Decimal(target.payment_fee_fen - source.payment_fee_fen) * remaining)
+    settlement = Decimal(target.settlement_price_fen) - source.settlement_price_fen * remaining
+    fee = Decimal(target.payment_fee_fen) - source.payment_fee_fen * remaining
     if min(settlement, fee) < 0 or list_price < 1:
         raise BillingError("UPGRADE_UNAVAILABLE", "This subscription price cannot be credited toward an upgrade")
     amount = discounted_price(list_price, discount_bps)
-    minimum = Decimal(settlement) * Decimal("1.02") / (1 - INVOICE_FEE_RATE) / 100
-    require_minimum_price(amount, max(1, int(minimum.to_integral_value(rounding=ROUND_CEILING)) * 100))
-    return OrderPrice(list_price, amount, settlement, fee, fen(Decimal(amount) * INVOICE_FEE_RATE))
+    minimum = settlement * Decimal("1.02") / (1 - INVOICE_FEE_RATE) / 100
+    require_minimum_price(amount, int(minimum.to_integral_value(rounding=ROUND_CEILING)) * 100)
+    return OrderPrice(list_price, amount, fen(settlement), fen(fee), fen(Decimal(amount) * INVOICE_FEE_RATE))
 
 
 def topup_price(list_price: int, discount_bps: int = 0) -> OrderPrice:

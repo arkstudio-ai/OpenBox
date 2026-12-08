@@ -30,10 +30,10 @@ const form = {
 const proof = { mime: "image/jpeg", name: "试做海报", media_url: "/sample-result.jpg" }
 const original = { ...proof, name: "原作样片", media_url: "/sample-original.jpg" }
 
-async function setup(page: Page, reviewer = false, restoredVideo = false) {
+async function setup(page: Page, { reviewer = false, direct = false, restoredVideo = false } = {}) {
   const writes: { path: string; data: Record<string, unknown> }[] = []
   const row = { ...poster, status: reviewer ? "pending" : "draft" }
-  let task = {
+  const trialForm = {
     ...form,
     ...(restoredVideo
       ? {
@@ -45,7 +45,10 @@ async function setup(page: Page, reviewer = false, restoredVideo = false) {
         }
       : {}),
   }
+  let task: typeof trialForm & { output?: { id: string; mime: string; name: string } } = { ...trialForm }
   let registered = false
+  let checked = false
+  let failFirstTrial = reviewer && direct
   const errors: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
   await page.route("**/sample-*.jpg", (route) => {
@@ -84,13 +87,15 @@ async function setup(page: Page, reviewer = false, restoredVideo = false) {
             : [],
       })
     if (name.endsWith("/mine")) return ok({ items: [row] })
-    if (name.endsWith("/trial")) {
-      if (!registered) row.trials = [{ session_id: "trial", confirmed: false }]
+    if (name.endsWith("/trial") && name.startsWith("/api/media-templates/") && method === "POST") {
+      if (!reviewer) row.trials = [{ session_id: "trial", confirmed: false }]
+      task = { ...trialForm }
       registered = true
       return ok(task)
     }
     if (name.endsWith("/confirm")) {
-      row.trials = [{ session_id: "trial", confirmed: true, output_asset_id: "produced" }]
+      if (reviewer) checked = true
+      else row.trials = [{ session_id: "trial", confirmed: true, output_asset_id: "produced" }]
       return ok({ confirmed: true })
     }
     if (name.endsWith("/submit")) {
@@ -102,8 +107,17 @@ async function setup(page: Page, reviewer = false, restoredVideo = false) {
       return ok(task)
     }
     if (name === "/api/light/productions/trial/actions") {
-      task = { ...task, status: "completed" }
-      return ok({ ...task, output: { id: "produced", mime: "image/png", name: "试做海报" } })
+      if (failFirstTrial) {
+        failFirstTrial = false
+        task = { ...task, status: "failed" }
+      } else {
+        task = {
+          ...task,
+          status: "completed",
+          output: { id: "produced", mime: "image/png", name: "试做海报" },
+        }
+      }
+      return ok(task)
     }
     if (name === "/api/light/productions/trial") return ok(task)
     if (name === "/api/assets/produced/url") return ok({ url: proof.media_url, mime: proof.mime })
@@ -116,9 +130,13 @@ async function setup(page: Page, reviewer = false, restoredVideo = false) {
       return ok({
         ...row,
         original,
-        input: { shop: "新的店名", poster_title: "春日限定", dishes: [], keep_original: true, notes: "" },
-        materials: [original],
-        trial_result: proof,
+        input: direct
+          ? null
+          : { shop: "新的店名", poster_title: "春日限定", dishes: [], keep_original: true, notes: "" },
+        materials: direct ? [] : [original],
+        trial_result: direct ? null : proof,
+        trial_session_id: direct ? null : "author-trial",
+        admin_trial: registered ? { session_id: "trial", status: task.status, confirmed: checked } : null,
         decisions: [],
       })
     if (name.endsWith("/decision")) {
@@ -132,7 +150,7 @@ async function setup(page: Page, reviewer = false, restoredVideo = false) {
 }
 
 test("restored video trial shows its timing and waits for the script decision", async ({ page }) => {
-  const { writes } = await setup(page, false, true)
+  const { writes } = await setup(page, { restoredVideo: true })
   await page.getByRole("button", { name: "我的模板", exact: true }).click()
   await page.getByRole("button", { name: "到精简版试做" }).click()
   await expect(page.getByText("模板成片 · 25 秒 4:3")).toBeVisible()
@@ -159,7 +177,7 @@ test("template catalogue and private guided publication", async ({ page }, info)
   await expect(page.getByRole("dialog")).toBeVisible()
   await page.keyboard.press("Escape")
   await page.getByRole("button", { name: "我的模板", exact: true }).click()
-  await expect(page.getByRole("button", { name: "提交审核" })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "提交审核" })).toBeVisible()
   await page.getByRole("button", { name: "到精简版试做" }).click()
   await page.getByLabel("店名或品牌").fill("新的店名")
   await page.getByLabel("海报标题").fill("春日限定")
@@ -182,9 +200,30 @@ test("template catalogue and private guided publication", async ({ page }, info)
   await page.screenshot({ path: info.outputPath("author.png"), fullPage: true })
 })
 
+test("author submits an untested draft through the existing review dialog", async ({ page }) => {
+  const { writes, errors } = await setup(page)
+  await page.getByRole("button", { name: "我的模板", exact: true }).click()
+  await page.getByRole("button", { name: "提交审核" }).click()
+  const dialog = page.getByRole("dialog", { name: "提交审核" })
+  const submit = dialog.getByRole("button", { name: "提交审核" })
+  await expect(dialog.getByText(/可以直接提交/)).toBeVisible()
+  await dialog.getByLabel("二级分类").selectOption("opening")
+  await expect(submit).toBeDisabled()
+  await dialog.getByRole("checkbox").check()
+  await submit.click()
+  await expect(page.getByText("待审核", { exact: true })).toBeVisible()
+  expect(writes).toEqual([
+    {
+      path: "/api/media-templates/mt_sample/submit",
+      data: { scene: "opening", share_finished_preview: true },
+    },
+  ])
+  expect(errors).toEqual([])
+})
+
 test("admin compares the original, inputs and result before a recorded decision", async ({ page }, info) => {
   await page.setViewportSize({ width: 1280, height: 880 })
-  const { writes, errors } = await setup(page, true)
+  const { writes, errors } = await setup(page, { reviewer: true })
   await page.getByRole("combobox", { name: "状态", exact: true }).selectOption("pending")
   await page.getByRole("button", { name: "审核", exact: true }).click()
   const dialog = page.getByRole("dialog", { name: "审核" })
@@ -195,6 +234,7 @@ test("admin compares the original, inputs and result before a recorded decision"
   await expect(dialog.getByText("春日限定")).toBeVisible()
   await expect(dialog.getByText("保留实拍原声", { exact: true })).toHaveCount(0)
   await expect(dialog.getByText("菜品与价格", { exact: true })).toHaveCount(0)
+  await expect(dialog.getByRole("button", { name: "通过审核" })).toBeDisabled()
   await page.screenshot({ path: info.outputPath("review.png"), fullPage: true })
   await dialog.getByRole("button", { name: "驳回", exact: true }).click()
   await expect(dialog.getByRole("button", { name: "确认驳回" })).toBeDisabled()
@@ -207,9 +247,48 @@ test("admin compares the original, inputs and result before a recorded decision"
   expect(errors).toEqual([])
 })
 
+test("admin retries a failed trial and explicitly lists a directly submitted version", async ({ page }) => {
+  const { writes, errors } = await setup(page, { reviewer: true, direct: true })
+  const reviewButton = page.getByRole("button", { name: "审核", exact: true })
+  const dialog = page.getByRole("dialog", { name: "审核" })
+  const guided = page.getByRole("dialog", { name: "管理员试做", exact: true })
+  const approve = dialog.getByRole("button", { name: "通过审核" })
+  await reviewButton.click()
+  await expect(dialog.getByText("作者未试做。", { exact: true })).toHaveCount(2)
+  await expect(approve).toBeDisabled()
+  await dialog.getByRole("button", { name: "试做本版本", exact: true }).click()
+  await guided.getByLabel("海报标题").fill("管理员试做海报")
+  await guided.getByRole("button", { name: "开始制作" }).click()
+  await expect(guided.getByRole("button", { name: "重试制作" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(dialog.getByText("试做失败，可以重新试做。")).toBeVisible()
+  await expect(approve).toBeDisabled()
+  await dialog.getByRole("button", { name: "重新试做本版本" }).click()
+  await guided.getByLabel("海报标题").fill("管理员新试做海报")
+  await guided.getByRole("button", { name: "开始制作" }).click()
+  await expect(guided.getByRole("img", { name: "试做海报" })).toBeVisible()
+  await guided.getByRole("button", { name: "确认试做成品" }).click()
+  await expect(approve).toBeEnabled()
+  await dialog.getByRole("button", { name: "关闭" }).click()
+  expect(writes.some(({ path }) => path.endsWith("/decision"))).toBe(false)
+  await reviewButton.click()
+  await dialog.getByRole("button", { name: "查看管理员试做成品" }).click()
+  await expect(guided.getByRole("img", { name: "试做海报" })).toBeVisible()
+  await page.keyboard.press("Escape")
+  await approve.click()
+  await dialog.getByRole("button", { name: "确认上架" }).click()
+  await expect(dialog.getByRole("button", { name: "下架", exact: true })).toBeVisible()
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click()
+  await expect(page.getByRole("cell", { name: "已上架", exact: true })).toBeVisible()
+  expect(writes.filter(({ path }) => path.endsWith("/decision")).map(({ data }) => data)).toEqual([
+    { decision: "listed", reason: "", admin_trial_session_id: "trial" },
+  ])
+  expect(errors).toEqual([])
+})
+
 test("admin filters and category management align and wrap with the content pane", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
-  await setup(page, true)
+  await setup(page, { reviewer: true })
   const fields = [
     page.getByRole("combobox", { name: "制作类型", exact: true }),
     page.getByRole("combobox", { name: "二级分类", exact: true }),
@@ -219,11 +298,13 @@ test("admin filters and category management align and wrap with the content pane
   ]
   await expect(fields[4]).toBeVisible()
   const boxes = () =>
-    Promise.all(fields.map(async (field) => {
-      const box = await field.boundingBox()
-      if (!box) throw new Error("The filter control is missing.")
-      return box
-    }))
+    Promise.all(
+      fields.map(async (field) => {
+        const box = await field.boundingBox()
+        if (!box) throw new Error("The filter control is missing.")
+        return box
+      }),
+    )
   const desktop = await boxes()
   for (const box of desktop) {
     expect(box.y).toBeCloseTo(desktop[0].y)

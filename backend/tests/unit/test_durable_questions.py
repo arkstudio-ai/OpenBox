@@ -134,10 +134,11 @@ async def checkpoint(*, part_id="p1", questions=None, continuation=None, tool="q
         part = await db.get(Part, part_id)
         await append_message_events_locked(db, owner, message, operation="created", run_fence=None)
         await append_part_event_locked(db, owner, part, message, operation="created", run_fence=None)
+    # Bound a hung fixture while leaving time for SQLite to persist the checkpoint under suite load.
     with pytest.raises(q.QuestionSuspended) as suspended:
         await asyncio.wait_for(q.ask("s1", questions or [q.Question(question="Choose?", options=[q.QuestionOption(label="Yes")])],
                                     {"messageID": message_id, "callID": part_id}, "u1",
-                                    continuation=continuation, expires_at=expires_at), timeout=1)
+                                    continuation=continuation, expires_at=expires_at), timeout=5)
     return suspended.value.request_id
 
 

@@ -88,7 +88,7 @@ export function PlanOptions({
               </div>
               <p className="text-sm font-medium">
                 {plan.id === "free"
-                  ? t("plans.signup", { credits: formatCredits(plan.signup_gift_credits ?? "6600") })
+                  ? t("plans.signup", { credits: formatCredits(plan.signup_gift_credits ?? "0") })
                   : t("plans.allowance.monthly", { credits: formatCredits(plan.credits) })}
               </p>
               <ul className="text-n700 flex flex-1 flex-col gap-2 text-xs">
@@ -99,7 +99,7 @@ export function PlanOptions({
                 <li className="flex items-start gap-2">
                   <Check className="size-3.5 flex-none" />
                   {plan.id === "free"
-                    ? t("plans.completion", { credits: formatCredits("4800") })
+                    ? t("plans.completion", { credits: formatCredits(plan.completion_video_credits ?? "0") })
                     : t("plans.cloudDesktop")}
                 </li>
                 {plan.id !== "free" && (

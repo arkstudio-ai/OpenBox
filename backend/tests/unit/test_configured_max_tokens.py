@@ -49,15 +49,17 @@ def test_the_pinned_route_sends_the_declared_tier_allowance(catalogue):
     assert request_output_tokens(PRODUCT_CHAT_MODEL) == 64000
 
 
-def test_an_entry_that_narrows_the_pinned_window_narrows_its_allowance(catalogue):
-    """128,000 of output cannot fit a 60,000 window: half the window, at most the built-in 32,000."""
+def test_an_allowance_nobody_declared_keeps_within_half_the_window(catalogue):
+    """The tier's 128,000 or a seeded allowance takes at most half a narrower window; max_tokens is as given."""
     catalogue(ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=60_000))
     assert model_profile(PRODUCT_CHAT_MODEL).context_limit == 60_000
     assert request_output_tokens(PRODUCT_CHAT_MODEL) == 30_000
     catalogue(ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=200_000))
-    assert request_output_tokens(PRODUCT_CHAT_MODEL) == OUTPUT_TOKEN_MAX
+    assert request_output_tokens(PRODUCT_CHAT_MODEL) == 100_000
     catalogue(ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=60_000, max_tokens=50_000))
     assert request_output_tokens(PRODUCT_CHAT_MODEL) == 50_000
+    catalogue(ModelConfig(id="openai/small-window", context_limit=8_192))
+    assert request_output_tokens("openai/small-window") == 4_096
 
 
 def test_omitted_field_default_is_not_sent(catalogue):

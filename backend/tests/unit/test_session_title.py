@@ -1,11 +1,11 @@
-"""Titles use the chat selection and its provider, independent of helper models."""
+"""Titles use the fixed chat binding and finish independently of the reply."""
 import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
 
 from agent import llm, loop
-from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+from core.config import OpenBoxConfig, PRODUCT_CHAT_MODEL
 from db.models.session import Session
 from session.session import create_user_message, update_session
 from tests.unit.test_durable_questions import read, state  # noqa: F401
@@ -17,7 +17,7 @@ def completion(monkeypatch):
     config = OpenBoxConfig.model_validate({
         "model": "default/model",
         "mcp_filter_model": "helper/small",
-        "models": [{"id": name} for name in ("chat/selected", "chat/later", "default/model")],
+        "models": [{"id": name} for name in ("chat/selected", "chat/later", "default/model", PRODUCT_CHAT_MODEL)],
         "provider": {
             name: {"api_key": f"{name}-test-key", "base_url": f"https://{name}.invalid/v1"}
             for name in ("chat", "default", "helper", "openai")
@@ -31,14 +31,17 @@ def completion(monkeypatch):
 
 
 @pytest.mark.parametrize(("message_model", "session_model"), [
-    ("chat/selected", "chat/later"), (None, "chat/selected"), (None, None),
-    ("retired/model", "chat/selected"), (None, "retired/model"),
+    ("chat/selected", "chat/later"),
+    (None, "chat/selected"),
+    (None, None),
+    ("retired/model", "chat/selected"),
+    (None, "retired/model"),
 ])
-async def test_title_uses_the_product_route_for_all_historical_choices(
+async def test_title_uses_fixed_model_and_matching_provider(
     state, completion, message_model, session_model,
 ):
     message = await create_user_message("s1", "帮我规划新店活动", model=message_model, user_id="u1")
-    # Exercise old conversations containing either a turn choice or session default.
+    # Historical message and session choices both remain on the fixed route.
     await update_session("s1", user_id="u1", title="", model=session_model)
 
     await loop._ensure_title("s1", message, user_id="u1")
@@ -47,10 +50,31 @@ async def test_title_uses_the_product_route_for_all_historical_choices(
     model_id, ctx, _messages = completion.call_args.args
     request = completion.call_args.kwargs
     assert model_id == PRODUCT_CHAT_MODEL
-    assert request["variant"] == PRODUCT_CHAT_VARIANT
+    # No variant: the pinned profile's own effort (PRODUCT_CHAT_VARIANT) applies.
+    assert "variant" not in request and ctx.chat_step is None
     assert request["billing_kind"] == "title"
     assert (ctx.session_id, ctx.user_id) == ("s1", "u1")
     assert (await read(Session, "s1")).title == "新店活动规划"
+
+
+async def test_a_routed_conversation_titles_on_its_route_model(state, completion):
+    """The route's step names the model; the title takes that model's own reasoning default."""
+    from agent.extensions import ChatStep
+
+    class Route:
+        model_id = "chat/selected"
+
+        def step(self, user_message, *, agent_model=None, compaction=None):
+            return ChatStep("chat/later", "high")
+
+    message = await create_user_message("s1", "帮我规划新店活动", user_id="u1")
+    await update_session("s1", user_id="u1", title="")
+
+    await loop._ensure_title("s1", message, user_id="u1", route=Route())
+
+    model_id, ctx, _messages = completion.call_args.args
+    assert model_id == "chat/later" and "variant" not in completion.call_args.kwargs
+    assert ctx.chat_step is None
 
 
 async def test_title_failure_keeps_text_fallback_without_switching_models(state, completion):

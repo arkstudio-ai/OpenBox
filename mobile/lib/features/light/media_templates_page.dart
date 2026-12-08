@@ -54,7 +54,7 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
     if (mounted) await context.push(Paths.lightProduction(id));
   });
 
-  Future<void> _submit(String edition, String entry, String session) =>
+  Future<void> _submit(String edition, String entry, String? session) =>
       _run(() async {
         final api = ref.read(lightApiProvider);
         final categories = await api.templateCategories();
@@ -113,7 +113,7 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
           ),
         );
         if (category != null) {
-          await api.submitTemplate(edition, session, category);
+          await api.submitTemplate(edition, category, sessionId: session);
         }
       });
 
@@ -210,11 +210,15 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
                     onPressed: _busy ? null : () => _try(id),
                     child: Text(_t('try')),
                   ),
-                if (canTest && confirmed != null && session != null)
+                if (canTest)
                   FilledButton(
                     onPressed: _busy
                         ? null
-                        : () => _submit(id, row['entry_id'] as String, session),
+                        : () => _submit(
+                            id,
+                            row['entry_id'] as String,
+                            asString(confirmed?['session_id']),
+                          ),
                     child: Text(_t('submit')),
                   ),
               ],

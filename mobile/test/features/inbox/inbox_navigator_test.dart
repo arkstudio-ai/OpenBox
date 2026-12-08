@@ -326,4 +326,20 @@ void main() {
       expect(h.router.routeInformationProvider.value.uri.path, '/');
     },
   );
+  test(
+    'a media template review notice requires platform admin access',
+    () async {
+      final h = _harness();
+      addTearDown(h.container.dispose);
+      addTearDown(h.router.dispose);
+      expect(
+        await InboxNavigator(
+          h.container.read,
+          h.router,
+        ).open(const InboxLink(kind: 'admin_media_templates')),
+        InboxOpen.unavailable,
+      );
+      expect(h.router.routeInformationProvider.value.uri.path, '/');
+    },
+  );
 }

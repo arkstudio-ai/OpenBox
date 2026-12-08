@@ -110,6 +110,15 @@ def test_business_tiers_keep_capabilities_without_price_comparisons(monkeypatch)
         resolve_video_tier({**values, "video_tier_confirmed": True, "video_resolution": "1080p"}, {"video_tiers": tiers})
 
 
+def test_the_secretary_uses_the_default_tier_and_the_chosen_qualitys_values():
+    from assistant.secretary import SECRETARY_GUIDANCE
+
+    guidance = "".join(SECRETARY_GUIDANCE.split())
+    assert "若有按画质配置的模型和素材能力，使用所选画质对应的值。" in guidance
+    assert "用户没有选档或要求比较时，使用当前默认档位；已有档次决定随任务传入。" in guidance
+    assert "给出可比较的方案再收集档次决定" not in guidance
+
+
 async def test_platform_snapshot_is_exposed_through_the_authorized_assistant_tool():
     from tests.unit.test_assistant_sessions_v2 import assistant, main_turn, tool_call
     owner, _, workspace, main = await assistant()

@@ -105,6 +105,8 @@ catalogs = "products"
                  "InboxAttachmentError", "InboxAttachmentDeliveryPending"]
 # The run generation bound to the current task (sandbox calls fence on it).
 "agent.driver" = ["current_lease"]
+# The step a routed conversation's run will resolve for a message (early recall).
+"agent.loop" = ["routed_step"]
 # A model's provider options (API base and key) for calls made outside the agent loop, and one
 # reply read whole there (the profile's parameters, deadlines, retries and metering), with the
 # error a reply cut off at its output allowance raises.

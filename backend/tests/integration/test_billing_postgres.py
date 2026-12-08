@@ -38,6 +38,9 @@ WATERMARK_MIGRATION = import_module("db.migrations.versions.rm07a1b2c3d4_deliver
 COMMISSION_MIGRATION = import_module("db.migrations.versions.rm21a1b2c3d4_reseller_commissions")
 REFUND_MIGRATION = import_module("db.migrations.versions.rm22a1b2c3d4_billing_refunds")
 STATEMENT_MIGRATION = import_module("db.migrations.versions.rm24a1b2c3d4_reseller_statements")
+AUTOPILOT_MIGRATION = import_module("db.migrations.versions.rf07a1b2c3d4_autopilot_budget_units")
+TURN_QUOTA_MIGRATION = import_module("db.migrations.versions.rf02a1b2c3d4_gpt_turn_admission")
+INVITATION_MIGRATION = import_module("db.migrations.versions.rf06a1b2c3d4_reseller_sales_invitations")
 
 
 def create_migrated_schema(connection):
@@ -47,6 +50,7 @@ def create_migrated_schema(connection):
     billing_tables.add("reseller_commissions")
     billing_tables.add("billing_refunds")
     billing_tables.update(("reseller_statements", "reseller_statement_lines"))
+    billing_tables.add("reseller_sales_invitations")
     base.Base.metadata.create_all(connection, tables=[
         table for table in base.Base.metadata.sorted_tables if table.name not in billing_tables
     ])
@@ -74,6 +78,14 @@ def create_migrated_schema(connection):
         REFUND_MIGRATION.upgrade()
         STATEMENT_MIGRATION.upgrade()
         import_module("db.migrations.versions.fx07a3b562cd_merge_media_billing").upgrade()
+        AUTOPILOT_MIGRATION.upgrade()
+        TURN_QUOTA_MIGRATION.downgrade()
+        TURN_QUOTA_MIGRATION.upgrade()
+        TURN_QUOTA_MIGRATION.downgrade()
+        TURN_QUOTA_MIGRATION.upgrade()
+        INVITATION_MIGRATION.upgrade()
+        INVITATION_MIGRATION.downgrade()
+        INVITATION_MIGRATION.upgrade()
 
 
 @pytest.fixture
@@ -109,6 +121,37 @@ async def new_account():
     return user, session
 
 
+async def test_coupon_concurrent_checkout_has_one_active_reservation(postgres, monkeypatch):
+    from billing import providers
+    from billing.providers import Checkout
+    from tests.unit.test_reseller_attribution import new_reseller, seed_customer
+    from tests.unit.test_reseller_checkout import checkout, offer
+
+    class Gateway:
+        confirmation_mode = "query"
+
+        async def create_checkout(self, *, order_id, **kwargs):
+            return Checkout("https://fixture.invalid/" + order_id, order_id)
+
+        async def query_payment(self, order_id):
+            return None
+
+    monkeypatch.setattr(providers, "_registered", {"test": Gateway()})
+    platform, _ = await new_account()
+    reseller, _ = await new_reseller(platform, roles=())
+    coupon = await offer(platform, reseller)
+    buyers = [await seed_customer(reseller, None, now()) for _ in range(2)]
+    results = await asyncio.gather(*(checkout(buyer, coupon["code"]) for buyer in buyers), return_exceptions=True)
+    assert sum(isinstance(result, dict) for result in results) == 1, results
+    [error] = [result for result in results if isinstance(result, BillingError)]
+    assert error.code == "RESELLER_COUPON_RESERVED"
+    async with base.get_db_session() as db:
+        orders = (await db.scalars(select(PaymentOrder).where(
+            PaymentOrder.reseller_coupon_id == coupon["id"],
+        ))).all()
+        assert len(orders) == 1 and orders[0].status == "pending"
+
+
 async def order_for(user):
     async with base.get_db_session() as db:
         order = PaymentOrder(id=ascending("pay"), workspace_id=user["default_workspace_id"], user_id=user["id"],
@@ -116,6 +159,38 @@ async def order_for(user):
             status="pending", created_at=now())
         db.add(order)
     return order
+
+
+async def test_autopilot_budget_migration_round_trip(postgres):
+    from db.models.cron import CronJob
+
+    user, _ = await new_account()
+    job_id = ascending("cron")
+    light_job_id = ascending("cron")
+    original = {"credits_cap_per_run": "4.88", "account_profile": "demo"}
+    light = {"kind": "light_autopilot", "credits_cap_per_run": "10"}
+
+    def run_migration(connection, operation):
+        with Operations.context(MigrationContext.configure(connection)):
+            operation()
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(run_migration, AUTOPILOT_MIGRATION.downgrade)
+        for ident, template in ((job_id, original), (light_job_id, light)):
+            await connection.execute(CronJob.__table__.insert().values(id=ident, user_id=user["id"],
+                workspace_id=user["default_workspace_id"], name="Demo", task_prompt="Run",
+                schedule={"kind": "every", "every_ms": 300000}, template=template,
+                created_at=now().replace(tzinfo=None), updated_at=now().replace(tzinfo=None)))
+    for operation, expected in (
+        (AUTOPILOT_MIGRATION.upgrade, {**original, "version": 2, "credits_cap_per_run": "1464"}),
+        (AUTOPILOT_MIGRATION.upgrade, {**original, "version": 2, "credits_cap_per_run": "1464"}),
+        (AUTOPILOT_MIGRATION.downgrade, {**original, "version": 1}),
+        (AUTOPILOT_MIGRATION.upgrade, {**original, "version": 2, "credits_cap_per_run": "1464"}),
+    ):
+        async with base._engine.begin() as connection:
+            await connection.run_sync(run_migration, operation)
+            rows = dict((await connection.execute(select(CronJob.id, CronJob.template))).all())
+            assert rows == {job_id: expected, light_job_id: light}
 
 
 async def test_concurrent_receipts_and_usage_have_no_lost_or_duplicate_credits(postgres):
@@ -269,6 +344,39 @@ async def test_separate_meter_balances_still_prevent_loss_on_downgrade(postgres)
 
     async with base._engine.begin() as connection:
         await connection.run_sync(refuse_data_loss)
+
+
+@pytest.mark.parametrize("source", ["rates", "plans"])
+async def test_rm04_checks_mounted_denominations_before_touching_balances(postgres, monkeypatch, tmp_path, source):
+    import json
+    from billing.pricing import bundled_catalogue
+
+    if source == "rates":
+        config = dict(bundled_catalogue(), credits_per_cny=1)
+        key = "BILLING_RATES_FILE"
+    else:
+        config = plan_catalog().model_dump(mode="json")
+        config["topup"]["credits_per_yuan"] = "1"
+        key = "BILLING_PLANS_FILE"
+    path = tmp_path / f"{source}.json"
+    path.write_text(json.dumps(config))
+    monkeypatch.setenv(key, str(path))
+    _, session = await new_account()
+    workspace = {"workspace": session.workspace_id}
+
+    def migration_fails_without_converting(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            SCALE_MIGRATION.downgrade()
+            connection.execute(text("INSERT INTO credit_balances (workspace_id, meter, balance, updated_at) "
+                                    "VALUES (:workspace, 'video', 12.375, now())"), workspace)
+            with pytest.raises(RuntimeError, match="Video balances use 300"):
+                SCALE_MIGRATION.upgrade()
+            assert connection.scalar(text("SELECT balance FROM credit_balances WHERE workspace_id = :workspace"),
+                                     workspace) == Decimal("12.375")
+            assert connection.scalar(text("SELECT COUNT(*) FROM video_credit_conversion_runs WHERE active")) == 0
+
+    async with base._engine.begin() as connection:
+        await connection.run_sync(migration_fails_without_converting)
 
 
 async def test_video_credit_scale_snapshots_old_money_and_runs_once(postgres):

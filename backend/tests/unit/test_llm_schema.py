@@ -21,9 +21,9 @@ PERMANENT_MEDIA_TOOLS = (
 )
 
 EXPECTED_ACTIONS = {
-    # prepare_template and await_ready since 7c8fa116.
+    # prepare_template and await_ready since 7c8fa116; retry_rejected since be990e06.
     "video_generate": {
-        "models", "prepare_template", "validate", "submit", "status", "await_ready",
+        "models", "prepare_template", "validate", "submit", "retry_rejected", "status", "await_ready",
         "wait", "cancel", "fetch", "attach",
     },
     "video_transcribe": {"submit", "status", "wait", "cancel", "retry"},
@@ -289,7 +289,7 @@ async def test_responses_payload_uses_stable_normalized_schemas(monkeypatch):
         llm, "provider_kwargs",
         lambda _model: {"api_key": "test", "api_base": "https://example.test/v1"},
     )
-    monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
+    monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(llm, "model_profile", lambda model, real=llm.model_profile: replace(real(model), max_output=1000))
 
     for _ in range(2):

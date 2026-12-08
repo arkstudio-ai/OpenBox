@@ -7,6 +7,7 @@ import { stageLegalConsent } from "@/shared/legal/consent"
 import { useLogtoConfig } from "@/features/auth/api/auth"
 import { beginLogtoLogin, rememberReturnPath, type SsoScreen } from "@/features/auth/lib/logto"
 import { readSignupAttribution } from "@/features/auth/lib/signupAttribution"
+import { authReturnPath } from "@/shared/router/returnPath"
 
 /** Read and explicitly accept the current policies before opening hosted SSO. */
 export function SsoEntry({ screen, children }: { screen: SsoScreen; children: ReactNode }) {
@@ -22,12 +23,11 @@ export function SsoEntry({ screen, children }: { screen: SsoScreen; children: Re
     setBusy(true)
     try {
       stageLegalConsent()
-      rememberReturnPath((location.state as { from?: string } | null)?.from)
+      const from = authReturnPath(location)
+      rememberReturnPath(from)
       await beginLogtoLogin(logto, {
         firstScreen: screen,
-        ...(screen === "register" && location.search
-          ? { signup: readSignupAttribution(location.search) }
-          : {}),
+        signup: readSignupAttribution(location.search, from),
       })
     } catch {
       setFailed(true)

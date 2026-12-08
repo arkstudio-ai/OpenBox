@@ -1890,8 +1890,19 @@ def _apply_replacement_projection(
          if str(item.get("id")) == tail_start_id),
         -1,
     )
-    if tail_index < 0 or original_boundary < 0 or tail_index >= original_boundary:
+    if original_boundary < 0 or tail_index >= original_boundary:
         raise AgentEventProjectionError("compaction replacement tail is invalid")
+    if tail_index < 0:
+        # Dismissing a failed turn removes its Messages after the replacement
+        # was committed, and that turn may be where the tail began. The tail
+        # still begins right after the summarised range, so it now starts at
+        # the first Message after the last surviving covered one. Stored
+        # events stay as they are; Sessions dismissed this way read again.
+        tail_index = 1 + max(
+            (index for index, item in enumerate(original[:original_boundary])
+             if str(item.get("id")) in covered_ids),
+            default=-1,
+        )
     tail = [
         item for item in original[tail_index:original_boundary]
         if str(item.get("id")) not in covered_ids

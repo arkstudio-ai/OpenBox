@@ -669,9 +669,7 @@ async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bo
         status = await waiting_status(db, execution, "error" if failed else "idle")
         session.status = status
         execution.updated_at = now()
-        if status == "error" or (status == "idle" and completed and not interrupted):
-            from agent.extensions import run_finished_locked
-            await run_finished_locked(db, session, ticket, failed=status == "error")
+        ended = status == "error" or (status == "idle" and completed and not interrupted)
         # An abort signal (user stop, shutdown, revocation) is not a completion.
         trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
                         "waiting" if status in ("waiting_input", "queued") else "completed")
@@ -686,6 +684,10 @@ async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bo
                 await record("turn.finished", {"status": "completed"}, context=context, db=db,
                              event_id=f"turn_finish:{context.turn_id}")
     await publish_status(ticket.session_id, ticket.user_id, status)
+    if ended:
+        # Only the transaction that cleared the run gets here, so the end is told once.
+        from agent.extensions import run_finished
+        await run_finished(ticket, failed=status == "error")
 
 
 async def invalidate_locked(db, execution: SessionExecution, status: str = "superseded") -> list:
@@ -796,14 +798,15 @@ async def _recover_expired_run(session_id: str, user_id: str) -> None:
         session.status = status
         if status == "error":
             execution.resume_error = "Execution interrupted. Your answers are saved; send a message to continue."
-            from agent.extensions import run_finished_locked
-            await run_finished_locked(db, session, expired, failed=True)
         resume_error = execution.resume_error
         _after_commit(db, lambda: revoke(expired.run_id, "lease_lost"))
     await publish_status(session_id, user_id, status, error=(
         {"code": "EXECUTION_INTERRUPTED", "message": resume_error}
         if status == "error" else None
     ))
+    if status == "error":
+        from agent.extensions import run_finished
+        await run_finished(expired, failed=True)
 
 
 async def recover_expired_runs() -> None:

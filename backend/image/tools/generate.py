@@ -370,7 +370,7 @@ async def _store_output(
                 expires_sec=600,
                 internal=_use_internal_oss(oss),
             )
-            pull = await ctx.sandbox.execute(
+            pull = await ctx.processes.execute(
                 f'PATH="$HOME/.local/bin:$PATH" obx-file get {shlex.quote(get_url)} {shlex.quote(path)}',
                 timeout=120,
             )
@@ -720,7 +720,7 @@ async def _store_reused(
         try:
             await ensure_cli(ctx.sandbox, getattr(ctx.sandbox, "base_url", "") or ctx.session_id)
             get_url = oss.presign_get(key, expires_sec=600, internal=_use_internal_oss(oss))
-            pull = await ctx.sandbox.execute(
+            pull = await ctx.processes.execute(
                 f'PATH="$HOME/.local/bin:$PATH" obx-file get {shlex.quote(get_url)} {shlex.quote(path)}',
                 timeout=120,
             )

@@ -94,8 +94,8 @@ async def _record_failure(lease, expected, error):
 
 
 async def deliver_unclaimed_attachments(lease, expected, *, references_only):
-    from agent.extensions import Outcome, outcome_of
-    from sandbox.assets import AssetDeliveryError, deliver_asset_ids
+    from agent.execution_space import AssetDeliveryError
+    from agent.extensions import Outcome, outcome_of, transfer_assets
     async with get_db_session() as db:
         session, _, _, previous, originals, _ = await _context_locked(db, lease)
         terminal = _terminal(previous)
@@ -119,11 +119,11 @@ async def deliver_unclaimed_attachments(lease, expected, *, references_only):
                         await inbox._validate_owned_attachments_locked(db, user_id=lease.user_id,
                             attachment_ids=item.attachments, workspace_id=session.workspace_id)
                 elif item.attachments:
-                    await deliver_asset_ids(lease.session_id, lease.user_id, item.attachments,
+                    await transfer_assets(lease.session_id, lease.user_id, item.attachments,
                         expected_asset_ids=item.attachments, delivery_id=item.id)
         else:
-            await deliver_asset_ids(lease.session_id, lease.user_id, list(expected),
-                strict=True, expected_asset_ids=list(expected))
+            await transfer_assets(lease.session_id, lease.user_id, list(expected),
+                expected_asset_ids=list(expected))
     except Exception as exc:
         if outcome_of(exc) is Outcome.ABORT:
             raise  # A held Task interrupts delivery without spending its attempt.

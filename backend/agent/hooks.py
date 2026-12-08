@@ -507,10 +507,15 @@ class ToolHooks(ToolPermissionPolicy):
             from question.question import QuestionSuspended
             if isinstance(e, QuestionSuspended):
                 raise
-            from sandbox.entitlement import SandboxSubscriptionRequired
-            if isinstance(e, SandboxSubscriptionRequired):
-                return ToolDispatchOutcome(ToolResult(title="Sandbox unavailable", output=e.detail,
-                    metadata={"error": True, **e.payload}), terminal_event="error", terminal_error=e.detail)
+            # The execution space refused. One raised as an OSError (a missing
+            # subscription is a PermissionError) must not read as the lost
+            # connection below.
+            from agent.extensions import execution_space_refusal
+            unavailable = execution_space_refusal(e) if isinstance(e, OSError) else None
+            if unavailable is not None:
+                return ToolDispatchOutcome(ToolResult(title="Sandbox unavailable", output=unavailable.detail,
+                    metadata={"error": True, **unavailable.evidence}), terminal_event="error",
+                    terminal_error=unavailable.detail)
             # A question the person rejected is an answer, not the tool's error.
             from question.question import QuestionRejectedError
             if isinstance(e, QuestionRejectedError):

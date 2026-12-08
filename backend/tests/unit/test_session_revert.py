@@ -59,13 +59,15 @@ def _restart_worker():
 async def test_bounded_revert_keeps_large_files_no_snapshot_holds(project, monkeypatch):
     from session.revert import revert_to_message, unrevert
 
-    monkeypatch.setenv("OPENBOX_MANAGED_CACHE", "1")
+    # A desktop under the managed cache keeps bounded code-only snapshots.
+    sandbox = SimpleNamespace(execute=_execute, bounded_snapshots=True)
+    monkeypatch.setattr(sandbox_manager, "get_client", AsyncMock(return_value=sandbox))
     user_id, session_id = await _seed_session()
-    sandbox = SimpleNamespace(execute=_execute)
     data = b"id,value\n" + b"1,2\n" * (BIG // 4)
     (project / "uploaded.csv").write_bytes(data)
     (project / "app.py").write_text("v1\n")
     before = await snapshot.track(session_id, sandbox)
+    assert (project.parent / "snapshots" / "project" / "openbox-managed-v1").is_file()
     message_id = await _turn_with_snapshot(session_id, user_id, before)
 
     (project / "app.py").write_text("v2\n")

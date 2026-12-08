@@ -1412,35 +1412,41 @@ async def _claimed_delivery_items(
         )
 
 
+#: The codes a delivery failure records for itself (``_safe_delivery_failure``);
+#: any other code is a lasting refusal of the execution space.
+_DELIVERY_CODES = frozenset({
+    "asset_unavailable", "delivery_failed", "asset_origin_unavailable", "asset_source_changed",
+    "resource_preparation_unavailable", "private_runtime_unavailable", "sandbox_not_ready",
+})
+
+
 def _safe_delivery_failure(
     error: BaseException,
     *,
     expected_asset_ids: Sequence[str],
 ) -> dict:
     """Return bounded, non-secret evidence suitable for SQL and AgentEvent."""
-    from sandbox.assets import AssetDeliveryError
-    from sandbox.entitlement import SandboxSubscriptionRequired
-    from sandbox.wuying_desktop_service import DesktopNotReady
+    from agent.execution_space import AssetDeliveryError
+    from agent.extensions import execution_space_refusal
 
-    if isinstance(error, SandboxSubscriptionRequired):
-        return {"code": error.code, "message": error.detail,
+    # The execution space refused: a lasting refusal keeps its own code and
+    # text; one that waits for the space keeps the actionable cause only,
+    # never the exception's payload or repr. The sandbox's transfer turns a
+    # private runtime refusal into AssetDeliveryError("private_runtime_unavailable")
+    # on every path, so the lasting refusal seen here is the subscription's.
+    unavailable = execution_space_refusal(error)
+    if unavailable is not None and not unavailable.retryable:
+        return {"code": unavailable.code, "message": unavailable.detail,
                 "retryable": False, "missing_asset_ids": []}
     if isinstance(error, InboxAttachmentError):
         return {"code": "asset_unavailable", "message": "The attachment is no longer available.",
                 "retryable": False, "missing_asset_ids": []}
-    if isinstance(error, DesktopNotReady):
-        # Its status payload can contain instance credentials and endpoints.
-        # Keep the actionable cause, never serialize that payload or repr.
+    if unavailable is not None:
         return {"code": "sandbox_not_ready", "message": "云桌面尚未连接，附件暂时无法传入。",
                 "retryable": True, "missing_asset_ids": []}
 
     if isinstance(error, AssetDeliveryError):
-        code = (
-            error.code
-            if error.code in {"asset_unavailable", "delivery_failed", "asset_origin_unavailable",
-                "asset_source_changed", "resource_preparation_unavailable", "private_runtime_unavailable"}
-            else "delivery_failed"
-        )
+        code = error.code if error.code in _DELIVERY_CODES else "delivery_failed"
         retryable = bool(error.retryable)
         expected = set(expected_asset_ids)
         missing = [
@@ -1475,15 +1481,16 @@ def delivery_terminal_error(failure: dict | None, *, attempts: int = 0) -> dict:
     if failure:
         error.update(reason_code=failure.get("code"), retryable=failure.get("retryable"),
                      last_error=dict(failure))
-    from sandbox.entitlement import SandboxSubscriptionRequired
-    if failure.get("code") == SandboxSubscriptionRequired.code:
-        error.update(code=SandboxSubscriptionRequired.code,
-                     message=SandboxSubscriptionRequired.detail
-                     + " 本次请求尚未发送给模型，原请求和参考附件已保留；新建会话不会解除此限制。")
-    elif failure.get("code") == "sandbox_not_ready":
+    code = failure.get("code")
+    if code == "sandbox_not_ready":
         error.update(code="SANDBOX_NOT_READY",
                      message="云桌面尚未连接，附件暂时无法传入。本次请求尚未发送给模型，原请求和参考附件已保留；"
                      "请在云桌面连接恢复后继续原任务，无需重新上传或新建任务。")
+    elif code and code not in _DELIVERY_CODES:
+        # Only a lasting refusal of the execution space records a code of its
+        # own (_safe_delivery_failure), with its text as the message.
+        error.update(code=code, message=failure.get("message", "")
+                     + " 本次请求尚未发送给模型，原请求和参考附件已保留；新建会话不会解除此限制。")
     return error
 
 
@@ -1940,7 +1947,7 @@ async def _deliver_claimed_attachments(
     runnable: list[str] = []
     terminal: list[str] = []
     pending: list[str] = []
-    from sandbox.assets import deliver_asset_ids
+    from agent.extensions import transfer_assets
 
     for row in rows:
         if not row.attachments:
@@ -1960,11 +1967,10 @@ async def _deliver_claimed_attachments(
                     await _validate_owned_attachments_locked(db, user_id=lease.user_id,
                         attachment_ids=row.attachments, workspace_id=session.workspace_id)
             else:
-                await deliver_asset_ids(
+                await transfer_assets(
                     lease.session_id,
                     lease.user_id,
                     list(row.attachments),
-                    strict=True,
                     expected_asset_ids=list(row.attachments),
                     delivery_id=row.id,
                 )

@@ -31,15 +31,13 @@ function useExpired(expiresAt: string | null | undefined): boolean {
 }
 
 /**
- * What "Always allow" remembers. An assistant Task's grant is account-wide; a
- * session's grant holds in its project only: the whole tool (`*`), the exact
- * secret paths asked, or nothing when a target is a wildcard.
+ * What "Always allow" remembers, for a session and an assistant Task alike.
+ * The grant holds only in the call's project and kind of execution
+ * environment: the whole tool (`*`), the exact secret paths asked, or nothing
+ * when a target is a wildcard.
  */
 function alwaysScope(request: PermissionRequest, t: TFunction): string | null {
   const always = request.always
-  if (request.assistant) {
-    return t("permission.alwaysScope", { tool: request.tool, patterns: (always ?? request.patterns ?? []).join(", ") })
-  }
   if (!always) return null
   if (!always.length) return t("permission.alwaysNotRemembered")
   if (always.length === 1 && always[0] === "*") return t("permission.alwaysScopeProjectAll", { tool: request.tool })

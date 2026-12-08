@@ -113,9 +113,8 @@
     "allowAlways": "Always allow",
     "deny": "Deny",
     "targets": "Targets for this call: {{targets}}",
-    "alwaysScope": "Always allow saves an account-wide {{tool}} grant for: {{patterns}}",
-    "alwaysScopeProjectAll": "Always allow stops asking about {{tool}} in this project only",
-    "alwaysScopeProject": "Always allow remembers only these targets, in this project only: {{patterns}}",
+    "alwaysScopeProjectAll": "Always allow stops asking about {{tool}} only in this project and the same kind of environment (sandbox or cloud desktop)",
+    "alwaysScopeProject": "Always allow remembers only these targets, only in this project and the same kind of environment (sandbox or cloud desktop): {{patterns}}",
     "alwaysNotRemembered": "A target here is a wildcard, so Always allow covers this call only and the next one will ask again",
     "details": "View full operation details",
     "expired": "This approval request expired (no reply within 5 minutes). The assistant continued without it; nothing more to do here."

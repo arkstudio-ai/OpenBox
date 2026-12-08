@@ -30,7 +30,7 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 from agent import extensions as ext
 from agent.driver import driver_live_locked, live_driver
 from agent.extensions import AnsweredQuestion, answer_interpreters, question_continuation
-from question import runtime
+from question import approvals, runtime
 
 log = create_logger("question.continuation")
 
@@ -90,6 +90,9 @@ async def _apply(db, session, row: QuestionCheckpoint, *,
     command = decision.record if decision else None
     events = []
     kind = row.continuation.get("kind")
+    if kind == approvals.KIND:
+        # The call is answered, not run: an allowed card leaves its turn a one-use grant.
+        return await approvals.apply_locked(db, session, row, metadata), events
     handler = question_continuation(kind)
     if handler is not None:
         # A registered kind owns both its answer and its dismissal.

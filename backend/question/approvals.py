@@ -367,3 +367,98 @@ async def _close_live(row_id: str, ticket: runtime.RunTicket, status: str, trace
         return await _apply_live(row_id, ticket, trace)
     return None
 
+
+async def apply_locked(db, session, row, metadata: dict) -> dict:
+    """A dead run's answered card: the result its call gets now (``question.continuation._apply``).
+
+    The call itself never runs here. An allowed card keeps a one-use grant
+    that the turn's next call with the same checks consumes
+    (``_take_grant_locked``); "always" also stores its rules in this
+    transaction. A card that only lived with its run grants nothing.
+    """
+    action = action_of(row)
+    if row.continuation.get("live_only") or action is None:
+        return {"title": UNAVAILABLE_TITLE, "output": UNAVAILABLE_OUTPUT,
+                "metadata": {**metadata, "blocked": True, "permission_expired": True}}
+    if action == REJECT:
+        result = {"title": REJECTED_TITLE, "output": REJECTED_OUTPUT,
+                  "metadata": {**metadata, "blocked": True, "rejected": True}}
+    else:
+        row.continuation = {**row.continuation,
+                            "grant": {"checks": row.continuation.get("checks") or [], "consumed_by": None}}
+        if action == ALWAYS:
+            user_id, scope = row.user_id, _scope(row)
+            granted = await rules.record_grant_locked(db, user_id, _granted_rules(row), *scope)
+            runtime.after_commit(db, lambda: rules.remember_grant(user_id, granted, *scope))
+        result = {"title": ALLOWED_TITLE, "output": ALWAYS_OUTPUT if action == ALWAYS else ALLOWED_OUTPUT,
+                  "metadata": {**metadata, "permission": action}}
+    request = _request(row)
+    runtime.after_commit(db, lambda: rules._trace_permission(request, "permission.resolved", {
+        "decision": action, "source_kind": "user", "status": "denied" if action == REJECT else "completed"}))
+    return result
+
+
+async def settle_turn_locked(db, session, execution) -> bool:
+    """The turn's run ended or died: its approval cards stop waiting on it.
+
+    Called under the Session lock in the transaction that ends the run's
+    Driver lease (``question.runtime.settle_run_locked``) or recovers it
+    (``recover_turn_locked``), before the turn's status is read and before
+    tail repair. A durable card waits on like a question: its call's part
+    waits for input, which tail repair leaves open, and its countdown goes.
+    A live-only card is cancelled, and its call gets "Permission unavailable".
+    Returns whether a card changed.
+    """
+    from question.question import record_checkpoint
+    from session import transcript_writer
+    rows = [row for row in (await db.scalars(select(QuestionCheckpoint).where(
+        QuestionCheckpoint.session_id == execution.session_id,
+        QuestionCheckpoint.generation == execution.generation,
+        QuestionCheckpoint.applied.is_(False),
+        QuestionCheckpoint.status.in_(("pending", "answered", "rejected")),
+    ).order_by(QuestionCheckpoint.created_at, QuestionCheckpoint.id))).all() if is_approval(row)]
+    if not rows:
+        return False
+    # Changing a card's call appends to the log before its card changes.
+    await transcript_writer.prepare(db, session)
+    cancelled = []
+    for row in rows:
+        part = await db.get(Part, row.part_id) if row.part_id else None
+        if part is not None and part.session_id != session.id:
+            part = None
+        status = (part.data or {}).get("status") if part is not None else None
+        metadata = dict((part.data or {}).get("metadata") or {}) if part is not None else {}
+        if row.continuation.get("live_only"):
+            if row.status != "pending":
+                await ext.decision_failed_locked(db, row, "PERMISSION_UNAVAILABLE")
+            # The notice and a product's binding end with the card (QuestionInteraction.invalidated_locked).
+            await ext.question_invalidated_locked(db, row)
+            row.status, row.applied, row.updated_at = "cancelled", True, runtime.now()
+            await record_checkpoint(db, row, execution, "question.cancelled",
+                                    {"status": "cancelled", "reason": "run_ended"})
+            cancelled.append(row)
+            if part is not None and status in ("pending", "running", "waiting_input"):
+                await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+                    **part.data, "status": "error", "title": UNAVAILABLE_TITLE, "error": UNAVAILABLE_OUTPUT,
+                    "metadata": {**metadata, "blocked": True, "permission_expired": True,
+                                 "question_id": row.id, "question_status": "cancelled"}}, announce=True))
+            continue
+        if row.continuation.get("live_deadline") is not None:
+            questions = [dict(question) for question in row.questions]
+            questions[0]["detail"] = {**(questions[0].get("detail") or {}), "live_deadline": None}
+            row.questions = questions
+            row.continuation = {**row.continuation, "live_deadline": None}
+            row.updated_at = runtime.now()
+            # A product's binding hashes the card it shows (AssistantQuestions.deadline_changed).
+            ext.question_deadline_changed(row)
+        if part is not None and status in ("pending", "running"):
+            await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+                **part.data, "status": "waiting_input", "title": "Waiting for your answer",
+                "metadata": {**metadata, "question_id": row.id, "question_status": row.status,
+                             "questions": [question["question"] for question in row.questions]}},
+                announce=True))
+    if cancelled and not any(row.status in ("answered", "rejected") and not row.applied for row in rows):
+        # The answer ``resolve_locked`` scheduled went with its card.
+        await _settle_outbox_locked(db, execution)
+    runtime.after_commit(db, lambda: runtime.publish_invalidated(cancelled))
+    return True

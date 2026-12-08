@@ -735,6 +735,11 @@ async def settle_run_locked(db, session, ending: RunEnd, *, turn_epoch: int | No
     # Set before the read below flushes the row, so the row is written once.
     execution.updated_at = now()
     status = await waiting_status(db, execution, "error" if failed else "idle")
+    if status in ("waiting_input", "queued"):
+        from question import approvals
+        # The run's approval cards outlive it or end with it (docs/plans/durable-approvals.md).
+        if await approvals.settle_turn_locked(db, session, execution):
+            status = await waiting_status(db, execution, "error" if failed else "idle")
     interrupted, aborted, completed = ending.interrupted, ending.aborted, ending.completed
     # An abort signal (user stop, shutdown, revocation) is not a completion.
     trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
@@ -882,6 +887,10 @@ async def recover_turn_locked(db, recovered) -> RecoveredTurn | None:
         # Never blindly replay an uncertain side effect: only an answer the
         # run had not acted on goes out again.
         execution.resume_pending = True
+    from db.models.session import Session
+    from question import approvals
+    # The dead run's approval cards outlive it or end with it, before tail repair reads its calls.
+    await approvals.settle_turn_locked(db, await db.get(Session, recovered.session_id), execution)
     status = await waiting_status(db, execution, "error")
     await _record_run_terminal(db, execution, expired, status="unknown",
                                reason="lease_expired", event_type="run.interrupted")

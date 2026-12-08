@@ -1,23 +1,42 @@
 """The Driver row carries the facts of the run it leases (docs/plans/run-single-lease.md, step 1).
 
-``turn_epoch``, ``run_origin`` and ``run_progress``; nothing reads them yet.
-OBX_QUESTION_TEST_DATABASE_URL runs the same statements on PostgreSQL.
+``turn_epoch``, ``run_origin`` and ``run_progress`` are written alongside the
+execution row's copies; nothing reads them yet. Uses the migration-backed
+durable question schema, so OBX_QUESTION_TEST_DATABASE_URL runs the same
+statements on PostgreSQL.
 """
 import importlib
 import os
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import inspect, text
+from pydantic import BaseModel
+from sqlalchemy import inspect, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import db.base as database
+from db.models.agent_driver import AgentDriverState
+from db.models.question import SessionExecution
 from question import runtime
+from tests.unit.test_durable_questions import read, state  # noqa: F401
+from tests.unit.test_run_fencing_api import acting_as, loop_harness, statements  # noqa: F401
+from tool.tool import ToolContext, ToolResult, define_tool
 
 MIGRATION = "db.migrations.versions.rl7c4e1a9d35_run_facts_on_driver"
 NO_FACTS = (None, None, False)
+
+
+async def facts(session_id: str = "s1") -> tuple:
+    row = await read(AgentDriverState, session_id)
+    return row.turn_epoch, row.run_origin, row.run_progress
+
+
+async def drive(session_id: str = "s1", **values) -> None:
+    async with database.get_db_session() as db:
+        await db.execute(update(AgentDriverState).where(AgentDriverState.session_id == session_id).values(**values))
 
 
 # The schema just before the migration, as far as the migration touches it.
@@ -181,3 +200,214 @@ async def test_desktop_startup_adds_and_backfills_the_driver_facts(tmp_path, mon
         await close_engine()
     assert "ix_session_executions_resume_due" in indexes
     assert tuple(row) == (4, "question", False)
+
+
+async def test_a_started_run_names_its_turn_on_the_driver_row(state):
+    from agent.driver import reserve_run
+
+    lease = await reserve_run("s1", "u1")
+    assert await facts() == NO_FACTS
+    ticket = await runtime.start_run("s1", "u1", driver_lease=lease)
+    execution = await read(SessionExecution, "s1")
+    assert await facts() == (ticket.generation, "prompt", False)
+    assert (execution.run_generation, execution.run_origin, execution.run_progress) == (
+        ticket.generation, "prompt", False)
+    await runtime.finish_run(ticket, completed=True)
+    await lease.release(session_status="idle")
+    assert await facts() == NO_FACTS
+
+    # An answer's continuation starts its run with the question origin.
+    async with runtime.transaction("s1", "u1", fence=False) as (_db, _session, execution):
+        execution.resume_pending = True
+        resumed = execution.generation
+    lease = await reserve_run("s1", "u1")
+    ticket = await runtime.start_run("s1", "u1", expected_generation=resumed, driver_lease=lease)
+    assert ticket is not None and await facts() == (resumed, "question", False)
+    await runtime.finish_run(ticket, completed=True)
+    await lease.release(session_status="idle")
+
+
+async def test_a_lease_lost_at_start_admits_nothing(state, monkeypatch):
+    from agent.driver import LeaseLostError, RunLease, reserve_run
+
+    lease = await reserve_run("s1", "u1")
+    await lease.stop_monitor()  # Only the admission may notice the loss.
+    # The check before the admission passed; another worker took the row before it committed.
+    async def passes(self, **_boundary):
+        return None
+    monkeypatch.setattr(RunLease, "assert_current", passes)
+    await drive(owner_id="another-worker")
+    try:
+        with pytest.raises(LeaseLostError):
+            await runtime.start_run("s1", "u1", driver_lease=lease)
+        assert lease._lost and lease.abort.is_set()
+        # The whole admission rolled back, down to the execution row it created.
+        assert await read(SessionExecution, "s1") is None
+        assert await facts() == NO_FACTS
+    finally:
+        await lease.preserve_for_recovery(session_status=None)
+
+
+class LabelArgs(BaseModel):
+    label: str
+
+
+async def test_the_request_and_dispatch_boundaries_mark_the_driver_row(state, loop_harness, monkeypatch):
+    from unittest.mock import AsyncMock
+    from session.session import create_user_message
+
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    seen = {}
+
+    async def effect(args, ctx):
+        seen["dispatch"] = await facts()
+        return ToolResult(title="effect", output="done")
+    loop_harness.tools["effect"] = define_tool("effect", description="test only", parameters=LabelArgs,
+                                               execute=effect, sandbox_required=False)
+    requests = []
+
+    async def stream(**kwargs):
+        requests.append(await facts())
+        if len(requests) == 1:
+            # Only the dispatch boundary can mark it again before the tool body runs.
+            await drive(run_progress=False)
+            yield {"type": "tool_call", "tool": next(iter(kwargs["tools"])), "call_id": "effect-call",
+                   "invalid": False, "args": {"label": "work"}}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {}}
+        else:
+            yield {"type": "text_delta", "text": "Done."}
+            yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", stream)
+    await create_user_message("s1", "Use the tool", user_id="u1")
+    await loop_harness.loop.run_loop("s1", user_id="u1")
+
+    turn = (await read(SessionExecution, "s1")).generation
+    assert requests == [(turn, "prompt", True), (turn, "prompt", True)]
+    assert seen["dispatch"] == (turn, "prompt", True)
+    assert await facts() == NO_FACTS  # The release clears them with the run.
+
+
+async def test_each_progress_mark_is_the_boundarys_one_lease_statement(state, statements, monkeypatch):
+    import asyncio
+    from agent.driver import reserve_run
+
+    monkeypatch.setattr("agent.driver.ABORT_POLL_SECONDS", 3600.0)  # Count the boundaries' statements only.
+    lease = await reserve_run("s1", "u1")
+    ticket = await runtime.start_run("s1", "u1", driver_lease=lease)
+    await asyncio.sleep(0.05)  # The monitor's first poll.
+    ctx = ToolContext(session_id="s1", user_id="u1",
+                      _assert_current=lease.assert_current, _assert_all_current=lease.assert_tool_current)
+    try:
+        statements.clear()
+        await lease.assert_current(progress=True)
+        assert len(statements) == 1 and statements[0].lstrip().upper().startswith("UPDATE")
+        assert (await facts())[2]
+
+        await drive(run_progress=False)
+        with acting_as(ticket):
+            statements.clear()
+            await ctx.assert_run_current()
+            assert len(statements) == 1 and statements[0].lstrip().upper().startswith("SELECT")
+            assert not (await facts())[2]
+            statements.clear()
+            await ctx.assert_run_current(progress=True)
+            assert len(statements) == 1 and statements[0].lstrip().upper().startswith("UPDATE")
+            assert (await facts())[2]
+
+            # A turn superseded elsewhere refuses the dispatch and marks nothing.
+            await drive(run_progress=False)
+            async with database.get_db_session() as db:
+                await db.execute(update(SessionExecution).where(SessionExecution.session_id == "s1").values(
+                    generation=SessionExecution.generation + 1))
+            with pytest.raises(runtime.RunRevoked) as refused:
+                await ctx.assert_run_current(progress=True)
+            assert refused.value.reason == "superseded"
+            assert not (await facts())[2]
+
+        # Without a monitor the boundary renews instead, and the renewal marks it.
+        await lease.stop_monitor()
+        await lease.assert_current(progress=True)
+        assert (await facts())[2]
+    finally:
+        await lease.release(session_status="idle")
+
+
+async def test_maintenance_and_new_reservations_serve_no_turn(state):
+    from agent.driver import (recover_expired_driver_records, reserve_aborted_run_settlement,
+                              reserve_recovered_run, reserve_run)
+
+    lease = await reserve_run("s1", "u1")
+    ticket = await runtime.start_run("s1", "u1", driver_lease=lease)
+    await lease.assert_current(progress=True)
+    # The process dies: its lease expires with the facts of its run.
+    await lease.stop_monitor()
+    await drive(lease_expires_at=runtime.now() - timedelta(seconds=1))
+    [record] = await recover_expired_driver_records()
+    assert await facts() == (ticket.generation, "prompt", True)
+
+    repair = await reserve_recovered_run(record, initial_phase="finalizing")
+    assert await facts() == NO_FACTS
+    await repair.release(session_status="idle")
+
+    settlement = await reserve_aborted_run_settlement(
+        "s1", "u1", settled_run_id=repair.run_id, settled_generation=repair.generation)
+    assert await facts() == NO_FACTS
+    await settlement.release(session_status="idle")
+
+    # A value that somehow outlived its run never reaches the next one.
+    await drive(turn_epoch=99, run_origin="question", run_progress=True)
+    fresh = await reserve_run("s1", "u1")
+    assert await facts() == NO_FACTS
+    await fresh.release(session_status="idle")
+
+
+async def test_a_recovery_marker_keeps_the_facts_that_a_release_clears(state):
+    from agent.driver import reserve_run
+
+    lease = await reserve_run("s1", "u1")
+    ticket = await runtime.start_run("s1", "u1", driver_lease=lease)
+    await lease.assert_current(progress=True)
+    assert await lease.preserve_for_recovery(session_status="error")
+    assert await facts() == (ticket.generation, "prompt", True)
+
+    lease = await reserve_run("s2", "u2")
+    await runtime.start_run("s2", "u2", driver_lease=lease)
+    await lease.assert_current(progress=True)
+    assert await lease.release(session_status="idle")
+    assert await facts("s2") == NO_FACTS
+
+
+@pytest.mark.parametrize(("first", "rests_at"), [("driver", "waiting_input"), ("question", "error")])
+async def test_a_run_that_dies_waiting_on_its_question_rests_where_the_last_recovery_puts_it(
+        state, first, rests_at):
+    """Today both recoveries write the session status and the later one wins.
+
+    Pins the behaviour the plan changes (run-single-lease.md, 验收「步骤之间崩溃」):
+    once step 4 leaves the Driver recovery as the only writer, a dead run with a
+    pending card rests at ``waiting_input`` whichever pass comes first.
+    """
+    from agent.driver import recover_expired_driver_records, reserve_run
+    from agent.recovery import repair_expired_sessions
+    from db.models.question import QuestionCheckpoint
+    from db.models.session import Session
+    from tests.unit.test_durable_questions import checkpoint
+    from tests.unit.test_run_fencing_api import expire_lease
+
+    lease = await reserve_run("s1", "u1")
+    ticket = await runtime.start_run("s1", "u1", driver_lease=lease)
+    await lease.set_phase("running")
+    with acting_as(ticket):
+        request_id = await checkpoint()
+    # The process dies: neither its lease nor its ticket is closed, and both expire.
+    await lease.stop_monitor()
+    await drive(lease_expires_at=runtime.now() - timedelta(seconds=1))
+    await expire_lease()
+
+    async def driver_recovery():
+        await repair_expired_sessions(await recover_expired_driver_records())
+
+    passes = (driver_recovery, runtime.recover_expired_runs)
+    for recover in passes if first == "driver" else reversed(passes):
+        await recover()
+    assert (await read(Session, "s1")).status == rests_at
+    assert (await read(QuestionCheckpoint, request_id)).status == "pending"

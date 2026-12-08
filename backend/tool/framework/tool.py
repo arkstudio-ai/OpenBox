@@ -140,15 +140,19 @@ class ToolContext:
         if self._on_output:
             await self._on_output(output)
 
-    async def assert_run_current(self) -> None:
-        """Fence a provider/tool commit when this context belongs to a run."""
+    async def assert_run_current(self, *, progress: bool = False) -> None:
+        """Fence a provider/tool commit when this context belongs to a run.
+
+        ``progress`` is the tool dispatch boundary: the lease check also
+        records that the run has made a side effect.
+        """
         if self._assert_all_current is not None:
-            await self._assert_all_current()
+            await self._assert_all_current(progress=progress)
             return
         from question.runtime import assert_current
         await assert_current("tool")
         if self._assert_current is not None:
-            await self._assert_current()
+            await self._assert_current(progress=progress)
 
     async def assert_dispatch_allowed(self, call: ToolCall) -> None:
         """``tool.before`` for ``call`` (agent.extensions.before_tool_call): the Task hold, then the tool hooks."""

@@ -469,7 +469,7 @@ async def test_stale_tool_outcome_never_reaches_ordered_finalize(
     saves, bus_events = processor_spy
     stale = False
 
-    async def assert_current():
+    async def assert_current(**_boundary):
         if stale:
             raise LeaseLostError("taken over")
 

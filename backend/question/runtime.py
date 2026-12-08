@@ -207,6 +207,25 @@ async def write_refusal(db, ticket: RunTicket | AuxiliaryTicket) -> str | None:
     return _write_reason(await db.get(SessionExecution, ticket.session_id), ticket)
 
 
+def _start_conditions(ticket: RunTicket, moment: datetime) -> tuple:
+    return (
+        SessionExecution.session_id == ticket.session_id,
+        SessionExecution.user_id == ticket.user_id,
+        SessionExecution.run_id == ticket.run_id,
+        SessionExecution.generation == ticket.generation,
+        SessionExecution.lease_until > moment,
+    )
+
+
+def start_fence(ticket: RunTicket, moment: datetime):
+    """The start rule as a predicate, for a statement that checks the Driver lease too.
+
+    When that statement matches nothing, :func:`assert_current` says which
+    rule refused; when it matches, :func:`assert_observed_run` completes it.
+    """
+    return exists().where(*_start_conditions(ticket, moment))
+
+
 async def _check_run(ticket: RunTicket, boundary: str, *, progress: bool) -> None:
     reason = _revoked.get(ticket.run_id)
     if reason is not None:
@@ -218,13 +237,7 @@ async def _check_run(ticket: RunTicket, boundary: str, *, progress: bool) -> Non
         return
     moment = now()
     async with get_db_session() as db:
-        conditions = (
-            SessionExecution.session_id == ticket.session_id,
-            SessionExecution.user_id == ticket.user_id,
-            SessionExecution.run_id == ticket.run_id,
-            SessionExecution.generation == ticket.generation,
-            SessionExecution.lease_until > moment,
-        )
+        conditions = _start_conditions(ticket, moment)
         if progress:
             result = await db.execute(update(SessionExecution).where(*conditions)
                 .values(run_progress=True).execution_options(synchronize_session=False))
@@ -254,15 +267,14 @@ async def _check_auxiliary(ticket: AuxiliaryTicket, boundary: str) -> None:
         raise RunRevoked(ticket, "deleted" if generation is None else "superseded", boundary)
 
 
-def assert_observed_run(ticket: RunTicket, execution, boundary: str, moment: datetime) -> None:
-    """Validate a fresh SQL row read together with the Driver ownership fence.
+def assert_observed_run(ticket: RunTicket, boundary: str) -> None:
+    """Complete a boundary whose statement just matched :func:`start_fence` with the Driver fence.
 
-    This is not a reusable receipt. The caller must fetch execution in the
-    current boundary's statement, including the exact session and owner.
+    This is not a reusable receipt: only the statement of the current
+    boundary may call it. A revocation in this process while that statement
+    ran still refuses.
     """
-    reason = _revoked.get(ticket.run_id) or start_verdict(execution, ticket, moment)
-    if execution is not None and (execution.session_id != ticket.session_id or execution.user_id != ticket.user_id):
-        reason = "lease_lost"
+    reason = _revoked.get(ticket.run_id)
     if reason is not None:
         raise RunRevoked(ticket, reason, boundary)
     _verified.set((ticket.run_id, time.monotonic()))
@@ -574,9 +586,15 @@ async def start_run(session_id: str, user_id: str, *, expected_generation: int |
                 return None
         ticket = RunTicket(session_id, user_id, execution.generation,
                            driver_lease.run_id if driver_lease is not None else uuid4().hex)
+        origin = "question" if expected_generation is not None else "prompt"
+        if driver_lease is not None:
+            # The Driver row learns the turn with the admission that names it;
+            # the execution row keeps its copies until nothing reads them
+            # (docs/plans/run-single-lease.md).
+            await driver_lease.bind_turn_locked(db, turn_epoch=ticket.generation, origin=origin)
         execution.run_id = ticket.run_id
         execution.run_generation = ticket.generation
-        execution.run_origin = "question" if expected_generation is not None else "prompt"
+        execution.run_origin = origin
         execution.run_progress = False
         execution.lease_until = now() + timedelta(seconds=LEASE_SECONDS)
         execution.resume_pending = False

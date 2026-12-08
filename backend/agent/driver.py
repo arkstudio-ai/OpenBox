@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import exists, func, select, text, update
 
 from agent.extensions import (
     Claim,
@@ -197,6 +197,17 @@ def _is_live(state: AgentDriverState, now: datetime) -> bool:
     )
 
 
+#: A Driver row between runs, or held by a maintenance generation (repair,
+#: stop settlement, recovery), serves no turn. Only ``RunLease.bind_turn_locked``
+#: sets these, when a run starts.
+_NO_RUN_FACTS = {"turn_epoch": None, "run_origin": None, "run_progress": False}
+
+
+def _clear_run_facts(state: AgentDriverState) -> None:
+    for name, value in _NO_RUN_FACTS.items():
+        setattr(state, name, value)
+
+
 def _database_now(db=None):
     """Statement-time database clock used by strict ownership fences."""
     bind = db.get_bind() if db is not None else get_engine()
@@ -208,11 +219,16 @@ def _database_now(db=None):
 
 
 async def _observe_lease(statement):
-    """Read current ownership with a single statement on an independent connection."""
+    """Check current ownership with a single statement on an independent connection.
+
+    The statement is a read, or the progress mark's one-row UPDATE under the
+    same conditions (:meth:`RunLease.assert_current`).
+    """
     engine = get_engine()
     if engine.dialect.name == "postgresql":
-        # Nothing is written or locked. A fresh server-side SELECT has the same
-        # snapshot as a one-statement transaction, without its BEGIN/COMMIT.
+        # A fresh server-side SELECT has the same snapshot as a one-statement
+        # transaction, without its BEGIN/COMMIT; the UPDATE commits by itself
+        # and holds no lock past its own statement.
         async with engine.connect() as connection:
             await connection.execution_options(isolation_level="AUTOCOMMIT")
             return (await connection.execute(statement)).one_or_none()
@@ -512,8 +528,12 @@ class RunLease:
         except asyncio.CancelledError:
             pass
 
-    async def renew(self) -> bool:
-        """Extend this live generation only; an expired lease stays expired."""
+    async def renew(self, *, progress: bool = False) -> bool:
+        """Extend this live generation only; an expired lease stays expired.
+
+        ``progress`` also marks the run past its first side effect, for a
+        progress boundary that renews instead of checking (:meth:`assert_current`).
+        """
         # Renewal participates in the same global→user quota serialization as
         # admission. Otherwise a claim can count this row expired while an
         # uncommitted renewal later makes it live again, transiently exceeding
@@ -550,6 +570,7 @@ class RunLease:
                 .values(
                     lease_expires_at=_database_lease_expiry(db),
                     updated_at=database_now,
+                    **({"run_progress": True} if progress else {}),
                 )
                 .returning(AgentDriverState.lease_expires_at)
                 .execution_options(synchronize_session=False)
@@ -592,23 +613,34 @@ class RunLease:
             return False
         return await hold_of(self.session_id, self.user_id, HoldPoint.HEARTBEAT) is not None
 
-    async def assert_tool_current(self) -> None:
-        """Check both live fences in one fresh statement for Agent tools."""
+    async def assert_tool_current(self, *, progress: bool = False) -> None:
+        """Check both live fences in one fresh statement for Agent tools.
+
+        ``progress`` is the tool dispatch boundary (:meth:`assert_current`).
+        """
         from question import runtime
         ticket = runtime.current_run.get()
         if (ticket is not None and ticket.session_id == self.session_id
                 and ticket.user_id == self.user_id and ticket.run_id == self.run_id
                 and not self._lost and self._monitor is not None and not self._monitor.done()):
             runtime.assert_not_revoked("tool", ticket)
-            await self.assert_current(question_ticket=ticket)
+            await self.assert_current(question_ticket=ticket, progress=progress)
         else:
             # Auxiliary/legacy contexts and unmonitored renewal keep their
             # original checks; no mismatched ticket can use the joint path.
             await runtime.assert_current("tool")
-            await self.assert_current()
+            await self.assert_current(progress=progress)
 
-    async def assert_current(self, *, question_ticket=None) -> None:
-        """Fence an external side-effect boundary."""
+    async def assert_current(self, *, question_ticket=None, progress: bool = False) -> None:
+        """Fence an external side-effect boundary.
+
+        ``question_ticket`` adds the turn's start rule to the same statement.
+        ``progress`` is a boundary that makes the run's first side effect (a
+        model request, a tool dispatch): the check becomes
+        ``UPDATE ... SET run_progress = true`` under the same conditions, so
+        it costs no extra statement. The execution row keeps its own mark
+        (question.runtime) until nothing reads it (docs/plans/run-single-lease.md).
+        """
         if self._lost:
             raise LeaseLostError(
                 f"agent lease lost for {self.session_id} generation {self.generation}"
@@ -622,12 +654,7 @@ class RunLease:
         live = False
         if self._monitor is not None and not self._monitor.done():
             from question import runtime
-            from db.models.question import SessionExecution
-            moment = runtime.now()
-            statement = select(
-                AgentDriverState.lease_expires_at, _database_now(),
-            ).select_from(AgentDriverState).join(SessionRow, SessionRow.id == AgentDriverState.session_id).where(
-                SessionRow.user_id == self.user_id,
+            conditions = [
                 AgentDriverState.session_id == self.session_id,
                 AgentDriverState.user_id == self.user_id,
                 AgentDriverState.run_id == self.run_id,
@@ -636,25 +663,30 @@ class RunLease:
                 AgentDriverState.phase != "idle",
                 AgentDriverState.lease_expires_at.is_not(None),
                 AgentDriverState.lease_expires_at > _database_now(),
-            )
+                exists().where(SessionRow.id == self.session_id, SessionRow.user_id == self.user_id),
+            ]
             if question_ticket is not None:
-                statement = statement.add_columns(SessionExecution.session_id, SessionExecution.user_id,
-                    SessionExecution.generation, SessionExecution.run_id, SessionExecution.lease_until).outerjoin(SessionExecution,
-                    (SessionExecution.session_id == question_ticket.session_id)
-                    & (SessionExecution.user_id == question_ticket.user_id))
+                conditions.append(runtime.start_fence(question_ticket, runtime.now()))
+            observed = (AgentDriverState.lease_expires_at, _database_now())
+            if progress:
+                statement = (update(AgentDriverState).where(*conditions).values(run_progress=True)
+                             .returning(*observed).execution_options(synchronize_session=False))
+            else:
+                statement = select(*observed).where(*conditions)
             row = await _observe_lease(statement)
             if row is not None:
                 if question_ticket is not None:
-                    runtime.assert_observed_run(question_ticket, row if row.session_id is not None else None, "tool", moment)
+                    runtime.assert_observed_run(question_ticket, "tool")
                 live = (_aware(row[0]) - _aware(row[1])).total_seconds() > 2 * HEARTBEAT_SECONDS
                 if not live:
                     live = await self.renew()
             elif question_ticket is not None:
-                # Preserve the ordinary revocation diagnosis on the failure
-                # path; successful boundaries never open a second transaction.
+                # Either fence may have refused. The ordinary check names the
+                # turn's revocation; only a refusal it does not see is the
+                # Driver's. Successful boundaries never open a second statement.
                 await runtime.assert_current("tool")
         else:
-            live = await self.renew()
+            live = await self.renew(progress=progress)
         if not live:
             self._lost = True
             self.abort.set()
@@ -743,6 +775,39 @@ class RunLease:
                 f"agent lease lost before accepting message {message_id}"
             )
 
+    async def bind_turn_locked(self, db, *, turn_epoch: int, origin: str) -> None:
+        """Record which turn this run serves, in the transaction that starts it.
+
+        The caller (``question.runtime.start_run``) holds the owned Session
+        lock and has admitted the run at ``turn_epoch``; this takes the Driver
+        row next, in the global Session -> Driver order. Matching no row is a
+        lost lease, and the caller's transaction rolls back with it.
+        """
+        database_now = _database_now(db)
+        result = await db.execute(
+            update(AgentDriverState)
+            .where(
+                AgentDriverState.session_id == self.session_id,
+                AgentDriverState.user_id == self.user_id,
+                AgentDriverState.run_id == self.run_id,
+                AgentDriverState.generation == self.generation,
+                AgentDriverState.owner_id == self.owner_id,
+                AgentDriverState.phase != "idle",
+                AgentDriverState.lease_expires_at.is_not(None),
+                AgentDriverState.lease_expires_at > database_now,
+            )
+            .values(turn_epoch=turn_epoch, run_origin=origin, run_progress=False)
+            .execution_options(synchronize_session=False)
+        )
+        matched = bool(result.rowcount)
+        result.close()
+        if not matched:
+            self._lost = True
+            self.abort.set()
+            raise LeaseLostError(
+                f"agent lease lost for {self.session_id} generation {self.generation}"
+            )
+
     async def release(self, *, session_status: str | None = None) -> bool:
         """Release exactly this still-live generation.
 
@@ -809,6 +874,7 @@ class RunLease:
                             lease_expires_at=None,
                             abort_requested_at=None,
                             updated_at=database_now,
+                            **_NO_RUN_FACTS,
                         )
                         .execution_options(synchronize_session=False)
                     )
@@ -1048,6 +1114,7 @@ async def reserve_run(
                 abort_requested_at=None,
                 started_at=now,
                 updated_at=now,
+                **_NO_RUN_FACTS,
             )
             db.add(state)
         else:
@@ -1061,6 +1128,7 @@ async def reserve_run(
             state.abort_requested_at = None
             state.started_at = now
             state.updated_at = now
+            _clear_run_facts(state)
         # Reserve the public busy read model in the same transaction.  The
         # loop publishes the WebSocket event after it takes over.
         session.status = "busy"
@@ -1169,6 +1237,8 @@ async def reserve_recovered_run(
         state.abort_requested_at = None
         state.started_at = now
         state.updated_at = now
+        # A replayed prompt names its turn again when its run starts.
+        _clear_run_facts(state)
         session.status = "busy"
         session.updated_at = now
         await db.flush()
@@ -1275,6 +1345,7 @@ async def reserve_aborted_run_settlement(
         state.abort_requested_at = None
         state.started_at = now
         state.updated_at = now
+        _clear_run_facts(state)
         session.status = "busy"
         session.updated_at = now
         await db.flush()

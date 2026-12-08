@@ -452,7 +452,8 @@ class ToolHooks(ToolPermissionPolicy):
         # tool.before again (it ran when the call was prepared): a hold committed
         # while permission was asked still refuses the body.
         await ctx.assert_dispatch_allowed(call)
-        await ctx.assert_run_current()
+        # The dispatch boundary: the lease check also marks the run's progress.
+        await ctx.assert_run_current(progress=True)
         from question.skip_gate import refusal
         blocked = await refusal(tool_id, args, self.session_id, self.user_id)
         if blocked is not None:

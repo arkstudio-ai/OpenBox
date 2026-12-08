@@ -8,7 +8,7 @@ acquired.
 """
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Index, Integer, String, text
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base
@@ -44,6 +44,20 @@ class AgentDriverState(Base):
     abort_requested_at: Mapped[datetime | None] = mapped_column(nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(nullable=True)
     updated_at: Mapped[datetime] = mapped_column(nullable=False)
+    # The run's own facts (docs/plans/run-single-lease.md). ``turn_epoch`` is
+    # the ``session_executions.generation`` the run serves, written when the
+    # run starts; a maintenance generation (repair, stop settlement, recovery)
+    # serves no turn and keeps it NULL. Every reservation and release resets
+    # all three, so no value outlives its run. Written alongside the execution
+    # row's copies; nothing reads them yet.
+    turn_epoch: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    run_origin: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    run_progress: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
 
     __table_args__ = (
         Index("ix_agent_driver_user_phase", "user_id", "phase"),

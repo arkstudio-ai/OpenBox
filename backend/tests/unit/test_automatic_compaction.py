@@ -11,7 +11,6 @@ from core.config import ModelConfig, PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
-from models.message import TokenUsage
 from session.agent_event_log import load_canonical_model_surface
 from session.session import get_messages
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
@@ -211,13 +210,21 @@ async def test_failed_compaction_after_a_provider_overflow_ends_the_turn(state, 
     assert calls == ["model", "summary"]
 
 
-@pytest.mark.parametrize("tokens,auto,expected", [(102399, True, False), (102400, True, True),
-                                                (127000, False, False)])
+# A 200k window with a 32k output allowance: the configured 80% is the threshold.
+@pytest.mark.parametrize("tokens,auto,expected", [(159999, True, False), (160000, True, True),
+                                                (199000, False, False)])
 async def test_configured_auto_threshold_and_disable_switch(long_chat, tokens, auto, expected):
+    from agent.context.budget import ContextBudget
+    from agent.context.pressure import ContextPressure
     from core.config import get_config
 
-    get_config().compaction.auto = auto
-    assert await compaction.is_overflow(TokenUsage(input=tokens), "openai/gpt-4o") is expected
+    config = get_config().compaction
+    config.auto = auto
+    pressure = ContextPressure(config, session_id="s1", user_id="u1", run_fence=None, generation=1)
+    sized = ContextBudget(input_tokens=tokens, output_tokens=32_000, context_limit=200_000,
+                          threshold=config.input_threshold(200_000, 32_000),
+                          estimated_input_tokens=tokens, estimator="test")
+    assert pressure.wants_compaction(sized) is expected
 
 
 async def test_chunks_use_the_conversation_model_and_its_budget(monkeypatch):

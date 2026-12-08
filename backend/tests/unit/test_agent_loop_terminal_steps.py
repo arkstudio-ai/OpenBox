@@ -165,9 +165,6 @@ def _patch_real_loop_runtime(monkeypatch, *, config, process_step) -> None:
     async def _snapshot(*_args, **_kwargs):
         return "snapshot-terminal"
 
-    async def _not_overflow(*_args, **_kwargs):
-        return False
-
     async def _no_notices(*_args, **_kwargs):
         return []
 
@@ -184,7 +181,6 @@ def _patch_real_loop_runtime(monkeypatch, *, config, process_step) -> None:
     monkeypatch.setattr(loop, "_insert_todo_pacing", _messages)
     monkeypatch.setattr(loop, "resolve_images", _messages)
     monkeypatch.setattr(loop.snapshot, "track", _snapshot)
-    monkeypatch.setattr(loop, "is_overflow", _not_overflow)
     monkeypatch.setattr(context_pressure, "prune_tool_outputs", _none)
     monkeypatch.setattr(loop, "get_model_context_limit", lambda *_args: 128_000)
     monkeypatch.setattr(loop, "process_step", process_step)

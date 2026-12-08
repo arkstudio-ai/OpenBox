@@ -32,10 +32,7 @@ _background_tasks: set[asyncio.Task] = set()  # prevent GC of fire-and-forget ta
 
 from agent.agent import get_agent, AgentDef
 from agent.caching import session_cache_key
-from agent.context.compaction import (
-    get_model_context_limit,  # noqa: F401 - tests patch these on the loop
-    is_overflow,  # noqa: F401
-)
+from agent.context.compaction import get_model_context_limit  # noqa: F401 - tests patch it on the loop
 from agent.context.pressure import (
     CANDIDATE_COMPACT,
     CANDIDATE_EXHAUSTED,

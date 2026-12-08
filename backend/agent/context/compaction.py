@@ -105,30 +105,6 @@ async def project_compaction_memory_view(messages: list, *, session_id: str, use
     return await project_history(messages, session_id=session_id, user_id=user_id, for_compaction=True)
 
 
-async def is_overflow(tokens: TokenUsage | None, model_id: str = "") -> bool:
-    """Check if the current token usage exceeds the model's context limit.
-
-    Uses model_id to determine the context window size. Falls back to 200K.
-    Respects config.compaction.auto and config.compaction.reserved.
-    """
-    if not tokens:
-        return False
-
-    # Check config
-    try:
-        from core.config import get_config
-        config = get_config()
-        if config.compaction and config.compaction.auto is False:
-            return False
-    except Exception:
-        config = None
-
-    from agent.context.budget import threshold_tokens
-    # Normalized input already includes cache reads/writes.
-    count = tokens.total or (tokens.input + tokens.output)
-    return count >= threshold_tokens(model_id)
-
-
 async def create_compaction(session_id: str, auto: bool = True, user_id: str = "default",
                             messages: list | None = None, model_id: str = "",
                             run_fence: tuple[str, str, int] | None = None,
@@ -262,8 +238,7 @@ class CompactionInterrupted(RuntimeError):
 TOOL_MARKUP = re.compile(r"<tool_call>|</tool_call>|\]<\]minimax\[>\[|<\|tool_calls?_(?:begin|start)\|>", re.IGNORECASE)
 
 
-async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Event | None = None,
-                          provenance=None, **kwargs):
+async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Event | None = None, **kwargs):
     """Use chat's interruptible provider stream for every summary request."""
     from contextlib import aclosing
     from agent.model.llm import stream_llm
@@ -281,9 +256,6 @@ async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Eve
             if outcome_of(exc) is not Outcome.END_TURN:
                 raise
             raise CompactionInterrupted() from exc
-    checkpoint = (await provenance.requested(kwargs["messages"], kwargs["model_id"], kwargs["billing_kind"])
-                  if provenance else None)
-    consumed = False
     # The terminal event, deadline and settlement callback describe the same
     # provider attempt. Closing an interrupted stream can deliver its only receipt.
     receipt = {}
@@ -297,9 +269,6 @@ async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Eve
                         receipt.update(usage)
                     if abort is not None and abort.is_set():
                         raise CompactionInterrupted()
-                    if provenance and not consumed and event["type"] != "error":
-                        await provenance.consumed(checkpoint)
-                        consumed = True
                     yield event
             if abort is not None and abort.is_set():
                 raise CompactionInterrupted()
@@ -474,7 +443,6 @@ async def _chunked_summarize(
     user_id: str,
     prefix: RequestPrefix | None = None,
     abort: asyncio.Event | None = None,
-    provenance=None,
     *,
     instructions: str = "",
     usage: list[dict] | None = None,
@@ -533,7 +501,6 @@ async def _chunked_summarize(
                 ctx._native_tool_plan = prefix.native_plan
                 async with aclosing(_summary_stream(
                     spent=spent, abort=abort,
-                    provenance=provenance,
                     agent_def=None,
                     system=prefix.system,
                     messages=request_msgs,
@@ -752,7 +719,6 @@ async def process_compaction(
     mark("range_frozen")
     messages = compaction_range.source.messages()
     tail_start_id = compaction_range.tail_start_id
-    provenance = None
     if stage_summary:
         instructions = STAGE_SUMMARY_RULES
     summary_prompt = COMPACTION_PROMPT + ("\n\n" + instructions if instructions else "")
@@ -773,9 +739,8 @@ async def process_compaction(
     )
 
     # Build messages using the full LLM message builder (includes tool calls/results)
-    if provenance is None:
-        compaction_messages = (await build_messages(messages) if build_messages
-                               else to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
+    compaction_messages = (await build_messages(messages) if build_messages
+                           else to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
     # The shared system prefix carries the platform rules. History, including
     # tool output, has no platform-owned step block in a summary request.
 
@@ -825,7 +790,7 @@ async def process_compaction(
         log.info(f"Chunked compaction: {estimated_tokens} tokens > {safe_limit} safe limit, splitting into chunks")
         try:
             chunk_summaries = await _chunked_summarize(
-                compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort, provenance,
+                compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort,
                 instructions=instructions or "", usage=spent, workspace_id=workspace_id,
                 final_prompt=summary_prompt, run_fence=run_fence, request_budget=request_budget,
             )
@@ -889,7 +854,6 @@ async def process_compaction(
             summary_text, cut = "", False
             async with aclosing(_summary_stream(
                 spent=spent, abort=abort,
-                provenance=provenance,
                 agent_def=None,
                 system=prefix.system,
                 messages=request_messages,
@@ -1011,7 +975,6 @@ async def process_compaction(
             model_id=model_id,
             usage=stream_usage,
             run_fence=run_fence,
-            assistant_manifest=provenance.receipt() if provenance else None,
         )
     except Exception as exc:
         # A plugin's refusal of the replacement (agent.extensions.REFUSALS) is a rejected summary too.

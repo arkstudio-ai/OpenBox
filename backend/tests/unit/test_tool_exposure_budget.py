@@ -11,8 +11,13 @@ from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
 from core.config import ToolExposureConfig
 
 
-def _catalog(sizes: dict[str, int], *, order: tuple[str, ...] | None = None) -> EligibleCatalog:
+def _catalog(sizes: dict[str, int], *, order: tuple[str, ...] | None = None,
+             companions: dict[str, frozenset[str]] | None = None) -> EligibleCatalog:
+    from tool.builtin.browser_action import browser_action_tool
+
     ordered = order or tuple(sizes)
+    # The production declaration, so the browser cases test what ships.
+    declared = {"browser_action": browser_action_tool.companions, **(companions or {})}
     tools = {}
     entries = {}
     for tool_id in ordered:
@@ -24,6 +29,7 @@ def _catalog(sizes: dict[str, int], *, order: tuple[str, ...] | None = None) -> 
                 "type": "object",
                 "properties": {f"sentinel_{tool_id}": {"type": "string"}},
             },
+            companions=declared.get(tool_id, frozenset()),
         )
         entries[tool_id] = CatalogEntry(
             id=tool_id,
@@ -238,7 +244,7 @@ def test_browser_reuse_requires_its_children_in_the_final_payload():
     revoked = _catalog({tool: size for tool, size in sizes.items() if tool != "view_image"})
     plan = portable_plan(revoked, agent_name="build", used_tool_ids={"browser_action"})
     result = apply_exposure_budget(revoked, plan, budgets=_budgets())
-    assert result.deferred_reasons["browser_action"] == "browser_children_unavailable"
+    assert result.deferred_reasons["browser_action"] == "companions_unavailable"
 
 
 def test_priority_is_resident_then_product_then_intent_then_reveal_then_other():
@@ -598,7 +604,7 @@ def test_a_browser_action_whose_children_cannot_fit_is_not_offered():
                                       visible_hard_chars=32)
     assert "view_image" not in result.plan.direct_ids
     assert "browser_action" not in result.plan.direct_ids
-    assert result.deferred_reasons["browser_action"] == "browser_children_unavailable"
+    assert result.deferred_reasons["browser_action"] == "companions_unavailable"
     assert "browser_action" in result.plan.discovery_ids
 
 
@@ -611,6 +617,37 @@ def test_requesting_browser_action_requests_its_children():
     assert plan.reasons.get("view_image") == "requested"
     direct = set(apply_exposure_budget(catalog, plan, budgets=_budgets()).plan.direct_ids)
     assert {"browser_action", "bash", "view_image"} <= direct
+
+
+def test_any_tool_s_declared_companions_are_requested_kept_and_trimmed_with_it():
+    from agent.tools.exposure import portable_plan
+
+    # Residents (bash, read, capability_search) take 14; atlas needs ink and quill.
+    sizes = {"bash": 7, "read": 3, "capability_search": 4, "atlas": 6, "ink": 4, "quill": 5}
+    catalog = _catalog(sizes, companions={"atlas": frozenset({"ink", "quill"})})
+    plan = portable_plan(catalog, agent_name="build", requested_ids={"atlas"})
+    assert {plan.reasons.get(tool_id) for tool_id in ("atlas", "ink", "quill")} == {"requested"}
+    assert {"atlas", "ink", "quill"} <= set(apply_exposure_budget(catalog, plan, budgets=_budgets()).plan.direct_ids)
+
+    # 14 + atlas 6 + ink 4 fit 26, quill does not; atlas would refuse every call, so it goes too.
+    result = apply_exposure_budget(catalog, plan, budgets=_budgets(visible_hard_chars=26))
+    assert {"atlas", "quill"}.isdisjoint(result.plan.direct_ids)
+    assert result.deferred_reasons["atlas"] == "companions_unavailable"
+    assert "atlas" in result.plan.discovery_ids
+
+    # A companion that is not eligible is not asked for, and the tool is not offered without it.
+    without_quill = _catalog({tool_id: size for tool_id, size in sizes.items() if tool_id != "quill"},
+                             companions={"atlas": frozenset({"ink", "quill"})})
+    plan = portable_plan(without_quill, agent_name="build", requested_ids={"atlas"})
+    assert "ink" not in plan.reasons
+    assert "atlas" not in apply_exposure_budget(without_quill, plan, budgets=_budgets()).plan.direct_ids
+
+    # The declaration, not the tool's name, is what pulls companions in.
+    undeclared = _catalog({"bash": 7, "read": 3, "capability_search": 4, "browser_action": 11, "view_image": 6},
+                          companions={"browser_action": frozenset()})
+    plan = portable_plan(undeclared, agent_name="build", requested_ids={"browser_action"})
+    assert "view_image" not in plan.reasons
+    assert "browser_action" in apply_exposure_budget(undeclared, plan, budgets=_budgets()).plan.direct_ids
 
 
 def test_the_resident_skill_catalogue_has_its_own_small_cap():

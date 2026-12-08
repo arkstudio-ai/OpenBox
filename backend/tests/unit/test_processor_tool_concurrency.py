@@ -14,6 +14,7 @@ from agent.driver import LeaseLostError
 from agent.hooks import ToolHooks
 from agent.processor import process_step
 from models.message import ToolPartData
+from tests.support.step_binding import step_binding
 from tool.tool import ToolContext, ToolInfo, ToolResult
 
 
@@ -164,7 +165,7 @@ async def run_step(
     abort: asyncio.Event,
     stream,
     tool_body_timeout_seconds: float | None = None,
-    **binding,
+    binding=None,
 ):
     monkeypatch.setattr(processor_mod, "stream_llm", stream)
     timeout_kwargs = (
@@ -175,7 +176,6 @@ async def run_step(
     return await process_step(
         session_id="session",
         user_id="user",
-        session=SimpleNamespace(),
         agent_def=AgentDef(name="build", description="test"),
         system=[],
         llm_messages=[],
@@ -184,11 +184,10 @@ async def run_step(
         ctx=ctx,
         hooks=hooks,
         assistant_info=SimpleNamespace(id="assistant", error=None),
-        sandbox=None,
         abort=abort,
         doom_loop_history=[],
+        binding=binding or step_binding(tools),
         **timeout_kwargs,
-        **binding,
     )
 
 

@@ -111,9 +111,9 @@ async def test_ordinary_admission_projects_again_only_without_a_receipt_check(mo
     builds = []
     project = loop._build_projected_llm_messages
 
-    async def observed_projection(run, candidate, **kwargs):
+    async def observed_projection(run, request, candidate, **kwargs):
         builds.append(candidate.event_sequence)
-        return await project(run, candidate, **kwargs)
+        return await project(run, request, candidate, **kwargs)
 
     async def stream(**kwargs):
         yield {"type": "text_delta", "text": "Done."}

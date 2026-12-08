@@ -13,6 +13,7 @@ from agent.model.llm import build_responses_input, provider_tool_binding
 from agent.loop import _legacy_tool_aliases, _to_llm_messages
 from core.config import ProviderConfig
 from tool.tool import ToolResult
+from tests.support.step_binding import step_binding
 
 
 BINDING_DIGEST = "b" * 64
@@ -80,7 +81,6 @@ async def _run_step(monkeypatch, events, *, saved, tools=None):
     return await P.process_step(
         session_id="s1",
         user_id="u1",
-        session=None,
         agent_def=SimpleNamespace(name="build"),
         system=[],
         llm_messages=[],
@@ -89,14 +89,10 @@ async def _run_step(monkeypatch, events, *, saved, tools=None):
         ctx=_Ctx(),
         hooks=_Hooks(),
         assistant_info=_Info(),
-        sandbox=None,
         abort=_NotAborted(),
         doom_loop_history=[],
-        execution_lookup={"canonical:read": visible["read"]},
-        step_executable_ids=frozenset({"canonical:read"}),
-        provider_to_canonical={"read": "canonical:read"},
-        provider_binding_digest=BINDING_DIGEST,
-        provider_dialect="litellm",
+        binding=step_binding({}, lookup={"canonical:read": visible["read"]}, executable=frozenset({"canonical:read"}),
+                             names={"read": "canonical:read"}, digest=BINDING_DIGEST, dialect="litellm"),
     )
 
 

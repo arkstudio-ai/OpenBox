@@ -15,8 +15,9 @@ comes back as RETRY with no sleeping and no counter of its own.
 ``process_step`` is a short driver over phases that share one ``_Step``
 state object: ``_open_step``, ``_stream_response`` (one ``_on_*`` handler per
 provider event type), ``_close_stream``, ``_validate_tool_calls``,
-``_run_tool_calls`` (each call a scheduler slot: ``_prepare_tool_call``,
-``_commit_tool_call`` ...), the exception handlers and ``_finish_response``.
+``_run_tool_calls`` (each call a scheduler slot: ``_prepare_tool_call`` resolves,
+authorises and hands over the body, then ``_commit_tool_call`` ...), the exception
+handlers and ``_finish_response``.
 Transport retry policy lives in ``agent/model/provider_retry.py``; overflow compaction goes
 through ``agent/context_pressure.py``.
 """
@@ -39,7 +40,7 @@ from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
 from agent.driver import LeaseLostError
 from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.hooks import ToolHooks
-from agent.model.llm import provider_tool_binding, stream_llm
+from agent.model.llm import stream_llm
 from agent.tools.runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
 from agent.model.provider_retry import InterruptedStream, provider_events
@@ -453,8 +454,8 @@ class _Step:
 
     __slots__ = (
         # process_step's arguments
-        "session_id", "user_id", "session", "agent_def", "system", "llm_messages", "tools",
-        "model_id", "ctx", "hooks", "assistant_info", "sandbox", "abort", "doom_loop_history",
+        "session_id", "user_id", "agent_def", "system", "llm_messages", "tools",
+        "model_id", "ctx", "hooks", "assistant_info", "abort", "doom_loop_history",
         "user_variant", "prompt_tokens", "tool_choice", "binding", "prompt_cache_key", "tool_body_timeout_seconds", "before_tools",
         # first set in _open_step
         "run_ticket", "collected_text", "collected_reasoning", "text_part_id",
@@ -476,7 +477,6 @@ async def process_step(
     *,
     session_id: str,
     user_id: str,
-    session,
     agent_def,
     system: list[str],
     llm_messages: list[dict],
@@ -485,44 +485,28 @@ async def process_step(
     ctx: ToolContext,
     hooks: ToolHooks,
     assistant_info,
-    sandbox,
     abort,
     doom_loop_history: list,
+    binding: StepToolBinding,
     user_variant: str | None = None,
     prompt_tokens: int = 0,
     tool_choice: str | None = None,
-    execution_lookup: Mapping[str, object] | None = None,
-    step_executable_ids: frozenset[str] | set[str] | None = None,
-    provider_to_canonical: Mapping[str, str] | None = None,
-    provider_binding_digest: str | None = None,
-    provider_dialect: str | None = None,
     prompt_cache_key: str = "",
     tool_body_timeout_seconds: float | None = None,
     before_tools=None,
-    binding: StepToolBinding | None = None,
     attempt_parts: StreamAttemptParts | None = None,
 ) -> StepResult:
     """Run one LLM turn: stream it, persist its parts, execute its tool calls.
 
-    `doom_loop_history` is read, never written — new parts come back on the
-    result so the caller stays the only writer.
+    ``binding`` is the step's execution frontier and wire identity: the loop
+    binds it from the step's catalogue (``ToolRuntime.bind_provider``) and its
+    retries reuse it. `doom_loop_history` is read, never written — new parts
+    come back on the result so the caller stays the only writer.
     """
     from question.runtime import RunRevoked
-    if binding is None:
-        # Direct callers may still pass the original individual arguments.
-        lookup = dict(tools if execution_lookup is None else execution_lookup)
-        names = dict(provider_to_canonical) if provider_to_canonical is not None else {key: key for key in tools}
-        if (provider_binding_digest is None) != (provider_dialect is None):
-            raise ValueError("provider binding digest and dialect must be supplied together")
-        if provider_binding_digest is None:
-            provider = provider_tool_binding(model_id, provider_to_canonical=names)
-            provider_binding_digest, provider_dialect = provider.digest(), provider.dialect
-        binding = StepToolBinding(lookup, frozenset(lookup if step_executable_ids is None else step_executable_ids),
-                                  names, provider_binding_digest, provider_dialect)
     s = _Step(
         session_id=session_id,
         user_id=user_id,
-        session=session,
         agent_def=agent_def,
         system=system,
         llm_messages=llm_messages,
@@ -531,7 +515,6 @@ async def process_step(
         ctx=ctx,
         hooks=hooks,
         assistant_info=assistant_info,
-        sandbox=sandbox,
         abort=abort,
         doom_loop_history=doom_loop_history,
         user_variant=user_variant,
@@ -1293,7 +1276,17 @@ def _held_outcome(s: _Step, tool_part, refusal, *, started=False):
 
 
 async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> ToolCallPreparation:
-    """Prepare one call in model order: card, guards, permission; return what to dispatch."""
+    """Prepare one call in model order: resolve its card, authorise it, then hand over its body."""
+    refused = await _resolve_tool_call(s, state, tc_event)
+    if refused is None:
+        refused = await _authorise_tool_call(s, state, tc_event)
+    if refused is not None:
+        return ToolCallPreparation.ready(refused)
+    return ToolCallPreparation.dispatch(_tool_call_body(s, state, tc_event))
+
+
+async def _resolve_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> _ToolCallOutcome | None:
+    """Open the call's card and trace; refuse a malformed, waiting or unmaterialized call."""
     from agent import recording
     from agent.recording import record as record_trace
     await _assert_current(s)
@@ -1330,15 +1323,9 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
         tool_part.status = ToolStatus.ERROR
         tool_part.title, tool_part.error = failure.title, failure.output
         tool_part.metadata = {**failure.metadata, "execution_outcome": "not_started"}
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part, is_new=is_new))
-    # A call that asks the person on its own card may run while another question waits.
-    if s.questions_waiting and call_interaction(tool_info, tool_args) == "none":
-        tool_part.status = ToolStatus.ERROR
-        tool_part.title = "Waiting for user input"
-        tool_part.error = "Not executed: answer the pending questions first, then re-evaluate this operation. No approval was granted."
-        tool_part.metadata = {"blocked": True, "failure_code": "pending_question",
-                              "execution_outcome": "not_started"}
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part, is_new=is_new))
+        return _ToolCallOutcome(tool_part, is_new=is_new)
+    if _waits_for_answers(s, tool_part, tool_info, tool_args):
+        return _ToolCallOutcome(tool_part, is_new=is_new)
     await save_part(
         tool_part,
         is_new=is_new,
@@ -1376,8 +1363,32 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
             if "capability_search" in s.visible_wire_names:
                 from agent.tools.prompt_visibility import UNMATERIALIZED_TOOL_HINT
                 tool_part.error += " " + UNMATERIALIZED_TOOL_HINT
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
+        return _ToolCallOutcome(tool_part)
+    return None
 
+
+def _waits_for_answers(s: _Step, tool_part, tool_info, tool_args) -> bool:
+    """Close the card of a call that must wait for the pending questions; True when it waits.
+
+    A call that asks the person on its own card may run while another question waits.
+    """
+    if not (s.questions_waiting and call_interaction(tool_info, tool_args) == "none"):
+        return False
+    tool_part.status = ToolStatus.ERROR
+    tool_part.title = "Waiting for user input"
+    tool_part.error = "Not executed: answer the pending questions first, then re-evaluate this operation. No approval was granted."
+    tool_part.metadata = {"blocked": True, "failure_code": "pending_question",
+                          "execution_outcome": "not_started"}
+    return True
+
+
+async def _authorise_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> _ToolCallOutcome | None:
+    """Ordered guards and permission; a refusal closes the call before its body is dispatched."""
+    tool_name = tc_event["tool"]
+    tool_args = tc_event["args"]
+    canonical_tool_id = state.canonical_id
+    tool_part = state.tool_part
+    tool_info = state.tool
     # Validation and doom-loop guards are ordered preparation, not
     # body work: later calls never overtake them into permission.
     # Modes the run's own tool results put it in (tool.restrict, agent.extensions.ToolHook:
@@ -1390,10 +1401,10 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
         tool_part.status = ToolStatus.ERROR
         tool_part.title, tool_part.error, failure_code = restriction.refusal(mode)
         tool_part.metadata = {"blocked": True, "failure_code": failure_code}
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part,
+        return _ToolCallOutcome(tool_part,
             direct_result=ToolResult(title=tool_part.title, output=tool_part.error,
                 metadata={**tool_part.metadata, "error": failure_code}),
-            track_completed=True))
+            track_completed=True)
     prior_failure = unchanged_validation_failure(
         [*s.doom_loop_history, *s.completed_tool_parts],
         tool_name,
@@ -1415,7 +1426,7 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
             "blocked": True,
             "failure_code": prior_failure,
         }
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
+        return _ToolCallOutcome(tool_part)
 
     if is_repeat_of_recent(s.doom_loop_history, tool_name, tool_args):
         log.warning(
@@ -1428,39 +1439,52 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
             "consecutive times with identical arguments. Breaking the loop. "
             "Please try a different approach."
         )
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
+        return _ToolCallOutcome(tool_part)
 
     if tool_info is None:
         tool_part.status = ToolStatus.ERROR
         tool_part.error = f"Tool '{tool_name}' has no executable binding for this step."
-        return ToolCallPreparation.ready(_ToolCallOutcome(tool_part))
+        return _ToolCallOutcome(tool_part)
 
-    parallel_safe = state.is_parallel_safe()
-    staged_hooks = all(hasattr(s.hooks, name) for name in (
+    if not _staged_hooks(s):
+        return None
+    try:
+        hook_prepared = await s.hooks.prepare_execute(
+            str(canonical_tool_id), tool_info.execute, tool_args, s.ctx,
+            part_id=tool_part.id, isolate_context=state.is_parallel_safe(), tool=tool_info,
+        )
+    except Exception as exc:
+        stopped = _stopped_call(exc)
+        if stopped is None:
+            raise
+        return _held_outcome(s, tool_part, stopped)
+    state.hook_prepared = hook_prepared
+    if hook_prepared.blocked_result is not None:
+        return _ToolCallOutcome(
+            tool_part,
+            direct_result=hook_prepared.blocked_result,
+            track_completed=True,
+        )
+    return None
+
+
+def _staged_hooks(s: _Step) -> bool:
+    return all(hasattr(s.hooks, name) for name in (
         "prepare_execute",
         "dispatch_execute",
         "finalize_execute",
         "abandon_execute",
     ))
-    if staged_hooks:
-        try:
-            hook_prepared = await s.hooks.prepare_execute(
-                str(canonical_tool_id), tool_info.execute, tool_args, s.ctx,
-                part_id=tool_part.id, isolate_context=parallel_safe, tool=tool_info,
-            )
-        except Exception as exc:
-            stopped = _stopped_call(exc)
-            if stopped is None:
-                raise
-            return ToolCallPreparation.ready(_held_outcome(s, tool_part, stopped))
-        state.hook_prepared = hook_prepared
-        if hook_prepared.blocked_result is not None:
-            return ToolCallPreparation.ready(_ToolCallOutcome(
-                tool_part,
-                direct_result=hook_prepared.blocked_result,
-                track_completed=True,
-            ))
 
+
+def _tool_call_body(s: _Step, state: _ToolCallSlot, tc_event: dict):
+    """The authorised call's body; a question it raises parks the call on its card."""
+    tool_args = tc_event["args"]
+    canonical_tool_id = state.canonical_id
+    tool_part = state.tool_part
+    tool_info = state.tool
+    hook_prepared = state.hook_prepared
+    if hook_prepared is not None:
         async def staged_body() -> _ToolCallOutcome:
             await _assert_current(s)
             from question.question import QuestionSuspended
@@ -1481,13 +1505,13 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
                 track_completed=True,
             )
 
-        return ToolCallPreparation.dispatch(staged_body)
+        return staged_body
 
     # Test/custom hook compatibility. Production ToolHooks always
     # uses the staged path above, so permission remains ordered.
     # Parallel calls must not share the mutable per-call fields on
     # ToolContext (message/part ids, cleanup callbacks).
-    call_ctx = copy.copy(s.ctx) if parallel_safe else s.ctx
+    call_ctx = copy.copy(s.ctx) if state.is_parallel_safe() else s.ctx
     call_ctx.message_id = s.assistant_info.id
 
     async def compatibility_body() -> _ToolCallOutcome:
@@ -1506,7 +1530,7 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
             track_completed=True,
         )
 
-    return ToolCallPreparation.dispatch(compatibility_body)
+    return compatibility_body
 
 
 async def _abort_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> _ToolCallOutcome:

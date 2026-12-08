@@ -8,7 +8,7 @@ from tests.unit.test_kernel_import_direction import BACKEND, NOT_LAYERED, _pytho
 
 def test_registered_interfaces_and_phase_state_stay_bounded():
     from agent.extensions import contracts, validation
-    from agent.loop import _Run, _ProviderStep, _StepRequest, _StepReply
+    from agent.loop import _Run, _ProviderStep, _StepInputs, _StepRequest, _StepReply, _StepTools
     from agent.processor import _Step
 
     interfaces = validation._INTERFACES
@@ -36,11 +36,18 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
         declared = {name for cls in protocol.__mro__ if cls.__module__ == contracts.__name__
                     for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}
         assert not declared.difference(interface.methods, interface.optional), interface.protocol
-    assert len(_Run.__slots__) <= 73
-    assert len(_StepRequest.__slots__) <= 15
+    # 40 / 14 / 12: claiming returns the step's inputs, planning fills one request with its agent,
+    # tools and prefix, dispatch returns the provider step with its message and step start, and
+    # settlement returns the flow, instead of each setting them on the run; the run's traces, the
+    # claimed turn input and the carried tool material are one object each (重构 2).
+    assert len(_Run.__slots__) <= 40
+    assert len(_StepRequest.__slots__) <= 14
+    assert len(_StepInputs.__slots__) <= 6
+    assert len(_StepTools.__slots__) <= 12
     assert len(_StepReply.__slots__) <= 5
-    assert len(_ProviderStep.__slots__) <= 17
-    assert len(_Step.__slots__) <= 44
+    assert len(_ProviderStep.__slots__) <= 12
+    # 41: process_step takes its StepToolBinding and no longer carries the session or sandbox (重构 2).
+    assert len(_Step.__slots__) <= 41
 
 
 def _declares_failure(node) -> bool:

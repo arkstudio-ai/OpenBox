@@ -35,6 +35,7 @@ from tests.unit.test_processor_tool_concurrency import (  # noqa: F401 - process
     tool_info,
 )
 from tool.tool import ToolContext
+from tests.support.step_binding import step_binding
 
 BUDGET_MESSAGE = "个人助理本轮达到工具调用次数上限，已停止。"
 KINDS = ("hold", "budget", "plan", "refusal", "other")
@@ -110,10 +111,10 @@ async def test_a_step_closes_as_aborted_on_a_hold_and_reports_every_other_failur
     info = SimpleNamespace(id="assistant", error=None)
     monkeypatch.setattr(processor_mod, "stream_llm", stream)
     result = await processor_mod.process_step(
-        session_id="session", user_id="user", session=SimpleNamespace(),
+        session_id="session", user_id="user",
         agent_def=SimpleNamespace(name="build"), system=[], llm_messages=[], tools={},
         model_id="test/model", ctx=ToolContext(abort=abort), hooks=ToolHooks("session", "user"),
-        assistant_info=info, sandbox=None, abort=abort, doom_loop_history=[])
+        assistant_info=info, abort=abort, doom_loop_history=[], binding=step_binding({}))
     if kind == "hold":
         assert (result.outcome, result.finish_reason) == (StepOutcome.CONTINUE, "aborted")
         assert abort.is_set() and info.error is None
@@ -212,7 +213,7 @@ async def test_a_changed_plan_closes_the_turn_and_everything_else_is_preserved_f
     error = raised(kind)
     handled = []
 
-    async def opened(_r):
+    async def opened(_r, *_args):
         return True
 
     async def steps(_r):
@@ -283,7 +284,7 @@ async def _prepare(single, provider_step, *, project=None, pressure=None):
     request = loop._StepRequest()
     request.contributions, request.system = (), []
     request.single_candidate = single
-    provider_step.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
+    request.tools.binding = loop.StepToolBinding({}, frozenset(), {}, "0" * 64, "litellm")
     scope = loop.KindStep(session=None, session_id="session", user_id="user", run_id="run", generation=1)
     ctx = loop.ToolContext(session_id="session")
     return await loop._prepare_provider_attempt(
@@ -387,22 +388,23 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
         saved.append(info.finish)
 
     monkeypatch.setattr(loop, "update_message_info", update)
-    r = loop._Run("session", "user", SimpleNamespace(), None)
+    r = loop._Run("session", "user", SimpleNamespace())
     r.run_fence = None
-    r.step_reply = loop._StepReply("stop")
+    reply = loop._StepReply("stop")
     r.follow_through_nudge = (0, "already nudged")
-    r.provider_step.result = StepResult(StepOutcome.CONTINUE, text="done")
+    provider_step = loop._ProviderStep(result=StepResult(StepOutcome.CONTINUE, text="done"))
     r.abort = asyncio.Event()
     r.main_budget = _Budget()
-    r.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
-    r.provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
+    provider_step.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
+    provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
     r.context_stall = ContextStallDetector()
+    request = loop._StepRequest()
     if kind == "budget":
-        assert await loop._record_step_reply(r) is None
+        assert await loop._record_step_reply(r, request, provider_step, reply) is None
         assert saved == ["stop"]
         return
     with pytest.raises(type(error)) as caught:
-        await loop._record_step_reply(r)
+        await loop._record_step_reply(r, request, provider_step, reply)
     assert caught.value is error and not saved
 
 
@@ -535,7 +537,7 @@ async def test_a_refused_sandbox_preparation_continues_without_a_sandbox(kind, m
     monkeypatch.setattr("sandbox.entitlement.subscription_sandbox_enabled", lambda: False)
     monkeypatch.setattr("assistant.scheduling.task_hold", not_held)
     user_id, _, session_id, _, lease = await _seed_session(model=config.model, output_format=None)
-    r = loop._Run(session_id, user_id, lease, None)
+    r = loop._Run(session_id, user_id, lease)
     r.abort = lease.abort
     try:
         if kind in CANDIDATE_CAUGHT:

@@ -37,6 +37,7 @@ from tool import registry
 from tool.tool import ToolInfo, ToolResult
 
 from tests.unit.test_prompt_structure import referenced_tools
+from tests.support.step_binding import step_binding
 
 MEMORY_IDS = {"memory_prepare", "memory_search", "memory_read_sources", "memory_read_more",
               "current_task_state", "memory_forget"}
@@ -401,12 +402,11 @@ async def _call_unmaterialized(monkeypatch, tool_name, *, visible=("read", "capa
     # image_gen is eligible but hidden; denied_tool and not_a_tool are outside the catalogue.
     lookup = {name: SimpleNamespace(execute=execute) for name in (*visible, "image_gen")}
     await P.process_step(
-        session_id="s1", user_id="u1", session=None, agent_def=AgentDef(name="build", description="test"),
+        session_id="s1", user_id="u1", agent_def=AgentDef(name="build", description="test"),
         system=[], llm_messages=[], tools={name: lookup[name] for name in visible},
-        execution_lookup=lookup, step_executable_ids=frozenset(visible),
-        provider_to_canonical={name: name for name in lookup},
         model_id="test/model", ctx=_Ctx(), hooks=_Hooks(), assistant_info=_Info(),
-        sandbox=None, abort=_NotAborted(), doom_loop_history=[],
+        abort=_NotAborted(), doom_loop_history=[],
+        binding=step_binding({}, lookup=lookup, executable=frozenset(visible), names={name: name for name in lookup}),
     )
     blocked = next(part for part in reversed(saved) if getattr(part, "tool", "") == tool_name)
     assert executed == []

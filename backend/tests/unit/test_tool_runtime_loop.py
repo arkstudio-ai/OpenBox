@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -47,6 +46,7 @@ from tool.batch import batch_tool
 from tool.capability_search import capability_search_tool, execute_capability_search
 from tool.tool import ToolContext, ToolInfo, ToolResult, define_tool
 from tool.framework.step_exposure import StepExposure
+from tests.support.step_binding import runtime_binding
 
 
 class StringArgs(BaseModel):
@@ -163,7 +163,6 @@ async def _process_runtime_step(
     result = await process_step(
         session_id=session_id,
         user_id=user_id,
-        session=SimpleNamespace(),
         agent_def=AgentDef(name="build", description="test"),
         system=[],
         llm_messages=[],
@@ -172,12 +171,8 @@ async def _process_runtime_step(
         ctx=ctx,
         hooks=_allowing_hooks(session_id, user_id),
         assistant_info=assistant,
-        sandbox=None,
         abort=asyncio.Event(),
-        doom_loop_history=[],
-        execution_lookup=runtime.execution_lookup,
-        step_executable_ids=runtime.step_executable_ids,
-        provider_to_canonical=runtime.provider_to_canonical,
+        doom_loop_history=[], binding=runtime_binding(runtime),
     )
     assert result.outcome is StepOutcome.CONTINUE
     return result, assistant
@@ -334,7 +329,6 @@ async def test_typed_search_commit_materializes_next_step_and_survives_the_third
     first_result = await process_step(
         session_id=session_id,
         user_id=user_id,
-        session=SimpleNamespace(),
         agent_def=AgentDef(name="build", description="test"),
         system=[],
         llm_messages=[],
@@ -343,12 +337,8 @@ async def test_typed_search_commit_materializes_next_step_and_survives_the_third
         ctx=first_ctx,
         hooks=_allowing_hooks(session_id, user_id),
         assistant_info=assistant,
-        sandbox=None,
         abort=asyncio.Event(),
-        doom_loop_history=[],
-        execution_lookup=first_runtime.execution_lookup,
-        step_executable_ids=first_runtime.step_executable_ids,
-        provider_to_canonical=first_runtime.provider_to_canonical,
+        doom_loop_history=[], binding=runtime_binding(first_runtime),
     )
     assert first_result.outcome is StepOutcome.CONTINUE
     assert not target_calls
@@ -847,12 +837,11 @@ async def test_a_trimmed_workflow_control_requested_through_discovery_is_loaded_
     monkeypatch.setattr(processor_mod, "stream_llm", _fake_stream(_tool_call(
         "capability_search", {"query": "", "names": ["video_compose"]}, "call_search")))
     await process_step(
-        session_id=session_id, user_id=user_id, session=SimpleNamespace(),
+        session_id=session_id, user_id=user_id,
         agent_def=AgentDef(name="build", description="test"), system=[], llm_messages=[],
         tools=dict(first.provider_tools), model_id="test/model", ctx=ctx,
-        hooks=_allowing_hooks(session_id, user_id), assistant_info=assistant, sandbox=None,
-        abort=asyncio.Event(), doom_loop_history=[], execution_lookup=first.execution_lookup,
-        step_executable_ids=first.step_executable_ids, provider_to_canonical=first.provider_to_canonical)
+        hooks=_allowing_hooks(session_id, user_id), assistant_info=assistant,
+        abort=asyncio.Event(), doom_loop_history=[], binding=runtime_binding(first))
     revealed = await get_valid_revealed_ids(
         session_id=session_id, user_id=user_id, agent_id="build",
         catalog_generation=first.eligible_catalog.generation,
@@ -882,13 +871,12 @@ async def test_an_empty_model_response_is_retried_instead_of_recorded_as_a_final
     monkeypatch.setattr(processor_mod, "stream_llm", _fake_stream(
         [{"type": "finish", "reason": "stop", "usage": {"input": 49611, "output": 0}}]))
     result = await process_step(
-        session_id=session_id, user_id=user_id, session=SimpleNamespace(),
+        session_id=session_id, user_id=user_id,
         agent_def=AgentDef(name="build", description="test"), system=[], llm_messages=[],
         tools=dict(runtime.provider_tools), model_id="test/model",
         ctx=_context_for(runtime, session_id=session_id, user_id=user_id),
-        hooks=_allowing_hooks(session_id, user_id), assistant_info=assistant, sandbox=None,
-        abort=asyncio.Event(), doom_loop_history=[], execution_lookup=runtime.execution_lookup,
-        step_executable_ids=runtime.step_executable_ids, provider_to_canonical=runtime.provider_to_canonical)
+        hooks=_allowing_hooks(session_id, user_id), assistant_info=assistant,
+        abort=asyncio.Event(), doom_loop_history=[], binding=runtime_binding(runtime))
     assert result.outcome is StepOutcome.RETRY and result.retry_reason == "Empty model response"
     async with get_db_session() as db:
         types = (await db.scalars(select(Part.type).where(Part.message_id == assistant.id))).all()

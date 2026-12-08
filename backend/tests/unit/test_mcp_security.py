@@ -1546,10 +1546,11 @@ async def test_a_large_result_is_bounded_by_the_common_path_and_leaves_only_prun
 # --- One dispatch path: validation, permission and failure (plan section 5) ---------
 
 
-def _step_binding(tools: dict[str, ToolInfo]) -> dict:
+def _step_binding(tools: dict[str, ToolInfo]):
     """The step binding production builds: executors by canonical ID, wire names mapped to it."""
-    return {"execution_lookup": {info.canonical_id: info for info in tools.values()},
-            "provider_to_canonical": {name: info.canonical_id for name, info in tools.items()}}
+    from tests.support.step_binding import step_binding
+    return step_binding(tools, lookup={info.canonical_id: info for info in tools.values()},
+                        names={name: info.canonical_id for name, info in tools.items()})
 
 
 def _tool_call(name: str, args: dict, call_id: str = "mcp-call") -> list[dict]:
@@ -1579,7 +1580,7 @@ async def test_a_null_optional_argument_is_authorized_once_before_the_call_start
     hooks.authorize_tool = authorize
     ctx = _ctx(sandbox, session_id="session", user_id="user")
     await run_step(monkeypatch, tools=tools, hooks=hooks, ctx=ctx, abort=asyncio.Event(),
-                   stream=stream_of(_tool_call(name, {"title": "t", "body": None})), **_step_binding(tools))
+                   stream=stream_of(_tool_call(name, {"title": "t", "body": None})), binding=_step_binding(tools))
 
     assert grants == [(info.canonical_id, {"title": "t"}, 0)]
     assert sandbox.calls == [("srv", "create_issue", {"title": "t"})]
@@ -1612,7 +1613,7 @@ async def test_a_legacy_name_ask_rule_asks_at_call_time(monkeypatch, processor_s
                       if info.execute._mcp_raw_identity == ("srv", names[0]))
     await run_step(monkeypatch, tools=tools, hooks=ToolHooks("session", "user", config_rules=rules),
                    ctx=_ctx(sandbox, session_id="session", user_id="user"), abort=asyncio.Event(),
-                   stream=stream_of(_tool_call(name, {"value": "x"})), **_step_binding(tools))
+                   stream=stream_of(_tool_call(name, {"value": "x"})), binding=_step_binding(tools))
 
     assert asked == ([info.canonical_id] if asks else [])
     assert sandbox.calls == ([] if asks else [("srv", names[0], {"value": "x"})])

@@ -1,6 +1,6 @@
 # 权限审批改成持久的提问卡片
 
-- 状态：已采纳
+- 状态：实施中（D1 的代码已完成，2026-12-09，待合入 v2，未发布；D2 未开始）
 - 负责模块：权限（`backend/permission/permission.py`、`backend/agent/tools/permission.py`）、提问（`backend/question/`）、助理（`backend/assistant/`）、Web 与 Flutter 聊天
 - 基于：`v2@67c07576` · 关联：[v2 审查修复](v2-review-fixes.md#八会话恢复与子-agent)的重构 25「持久审批」，[实施顺序](v2-review-fixes.md#实施顺序)第 6 批；缺陷 28（「始终允许」的范围）；依赖[一个运行只有一个租约](run-single-lease.md)
 
@@ -224,6 +224,16 @@ Task 会话里的审批卡片经 `bind_question_locked` 绑定到 Task，回复�
 - D1 的前置改动「未知续跑类型稍后重试」已在代码里落地（2026-12-09，未发布）：`_apply` 对没有处理器的种类抛 `UnknownContinuation`（[continuation.py](../../backend/question/continuation.py)），续跑 worker 记一行带种类名的警告，保留答案与 `resume_pending`，10 秒后重试。验证：本地 SQLite 上的 `test_durable_question_failures.py::test_unknown_continuation_kind_waits_for_a_process_that_knows_it`（改动前会话变成 `error`），`make check-kernel` 通过。
 - 新 Web 的显示部分已先行加入（2026-12-09，未发布，增量）：`QuestionDock` 对 `detail.kind == "approval"` 显示 [ApprovalDetail](../../frontend-v2/src/features/chat/components/ApprovalDetail.tsx)（工具、参数、目标、「始终允许」的范围，`live_deadline` 非空时倒计时），沿用 `permission.*` 文案，新增 `permission.countdown`；回答仍是选项文字经 `POST /api/agent/question/{id}`。`PermissionCard.tsx`、`api/permission.ts` 和 `permission.*` 订阅留到后端切换时删除。验证：`QuestionDock.approval.test.tsx`。
 - 新 App 的渲染器已先行加入（2026-12-09，未发布，增量）：`card_registry` 为 `approval` 登记 `cardDetail`，底部卡片在问题下显示 [approval_card.dart](../../mobile/lib/features/chat/cards/approval_card.dart)（工具、参数、目标、范围、倒计时），回答仍经 `answerServerCard` 按选项文字提交。`permission_card.dart`、`listPermissions`/`replyPermission` 和 `pending_store` 的权限分支留到后端切换时删除。验证：`card_popup_host_test.dart`，其中新增的未登记 kind 用例确认旧行为不变。
+- D1 已落地（2026-12-09，未发布）：`d36b103a` 卡片与运行活着时的等待；`76e784f0` 续跑应用、一次性授权和运行结束时的结算；`8e4cdbdb` 助理迁移与关闭扫描；`133f23ce` 删除内核旧路径，/v1 过滤审批卡片；`95fb25f9` Web；`884edd2c` App。上面两条先行加入的 Web、App 代码里「留到后端切换时删除」的部分已随 `95fb25f9`、`884edd2c` 删除。
+- 与本稿的差别：
+  - 运行活着时不写工具片段。等待和应用都不改片段的 `question_status` 和状态，回放 `permission_approval.json` 因此逐字节不变。片段只在运行结束或死亡时由 `approvals.settle_turn_locked` 改写：顶层卡片改为 `waiting_input`，只能活着等待的卡片取消，片段写「Permission unavailable」。
+  - `permission.ask` 改名 `check`，只评估规则，需要确认时抛 `PermissionApprovalRequiredError`。卡片的提交、等待和应用都在 [approvals.py](../../backend/question/approvals.py)。
+  - 运行在等待中被撤销而卡片已答时，答案留给续跑应用，这次调用得到「Permission unavailable」；没有运行凭据的调用得到「Permission required」。
+  - 关闭扫描是助理的恢复扫描器 `assistant_permissions_closed`（[events.py](../../backend/assistant/events.py) 的 `close_legacy_permission_requests`），每个进程跑一次，只读还没关闭的请求。
+  - 卡片存下调用的轨迹标识（`continuation.trace_context`），运行死后应用答案时，轨迹事实仍记在原调用下。
+  - 修复计划重构 25 下的落地记录没有写：本批不改 [v2-review-fixes.md](v2-review-fixes.md)。
+- D1 的验证（本地，2026-12-09）：SQLite 上与权限、提问、卡片、助理、记忆、通知、/v1、轨迹和内核相关的 319 个测试文件和回放目录，5382 例通过、118 例跳过；临时 PG16 容器（用后删除）上 `test_durable_approvals.py`、`test_durable_questions.py`、`test_durable_question_failures.py`、`test_card_pipeline.py`、`test_card_admission.py`、`test_trajectory_producers_permission.py`、`test_permission_monotonic.py`、`test_assistant_permissions.py`、`test_kernel_process_death.py` 共 164 例通过。`make check-kernel` 通过，单轮 SQL 预算前后相同（baseline/text 184/46，baseline/tool 291/81，production/text 223/54，production/tool 331/90，语句数/提交数）。Web：`tsc -b`、`check:i18n` 和 `src/features/chat` 等 90 个测试文件通过。App：`flutter analyze` 无错误，chat、inbox、onboarding、通知和语音的 539 例通过。
+- 发布时：在 gw2 上数一下 `permission_rules` 里 `project_id IS NULL` 的规则，记入发布记录，作为以后是否清理的依据（见下表第 4 项）。
 
 已定（2026-12-08，按「自主决定」的授权）：
 

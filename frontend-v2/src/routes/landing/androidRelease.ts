@@ -1,6 +1,6 @@
 export const androidDistribution = "/api/downloads/android"
 
-type AndroidRelease = {
+export type AndroidRelease = {
   version: string
   build: number
   bytes: number

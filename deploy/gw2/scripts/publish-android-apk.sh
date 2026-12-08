@@ -12,11 +12,6 @@ published_at=$2
 bucket=bossip-app-releases-sh
 region=cn-shanghai
 manifest_url=https://$bucket.oss-$region.aliyuncs.com/android/latest.json
-apk_origin=${APK_DOWNLOAD_ORIGIN:-}
-if [[ ! "$apk_origin" =~ ^https://[a-zA-Z0-9.-]+$ ]]; then
-  echo "Set APK_DOWNLOAD_ORIGIN to the OSS custom HTTPS origin for raw APK downloads." >&2
-  exit 2
-fi
 release_certificate=161650a5683223010b68accbfa0894f21498746d5559a7e2e1baebbfff016196
 
 signature="$("${APK_SIGNER:-apksigner}" verify --print-certs "$apk")"
@@ -88,18 +83,35 @@ if ! head_result="$(aliyun ossutil api head-object --bucket "$bucket" --region "
     --cache-control 'public, max-age=31536000, immutable'
 fi
 
-apk_url="$apk_origin/android/$filename"
-website_redirect="$(curl -fsS --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' \
-  "https://ai.bossipai.com.cn/api/downloads/android/$filename")"
-if [[ "$website_redirect" != "302 $apk_url" ]]; then
-  echo "The website download route must redirect to the configured APK origin before publication." >&2
-  exit 1
-fi
-curl -fsS --retry 2 --max-time 240 "$apk_url" -o "$scratch/verified.apk"
-downloaded_sha="$(shasum -a 256 "$scratch/verified.apk" | cut -d ' ' -f1)"
-test "$downloaded_sha" = "$sha256"
+apk_host="$bucket.oss-$region.aliyuncs.com"
+apk_url="https://$apk_host/android/$filename"
+python3 - "$apk_host" "$filename" "$sha256" <<'PY'
+from hashlib import sha256
+from http.client import HTTPSConnection
+import json
+import sys
+from urllib.parse import quote
+from urllib.request import urlopen
 
-# Advance the public pointer only after the anonymous download has passed the hash check.
+host, filename, expected_sha = sys.argv[1:]
+with urlopen(
+    "https://ai.bossipai.com.cn/api/downloads/android/authorization?filename=" + quote(filename),
+    timeout=15,
+) as response:
+    result = json.load(response)
+path = "/android/" + filename
+assert result["url"] == f"https://{host}{path}", "Unexpected APK origin"
+connection = HTTPSConnection(host, timeout=120)
+connection.request("GET", path, headers=result["headers"])
+with connection.getresponse() as response:
+    assert response.status == 200, f"Signed APK returned HTTP {response.status}"
+    digest = sha256()
+    while block := response.read(1024 * 1024):
+        digest.update(block)
+assert digest.hexdigest() == expected_sha, "Signed APK SHA-256 mismatch"
+PY
+
+# Advance the public pointer after the website's OSS download passes its hash check.
 aliyun ossutil api put-object --bucket "$bucket" --region "$region" --key android/latest.json \
   --body "file://$manifest" --object-acl public-read --content-type application/json \
   --cache-control 'no-cache, must-revalidate'

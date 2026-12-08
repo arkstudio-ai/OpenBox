@@ -512,6 +512,9 @@ def create_app() -> FastAPI:
     from api.assets import router as assets_router
     application.include_router(assets_router)
 
+    from api.android_downloads import router as android_downloads_router
+    application.include_router(android_downloads_router)
+
     from api.assistant import router as assistant_router
     application.include_router(assistant_router)
     from api.assistant_appearance import router as assistant_appearance_router

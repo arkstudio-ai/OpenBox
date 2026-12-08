@@ -1,12 +1,12 @@
-import { Download } from "lucide-react"
 import { useTranslation } from "react-i18next"
 
+import { AndroidDownloadButton } from "./AndroidDownloadButton"
 import { useAndroidRelease } from "./useAndroidRelease"
 
 export function LandingDownload() {
   const { t, i18n } = useTranslation("landing")
   const language = i18n.resolvedLanguage ?? "zh-CN"
-  const { release, metadata, href } = useAndroidRelease()
+  const { release, metadata } = useAndroidRelease()
   return (
     <section id="download" className="landing-download">
       <div className="landing-wrap landing-download-layout">
@@ -35,11 +35,8 @@ export function LandingDownload() {
               )}
             </div>
           </div>
-          {href ? (
-            <a href={href} className="landing-button landing-primary">
-              <Download size={18} aria-hidden />
-              {t("download.button")}
-            </a>
+          {metadata ? (
+            <AndroidDownloadButton metadata={metadata} className="landing-button landing-primary" />
           ) : release.isError ? (
             <div role="status" className="landing-download-status">
               <p>{t("download.unavailable")}</p>

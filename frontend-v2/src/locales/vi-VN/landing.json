@@ -116,6 +116,8 @@
     "description": "Dùng cùng tài khoản BossIP trên web và ứng dụng để xem sản phẩm, việc tự động và cuộc trò chuyện.",
     "android": "BossIP cho Android",
     "button": "Tải bộ cài Android",
+    "downloading": "Đang tải bộ cài…",
+    "failed": "Tải xuống thất bại. Vui lòng thử lại.",
     "heroButton": "Tải cho Android",
     "metadata": "Phiên bản {{version}} · {{size}} MB · Cập nhật {{date}}",
     "loading": "Đang kiểm tra bộ cài…",

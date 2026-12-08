@@ -13,10 +13,5 @@ export function useAndroidRelease() {
     retry: false,
     staleTime: 60_000,
   })
-  const metadata = release.data
-  return {
-    release,
-    metadata,
-    href: metadata && `${androidDistribution}/BossIP-${metadata.version}-${metadata.build}.${metadata.format}`,
-  }
+  return { release, metadata: release.data }
 }

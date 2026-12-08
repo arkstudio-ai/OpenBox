@@ -73,12 +73,13 @@ After activation, open an existing session URL in a browser and verify that the 
 
 The homepage and QR code open `https://ai.bossipai.com.cn/#download`. The site
 reads `/api/downloads/android/latest.json` through the Shanghai VPC endpoint. The
-download route must redirect to the versioned, signed APK through the dedicated
-`bossip-app-releases-sh` OSS bucket's custom HTTPS domain before the manifest
-advances. Use the original APK with `format: "apk"` for new releases.
-Historical links continue to resolve to their original OSS objects. Aliyun applies
-[`ApkDownloadForbidden`](https://help.aliyun.com/zh/oss/user-guide/48-00000200) to
-raw APK downloads on the default public endpoint for this bucket.
+download button fetches raw APK bytes from the dedicated
+`bossip-app-releases-sh` bucket's default public HTTPS endpoint. The backend
+supplies a short-lived Authorization header scoped to one public release file.
+Use the original APK with `format: "apk"` for new releases. Historical ZIP
+links continue to resolve to their original OSS objects. This uses the
+[header-authenticated download](https://help.aliyun.com/zh/oss/what-to-do-with-apkdownloadforbidden-reporting-an-error)
+supported by Aliyun on its default public endpoint.
 The bucket stays private by default, with public-read ACLs on the release objects only.
 It has no expiry rule for these objects.
 
@@ -86,12 +87,12 @@ After building a release with the BossIP production certificate, publish it from
 an operator machine with the configured Alibaba Cloud CLI and Android build tools:
 
 ```sh
-APK_DOWNLOAD_ORIGIN=https://download.example.com \
-  deploy/gw2/scripts/publish-android-apk.sh /path/to/BossIP-release.apk YYYY-MM-DD
+deploy/gw2/scripts/publish-android-apk.sh /path/to/BossIP-release.apk YYYY-MM-DD
 ```
 
-The script checks the certificate, package, and build number, then downloads the
-public APK over HTTPS and verifies its SHA-256 before advancing the manifest.
+The script checks the certificate, package, and build number, then uses the
+website's authorization endpoint to verify the OSS APK SHA-256 before advancing
+the manifest.
 The versioned download paths and the QR code stay valid across releases.
 
 ## 1. Topology

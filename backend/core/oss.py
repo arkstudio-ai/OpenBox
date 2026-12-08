@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import os
 import time
+from datetime import UTC, datetime
 from email.utils import formatdate
 from typing import AsyncIterator
 from urllib.parse import quote, unquote
@@ -310,6 +311,27 @@ class OssClient:
             resp = await client.delete(url)
         return resp.status_code in (200, 204)
 
+    def signed_get_headers_v4(self, key: str) -> dict[str, str]:
+        """Sign one GET for the public host, with no query parameters."""
+        path = quote(f"/{self.bucket}/{_object_key(key)}", safe="/")
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        scope = f"{timestamp[:8]}/{self.region}/oss/aliyun_v4_request"
+        headers = {"x-oss-date": timestamp, "x-oss-content-sha256": "UNSIGNED-PAYLOAD"}
+        if self._security_token:
+            headers["x-oss-security-token"] = self._security_token
+        canonical = "".join(f"{name}:{value}\n" for name, value in sorted({**headers, "host": self.host}.items()))
+        request = "\n".join(("GET", path, "", canonical, "host", "UNSIGNED-PAYLOAD"))
+        algorithm = "OSS4-HMAC-SHA256"
+        signed = "\n".join((algorithm, timestamp, scope, hashlib.sha256(request.encode()).hexdigest()))
+        key_bytes = ("aliyun_v4" + self._key_secret).encode()
+        for part in scope.split("/"):
+            key_bytes = hmac.digest(key_bytes, part.encode(), "sha256")
+        signature = hmac.digest(key_bytes, signed.encode(), "sha256").hex()
+        headers["Authorization"] = (
+            f"{algorithm} Credential={self._key_id}/{scope},AdditionalHeaders=host,Signature={signature}"
+        )
+        return headers
+
     # -- Server-side operations: header-signed, shared pooled client --
 
     def _authorization(self, method: str, key: str, params: dict[str, str], headers: dict[str, str]) -> str:
@@ -495,6 +517,23 @@ class OssClient:
         if absent:
             return None
         raise error
+
+    async def object_acl(self, key: str, *, internal: bool = False) -> str | None:
+        """Return the object's explicit grant, or None if the object is absent."""
+        resp = await self._request("GET", _object_key(key), params={"acl": ""}, internal=internal)
+        if resp.status_code != 200:
+            absent, error = _absent(resp)
+            if absent:
+                return None
+            raise error
+        try:
+            root = ElementTree.fromstring(resp.content)
+            for child in root:
+                if _local_name(child.tag) == "AccessControlList":
+                    return _child_text(child, "Grant")
+        except ElementTree.ParseError:
+            pass
+        raise OssError(resp.status_code, "InvalidResponse", message="Unparsable GetObjectACL answer")
 
     async def delete_object_key(self, key: str, *, internal: bool = False) -> bool:
         """Delete one object. OSS answers 204 whether or not it existed, so

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { I18nextProvider } from "react-i18next"
 import { MemoryRouter, Route, Routes } from "react-router"
@@ -59,12 +59,44 @@ afterEach(() => {
 
 it("offers the Android package, the plans and the web version", async () => {
   show("/get-app")
-  const download = await screen.findByRole("link", { name: /下载安卓安装包/ })
-  expect(download.getAttribute("href")).toBe("/api/downloads/android/BossIP-1.2.20-147.apk")
+  expect((await screen.findByRole("button", { name: /下载安卓安装包/ })).hasAttribute("disabled")).toBe(false)
   expect(screen.getByText(/下载后打开 APK 安装/)).toBeTruthy()
   expect(screen.getByRole("link", { name: "开通套餐" }).getAttribute("href")).toBe("/app/billing/purchase")
   expect(screen.getByRole("link", { name: "先用网页版" }).getAttribute("href")).toBe("/app")
   expect(screen.queryByRole("note")).toBeNull()
+})
+
+it("downloads the raw APK from the existing OSS host with signed headers", async () => {
+  const filename = "BossIP-1.2.20-147.apk"
+  const url = `https://bossip-app-releases-sh.oss-cn-shanghai.aliyuncs.com/android/${filename}`
+  const headers = { Authorization: "signed-get" }
+  const fetcher = vi.fn(async (input: string) => {
+    if (input === "/api/downloads/android/latest.json") {
+      return { ok: true, json: async () => ({ ...release, bytes: 3 }) }
+    }
+    if (input === `/api/downloads/android/authorization?filename=${filename}`) {
+      return { ok: true, json: async () => ({ url, headers }) }
+    }
+    if (input === url) return { ok: true, blob: async () => new Blob(["APK"]) }
+    return { ok: true, json: async () => ({}) }
+  })
+  vi.stubGlobal("fetch", fetcher)
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:android-apk",
+    revokeObjectURL: vi.fn(),
+  }))
+  const save = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    expect(this.download).toBe(filename)
+  })
+
+  show("/get-app")
+  fireEvent.click(await screen.findByRole("button", { name: /下载安卓安装包/ }))
+  await waitFor(() => expect(save).toHaveBeenCalledOnce())
+  expect(fetcher).toHaveBeenCalledWith(
+    `/api/downloads/android/authorization?filename=${filename}`,
+    { cache: "no-store" },
+  )
+  expect(fetcher).toHaveBeenCalledWith(url, { headers, credentials: "omit", redirect: "error" })
 })
 
 it("still serves legacy releases with archive installation instructions", async () => {
@@ -90,6 +122,7 @@ it("tells a WeChat visitor to switch to the browser and an iPhone visitor to use
   show("/get-app")
   expect(await screen.findByText(/苹果手机可以先用网页版/)).toBeTruthy()
   expect(screen.queryByRole("link", { name: /下载安卓安装包/ })).toBeNull()
+  expect(screen.queryByRole("button", { name: /下载安卓安装包/ })).toBeNull()
 })
 
 it("sends a signed-in visitor who opens a referral link to the guide, naming the account", async () => {

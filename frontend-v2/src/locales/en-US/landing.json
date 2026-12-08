@@ -116,6 +116,8 @@
     "description": "Use the same BossIP account on the web and in the app to view your work, Autopilot tasks, and conversations.",
     "android": "BossIP for Android",
     "button": "Download Android installer",
+    "downloading": "Downloading installer…",
+    "failed": "Download failed. Try again.",
     "heroButton": "Download for Android",
     "metadata": "Version {{version}} · {{size}} MB · Updated {{date}}",
     "loading": "Checking installer availability…",

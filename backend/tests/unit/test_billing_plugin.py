@@ -55,7 +55,7 @@ def test_the_entry_point_the_tests_and_the_eval_register_billing_alike(kernel_ex
     assert names.index("video") < names.index("billing")
     alone = ext.KernelExtensions().add(BillingPlugin())
     assert (alone.prompt_sections, alone.tool_packs, alone.tool_catalogs) == ((), (), ())
-    assert (alone.tool_guards, alone.tool_admissions, alone.tool_wrappers, alone.tool_finishers) == ((), (), (), ())
+    assert (alone.tool_guards, alone.tool_admissions, alone.tool_wrappers) == ((), (), ())
 
 
 def test_one_model_meter_and_unique_answer_gates():

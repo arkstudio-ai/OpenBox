@@ -269,18 +269,17 @@ class ToolPack(Protocol):
 
 
 # Tool pipeline (docs/kernel-refactor/tool-pipeline.md). One tool body runs as:
-# guards -> admissions -> (body clock starts) -> wrappers around the body -> finishers.
+# guards -> admissions -> (body clock starts) -> wrappers around the body.
 # Every stage runs in its own transaction or none, never in the caller's.
 #
 # Each runs once per call, wherever the call comes from. ``define_tool`` runs
-# all four for a call nobody dispatched (a direct call). ``ToolHooks``, which
+# all three for a call nobody dispatched (a direct call). ``ToolHooks``, which
 # dispatches every model, Batch and nested call, runs them itself
 # (``staged_tool_call``): the guards when it prepares the call (an early
 # refusal, before permission is asked) and again right before the admissions
 # (a hold committed while permission was asked still refuses the body), the
-# admissions once, the wrappers around the body once, and the finishers on a
-# body that has none of its own; a ``define_tool`` body it calls runs only its
-# finishers, on its own result before truncation.
+# admissions once and the wrappers around the body once; a ``define_tool``
+# body it calls runs none of them again.
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,14 +326,6 @@ class ToolWrapper(Protocol):
     order: int
 
     async def wrap(self, call: ToolCall, proceed: Callable[[], Any]) -> Any: ...
-
-
-class ToolFinisher(Protocol):
-    """Post-execute: sees a body's result (never its exception) and returns the result to keep."""
-
-    name: str
-
-    async def finish(self, call: ToolCall, result: Any) -> Any: ...
 
 
 # Question continuations (question/continuation.py). An answered or dismissed

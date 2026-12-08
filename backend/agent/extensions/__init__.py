@@ -20,7 +20,7 @@ from .contracts import (
     RecoveryHook, Refusal, RunContinuation, RunParticipant, SessionCreation, SessionDefaults,
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
     SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolAdmission, ToolBody,
-    ToolCall, ToolCatalog, ToolFinisher, ToolGuard, ToolPack, ToolRestriction, ToolWrapper,
+    ToolCall, ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper,
     TransientOutput, TurnBudget, TurnInputRefused, TurnObserver, UnhandledClaim,
     VerifiesAdmissionReceipt, current_turn_budget,
 )
@@ -32,7 +32,7 @@ from .registry import (
 )
 from .tools import (
     STOPS_TOOL_CALL, admit_pack_tools, admit_tool_call, catalog_tools, check_before_call,
-    check_tool_guards, claim_staged_call, finish_tool_call, pack_tools, plugin_state,
+    check_tool_guards, claim_staged_call, pack_tools, plugin_state,
     run_tool_call, set_plugin_state, staged_tool_call, stops_tool_call, tool_control_exceptions,
 )
 from .context import (

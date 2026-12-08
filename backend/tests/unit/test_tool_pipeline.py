@@ -3,7 +3,7 @@
 Pins the order the kernel used to hard-code: the Task hold, then the turn
 budget check (both via ``assert_dispatch_allowed``), the turn budget admission,
 the body clock, then the body inside the sandbox resource scope and, inside
-that, the assistant turn deadline; post-execute finishers after the body.
+that, the assistant turn deadline.
 """
 import asyncio
 from types import SimpleNamespace
@@ -37,7 +37,6 @@ def test_the_entry_point_registers_the_stages_define_tool_used_to_import():
     # Outermost first: the resource fence wraps the turn deadline, which wraps the body.
     assert [wrapper.name for wrapper in registry.tool_wrappers] == ["sandbox.resource_scope",
                                                                      "assistant.budget.deadline"]
-    assert registry.tool_finishers == ()
     with ext.use(registry):
         assert ext.tool_control_exceptions() == (TaskSchedulingHeld, AssistantBudgetExceeded)
 
@@ -206,7 +205,7 @@ async def test_without_plugins_define_tool_runs_only_the_kernel_steps(monkeypatc
     assert result.output == "plain" and calls == [("body", "plain", True)]
 
 
-async def test_wrappers_nest_by_order_then_registration_and_finishers_chain():
+async def test_wrappers_nest_by_order_then_registration():
     events = []
 
     class Wrapper:
@@ -219,49 +218,16 @@ async def test_wrappers_nest_by_order_then_registration_and_finishers_chain():
             events.append(f"leave {self.name}")
             return result
 
-    class Finisher:
-        def __init__(self, name):
-            self.name = name
-
-        async def finish(self, call, result):
-            events.append(f"finish {self.name}")
-            return ToolResult(title=result.title, output=f"{result.output}+{self.name}", metadata=result.metadata)
-
     registry = ext.KernelExtensions()
     for wrapper in (Wrapper("inner", 300), Wrapper("outer", 100), Wrapper("middle-a", 200),
                     Wrapper("middle-b", 200)):
         registry.add_tool_wrapper(wrapper)
-    registry.add_tool_finisher(Finisher("f1"))
-    registry.add_tool_finisher(Finisher("f2"))
     calls = []
     with ext.use(registry):
         result = await _echo_tool(calls).execute({"text": "v"}, ToolContext(session_id="s"))
     assert events == ["enter outer", "enter middle-a", "enter middle-b", "enter inner",
-                      "leave inner", "leave middle-b", "leave middle-a", "leave outer",
-                      "finish f1", "finish f2"]
-    # Finishers see the body's result before truncation adds its own metadata.
-    assert result.output == "v+f1+f2" and result.metadata["truncated"] is False
-
-
-async def test_a_failed_body_skips_the_finishers_and_reaches_the_caller():
-    finished = []
-
-    class Finisher:
-        name = "f"
-
-        async def finish(self, call, result):
-            finished.append(result)
-            return result
-
-    async def body(args, ctx):
-        raise RuntimeError("body failed")
-
-    registry = ext.KernelExtensions()
-    registry.add_tool_finisher(Finisher())
-    tool = define_tool("fails", description="x", parameters=Args, execute=body, sandbox_required=False)
-    with ext.use(registry), pytest.raises(RuntimeError, match="body failed"):
-        await tool.execute({}, ToolContext(session_id="s"))
-    assert finished == []
+                      "leave inner", "leave middle-b", "leave middle-a", "leave outer"]
+    assert result.output == "v" and result.metadata["truncated"] is False
 
 
 async def test_invalid_arguments_never_reach_a_stage():
@@ -434,20 +400,20 @@ def test_the_guard_does_not_run_inside_the_callers_transaction():
 #
 # A call ToolHooks dispatches runs the guards at its two refusal points: when it
 # is prepared (before permission is asked) and right before its admissions (a
-# hold committed meanwhile still refuses the body). The admissions, the wrappers
-# and the finishers run once. A call nobody dispatches runs each stage once.
+# hold committed meanwhile still refuses the body). The admissions and the
+# wrappers run once. A call nobody dispatches runs each stage once.
 # Guards see only the context (prepared on the caller's, before the call's part
 # id is set on it), so they are counted per run; the others per call.
 
-DISPATCHED = {"guard": 2, "admission": 1, "wrapper": 1, "finisher": 1}
-DIRECT = {"guard": 1, "admission": 1, "wrapper": 1, "finisher": 1}
+DISPATCHED = {"guard": 2, "admission": 1, "wrapper": 1}
+DIRECT = {"guard": 1, "admission": 1, "wrapper": 1}
 
 
 @pytest.fixture
 def counted():
-    """A registry whose four stages record each call they see."""
+    """A registry whose three stages record each call they see."""
     from collections import Counter
-    seen = {"guard": Counter(), "admission": Counter(), "wrapper": Counter(), "finisher": Counter()}
+    seen = {"guard": Counter(), "admission": Counter(), "wrapper": Counter()}
 
     class Guard:
         name = "count.guard"
@@ -468,13 +434,6 @@ def counted():
             seen["wrapper"][call.part_id] += 1
             return await proceed()
 
-    class Finisher:
-        name = "count.finisher"
-
-        async def finish(self, call, result):
-            seen["finisher"][call.part_id] += 1
-            return result
-
     class Counting:
         name = "count"
 
@@ -482,7 +441,6 @@ def counted():
             registry.add_tool_guard(Guard())
             registry.add_tool_admission(Admission())
             registry.add_tool_wrapper(Wrapper())
-            registry.add_tool_finisher(Finisher())
 
     with ext.use(ext.KernelExtensions().add(Counting())):
         yield seen
@@ -493,8 +451,8 @@ def _totals(seen):
 
 
 def _once_per_call(seen, parts):
-    """Each of ``parts`` was admitted, wrapped and finished exactly once, and nothing else was."""
-    return all(dict(seen[stage]) == dict.fromkeys(parts, 1) for stage in ("admission", "wrapper", "finisher"))
+    """Each of ``parts`` was admitted and wrapped exactly once, and nothing else was."""
+    return all(dict(seen[stage]) == dict.fromkeys(parts, 1) for stage in ("admission", "wrapper"))
 
 
 def _hooks():
@@ -523,7 +481,7 @@ async def test_a_define_tool_call_dispatched_by_tool_hooks_runs_each_stage_once(
     assert _totals(counted) == DISPATCHED and _once_per_call(counted, ["part-define"])
 
 
-async def test_a_plain_tool_info_runs_each_stage_once_its_finishers_included(counted):
+async def test_a_plain_tool_info_runs_each_stage_once(counted):
     result = await _hooks().wrap_execute("plain", _plain_tool().execute, {},
                                          ToolContext(session_id="s1", user_id="u1"), part_id="part-plain")
     assert result.output == "plain"

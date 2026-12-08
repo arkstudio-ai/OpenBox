@@ -12,7 +12,7 @@ from .contracts import (
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort, ToolAdmission,
-    ToolCatalog, ToolFinisher, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
+    ToolCatalog, ToolGuard, ToolPack, ToolRestriction, ToolWrapper, TransientOutput,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
 from .validation import IncompleteRegistration, _background_services, _checked, _defining, _implements, _member
@@ -53,7 +53,6 @@ class KernelExtensions:
     tool_admissions: tuple[ToolAdmission, ...] = ()
     #: Outermost first (sorted by ``order`` at registration).
     tool_wrappers: tuple[ToolWrapper, ...] = ()
-    tool_finishers: tuple[ToolFinisher, ...] = ()
     question_continuations: Mapping[str, ContinuationHandler] = field(default_factory=dict)
     #: Sorted by ``order`` at registration.
     answer_interpreters: tuple[AnswerInterpreter, ...] = ()
@@ -180,10 +179,6 @@ class KernelExtensions:
         self._open()
         added = (*self.tool_wrappers, _unique(self.tool_wrappers, wrapper, "tool wrapper"))
         self.tool_wrappers = tuple(sorted(added, key=lambda item: item.order))  # stable: ties keep registration
-
-    def add_tool_finisher(self, finisher: ToolFinisher) -> None:
-        self._open()
-        self.tool_finishers = (*self.tool_finishers, _unique(self.tool_finishers, finisher, "tool finisher"))
 
     def add_question_continuation(self, handler: ContinuationHandler) -> None:
         self._open()

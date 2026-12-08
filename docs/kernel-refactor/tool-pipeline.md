@@ -52,12 +52,11 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 | 3 | 准入（pre-execute） | `ToolAdmission.admit(call)` | `admit_tool_call` | `assistant.budget`（计一次工具调用，`admit_tool`） |
 | 4 | 工具体计时开始、`retain_full_output` | 内核 | `define_tool` | — |
 | 5 | 包住工具体（execute） | `ToolWrapper.wrap(call, proceed)`，`order` 小的在外 | `run_tool_call` | `sandbox.resource_scope`（100，资源围栏）→ `assistant.budget.deadline`（200，回合截止时间）→ 工具体 |
-| 6 | 工具体之后（post-execute） | `ToolFinisher.finish(call, result)` | `finish_tool_call` | 无 |
-| 7 | 录制输出、截断 | 内核 | `define_tool` | — |
+| 6 | 录制输出、截断 | 内核 | `define_tool` | — |
 
 - `ToolCall` 是一次调用的只读描述：`tool_id`、模型发来的原始 `args`、`ctx`、`part_id`。
 - 守卫、准入按注册顺序；包装按 `order`，同序按注册顺序。名字重复报错，注册表装好后封口。
-- 失败策略：阶段抛出的异常原样到调用方，从不当作放行。工具体抛异常时不调 finisher。
+- 失败策略：阶段抛出的异常原样到调用方，从不当作放行。
 - 事务：现在注册的五个阶段都自开事务（和改动前一样），没有一个在调用方事务里；它们的签名里也没有 `db`。
 - 控制异常：阶段可以声明 `propagates`（它拒绝时抛的异常类型）。`tool_control_exceptions()` 返回已注册阶段声明的全部类型，通用捕获处据此原样抛出，不变成工具报错文字。`tool/batch.py` 已经改用它（原来直接 import 助理的两个异常类型）。
 - 内核自己的运行栅栏 `ToolContext.assert_run_current()`（`question.runtime.assert_current`）不是阶段：`question` 是内核包，这道栅栏不能因为少注册一个插件就消失。

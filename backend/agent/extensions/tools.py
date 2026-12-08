@@ -116,13 +116,6 @@ def _wrapped(wrapper: ToolWrapper, call: ToolCall, proceed: Callable[[], Any]) -
     return run
 
 
-async def finish_tool_call(call: ToolCall, result: Any) -> Any:
-    """The result after every registered finisher, in registration order."""
-    for finisher in extensions().tool_finishers:
-        result = await finisher.finish(call, result)
-    return result
-
-
 @dataclass(slots=True, eq=False)
 class _StagedCall:
     ctx: Any
@@ -135,17 +128,16 @@ _staged_call: ContextVar[_StagedCall | None] = ContextVar("staged_tool_call", de
 
 
 @contextmanager
-def staged_tool_call(ctx, part_id: str) -> Iterator[_StagedCall]:
+def staged_tool_call(ctx, part_id: str) -> Iterator[None]:
     """A dispatcher runs this call's stages itself around the body it calls in this block.
 
     The body claims the call (``claim_staged_call``) when it runs a pipeline of
-    its own (``define_tool``): it then runs only its finishers. After the body,
-    ``claimed`` tells the dispatcher whether to run the finishers itself.
+    its own (``define_tool``): it then runs none of these stages again.
     """
     state = _StagedCall(ctx, part_id)
     token = _staged_call.set(state)
     try:
-        yield state
+        yield
     finally:
         state.open = False
         _staged_call.reset(token)
@@ -154,7 +146,7 @@ def staged_tool_call(ctx, part_id: str) -> Iterator[_StagedCall]:
 def claim_staged_call(ctx) -> bool:
     """``define_tool``: whether a dispatcher staged exactly this call, and nothing claimed it yet.
 
-    True claims it, so its body runs only the finishers. False means nobody
+    True claims it, so its body runs none of the stages. False means nobody
     staged this call (a direct call, or a body's own nested call): the body runs
     every stage itself.
     """
@@ -170,8 +162,7 @@ def tool_control_exceptions() -> tuple[type[BaseException], ...]:
     """Exception types a registered stage raises to stop a run; a generic tool error handler re-raises them."""
     registry = extensions()
     found: list[type[BaseException]] = []
-    for stage in (*registry.tool_guards, *registry.tool_admissions, *registry.tool_wrappers,
-                  *registry.tool_finishers):
+    for stage in (*registry.tool_guards, *registry.tool_admissions, *registry.tool_wrappers):
         for kind in getattr(stage, "propagates", ()):
             if kind not in found:
                 found.append(kind)

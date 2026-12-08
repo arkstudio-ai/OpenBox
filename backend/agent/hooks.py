@@ -440,9 +440,9 @@ class ToolHooks(ToolPermissionPolicy):
         blocked = await refusal(tool_id, args, self.session_id, self.user_id)
         if blocked is not None:
             return ToolDispatchOutcome(blocked)
-        # This call's admissions, wrappers and finishers, once each; a define_tool
-        # body runs none of them again but its finishers (agent.extensions.staged_tool_call).
-        from agent.extensions import (ToolCall, admit_tool_call, finish_tool_call, run_tool_call,
+        # This call's admissions and wrappers, once each; a define_tool body runs
+        # neither again (agent.extensions.staged_tool_call).
+        from agent.extensions import (ToolCall, admit_tool_call, run_tool_call,
                                       staged_tool_call, stops_tool_call)
         call = ToolCall(tool_id, args, ctx, part_id)
         await admit_tool_call(call)
@@ -472,7 +472,7 @@ class ToolHooks(ToolPermissionPolicy):
                 ctx._body_started = start_time
             request_context = getattr(ctx.sandbox, "request_context", None)
 
-            with staged_tool_call(ctx, part_id) as staged:
+            with staged_tool_call(ctx, part_id):
                 async def run_body():
                     validated = prepared.validated_arguments
                     if isinstance(validated, DelegatedToolArguments):
@@ -481,9 +481,7 @@ class ToolHooks(ToolPermissionPolicy):
                         invoke = partial(execute_fn, args, ctx, _validated=validated)
                     else:
                         invoke = partial(execute_fn, args, ctx)
-                    result = await run_tool_call(call, invoke)
-                    # A body with its own pipeline (define_tool) finished its result itself.
-                    return result if staged.claimed else await finish_tool_call(call, result)
+                    return await run_tool_call(call, invoke)
 
                 if request_context is not None:
                     async with request_context(

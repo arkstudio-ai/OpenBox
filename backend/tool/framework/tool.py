@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable, Awaitable, Literal
 from pydantic import BaseModel, Field
 
 from agent.extensions import (
-    ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, finish_tool_call, plugin_state, run_tool_call,
+    ToolCall, admit_tool_call, check_tool_guards, claim_staged_call, plugin_state, run_tool_call,
     set_plugin_state,
 )
 from core.log import create_logger
@@ -409,7 +409,7 @@ def define_tool(
 
     async def _execute_call(args: dict, ctx: ToolContext, validated) -> ToolResult:
         # A dispatcher (ToolHooks) that staged this very call runs its guards,
-        # admissions and wrappers itself; then only the finishers run here.
+        # admissions and wrappers itself; then only the body runs here.
         staged = claim_staged_call(ctx)
         if getattr(ctx, "sandbox_error", None) and needs_sandbox(sandbox_required, args):
             service = getattr(ctx, execution_service) if execution_service else None
@@ -434,8 +434,8 @@ def define_tool(
         # without them records into its own.
         stream = recording.tool_body(ctx, trace, tool=tool_id, owner=wrapped_execute)
         # Execute: guards, admissions, then the body inside the registered
-        # wrappers, then the finishers (docs/kernel-refactor/tool-pipeline.md),
-        # each once: a staged call ran the first three in its dispatcher.
+        # wrappers (docs/kernel-refactor/tool-pipeline.md), each once: a staged
+        # call ran them in its dispatcher.
         call = ToolCall(tool_id, args, ctx, ctx.part_id)
         if not staged:
             await ctx.assert_dispatch_allowed()
@@ -447,7 +447,6 @@ def define_tool(
         else:
             result = await run_tool_call(call, lambda: execute(validated, ctx))
         duration = time.monotonic() - ctx._body_started
-        result = await finish_tool_call(call, result)
 
         # Preserve the execution result before the model-facing presentation
         # applies its length budget. A later tool.finished stores that view.

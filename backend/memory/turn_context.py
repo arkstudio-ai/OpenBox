@@ -1,6 +1,6 @@
-"""Per-turn recall as the kernel's context provider (docs/kernel-refactor/memory-stage2-3.md).
+"""Per-turn recall as the kernel's context source (docs/kernel-refactor/memory-stage2-3.md).
 
-``MemoryRecall`` is an ``agent.extensions.ContextProvider``. The agent loop
+``MemoryRecall`` is an ``agent.extensions.ContextSource`` with per-turn input. The agent loop
 opens one ``MemoryRecallRun`` per run and calls it where it used to call memory
 itself, in the same order and with the same arguments:
 
@@ -276,7 +276,7 @@ class MemoryRecallRun:
 
 
 class MemoryRecall:
-    """The memory context provider. A failed read is disclosed to the user, never skipped."""
+    """The memory context source. A failed read is disclosed to the user, never skipped."""
 
     name = "memory.recall"
     failure = CONTEXT_FAILURE_STATUS

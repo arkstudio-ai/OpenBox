@@ -298,7 +298,7 @@ class MemorySettlement:
 
 
 # ---------------------------------------------------------------------------
-# History projection (agent.extensions.HistoryProjection), registered by MemoryPlugin
+# History projection (agent.extensions.ContextSource), registered by MemoryPlugin
 # ---------------------------------------------------------------------------
 
 
@@ -326,7 +326,7 @@ class MemoryToolProjection:
             project_id=getattr(execution, "project_id", None), for_compaction=for_compaction,
         )
 
-    def needs_refresh(self, messages) -> bool:
+    def needs_refresh(self, messages, *, ctx=None) -> bool:
         return any(
             isinstance(_metadata(part), dict) and "transient_memory_refs" in _metadata(part)
             for message in messages for part in message.parts
@@ -361,8 +361,8 @@ class MemoryCleanup:
         # Privacy boundaries and the paused-saving record (stage two): they
         # hold for records and sessions that exist whether or not the feature
         # is registered.
-        registry.add_context_isolation(MemoryIsolation())
-        registry.add_transient_output(MemoryTransientReads())
+        registry.add_context_source(MemoryIsolation())
+        registry.add_context_source(MemoryTransientReads())
         registry.add_settlement_participant(MemorySettlement())
 
     async def start_background(self, app) -> None:
@@ -411,8 +411,8 @@ class MemoryPlugin:
         registry.add_question_continuation(MemoryProposalCard())
         # Per-turn recall and the same-turn re-read of memory tool results (stage two).
         from memory.turn_context import MemoryRecall
-        registry.add_context_provider(MemoryRecall())
-        registry.add_history_projection(MemoryToolProjection())
+        registry.add_context_source(MemoryRecall())
+        registry.add_context_source(MemoryToolProjection())
 
     def mount(self, app) -> None:
         """The memory, Wiki and document routes, in the order main.py included them."""

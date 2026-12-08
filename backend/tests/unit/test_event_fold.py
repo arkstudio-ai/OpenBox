@@ -17,7 +17,7 @@ from session import event_append, event_fold, fold_cache
 from session.event_fold import AgentEventProjectionError, EventFold
 from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message, create_user_message, save_part, update_message_info
-from tests.unit.event_fold_oracle import oracle_model, oracle_public, oracle_turn_maps
+from tests.unit.event_fold_oracle import oracle_model, oracle_private_state, oracle_public, oracle_turn_maps
 from tests.unit.test_durable_questions import state  # noqa: F401
 
 FIELDS = ("id", "session_id", "sequence", "event_key", "kind", "run_id", "generation", "turn_id", "step_id",
@@ -80,6 +80,7 @@ async def test_every_prefix_and_every_resume_point_equals_a_full_replay(state):
         assert fold.public_surface() == oracle_public(prefix)
         assert outcome(fold.model_surface) == outcome(lambda: oracle_model(prefix))
         assert outcome(fold.turn_index) == outcome(lambda: oracle_turn_maps(prefix))
+        assert outcome(fold.private_state) == outcome(lambda: oracle_private_state(prefix))
         assert fold.digest == event_fold.event_prefix_digest(prefix)
         assert fold.digest_at(end) == fold.digest
     full = EventFold.replay(events)

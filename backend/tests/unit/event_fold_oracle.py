@@ -1,7 +1,8 @@
 """Frozen full-replay projectors: the oracle for session.event_fold.EventFold.
 
 These are the projectors as they were before the incremental fold (V2 P3b),
-copied verbatim except for imports. Tests replay the same events through both
+and the private-state projector as it was before it moved onto the fold
+(plan 重构 23), copied verbatim except for imports. Tests replay the same events through both
 and require identical public Surfaces, model Surfaces, digests and turn maps.
 Do not change this file to make a test pass. Both apply compaction
 replacements through the one shared ``_apply_replacement_projection``: that
@@ -413,6 +414,100 @@ def _oracle_model_surface(
 def oracle_model(events):
     ordered = list(events)
     return _oracle_model_surface(ordered, oracle_public(ordered))
+
+
+def oracle_private_state(
+    events: Iterable[AgentEvent | Mapping[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], tuple[ProviderReplayRecord, ...]]:
+    """project_private_event_state before it called EventFold (refactor 23), verbatim."""
+    ordered = list(events)
+    public = oracle_public(ordered)
+    public_message_ids = {
+        str(message.get("id")) for message in public.get("messages") or []
+    }
+    known_message_ids = set(public_message_ids)
+    for event in ordered:
+        payload = _event_value(event, "payload")
+        if not isinstance(payload, Mapping):
+            continue
+        message = payload.get("message")
+        if isinstance(message, Mapping) and message.get("id"):
+            known_message_ids.add(str(message["id"]))
+        surface = payload.get("surface")
+        if isinstance(surface, Mapping):
+            known_message_ids.update(
+                str(item.get("id"))
+                for item in surface.get("messages") or []
+                if isinstance(item, Mapping) and item.get("id")
+            )
+    identities: dict[str, dict[str, Any]] = {}
+    provider_items: dict[str, dict[str, Any]] = {}
+    has_seed = False
+    for event in ordered:
+        kind = str(_event_value(event, "kind"))
+        payload = _json_copy(_event_value(event, "payload"))
+        if kind in {"surface.seed", "surface.model_seed", "surface.model_import"}:
+            raw_seed = payload.get("model")
+            if raw_seed is None:
+                continue
+            seed = _validate_model_seed(raw_seed)
+            has_seed = True
+            for part_id, raw_identity in seed["part_replay"].items():
+                identity = _validate_tool_identity(raw_identity)
+                if identity is not None:
+                    identities[str(part_id)] = identity
+            for raw_item in seed["provider_replay"]:
+                item = _oracle_validate_provider_replay(
+                    raw_item,
+                    session_message_ids=known_message_ids,
+                )
+                provider_items[str(item["id"])] = item
+        elif kind in {
+            "part.created", "part.updated", "step.started", "step.finished",
+            "tool.called", "tool.updated", "tool.result",
+        }:
+            part = payload.get("part")
+            part_id = str(part.get("id") or "") if isinstance(part, Mapping) else ""
+            raw_model = payload.get("model")
+            if isinstance(raw_model, Mapping) and "tool_identity" in raw_model:
+                identity = _validate_tool_identity(raw_model.get("tool_identity"))
+                if identity is None:
+                    identities.pop(part_id, None)
+                else:
+                    identities[part_id] = identity
+        elif kind == "provider.transcript":
+            item = _oracle_validate_provider_replay(
+                payload.get("provider_replay"),
+                session_message_ids=known_message_ids,
+            )
+            provider_items[str(item["id"])] = item
+        elif kind == "surface.messages_removed":
+            removed = {str(item) for item in payload.get("message_ids") or []}
+            for item_id, item in list(provider_items.items()):
+                if str(item.get("message_id")) in removed:
+                    provider_items.pop(item_id, None)
+    if not has_seed:
+        raise AgentEventProjectionError("canonical model seed is missing")
+    visible_part_ids = {
+        str(part.get("id"))
+        for message in public.get("messages") or []
+        for part in message.get("parts") or []
+        if isinstance(part, Mapping)
+    }
+    identities = {
+        part_id: deepcopy(identity)
+        for part_id, identity in identities.items()
+        if part_id in visible_part_ids
+    }
+    providers = tuple(
+        ProviderReplayRecord(**item)
+        for item in sorted(
+            provider_items.values(),
+            key=lambda value: (int(value["origin_seq"]), str(value["id"])),
+        )
+        if str(item["message_id"]) in public_message_ids
+    )
+    return identities, providers
 
 
 def oracle_turn_maps(events):

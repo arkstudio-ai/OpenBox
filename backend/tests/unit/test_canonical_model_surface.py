@@ -30,6 +30,7 @@ from session.event_fold import (
     AgentEventPrefixDriftError,
     AgentEventProjectionError,
     project_agent_events,
+    project_private_event_state,
 )
 from session.request_checkpoint import (
     checkpoint_model_request,
@@ -38,6 +39,7 @@ from session.request_checkpoint import (
     model_tool_definition_digest,
     model_tool_schema_digest,
 )
+from tests.unit.event_fold_oracle import oracle_private_state
 from tests.unit.event_log_parity import (
     rebuild_sql_read_model_from_events,
     verify_agent_event_parity,
@@ -268,6 +270,13 @@ async def test_events_rebuild_deleted_sql_surface_and_provider_replay_equivalent
     assert "authorization" not in raw_private_event.casefold()
     assert "sk-never-store" not in raw_private_event
     assert "continuation_token" in raw_private_event
+    async with get_db_session() as db:
+        events = list((await db.execute(select(AgentEvent).where(
+            AgentEvent.session_id == session_id,
+        ).order_by(AgentEvent.sequence))).scalars())
+    identities, providers = project_private_event_state(events)
+    assert identities and [item.message_id for item in providers] == [assistant_id]
+    assert (identities, providers) == oracle_private_state(events)
 
     async with get_db_session() as db:
         await db.execute(delete(InternalPart).where(InternalPart.session_id == session_id))

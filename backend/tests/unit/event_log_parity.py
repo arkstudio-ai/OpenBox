@@ -26,13 +26,9 @@ from db.models.session import Session
 from session.event_append import _surface_snapshot_locked, ensure_model_seed_locked, prepare_agent_event_write
 from session.event_fold import (
     AgentEventProjectionError,
-    _json_copy,
-    _validate_model_seed,
-    _validate_provider_replay,
-    _validate_tool_identity,
+    EventFold,
     model_excluded_message_ids,
     project_agent_events,
-    project_model_agent_events,
 )
 from session.tail_repair import _terminal_message_state
 
@@ -306,67 +302,10 @@ async def rebuild_sql_read_model_from_events(
             run_fence=None,
         )
         events = await _load_events_locked(db, session_row)
-        public = project_agent_events(events)
-        model = project_model_agent_events(events)
-
-        identities: dict[str, dict[str, Any]] = {}
-        providers: dict[str, dict[str, Any]] = {}
-        public_message_ids = {
-            str(item.get("id")) for item in public.get("messages") or []
-        }
-        known_messages = set(public_message_ids)
-        for event in events:
-            payload = event.payload if isinstance(event.payload, Mapping) else {}
-            message_state = payload.get("message")
-            if isinstance(message_state, Mapping) and message_state.get("id"):
-                known_messages.add(str(message_state["id"]))
-            seed_surface = payload.get("surface")
-            if isinstance(seed_surface, Mapping):
-                known_messages.update(
-                    str(item.get("id"))
-                    for item in seed_surface.get("messages") or []
-                    if isinstance(item, Mapping) and item.get("id")
-                )
-        for event in events:
-            payload = _json_copy(event.payload)
-            if event.kind in {"surface.seed", "surface.model_seed", "surface.model_import"}:
-                raw_seed = payload.get("model")
-                if isinstance(raw_seed, Mapping):
-                    seed = _validate_model_seed(raw_seed)
-                    for part_id, raw_identity in seed["part_replay"].items():
-                        identity = _validate_tool_identity(raw_identity)
-                        if identity is not None:
-                            identities[str(part_id)] = identity
-                    for raw_item in seed["provider_replay"]:
-                        item = _validate_provider_replay(
-                            raw_item,
-                            session_message_ids=known_messages,
-                        )
-                        providers[str(item["id"])] = item
-            elif event.kind in {
-                "part.created", "part.updated", "step.started", "step.finished",
-                "tool.called", "tool.updated", "tool.result",
-            }:
-                part = payload.get("part")
-                part_id = str(part.get("id") or "") if isinstance(part, Mapping) else ""
-                raw_model = payload.get("model")
-                if isinstance(raw_model, Mapping) and "tool_identity" in raw_model:
-                    identity = _validate_tool_identity(raw_model.get("tool_identity"))
-                    if identity is None:
-                        identities.pop(part_id, None)
-                    else:
-                        identities[part_id] = identity
-            elif event.kind == "provider.transcript":
-                item = _validate_provider_replay(
-                    payload.get("provider_replay"),
-                    session_message_ids=known_messages,
-                )
-                providers[str(item["id"])] = item
-            elif event.kind == "surface.messages_removed":
-                removed = {str(value) for value in payload.get("message_ids") or []}
-                for item_id, item in list(providers.items()):
-                    if str(item.get("message_id")) in removed:
-                        providers.pop(item_id, None)
+        fold = EventFold.replay(events)
+        public = fold.public_surface()
+        model = fold.model_surface()
+        identities, providers = fold.private_state()
 
         await db.execute(delete(InternalPart).where(
             InternalPart.session_id == session_id,
@@ -417,22 +356,21 @@ async def rebuild_sql_read_model_from_events(
                     created_at=_parse_iso(part.get("created_at")),
                 ))
         await db.flush()
-        for item in sorted(providers.values(), key=lambda value: value["origin_seq"]):
-            if str(item["message_id"]) not in public_message_ids:
-                continue
+        # The fold keeps only replay of Messages still present, in origin order.
+        for item in providers:
             db.add(InternalPart(
-                id=str(item["id"]),
+                id=item.id,
                 session_id=session_id,
-                message_id=str(item["message_id"]),
+                message_id=item.message_id,
                 user_id=user_id,
-                kind=str(item["kind"]),
-                capability_key_digest=str(item["capability_key_digest"]),
-                response_chain_id=str(item["response_chain_id"]),
-                stream_seq=int(item["stream_seq"]),
-                origin_seq=int(item["origin_seq"]),
-                dedupe_key=item.get("dedupe_key"),
-                data=deepcopy(item["data"]),
-                created_at=_parse_iso(item["created_at"]),
+                kind=item.kind,
+                capability_key_digest=item.capability_key_digest,
+                response_chain_id=item.response_chain_id,
+                stream_seq=item.stream_seq,
+                origin_seq=item.origin_seq,
+                dedupe_key=item.dedupe_key,
+                data=item.data,
+                created_at=_parse_iso(item.created_at),
             ))
         await db.flush()
         rebuilt = await _surface_snapshot_locked(db, session_row)

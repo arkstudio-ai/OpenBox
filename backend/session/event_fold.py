@@ -20,10 +20,8 @@ public Surface seed and the model Surface seed.  Readers work in version N
 (``FORMAT_VERSIONS``) and accept N and N - 1: each step has one upgrade
 function from N - 1 to N (``FORMAT_UPGRADES``), which the fold applies as it
 reads; a value from before N - 1 is readable only while the older steps are
-kept.  ``project_private_event_state`` and the test rebuild
-(tests/unit/event_log_parity.py) still read stored payloads directly, so a
-bump checks them too.  Stored events are never rewritten, and prefix digests
-cite the stored bytes.
+kept.  Every reader of stored payloads goes through the fold.  Stored events
+are never rewritten, and prefix digests cite the stored bytes.
 A version no upgrade reaches, or one newer than N, is refused.  A bump takes
 two releases so a rollback never meets a version it cannot read: the first
 raises ``FORMAT_VERSIONS`` to N and adds the upgrade while writers keep
@@ -747,13 +745,7 @@ class EventFold:
             raise AgentEventProjectionError(
                 "model Surface exclusion references an unknown Message"
             )
-        if self.model_error is not None:
-            error = self.model_error
-            try:
-                fresh = type(error)(*error.args)
-            except Exception:
-                fresh = AgentEventProjectionError(str(error))
-            raise fresh from None
+        self._raise_model_error()
         if self.unknown_replay_ids - self.known_message_ids:
             raise AgentEventProjectionError("invalid provider replay item")
         if not self.has_model_seed:
@@ -822,6 +814,47 @@ class EventFold:
             messages=tuple(models),
             provider_replay=replay,
         )
+
+    def _raise_model_error(self) -> None:
+        if self.model_error is not None:
+            error = self.model_error
+            try:
+                fresh = type(error)(*error.args)
+            except Exception:
+                fresh = AgentEventProjectionError(str(error))
+            raise fresh from None
+
+    def private_state(self) -> tuple[dict[str, dict[str, Any]], tuple[ProviderReplayRecord, ...]]:
+        """The un-compacted private sidecars of the public Surface, for rebuild and fork.
+
+        Tool identities of the Parts still present and provider replay of the
+        Messages still present, ordered by origin. Replacements and model
+        exclusions do not apply: they shape model context, not the copied rows.
+        """
+        if not self.model:
+            raise RuntimeError("This EventFold was built for the public Surface only")
+        if not self.sequence:
+            raise AgentEventProjectionError("Session has no canonical Agent events")
+        self._raise_model_error()
+        if self.unknown_replay_ids - self.known_message_ids:
+            raise AgentEventProjectionError("invalid provider replay item")
+        if not self.has_model_seed:
+            raise AgentEventProjectionError("canonical model seed is missing")
+        present = {part_id for parts in self.parts.values() for part_id in parts}
+        identities = {
+            part_id: deepcopy(identity)
+            for part_id, identity in self.identities.items()
+            if part_id in present
+        }
+        providers = tuple(
+            ProviderReplayRecord(**deepcopy(item))
+            for item in sorted(
+                self.provider_items.values(),
+                key=lambda value: (int(value["origin_seq"]), str(value["id"])),
+            )
+            if str(item["message_id"]) in self.messages
+        )
+        return identities, providers
 
     def turn_index(self) -> tuple[
         dict[tuple[str, int], str],
@@ -1010,13 +1043,6 @@ def _provider_replay_shape(value: Any) -> dict[str, Any]:
     return item
 
 
-def _validate_provider_replay(value: Any, *, session_message_ids: set[str]) -> dict[str, Any]:
-    item = _provider_replay_shape(value)
-    if str(item.get("message_id") or "") not in session_message_ids:
-        raise AgentEventProjectionError("invalid provider replay item")
-    return item
-
-
 def _apply_replacement_projection(
     messages: list[dict[str, Any]],
     replacement: Mapping[str, Any],
@@ -1115,91 +1141,4 @@ def project_private_event_state(
     events: Iterable[AgentEvent | Mapping[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]], tuple[ProviderReplayRecord, ...]]:
     """Project un-compacted private sidecars for rebuild/fork operations."""
-    ordered = list(events)
-    public = project_agent_events(ordered)
-    public_message_ids = {
-        str(message.get("id")) for message in public.get("messages") or []
-    }
-    known_message_ids = set(public_message_ids)
-    for event in ordered:
-        payload = _event_value(event, "payload")
-        if not isinstance(payload, Mapping):
-            continue
-        message = payload.get("message")
-        if isinstance(message, Mapping) and message.get("id"):
-            known_message_ids.add(str(message["id"]))
-        surface = payload.get("surface")
-        if isinstance(surface, Mapping):
-            known_message_ids.update(
-                str(item.get("id"))
-                for item in surface.get("messages") or []
-                if isinstance(item, Mapping) and item.get("id")
-            )
-    identities: dict[str, dict[str, Any]] = {}
-    provider_items: dict[str, dict[str, Any]] = {}
-    has_seed = False
-    for event in ordered:
-        kind = str(_event_value(event, "kind"))
-        payload = _json_copy(_event_value(event, "payload"))
-        if kind in {"surface.seed", "surface.model_seed", "surface.model_import"}:
-            raw_seed = payload.get("model")
-            if raw_seed is None:
-                continue
-            seed = _validate_model_seed(raw_seed)
-            has_seed = True
-            for part_id, raw_identity in seed["part_replay"].items():
-                identity = _validate_tool_identity(raw_identity)
-                if identity is not None:
-                    identities[str(part_id)] = identity
-            for raw_item in seed["provider_replay"]:
-                item = _validate_provider_replay(
-                    raw_item,
-                    session_message_ids=known_message_ids,
-                )
-                provider_items[str(item["id"])] = item
-        elif kind in {
-            "part.created", "part.updated", "step.started", "step.finished",
-            "tool.called", "tool.updated", "tool.result",
-        }:
-            part = payload.get("part")
-            part_id = str(part.get("id") or "") if isinstance(part, Mapping) else ""
-            raw_model = payload.get("model")
-            if isinstance(raw_model, Mapping) and "tool_identity" in raw_model:
-                identity = _validate_tool_identity(raw_model.get("tool_identity"))
-                if identity is None:
-                    identities.pop(part_id, None)
-                else:
-                    identities[part_id] = identity
-        elif kind == "provider.transcript":
-            item = _validate_provider_replay(
-                payload.get("provider_replay"),
-                session_message_ids=known_message_ids,
-            )
-            provider_items[str(item["id"])] = item
-        elif kind == "surface.messages_removed":
-            removed = {str(item) for item in payload.get("message_ids") or []}
-            for item_id, item in list(provider_items.items()):
-                if str(item.get("message_id")) in removed:
-                    provider_items.pop(item_id, None)
-    if not has_seed:
-        raise AgentEventProjectionError("canonical model seed is missing")
-    visible_part_ids = {
-        str(part.get("id"))
-        for message in public.get("messages") or []
-        for part in message.get("parts") or []
-        if isinstance(part, Mapping)
-    }
-    identities = {
-        part_id: deepcopy(identity)
-        for part_id, identity in identities.items()
-        if part_id in visible_part_ids
-    }
-    providers = tuple(
-        ProviderReplayRecord(**item)
-        for item in sorted(
-            provider_items.values(),
-            key=lambda value: (int(value["origin_seq"]), str(value["id"])),
-        )
-        if str(item["message_id"]) in public_message_ids
-    )
-    return identities, providers
+    return EventFold.replay(events).private_state()

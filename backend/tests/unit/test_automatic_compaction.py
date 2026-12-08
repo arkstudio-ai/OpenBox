@@ -147,6 +147,70 @@ async def test_provider_overflow_compacts_and_resumes(state, long_chat, monkeypa
     assert calls == ["model", "summary", "model"]
 
 
+async def _failing_summary(calls):
+    # What the provider adapter reports when a summary answers with a tool call.
+    calls.append("summary")
+    yield {"type": "error", "error": RuntimeError("Compaction response did not finish normally: tool_calls")}
+
+
+# A 200k window with gpt-4o's 32k output allowance: the threshold is 160k, and
+# a request fits the window up to 168k.
+@pytest.mark.parametrize(("measured", "answered"), [(162000, True), (169000, False)],
+                         ids=["within-the-window", "over-the-window"])
+async def test_failed_pressure_compaction_continues_while_the_request_fits(
+    state, long_chat, monkeypatch, measured, answered,
+):
+    """A summary that fails past the 80% threshold leaves the turn on its original context."""
+    from agent.context.pressure import PRESSURE_FAILED_NOTE
+
+    monkeypatch.setattr(compaction, "get_model_context_limit", lambda _: 200000)
+    await _seed("s1", "u1", turns=5)
+    calls, requests = [], []
+
+    async def provider(**kwargs):
+        calls.append("model")
+        requests.append(kwargs["messages"])
+        if len(requests) == 1:
+            yield {"type": "tool_call", "tool": "read", "args": {}, "call_id": "grow-context"}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {"input": measured, "output": 10}}
+        elif len(requests) == 2:
+            # Still past the threshold: the run does not summarize again.
+            yield {"type": "tool_call", "tool": "read", "args": {}, "call_id": "still-large"}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {"input": measured + 500, "output": 10}}
+        else:
+            yield {"type": "text_delta", "text": "Task completed."}
+            yield {"type": "finish", "reason": "stop", "usage": {"input": measured + 1000, "output": 20}}
+
+    monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
+    monkeypatch.setattr("agent.llm.stream_llm", lambda **kwargs: _failing_summary(calls))
+    await _send(long_chat, "Continue with the current request")
+    surface = (await load_canonical_model_surface("s1", user_id="u1")).messages
+    if not answered:
+        # Over the window the request cannot go out: the turn ends as before.
+        assert calls == ["model", "summary"]
+        return
+    assert calls == ["model", "summary", "model", "model"]
+    # The model is told to go on, not left with the summary request as the newest input.
+    after_failure = [message for message in requests[1] if message["role"] == "user"][-1]
+    assert PRESSURE_FAILED_NOTE in json.dumps(after_failure["content"], ensure_ascii=False)
+    assert any(part.text == "Task completed." for part in surface[-1].parts if part.type == "text")
+    assert not any(message.summary and message.finish for message in surface)
+
+
+async def test_failed_compaction_after_a_provider_overflow_ends_the_turn(state, long_chat, monkeypatch):
+    await _seed("s1", "u1", turns=5)
+    calls = []
+
+    async def provider(**kwargs):
+        calls.append("model")
+        yield {"type": "error", "error": "maximum context length exceeded"}
+
+    monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
+    monkeypatch.setattr("agent.llm.stream_llm", lambda **kwargs: _failing_summary(calls))
+    await _send(long_chat, "Continue the task")
+    assert calls == ["model", "summary"]
+
+
 @pytest.mark.parametrize("tokens,auto,expected", [(102399, True, False), (102400, True, True),
                                                 (127000, False, False)])
 async def test_configured_auto_threshold_and_disable_switch(long_chat, tokens, auto, expected):
@@ -312,7 +376,7 @@ async def test_stop_interrupts_a_silent_summary_and_preserves_history(state, mon
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
         abort.set()
-        assert await asyncio.wait_for(task, timeout=2) == "stop"
+        assert await asyncio.wait_for(task, timeout=2) == "interrupted"
     finally:
         if not task.done():
             task.cancel()

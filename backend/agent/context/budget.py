@@ -38,6 +38,11 @@ class ContextBudget:
     def under_pressure(self) -> bool:
         return self.input_tokens >= self.threshold
 
+    @property
+    def fits_window(self) -> bool:
+        """The hard limit: the request and its output reservation fit the model's window."""
+        return self.input_tokens + self.output_tokens <= self.context_limit
+
 
 @dataclass(slots=True)
 class AttemptMeasurement:

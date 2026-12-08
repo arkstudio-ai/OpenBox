@@ -629,7 +629,9 @@ async def process_compaction(
     Uses the guarded history projection to build proper messages that include
     tool calls and results — not just text — so the summary is comprehensive.
 
-    Returns "continue" or "stop".
+    Returns "continue" after an automatic compaction, "stop" after a manual
+    one or a failed summary, and "interrupted" when Stop or the turn's budget
+    ended the summary.
     """
     from session.session import create_assistant_message, update_message_info, save_part, create_user_message
     from models.message import TextPart
@@ -711,7 +713,7 @@ async def process_compaction(
             "compaction_id": compaction_id, "status": "cancelled", "applied": False,
             "duration_ms": (time.monotonic() - compaction_started) * 1000,
         }, context=compaction_trace)
-        return "stop"
+        return "interrupted"
 
     # Freeze the original immutable source before deriving a compact provider
     # view. Provider failure or CAS drift must never permanently prune the live

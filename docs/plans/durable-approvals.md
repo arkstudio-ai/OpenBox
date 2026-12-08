@@ -1,6 +1,6 @@
 # 权限审批改成持久的提问卡片
 
-- 状态：实施中（D1 的代码已完成，2026-12-09，待合入 v2，未发布；D2 未开始）
+- 状态：实施中（D1 经 PR #366 合入 v2，2026-12-09，未发布；D2 在发布后）
 - 负责模块：权限（`backend/permission/permission.py`、`backend/agent/tools/permission.py`）、提问（`backend/question/`）、助理（`backend/assistant/`）、Web 与 Flutter 聊天
 - 基于：`v2@67c07576` · 关联：[v2 审查修复](v2-review-fixes.md#八会话恢复与子-agent)的重构 25「持久审批」，[实施顺序](v2-review-fixes.md#实施顺序)第 6 批；缺陷 28（「始终允许」的范围）；依赖[一个运行只有一个租约](run-single-lease.md)
 
@@ -240,6 +240,7 @@ Task 会话里的审批卡片经 `bind_question_locked` 绑定到 Task，回复�
   - 已知限制：需要审批的工具在同一个片段上再问自己的提问卡片时，`ask` 看到片段上已有的审批卡片，抛 `QuestionGone`。`question_checkpoints` 对 `part_id` 有唯一约束（`uq_question_checkpoint_part`），一个片段放不下两张卡片，改动需要数据库迁移，本批不做。
   - 修复计划重构 25 下的落地记录没有写：本批不改 [v2-review-fixes.md](v2-review-fixes.md)。
 - D1 的验证（本地，2026-12-09）：SQLite 上与权限、提问、卡片、助理、记忆、通知、/v1、轨迹和内核相关的 319 个测试文件和回放目录，5382 例通过、118 例跳过；临时 PG16 容器（用后删除）上 `test_durable_approvals.py`、`test_durable_questions.py`、`test_durable_question_failures.py`、`test_card_pipeline.py`、`test_card_admission.py`、`test_trajectory_producers_permission.py`、`test_permission_monotonic.py`、`test_assistant_permissions.py`、`test_kernel_process_death.py` 共 164 例通过。`make check-kernel` 通过，单轮 SQL 预算前后相同（baseline/text 184/46，baseline/tool 291/81，production/text 223/54，production/tool 331/90，语句数/提交数）。Web：`tsc -b`、`check:i18n` 和 `src/features/chat` 等 90 个测试文件通过。App：`flutter analyze` 无错误，chat、inbox、onboarding、通知和语音的 539 例通过。
+- 合入前复核（2026-12-09）：独立审查 `546a602f` 的后端，发现 8 项缺陷。7 项由 `699a41dc`、`86b68ad9` 修复，改动见上面「与本稿的差别」里进程正常关闭、授权绑定参数、/v1 合作方、恢复前回答、不能「稍后」、轨迹事实和关闭扫描七条；第 8 项是上面的已知限制。修复后的复核：SQLite 上与权限、提问、卡片、助理、通知、/v1、轨迹、处理器和内核相关的 212 个测试文件和回放目录，2943 例通过、14 例跳过，回放 `permission_approval.json` 不变；`make check-kernel` 通过（188 例），单轮 SQL 预算不变。修复只改后端和文档，Web 与 App 沿用 `546a602f` 上的结果：`tsc -b` 与 `check:i18n` 通过，vitest 958 例中 957 例通过（`WorkspaceLayout.unread` 一例只在并行负载下失败，单独运行和基线都通过）；`flutter analyze` 无错误，Flutter 652 例通过。
 - 发布时：在 gw2 上数一下 `permission_rules` 里 `project_id IS NULL` 的规则，记入发布记录，作为以后是否清理的依据（见下表第 4 项）。
 
 已定（2026-12-08，按「自主决定」的授权）：

@@ -16,7 +16,7 @@ from db.models.agent_driver import AgentDriverState
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantCommand, AssistantTask
 from db.models.part import Part
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_session
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_control import control

@@ -237,13 +237,12 @@ async def close_dangling_tool_parts(
     Matching opencode's processor cleanup. Only the run's own Assistant
     messages are touched; the caller decides what a failure means.
     """
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     final_surface = await load_canonical_model_surface(
         session_id,
         user_id=user_id,
         run_fence=run_fence,
-        repair_tail=False,
     )
     final_msgs = list(final_surface.messages)
     for msg in final_msgs:

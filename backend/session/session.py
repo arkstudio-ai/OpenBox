@@ -1098,7 +1098,7 @@ async def _insert_user_message_locked(
     origin_ref: dict | None = None,
 ) -> MessageWithParts:
     """Insert one canonical User Message into an existing transaction."""
-    from session.agent_event_log import (
+    from session.event_append import (
         append_message_events_locked,
         append_part_event_locked,
         ensure_surface_seed_locked,
@@ -1294,7 +1294,7 @@ async def create_assistant_message(
     step_start: StepStartPart | None = None,
 ) -> MessageInfo:
     """Create a message and optional initial step in one fenced transaction."""
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     async with get_db_session() as db:
         session_row = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=run_fence)
@@ -1306,7 +1306,11 @@ async def create_assistant_message_locked(db, session_row, parent_id, *, model_i
                                           run_fence=None, step_start=None, finish=None) -> MessageInfo:
     """Append under the owning Session lock and publish only after commit."""
     from question.runtime import after_commit
-    from session.agent_event_log import append_message_events_locked, append_part_event_locked, ensure_surface_seed_locked
+    from session.event_append import (
+        append_message_events_locked,
+        append_part_event_locked,
+        ensure_surface_seed_locked,
+    )
 
     session_id, user_id = session_row.id, session_row.user_id
     if step_start is not None and (
@@ -1352,7 +1356,8 @@ async def create_assistant_message_locked(db, session_row, parent_id, *, model_i
         run_fence=run_fence,
     )
     if step_start is not None:
-        from session.agent_event_log import json_safe_copy, sanitize_public_part_data
+        from session.event_append import sanitize_public_part_data
+        from session.event_fold import json_safe_copy
         step_start.message_id = msg_id
         part_dict = json_safe_copy(sanitize_public_part_data(public_part_data(step_start.model_dump())))
         part_row = PartORM(id=step_start.id, message_id=msg_id, session_id=session_id,
@@ -1412,7 +1417,7 @@ async def update_message_info(
     row lock it already holds. The step's finish and its usage then commit
     together; nothing reads the counters to recover a step.
     """
-    from session.agent_event_log import sanitize_message_error
+    from session.event_append import sanitize_message_error
 
     values: dict = {}
     if info.tokens:
@@ -1438,7 +1443,7 @@ async def update_message_info(
     session_usage: TokenUsage | None = None
     if values:
         async with get_db_session() as db:
-            from session.agent_event_log import (
+            from session.event_append import (
                 append_message_events_locked,
                 ensure_surface_seed_locked,
                 prepare_agent_event_write,
@@ -1557,7 +1562,7 @@ async def save_part(
 async def save_parts(parts: Sequence[MessagePart], *, is_new: bool = False, user_id: str,
                      run_fence: RunFence | None = None) -> None:
     """Commit parts from one session in order and publish only after all succeed."""
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     if not parts:
         return
@@ -1572,9 +1577,12 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
                            run_fence: RunFence | None) -> None:
     """Persist under prepare_agent_event_write's owned fence and publish on commit."""
     from question.runtime import after_commit
-    from session.agent_event_log import (
-        append_part_event_locked, ensure_surface_seed_locked, json_safe_copy, sanitize_public_part_data,
+    from session.event_append import (
+        append_part_event_locked,
+        ensure_surface_seed_locked,
+        sanitize_public_part_data,
     )
+    from session.event_fold import json_safe_copy
     from session.tool_part_identity import tool_part_identity_values
 
     if session_row.id != part.session_id or session_row.user_id != user_id:
@@ -1684,7 +1692,7 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
 
 
 def _publish_part(part: MessagePart, *, is_new: bool, user_id: str, run_fence: RunFence | None) -> None:
-    from session.agent_event_log import sanitize_public_part_data
+    from session.event_append import sanitize_public_part_data
     # Exclude internal fields from SSE event (frontend doesn't need them)
     sse_dict = sanitize_public_part_data(public_part_data(part.model_dump(exclude={
         "session_id",
@@ -1779,7 +1787,7 @@ async def get_messages(
 
 def _assemble(session_id: str, messages, parts) -> list[MessageWithParts]:
     """Attach each message's public part data, keeping both orders as given."""
-    from session.agent_event_log import strip_memory_text
+    from session.event_append import strip_memory_text
 
     parts_by_msg: dict[str, list[dict]] = {}
     for p in parts:
@@ -1998,7 +2006,7 @@ async def delete_messages_from(
                     session_id=session_id,
                     user_id=user_id,
                 )
-            from session.agent_event_log import ensure_surface_seed_locked
+            from session.event_append import ensure_surface_seed_locked
 
             await ensure_surface_seed_locked(db, session_row)
             target = await db.execute(
@@ -2032,7 +2040,7 @@ async def delete_messages_from(
                 from question import runtime
                 execution = await runtime.execution_locked(db, session_id, user_id)
                 invalidated_questions = await runtime.invalidate_locked(db, execution)
-                from session.agent_event_log import append_surface_remove_locked
+                from session.event_append import append_surface_remove_locked
 
                 await append_surface_remove_locked(
                     db,
@@ -2113,7 +2121,7 @@ async def delete_failed_turn(
                 session_row = await lock_owned_session(db, session_id, user_id)
             except LookupError:
                 return 0
-            from session.agent_event_log import ensure_surface_seed_locked
+            from session.event_append import ensure_surface_seed_locked
 
             await ensure_surface_seed_locked(db, session_row)
             row = (await db.execute(
@@ -2140,7 +2148,7 @@ async def delete_failed_turn(
                 if not siblings:
                     doomed.append(row.parent_id)
 
-            from session.agent_event_log import append_surface_remove_locked
+            from session.event_append import append_surface_remove_locked
 
             await append_surface_remove_locked(
                 db,
@@ -2177,7 +2185,7 @@ async def set_message_reaction(
     if reason is not None and (reaction != "down" or reason not in reaction_reasons()):
         raise ValueError("invalid reaction reason")
     async with get_db_session() as db:
-        from session.agent_event_log import (
+        from session.event_append import (
             append_message_events_locked,
             ensure_surface_seed_locked,
             prepare_agent_event_write,
@@ -2227,12 +2235,12 @@ async def update_part_data_locked(
     caller commits. This is the gateway for domain workflows that need their
     own SQL writes and a public Part mutation to succeed or roll back together.
     """
-    from session.agent_event_log import (
+    from session.event_append import (
         append_part_event_locked,
         ensure_surface_seed_locked,
     )
 
-    from session.agent_event_log import sanitize_public_part_data
+    from session.event_append import sanitize_public_part_data
 
     session_id = session_row.id
     if session_row.user_id != user_id:
@@ -2299,9 +2307,7 @@ async def update_part_data(
     merge = callable(data)
     session_id = str((data.get("session_id") if isinstance(data, dict) else "") or (run_fence[0] if run_fence else ""))
     async with get_db_session() as db:
-        from session.agent_event_log import (
-            prepare_agent_event_write,
-        )
+        from session.event_append import prepare_agent_event_write
 
         if not session_id:
             session_id = await db.scalar(select(PartORM.session_id).where(

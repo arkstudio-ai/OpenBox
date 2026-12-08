@@ -306,7 +306,14 @@ def apply_exposure_budget(
         )
     _validate_inputs(catalog, plan)
 
-    from agent.tools.exposure import BROWSER_ACTION_CHILD_IDS
+    # A tool with companions (ToolInfo.companions, e.g. browser_action) refuses
+    # every call unless they are in the same request: they are kept or trimmed
+    # together with it.
+    companions = {tool_id: catalog.companions(tool_id) for tool_id in plan.direct_ids}
+    owners: dict[str, set[str]] = {}
+    for tool_id, needed in companions.items():
+        for companion_id in needed:
+            owners.setdefault(companion_id, set()).add(tool_id)
 
     # Rank pack members by the table the plan was routed with (B3).
     pack_rank, pack_precedence = plan.pack_table.rank, plan.pack_table.precedence
@@ -326,8 +333,8 @@ def apply_exposure_budget(
         plan.direct_ids,
         key=lambda tool_id: (
             _PRIORITY_ORDER[classified[tool_id]],
-            # The reused composite can only run if its child schemas fit.
-            classified[tool_id] == "turn_reuse" and tool_id == "browser_action",
+            # The reused composite can only run if its companions' schemas fit.
+            classified[tool_id] == "turn_reuse" and bool(companions[tool_id]),
             # Promoted tools in the order their packs ranked them (B4).
             _promotion_order(original_reasons.get(tool_id, "")),
             pack_rank(tool_id, packs[tool_id]),
@@ -367,9 +374,8 @@ def apply_exposure_budget(
             promoted_chars += size
             continue
 
-        # browser_action refuses every call without its children in the same
-        # request, so a child of a kept browser_action counts as part of it.
-        companion = tool_id in BROWSER_ACTION_CHILD_IDS and "browser_action" in kept
+        # A companion of a kept tool counts as part of it.
+        companion = bool(owners.get(tool_id, set()) & kept)
 
         if priority == "product_pinned" and not no_trim:
             # A workflow's lead control may use the whole hard boundary; its
@@ -393,8 +399,8 @@ def apply_exposure_budget(
                 soft_pinned.append(tool_id)
             continue
 
-        if priority == "turn_reuse" and tool_id == "browser_action" and not BROWSER_ACTION_CHILD_IDS <= kept:
-            trimmed[tool_id] = "browser_children_unavailable"
+        if priority == "turn_reuse" and not companions[tool_id] <= kept:
+            trimmed[tool_id] = "companions_unavailable"
             continue
 
         if size > active_budgets.single_tool_hard_chars:
@@ -437,12 +443,13 @@ def apply_exposure_budget(
         if pack:
             pack_totals[pack] = pack_totals.get(pack, 0) + size
 
-    if not no_trim and "browser_action" in kept and not BROWSER_ACTION_CHILD_IDS <= kept:
-        # Whatever kept it, a browser_action whose children did not fit would
-        # refuse every call; it stays discoverable instead.
-        kept.discard("browser_action")
-        visible_chars -= catalog.entries["browser_action"].schema_chars
-        trimmed["browser_action"] = "browser_children_unavailable"
+    while not no_trim and (stranded := sorted(tool_id for tool_id in kept if not companions[tool_id] <= kept)):
+        # Whatever kept it, a tool whose companions did not fit would refuse
+        # every call; it stays discoverable instead.
+        for tool_id in stranded:
+            kept.discard(tool_id)
+            visible_chars -= catalog.entries[tool_id].schema_chars
+            trimmed[tool_id] = "companions_unavailable"
 
     trimmed_ids = tuple(sorted(trimmed))
     direct_ids = tuple(sorted(kept))

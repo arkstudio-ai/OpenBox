@@ -63,7 +63,7 @@ def args(request, human, kind="question"):
 async def test_question_tools_read_reply_replay_apply_and_keep_the_observation_historical():
     from agent.loop import _to_llm_messages
     from assistant.projection import project_main_messages
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     scope, _, request, _ = await pending()
     shown = await review(scope, request)
     ctx, lease, human, _ = await turn(scope, "Blue")

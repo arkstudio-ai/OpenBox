@@ -395,7 +395,7 @@ async def test_an_always_task_approval_is_remembered_for_its_project_and_executi
 
 async def test_request_lifecycle_replay_contains_only_refs_and_preserves_canonical_surface(call):
     from assistant.events import event_cursor, project_task_events, read_events
-    from session.agent_event_log import verify_agent_event_parity
+    from tests.unit.event_log_parity import verify_agent_event_parity
     request, binding = await register(call)
     await permissions.reply(request.id, "once", user_id=call.lease.user_id, **binding)
     await consume(call, request)

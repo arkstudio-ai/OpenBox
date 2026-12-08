@@ -168,7 +168,7 @@ class KernelExtensions:
     #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
     reaction_reasons: frozenset[str] = frozenset()
     #: Agent event kinds a product appends as evidence only: no projection is built from them
-    #: (session/agent_event_log.py keeps the kernel's own).
+    #: (session/event_fold.py keeps the kernel's own).
     evidence_kinds: frozenset[str] = frozenset()
     #: Tools whose own call may file an ordinary question (it resumes as ``question``).
     question_tools: frozenset[str] = frozenset()
@@ -518,7 +518,7 @@ class KernelExtensions:
         """Agent event kinds this product appends as evidence only, before any session is read.
 
         The event fold skips them; one it meets unregistered is refused unless the
-        event says it may be skipped (session/agent_event_log.py).
+        event says it may be skipped (session/event_fold.py).
         """
         self._open()
         kinds = frozenset(kinds)

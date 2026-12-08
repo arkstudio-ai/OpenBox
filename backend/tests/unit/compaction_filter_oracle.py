@@ -2,7 +2,7 @@
 
 This was ``session.compaction.filter_compacted``. Production never called it:
 the model context comes from the canonical event surface
-(``session.agent_event_log.load_canonical_model_surface``). Tests use it to
+(``session.request_checkpoint.load_canonical_model_surface``). Tests use it to
 check that the public Message rows a compaction leaves behind still describe
 the same boundary, summary and preserved tail.
 """

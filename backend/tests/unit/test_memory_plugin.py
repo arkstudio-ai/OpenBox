@@ -173,7 +173,7 @@ async def test_the_app_starts_and_stops_with_or_without_the_feature_plugin(
 
 
 def test_memory_text_is_stripped_from_history_without_the_feature_plugin():
-    from session.agent_event_log import strip_memory_text
+    from session.event_append import strip_memory_text
     references = [{"kind": "memory", "id": "m1", "revision": 1}]
     part = {"type": "tool", "tool": "memory_search", "output": "用户喜欢简短中文回复",
             "metadata": {"transient_memory_refs": {"references": references}}}

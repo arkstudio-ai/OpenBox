@@ -12,7 +12,7 @@ from core.config import ModelConfig, PRODUCT_CHAT_MODEL
 from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import get_messages
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 from tests.unit.test_durable_questions import state  # noqa: F401
@@ -302,7 +302,7 @@ async def test_all_chunks_and_final_summary_use_the_same_model(state, monkeypatc
     assert len(calls) > 2
     assert calls[:-1] == [("compaction_chunk", "test/main")] * (len(calls) - 1)
     assert calls[-1] == ("compaction", "test/main")
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     assert ids[0] not in {message.id for message in surface.messages}
     assert any(message.summary and message.finish for message in surface.messages)
     assert set(ids) <= {message.id for message in await get_messages("s1", user_id="u1")}
@@ -338,7 +338,7 @@ async def test_failed_chunk_never_replaces_original_history(state, monkeypatch, 
     ) == "stop"
     # A chunk cut at the output limit is asked for once more, shorter.
     assert calls == ["compaction_chunk"] * (2 if failure == "truncated" else 1)
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     assert set(ids) <= {message.id for message in surface.messages}
     assert not any(message.summary and message.finish for message in surface.messages)
 
@@ -357,7 +357,7 @@ async def test_incomplete_final_summary_keeps_the_original_context(state, monkey
     assert await compaction.process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "openai/gpt-4o", auto=False, user_id="u1",
     ) == "stop"
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     assert set(ids) <= {message.id for message in surface.messages}
     summary_attempt = (await get_messages("s1", user_id="u1"))[-1]
     assert summary_attempt.error and not summary_attempt.finish
@@ -397,7 +397,7 @@ async def test_stop_interrupts_a_silent_summary_and_preserves_history(state, mon
             await asyncio.gather(task, return_exceptions=True)
     assert closed.is_set()
     assert calls == ["compaction_chunk" if phase == "chunk" else "compaction"]
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     assert set(ids) <= {message.id for message in surface.messages}
     attempt = (await get_messages("s1", user_id="u1"))[-1]
     assert attempt.finish == "aborted" and not attempt.summary and not attempt.error
@@ -554,7 +554,7 @@ async def test_summary_reduces_adjacent_parts_until_the_final_request_fits(state
         "s1", await get_messages("s1", user_id="u1"), "test/main", auto=False, user_id="u1",
         prefix=prefix, build_messages=build_messages, abort=abort), timeout=20)
     attempt = next(m for m in await get_messages("s1", user_id="u1") if m.agent == "compaction" and m.role == "assistant")
-    surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+    surface = await load_canonical_model_surface("s1", user_id="u1")
     if outcome == "limit":
         assert (chunks, merges, finals) == (0, 0, []) and "request limit" in attempt.error["message"]
     elif outcome == "cancel":

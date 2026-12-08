@@ -18,7 +18,7 @@ from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantCommand, AssistantTask, TaskResult, TaskSubmission
 from models.message import TextPart
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_assistant_message, save_part, update_message_info
 from tests.unit.test_assistant_api import client_for
 from tests.unit.test_assistant_commands import setup_task

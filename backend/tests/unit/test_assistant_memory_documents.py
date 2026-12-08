@@ -286,7 +286,7 @@ async def test_document_derived_task_records_no_derivation_and_deletion_is_not_r
 async def test_actual_loop_reads_document_pages_and_keeps_the_derived_answer_after_delete(monkeypatch, external_io, record_property):
     from agent import processor
     from assistant.public_history import public_messages
-    from session.agent_event_log import verify_agent_event_parity
+    from tests.unit.event_log_parity import verify_agent_event_parity
     from session.session import get_messages
     from tests.unit.test_agent_loop_terminal_steps import _assert_balanced_steps
     from tests.unit.assistant_helpers import _accept, _events, _run, _runtime

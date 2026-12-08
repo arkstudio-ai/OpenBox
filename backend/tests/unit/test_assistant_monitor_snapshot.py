@@ -154,7 +154,7 @@ async def test_inflight_observation_does_not_block_renewal_or_authorize_later_di
     if get_engine().dialect.name != "postgresql":
         pytest.skip("Independent monitor/writer snapshots require PostgreSQL")
     from agent.model.llm import stream_llm
-    from session.agent_event_log import checkpoint_model_request
+    from session.request_checkpoint import checkpoint_model_request
     from tool.tool import ToolContext
 
     owner, _, workspace, _, command = await setup_task()

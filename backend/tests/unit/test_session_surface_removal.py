@@ -17,7 +17,7 @@ from db.models.session import Session as SessionORM
 from db.models.session_surface_event import SessionSurfaceEvent
 from db.models.user import User
 from session.session import delete_failed_turn, delete_messages_from, get_messages
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 
 
 async def _seed_surface() -> tuple[str, str, list[str]]:

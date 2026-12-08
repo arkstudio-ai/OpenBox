@@ -125,7 +125,7 @@ async def test_action_and_image_are_one_result_with_distinct_durable_children(br
 
 async def test_nested_image_is_on_the_next_model_surface_with_parent_result(browser_run, monkeypatch):
     from agent.loop import _to_llm_messages
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     class Oss:
         region = "cn-test"

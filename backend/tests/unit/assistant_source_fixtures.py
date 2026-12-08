@@ -6,7 +6,7 @@ re-validation, so there is no separate response receipt.
 """
 from agent.loop import _to_llm_messages
 from assistant.projection import assistant_context, project_main_messages
-from session.agent_event_log import checkpoint_model_request, load_canonical_model_surface
+from session.request_checkpoint import checkpoint_model_request, load_canonical_model_surface
 
 
 async def consume_context(ctx, *, messages=None):

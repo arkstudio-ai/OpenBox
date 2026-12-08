@@ -214,7 +214,7 @@ def test_isolated_sessions_get_no_memory_capability_with_or_without_the_feature(
 
 
 def test_memory_reads_are_transient_and_a_failing_declaration_fails_closed():
-    from session.agent_event_log import strip_memory_text
+    from session.event_append import strip_memory_text
     search = {"type": "tool", "tool": "memory_search", "output": "PRIVATE BODY", "metadata": {}}
     plain = {"type": "tool", "tool": "bash", "output": "ls output", "metadata": {}}
     with ext.use(without_memory_feature()):

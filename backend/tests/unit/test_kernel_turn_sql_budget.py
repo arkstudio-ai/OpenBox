@@ -59,12 +59,16 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # each request checkpoint reads which of the bodies it cites (system, tool set,
 # additions) its owner has already stored, inside the checkpoint's transaction,
 # and inserts only new ones; in the measured turn every body is already stored
-# (重构 6).
+# (重构 6). Raised 2026-12-09 by one statement per run, no commit: start_run
+# writes the turn the run serves onto the Driver row in its admission
+# transaction (docs/plans/run-single-lease.md, step 1); the progress marks
+# replaced the Driver checks they follow and cost nothing. Step 4 of that
+# plan removes more than this.
 BUDGET = {
-    ("baseline", "text"): (189, 51),
-    ("baseline", "tool"): (298, 88),
-    ("production", "text"): (228, 59),
-    ("production", "tool"): (338, 97),
+    ("baseline", "text"): (190, 51),
+    ("baseline", "tool"): (299, 88),
+    ("production", "text"): (229, 59),
+    ("production", "tool"): (339, 97),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

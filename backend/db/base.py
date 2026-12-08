@@ -608,7 +608,27 @@ _SINGLE_USER_ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "delivery_attempts": "INTEGER NOT NULL DEFAULT 0",
         "delivery_last_error": "TEXT",
     },
+    # Alembic revision rl7c4e1a9d35; _ensure_single_user_legacy_tables
+    # backfills them as that revision does.
+    "agent_driver_states": {
+        "turn_epoch": "INTEGER",
+        "run_origin": "VARCHAR(16)",
+        "run_progress": "BOOLEAN NOT NULL DEFAULT 0",
+    },
 }
+
+
+_SAME_RUN_EXECUTION = (
+    "FROM session_executions e WHERE e.session_id = agent_driver_states.session_id "
+    "AND e.user_id = agent_driver_states.user_id AND e.run_id = agent_driver_states.run_id"
+)
+_DESKTOP_DRIVER_BACKFILL = (
+    "UPDATE agent_driver_states SET "
+    f"turn_epoch = (SELECT e.run_generation {_SAME_RUN_EXECUTION}), "
+    f"run_origin = (SELECT e.run_origin {_SAME_RUN_EXECUTION}), "
+    f"run_progress = (SELECT e.run_progress {_SAME_RUN_EXECUTION}) "
+    f"WHERE phase <> 'idle' AND EXISTS (SELECT 1 {_SAME_RUN_EXECUTION})"
+)
 
 
 def _drop_assistant_evidence_triggers(connection):
@@ -645,6 +665,7 @@ def _ensure_single_user_legacy_tables(connection) -> None:
     )
 
     tables = set(sa.inspect(connection).get_table_names())
+    added: set[tuple[str, str]] = set()
     for table, columns in _SINGLE_USER_ADDITIVE_COLUMNS.items():
         if table not in tables:
             continue
@@ -656,6 +677,18 @@ def _ensure_single_user_legacy_tables(connection) -> None:
                 connection.exec_driver_sql(
                     f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl_type}'
                 )
+                added.add((table, name))
+
+    if ("agent_driver_states", "turn_epoch") in added and "session_executions" in tables:
+        # A run the previous desktop process left behind keeps its turn: the
+        # backfill of revision rl7c4e1a9d35, restated because desktop
+        # never runs Alembic.
+        connection.exec_driver_sql(_DESKTOP_DRIVER_BACKFILL)
+    if "session_executions" in tables:
+        connection.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_session_executions_resume_due "
+            "ON session_executions (resume_pending, next_attempt_at)"
+        )
 
     if "parts" in tables:
         connection.exec_driver_sql(
@@ -869,6 +902,9 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
             "abort_requested_at",
             "started_at",
             "updated_at",
+            "turn_epoch",
+            "run_origin",
+            "run_progress",
         }
     ),
     "agent_inbox_items": frozenset(

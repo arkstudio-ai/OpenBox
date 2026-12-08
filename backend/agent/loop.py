@@ -1765,7 +1765,7 @@ async def _prepare_provider_attempt(
     provider_step.frozen, provider_step.compact, provider_step.error = None, False, None
     if budget is not None:
         budget.check()
-    await assert_current()
+    await assert_current(progress=True)
     await question_runtime.assert_current("request", progress=True)
     if refresh_memory:
         for contribution in request_material.contributions:

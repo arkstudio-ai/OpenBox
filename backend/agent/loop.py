@@ -1105,6 +1105,8 @@ async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | N
         )
     if getattr(scope.workflow, "initial_tool_ids", None) is not None:
         signals = replace(signals, workflow_direct=scope.workflow.initial_tool_ids)
+    if required := getattr(scope.workflow, "required_tool_ids", frozenset()):
+        signals = replace(signals, required_tool_ids=required)
     if (portable and request.agent.name == "build" and len(request.inputs.msgs) == 1
             and is_plain_greeting(r.inputs.turn_input) and r.session.kind == "normal"
             and not r.session.parent_id and not r.session.light_entry and not r.session.light_production):
@@ -1545,7 +1547,13 @@ async def _measure_tool_payload(r: _Run, request: _StepRequest) -> "_StepFlow | 
         request.tools.provider_tools, request.tools.catalogue.runtime, request.tools.native_plan, request.tools.binding.dialect, request.llm_messages,
     )
     exposure_config = r.config.tool_exposure
+    # A workflow's trusted state can require tools this step must offer; a
+    # step without them is refused like an oversized catalogue, never sent.
+    unavailable_required = (frozenset(getattr(request.tools.catalogue.scope.workflow, "required_tool_ids", ()))
+                            - request.tools.catalogue.runtime.step_executable_ids)
     try:
+        if unavailable_required:
+            raise RuntimeError(f"Required workflow tools are unavailable: {', '.join(sorted(unavailable_required))}")
         enforce_serialized_payload_limits(
             exposure_mode=request.tools.exposure_mode,
             catalogue_wire_chars=payload.catalogue_wire_chars,
@@ -1558,8 +1566,12 @@ async def _measure_tool_payload(r: _Run, request: _StepRequest) -> "_StepFlow | 
         # step, fail identically and finally leave the turn "aborted"
         # with no explanation. Close it once, visibly, before any
         # provider request or tool execution.
-        log.error("Tool definition budget refused session=%s agent=%s: %s",
+        log.error("Tool exposure refused session=%s agent=%s: %s",
                   r.session_id, request.agent.name, budget_error)
+        if unavailable_required:
+            return await _stop_before_provider(r, agent=request.agent.name, model=r.model_id,
+                code="REQUIRED_WORKFLOW_TOOL_UNAVAILABLE",
+                message="当前制作所需的工具暂时不可用。已保存的素材和制作进度可以在恢复后继续使用。")
         return await _stop_before_provider(r, agent=request.agent.name, model=r.model_id,
             code="TOOL_DEFINITION_BUDGET",
             message="这一步需要的工具说明超出了当前模型请求的上限，尚未发送给模型，也没有执行任何工具。"

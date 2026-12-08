@@ -101,6 +101,7 @@
     "error": "空间详情加载失败，请稍后重试。",
     "notFound": "找不到这个空间，它可能从未存在。",
     "deleted": "已删除",
+    "creativeTeam": "创意团队成员 · 不限额",
     "readOnly": "该账号或空间不可操作，历史账单仍可查看。",
     "fields": {
       "kind": "类型",
@@ -163,6 +164,10 @@
     "grant": "开通 / 续期",
     "change": "调整订阅",
     "cancel": "终止订阅",
+    "creativeOn": "加入创意团队",
+    "creativeOff": "移出创意团队",
+    "creativeOnHint": "创意团队成员不限对话额度、不限积分：用量照常按价记录，但不扣余额、不受额度限制，成片不加水印。不更改订阅。",
+    "creativeOffHint": "移出后立即恢复按订阅额度和积分余额计费；此前的用量记录保留，本周已用的对话额度照常计入。",
     "currentBalance": "当前余额：{{balance}} 积分",
     "creditsAmount": "充值积分数",
     "creditsLimit": "大于 0，最多 1,000,000 积分，支持 6 位小数。",
@@ -213,6 +218,9 @@
     "result": "变更结果",
     "empty": "暂无管理操作记录。",
     "grant_credits": "充值积分",
+    "set_creative_team": "创意团队成员",
+    "creativeOn": "已加入创意团队（不限额）",
+    "creativeOff": "已移出创意团队",
     "grant_subscription": "开通 / 续期",
     "change_subscription": "调整订阅",
     "cancel_subscription": "终止订阅"

@@ -44,15 +44,19 @@ class GPTQuota:
     limit: Decimal
     used: Decimal = Decimal(0)
     reset_at: datetime | None = None
+    #: Creative team workspace: usage is still counted, nothing is refused.
+    unlimited: bool = False
 
     def public(self) -> dict:
+        if self.unlimited:
+            return {"used_percent": 0, "reset_at": None, "unlimited": True}
         return {
             "used_percent": min(100, int(self.used * 100 / self.limit)) if self.limit > 0 else 100,
             "reset_at": self.reset_at,
         }
 
     async def require_available(self, user_id: str | None) -> None:
-        if self.used >= self.limit:
+        if not self.unlimited and self.used >= self.limit:
             raise GPTQuotaExceeded(self.reset_at, await ui_language_for(user_id))
 
 
@@ -103,6 +107,10 @@ async def quotas_for_workspaces(db: AsyncSession, workspace_ids: list[str], at: 
         for workspace_id, used in rows:
             quota = quotas[workspace_id]
             quotas[workspace_id] = GPTQuota(quota.limit, used, quota.reset_at)
+    from billing.creative_team import creative_team_workspaces
+    for workspace_id in await creative_team_workspaces(db, workspace_ids):
+        quota = quotas[workspace_id]
+        quotas[workspace_id] = GPTQuota(quota.limit, quota.used, quota.reset_at, unlimited=True)
     return quotas
 
 

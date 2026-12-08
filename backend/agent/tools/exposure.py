@@ -170,6 +170,8 @@ class ExposureSignals:
     only_standalone_video_jobs: bool = False
     opening_greeting: bool = False
     workflow_direct: frozenset[str] | None = None
+    # Tools the product workflow's trusted state needs this step (StepWorkflow.required_tool_ids).
+    required_tool_ids: frozenset[str] = frozenset()
 
 
 def _normalized_schema(tool: ToolInfo) -> dict:
@@ -532,6 +534,13 @@ def portable_plan(
         if entry and entry.source == "builtin" and entry.plane == "platform" and tool_id not in direct:
             direct.add(tool_id)
             reasons[tool_id] = "turn_reuse"
+
+    # Only trusted workflow state can require a tool already allowed for this step.
+    for tool_id in signals.required_tool_ids & eligible:
+        entry = catalog.entries[tool_id]
+        if entry.source == "builtin" and entry.plane == "platform":
+            direct.add(tool_id)
+            reasons[tool_id] = "required"
 
     # B4: the tool packs' most-used deferred built-ins ride along. The budgeter keeps them only while the
     # resident definitions, the A3 listing and they fit resident_hard_chars,

@@ -38,6 +38,8 @@ export interface SubscriptionRow {
   queued_count: number
   balance: string | null
   last_paid_at: string | null
+  /** Creative team: metered, never limited or debited. */
+  creative_team?: boolean
 }
 
 /** One `payment_orders` row as the operator view returns it — no checkout URL. */
@@ -112,6 +114,7 @@ export interface WorkspaceBillingDetail {
   owner: UserBrief | null
   member_count: number
   balance: string | null
+  creative_team?: boolean
   plan_id: string
   subscription: SubscriptionTerm | null
   /** Terms that start in the future, ascending. */
@@ -136,9 +139,10 @@ export interface BillingOperation {
   before_balance: string | null
   balance: string | null
   subscription: SubscriptionTerm | null
+  creative_team?: boolean | null
 }
 
-export type BillingActionKind = "credits" | "grant" | "change" | "cancel"
+export type BillingActionKind = "credits" | "grant" | "change" | "cancel" | "creativeOn" | "creativeOff"
 export interface BillingWrite {
   actorId: string
   workspaceId: string
@@ -152,6 +156,7 @@ export interface BillingWrite {
     cycle?: string
     ends_at?: string
     expected_revision?: string
+    enabled?: boolean
   }
 }
 

@@ -11,6 +11,7 @@ description: 在 OpenBox 通过已选的云端 MiniMax H3 或已部署的 ComfyU
 | 本次实际模型 | 调用说明 |
 |---|---|
 | `JusuanHub-MiniMax-H3` | [云端 MiniMax](references/cloud.md) |
+| `Metaso-MiniMax-H3` | [云端 MiniMax](references/cloud.md) |
 | `ComfyUI-MiniMax-H3` | [部署的 ComfyUI](references/comfyui.md) |
 
 ## 从已确认的分镜开始

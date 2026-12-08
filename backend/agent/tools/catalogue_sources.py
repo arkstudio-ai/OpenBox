@@ -15,6 +15,9 @@ class StepWorkflow:
     # An explicitly bound workflow may narrow the history and initial tool catalogue.
     read_scope = None
     initial_tool_ids = None
+    # Tools the workflow's trusted state needs this step: placed directly, and
+    # the step is refused before any provider request when one is unavailable.
+    required_tool_ids = frozenset()
 
     def tools(self, tools, *, for_prompt=False):
         return tools

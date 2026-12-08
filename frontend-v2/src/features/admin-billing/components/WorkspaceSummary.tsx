@@ -33,6 +33,7 @@ export function WorkspaceSummary({ detail }: { detail: WorkspaceBillingDetail })
                 {t("workspace.deleted")}
               </StatusPill>
             )}
+            {detail.creative_team && <StatusPill tone="ok">{t("workspace.creativeTeam")}</StatusPill>}
           </div>
           <p className="text-2xs text-n500 mt-1 truncate font-mono">{workspace.id}</p>
         </div>

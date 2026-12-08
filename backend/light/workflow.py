@@ -4,7 +4,7 @@ from dataclasses import replace
 from agent.extensions import set_plugin_state
 from core.log import create_logger
 from light import production_form
-from light.fixed_template import for_form
+from light.fixed_template import for_form, tool_stage
 from light.video_language import render_output_language
 from video.providers.jusuanhub import MODEL as CLOUD_H3
 from video.tools import set_guided_video_render, set_production_output_language
@@ -22,6 +22,8 @@ class ProductionTurn:
         run = (session.light_production.get("run") or {}) if self.compact_generated else {}
         self.cloud_route = ((CLOUD_H3, run.get("video_resolution") or getattr(session, "video_resolution", None))
                             if run.get("video_model") == CLOUD_H3 else None)
+        # A fixed template's render films its slots first, then composes (refresh_step).
+        self.fixed_stage = None
 
     async def prepare_turn(self, *, run_fence=None, grouped=False):
         if self.action or not self.session or not getattr(self.session, "light_production", None):
@@ -35,6 +37,19 @@ class ProductionTurn:
 
     async def refresh_step(self):
         self.requires_tool = await production_form.refresh_copy_check(self.session, self.action)
+        self.fixed_stage = None
+        form = getattr(self.session, "light_production", None) or {}
+        template = for_form(form) if self.compact_generated else None
+        if template and (form.get("run") or {}).get("copy_fit") not in {"pending", "review"}:
+            # Saved jobs decide the stage, so a new or resumed turn makes the same tool choice.
+            self.fixed_stage = await tool_stage(template, user_id=self.session.user_id, session_id=self.session.id)
+
+    @property
+    def required_tool_ids(self):
+        """The one tool a fixed template's current stage needs (StepWorkflow.required_tool_ids)."""
+        if self.fixed_stage is None:
+            return frozenset()
+        return frozenset({"video_generate" if self.fixed_stage == "generate" else "video_compose"})
 
     @staticmethod
     def use_asset_references(session, origin_ref):
@@ -52,7 +67,7 @@ class ProductionTurn:
 
     def tools(self, tools, *, for_prompt=False):
         action = None if for_prompt else self.action
-        allowed = production_form.restrict_guided_tools(tools, self.session, action)
+        allowed = production_form.restrict_guided_tools(tools, self.session, action, fixed_stage=self.fixed_stage)
         if self.cloud_route:
             from video.tools.guided import cloud_h3_tool
             allowed = {name: cloud_h3_tool(tool) if tool.id == "video_generate" else tool

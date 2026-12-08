@@ -187,6 +187,7 @@
     "kindFilter": "Kind",
     "allKinds": "All kinds",
     "paymentRegionNote": "Online payment is not available in your region. Ask an administrator to enable a plan or add credits for you.",
+    "videoUnlimited": "Unlimited video credits",
     "videoBalanceShort": "{{value}} video credits"
   },
   "orders": {
@@ -203,6 +204,7 @@
     "closeOldCashier": "This order is cancelled. Close any earlier Alipay checkout and do not pay there."
   },
   "quota": {
+    "unlimited": "Creative team · unlimited chat",
     "weeklyUsed": "{{percent}}% of weekly GPT quota used",
     "trialUsed": "{{percent}}% of GPT trial used",
     "reset": "Resets {{date}} Beijing time",

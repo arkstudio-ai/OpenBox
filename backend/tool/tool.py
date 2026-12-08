@@ -5,11 +5,14 @@ import asyncio
 import time
 import posixpath
 from dataclasses import dataclass, field
-from typing import Any, Callable, Awaitable
+from typing import TYPE_CHECKING, Any, Callable, Awaitable
 
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
+
+if TYPE_CHECKING:
+    from light.fixed_template import FixedTemplate
 
 log = create_logger("tool")
 
@@ -19,6 +22,10 @@ class ToolResult(BaseModel):
     title: str = ""
     output: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @classmethod
+    def failure(cls, title: str, output: str, code: str, **metadata) -> ToolResult:
+        return cls(title=title, output=output, metadata={**metadata, "error": True, "failure_code": code})
 
 
 @dataclass
@@ -44,6 +51,7 @@ class ToolContext:
     production_target_duration: float | None = None
     production_video_spec: dict | None = None
     production_template_workflow: dict | None = None
+    fixed_video_template: FixedTemplate | None = None
     production_output_language: str = ""  # Also applies to subsequent edits in this conversation.
     agent_id: str = ""
     # Bound by the loop for attribution, never accepted from tool arguments.

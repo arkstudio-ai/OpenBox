@@ -1148,7 +1148,9 @@ async def test_voiceover_over_a_spoken_take_is_refused_with_the_line_named(env):
     timeline = _timeline(aid)
     timeline["audio"] = [{"voiceover": {"text": "另一套旁白"}, "from_sec": 0, "to_sec": 4}]
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
-    assert result.metadata == {"valid": False}
+    assert result.metadata["valid"] is False
+    assert result.metadata["error"] is True
+    assert result.metadata["failure_code"] == "composition_validation_failed"
     assert "今天教你三招" in result.output and "no_speech=true" in result.output
 
 

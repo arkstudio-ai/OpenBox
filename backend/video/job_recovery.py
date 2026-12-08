@@ -336,6 +336,10 @@ SEGMENT_FAILED_PROMPT = "视频任务 {job_id} 生成失败。用 video_generate
 REVIEW_RESUME_PROMPT = ("系统提示：本次制作已提交的镜头已结束后台验收。用 video_generate(action=status) 查看作业 ID，"
     "把尚待交付的镜头一起传给 video_generate(action=await_ready, job_ids=[...]) 取回画面、对白和字幕时间，"
     "继续本次制作。已验收片段复用回执。关联作业 {job_id}。")
+FIXED_TEMPLATE_RESUME_PROMPT = (
+    '系统提示：固定模板的后台镜头有了结果。调用 video_generate(action="await_ready") 读取本次制作的镜头结果。'
+    '按已确认的镜头继续制作，素材齐备后用 video_compose(action="submit", template_stage="final") 导出成片。'
+)
 
 COMPOSE_RESUME_PROMPT = (
     "系统提示：合成任务 {job_id} 已在后台完成。用 video_compose(action=\"status\", job_id=\"{job_id}\") 取回成片，"
@@ -532,6 +536,7 @@ async def _accept_idle_completion(job, request):
     from agent.inbox import accept_inbox_item_locked
     from db.base import get_db_session
     from db.models.video_job import VideoJob
+    from light.fixed_template import for_form as fixed_template_for_form
     from session.agent_event_log import prepare_agent_event_write
     from video.compose_recovery import BUSY_STATUSES
 
@@ -555,6 +560,8 @@ async def _accept_idle_completion(job, request):
             if not delivered:
                 request["origin_ref"] = {**(request.get("origin_ref") or {}),
                                          "entrypoint": "light_video_resume", "job_prefix": scope}
+                if session.light_entry == "video" and fixed_template_for_form(session.light_production):
+                    request["prompt"] = FIXED_TEMPLATE_RESUME_PROMPT
             if delivered:
                 current.result_data = {**current.result_data, "completion_delivery_pending": False}
                 return None

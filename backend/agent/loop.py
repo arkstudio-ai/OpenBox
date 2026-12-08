@@ -1584,8 +1584,11 @@ async def run_loop(
                 inherited_authority,
             )
             from light.production_form import refresh_copy_check, restrict_guided_tools, turn_action, turn_instruction
+            from light.fixed_template import for_form as fixed_template_for_form
             guided_action = turn_action(session, last_user)
             copy_check_pending = await refresh_copy_check(session, guided_action)
+            fixed_video_template = (fixed_template_for_form(session.light_production)
+                                    if guided_action == "render" and session.light_entry == "video" else None)
             eligible_tools = restrict_guided_tools(eligible_tools, session, guided_action)
             assistant_view = None
             if session.kind == "assistant":
@@ -1731,6 +1734,7 @@ async def run_loop(
                 if guided_action == "render" and session.light_entry == "video" else None,
                 production_template_workflow=((session.light_production or {}).get("media_template") or {}).get("workflow")
                 if guided_action == "render" and session.light_entry == "video" else None,
+                fixed_video_template=fixed_video_template,
                 production_output_language=render_output_language(session),
                 workspace_id=session.workspace_id,
                 project_id=session.project_id or "",
@@ -2260,6 +2264,7 @@ async def run_loop(
                     provider_replay_by_message=provider_replay_by_message,
                     memory_projection_verified=True,
                     assistant_projection_verified=assistant_view is not None,
+                    fixed_template_skill=fixed_video_template is not None,
                 )
                 # Before any reminder, so the recall block keeps one position
                 # while this turn's steps add messages after it. Compaction
@@ -4039,6 +4044,15 @@ async def _resolve_history_tool_names(
     return resolved
 
 
+def _project_fixed_template_skill(part: dict) -> dict:
+    if (part.get("type") != "tool" or (part.get("canonical_tool_id") or part.get("tool")) != "skill"
+            or (part.get("input") or {}).get("skill") != "light-video"):
+        return part
+    output = "The single-clip instructions apply to the previous topic. Use the current fixed-template skill."
+    state = part.get("state")
+    return {**part, "output": output, **({"state": {**state, "output": output}} if isinstance(state, dict) else {})}
+
+
 def _to_llm_messages(
     msgs: list[MessageWithParts],
     user_id: str = "default",
@@ -4047,6 +4061,7 @@ def _to_llm_messages(
     provider_replay_by_message: Mapping[str, list[dict]] | None = None,
     memory_projection_verified: bool = False,
     assistant_projection_verified: bool = False,
+    fixed_template_skill: bool = False,
 ) -> list[dict]:
     """Convert internal messages to LLM API format.
 
@@ -4099,6 +4114,8 @@ def _to_llm_messages(
         parsed = [guard_assistant_read(part, allow_revalidated=assistant_projection_verified) for part in parsed]
         from tool.read import project_text_read_part
         parsed = [project_text_read_part(part) for part in parsed]
+        if fixed_template_skill:
+            parsed = [_project_fixed_template_skill(part) for part in parsed]
 
         if role == "user":
             text_parts = []
@@ -4218,7 +4235,8 @@ def _to_llm_messages(
                             for key, value in tool_input.items()
                         }
                         if tool_status == "error":
-                            if isinstance(tool_metadata, dict) and tool_metadata.get("validation_failed"):
+                            if isinstance(tool_metadata, dict) and (tool_metadata.get("validation_failed")
+                                                                    or tool_metadata.get("preserve_output")):
                                 replay_output = tool_output or tool_error or "Unknown validation error"
                             else:
                                 replay_output = f"[Error] {(tool_error or 'Unknown error')[:200]}"
@@ -4321,7 +4339,7 @@ def _to_llm_messages(
                         if tool_status == "error":
                             if (
                                 isinstance(tool_metadata, dict)
-                                and tool_metadata.get("validation_failed")
+                                and (tool_metadata.get("validation_failed") or tool_metadata.get("preserve_output"))
                             ):
                                 # Validation tools return a structured repair
                                 # recipe.  Truncating it like an exception is

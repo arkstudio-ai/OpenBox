@@ -53,6 +53,9 @@ class VideoComposeArgs(BaseModel):
     timeline: dict[str, Any] | None = None
     music: MusicSelection | None = None
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180)
+    template_stage: Literal["master", "final"] | None = Field(default=None, description=(
+        "For a fixed template, selects the master or final export. The server sets the task key, shots and edit cuts."
+    ))
     #: Name for the finished file; sanitised, ``.mp4`` enforced.
     filename: str | None = Field(default=None, max_length=200)
     job_id: str | None = Field(default=None, max_length=96)
@@ -73,12 +76,12 @@ class VideoComposeArgs(BaseModel):
                 raise ValueError("replace_music reuses the original cuts; send only the new music")
             return self
         if self.action in ("validate", "submit"):
-            if self.timeline is None:
+            if self.timeline is None and not self.template_stage:
                 raise ValueError(f"{self.action} requires timeline")
-            if self.action == "submit" and not self.idempotency_key:
+            if self.action == "submit" and not (self.idempotency_key or self.template_stage):
                 raise ValueError("submit requires idempotency_key to prevent duplicate billing")
             return self
-        if not self.job_id:
+        if not self.job_id and not (self.action == "await_ready" and self.template_stage):
             raise ValueError(f"{self.action} requires job_id")
         return self
 
@@ -321,6 +324,51 @@ def _oss_or_refuse():
         ) from exc
 
 
+async def _fixed_template_timeline(raw: dict, ctx: ToolContext) -> Timeline:
+    from light.fixed_template import shot_jobs
+    from light.media_video_spec import ratio
+
+    template = ctx.fixed_video_template
+    jobs = await shot_jobs(ctx, template)
+    pending = [f"cut-{n}" for n in template.generation_slots
+               if n not in jobs or jobs[n][1].status != "completed" or not jobs[n][1].output_asset_id]
+    if pending:
+        raise ComposeRefusal("Wait for the confirmed template slots before assembling: " + ", ".join(pending))
+    hints = {shot.get("asset"): shot for shot in raw.get("shots", []) if isinstance(shot, dict)
+             and isinstance(shot.get("asset"), str)} if isinstance(raw.get("shots"), list) else {}
+    workflow = template.workflow or {}
+    cuts = workflow.get("steps", {}).get(workflow.get("root"), {}).get("shots", [])
+    shots = []
+    for index, (start, end) in enumerate(template.spans):
+        following = template.spans[index + 1][0] if index + 1 < len(template.spans) else end
+        overlap = round(max(0, end - following), 4)
+        end = max(end, following)
+        if index + 1 in jobs:
+            asset = jobs[index + 1][1].output_asset_id
+            allowed = {"in_sec", "speed", "fit", "volume", "move", "filter", "backdrop"}
+            hint = {k: v for k, v in hints.get(asset, {}).items() if k in allowed}
+            speed = hint.get("speed", 1)
+            if not isinstance(speed, (int, float)):
+                raise ComposeRefusal(f"The source speed for cut-{index + 1} must be a number.")
+        else:
+            asset = template.spec.get("original_asset_id")
+            if not asset:
+                raise ComposeRefusal("The selected template's original video is unavailable.")
+            hint, speed = {"in_sec": start}, 1
+        shot = {"asset": asset, "duration_sec": round((end - start) * speed, 4), **hint}
+        if overlap:
+            saved = cuts[index].get("transition_out") if len(cuts) == len(template.spans) else None
+            shot["transition_out"] = {"type": (saved or {}).get("type", "fade"), "seconds": overlap}
+        shots.append(shot)
+    canvas = raw.get("canvas")
+    aspect = template.spec.get("aspect_ratio")
+    if aspect and (not isinstance(canvas, dict) or ratio(canvas.get("width"), canvas.get("height")) != aspect):
+        width, height = map(int, aspect.split(":"))
+        scale = max(1, 1280 // max(width, height))
+        canvas = {"width": width * scale, "height": height * scale}
+    return _parse_timeline({**raw, "shots": shots, **({"canvas": canvas} if canvas is not None else {})})
+
+
 async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, inherited_music=None):
     from video import bgm_library, music_catalog, netease_music
 
@@ -337,8 +385,13 @@ async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, in
         from light.production_narration import compose_plan
 
         confirmed = await compose_plan(ctx, args.idempotency_key, oss.host)
-        timeline = confirmed or _parse_timeline(args.timeline or {})
-        if confirmed and args.music:
+        if confirmed:
+            timeline = confirmed
+        elif getattr(ctx, "fixed_video_template", None):
+            timeline = await _fixed_template_timeline(args.timeline or {}, ctx)
+        else:
+            timeline = _parse_timeline(args.timeline or {})
+        if (confirmed or getattr(ctx, "fixed_video_template", None)) and args.music:
             args = args.model_copy(update={"music": args.music.model_copy(update={"cut_after": []})})
 
     if inherited_music is not None:
@@ -429,7 +482,8 @@ async def _execute_validate(args: VideoComposeArgs, ctx: ToolContext) -> ToolRes
         _require_target_duration(timeline, ctx)
         compiled = _compile(timeline, output_url=f"https://{oss.host}/assets/{ctx.user_id}/validate/preview.mp4")
     except Exception as exc:
-        return ToolResult(title="Timeline rejected", output=_public(exc), metadata={"valid": False})
+        return ToolResult.failure("Timeline rejected", _public(exc), "composition_validation_failed",
+                                  valid=False, validation_failed=True)
     lines = ["valid=true", f"duration_sec={compiled.duration_sec}", f"shots={len(timeline.shots)}",
              f"captions={len(timeline.captions)}", f"texts={len(timeline.texts)}",
              f"output={timeline.canvas.width}x{timeline.canvas.height}"]
@@ -485,7 +539,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         timeline, music_data = await _prepare_timeline(args, ctx, oss, inherited_music=inherited_music)
         _require_target_duration(timeline, ctx)
     except Exception as exc:
-        return ToolResult(title="Composition refused", output=_public(exc))
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused")
 
     # The output key is only known once the asset row exists, and the compiled
     # request (hence its hash and token) includes that key. So reserve first
@@ -495,7 +549,8 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     resolved = timeline.model_dump(mode="json")
     style = music_data.get("music_style")
     request_hash = vp.content_hash(
-        {"timeline": args.timeline, "music_style": style, "track_id": args.music.track_id if args.music else None}
+        {"timeline": music_data.get("edit_timeline", resolved) if getattr(ctx, "fixed_video_template", None) else args.timeline,
+         "music_style": style, "track_id": args.music.track_id if args.music else None}
         if style else resolved
     )
     try:
@@ -505,7 +560,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             request_hash=request_hash,
         )
     except RuntimeError as exc:
-        return ToolResult(title="Composition refused", output=str(exc))
+        return ToolResult.failure("Composition refused", str(exc), "composition_refused")
     if not created:
         return await _status_result(job, asset, ctx, is_wait=False, args=args,
                                     title="Composition already submitted with this idempotency_key")
@@ -519,7 +574,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     except Exception as exc:
         await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
         await vp._mark_asset(asset.id, status="failed")
-        return ToolResult(title="Composition refused", output=_public(exc))
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused")
 
     try:
         from autopilot import ledger as _autopilot
@@ -558,7 +613,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     except Exception as exc:
         await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
         await vp._mark_asset(asset.id, status="failed")
-        return ToolResult(title="Composition refused", output=_public(exc), metadata={"job_id": job.id, "budget_stop": True})
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused", job_id=job.id, budget_stop=True)
     try:
         from agent.trajectory import service_scope, register_owned_media_inputs
         asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
@@ -577,7 +632,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
     except Exception as exc:
         await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
         await vp._mark_asset(asset.id, status="failed")
-        return ToolResult(title="Composition submit failed", output=_public(exc), metadata={"job_id": job.id})
+        return ToolResult.failure("Composition submit failed", _public(exc), "composition_submit_failed", job_id=job.id)
     await vp._update_job(job.id, status="in_progress", provider_task_id=provider_job_id, started_at=_now(), attempt=1)
     job = await vp._owned_job(job.id, ctx, KIND)
     extra = [f"warning={w}" for w in compiled.warnings]
@@ -600,7 +655,7 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
 
     job = await vp._owned_job(args.job_id or "", ctx, KIND)
     if not job:
-        return ToolResult(title="Composition job not found", output="No owned composition job has that job_id.")
+        return ToolResult.failure("Composition job not found", "No owned composition job has that job_id.", "composition_job_not_found")
     asset = await vp._job_asset(job)
 
     if args.action == "retry_delivery":
@@ -1064,6 +1119,9 @@ async def _status_result(job, asset, ctx: ToolContext, *, is_wait: bool, args: V
     }
     if polling_paused:
         metadata.update({"polling_paused": True, "next_check_after_seconds": _DEFERRED_RECHECK_SECONDS, "do_not_resubmit": True})
+    if job.status in {"failed", "cancelled"}:
+        code = (job.result_data or {}).get("failure_code") or "composition_failed"
+        return ToolResult.failure(title, "\n".join(lines), code, **metadata)
     return ToolResult(title=title, output="\n".join(lines), metadata=metadata)
 
 
@@ -1112,6 +1170,29 @@ def _now() -> datetime:
 
 
 async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited_music=None) -> ToolResult:
+    template = getattr(ctx, "fixed_video_template", None)
+    stage_actions = {"validate", "submit", "await_ready"}
+    if args.template_stage and (not template or args.action not in stage_actions):
+        return ToolResult.failure("Template edit unavailable", "Open the current fixed-template render.", "invalid_template_stage")
+    if template and args.action in stage_actions:
+        from tool import video_production as vp
+
+        await ctx.assert_run_current()
+        stage = args.template_stage or ("master" if args.idempotency_key == template.compose_key("master") else "final")
+        key = template.compose_key(stage)
+        args = args.model_copy(update={"idempotency_key": key})
+        if args.action in {"submit", "await_ready"}:
+            existing = await vp._existing_job_for_key(ctx, KIND, key)
+            if existing and existing.session_id != ctx.session_id:
+                return ToolResult.failure("Composition key unavailable", "Resume this export in its original conversation.",
+                                          "composition_key_conflict")
+            if args.action == "await_ready":
+                if existing is None:
+                    return ToolResult.failure("Template composition not submitted", "Submit this export before waiting.",
+                                              "missing_template_composition")
+                args = args.model_copy(update={"job_id": existing.id})
+            elif existing:
+                return await _status_result(existing, await vp._job_asset(existing), ctx, is_wait=False, args=args)
     if args.action == "schema":
         return await _execute_schema()
     if args.action == "validate":
@@ -1138,7 +1219,9 @@ idempotency_key to preserve all cuts of a completed composition in this chat. \
 job_id may be omitted to use the latest completed cut. Shots \
 reference asset_ids from video_generate or share_file; assets never leave the \
 account. Use action="validate" first: it is free and reports duration and \
-warnings. Then submit and use await_ready(job_id) once for the finished playable cut. Use retry_delivery(job_id) after a watermark failure to reuse the render."""
+warnings. Then submit and use await_ready(job_id) once for the finished playable cut. For a confirmed fixed template, \
+pass template_stage (final or master); omit the key, shot list and wait job ID. \
+Use retry_delivery(job_id) after a watermark failure to reuse the render."""
 
 video_compose_tool = define_tool(
     "video_compose",

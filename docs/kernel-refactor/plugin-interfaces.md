@@ -22,7 +22,7 @@
 
 Assistant 的计划选择器可在请求构造时通过 `validate_request` 复核计划来源，通过 `revision_fragment` 提供复查提示。会话类型可实现 `authorize_tool`，用持久化归属判定工具调用能否继续进入权限流程。预算可用 `final_reply_prompt` 提供收尾提示。[请求分发](../../backend/agent/extensions/runs.py) · [工具准入](../../backend/agent/hooks.py) · [Assistant 会话策略](../../backend/assistant/session_kind.py)
 
-权限审批仍在进程内等待，经 Redis 转发答复，300 秒过期；提问却是持久的，助理为此用 `ApprovalInteraction` 搭了自己的持久审批。把审批改成意图为 `approval` 的持久提问卡片、重启后和提问一样续上，推迟到重新设计运行归属的那一批，与重构 1 的第二步一起设计（[修复计划](../plans/v2-review-fixes.md#八会话恢复与子-agent)重构 25）。[权限请求](../../backend/permission/permission.py) · [助理的持久审批](../../backend/assistant/permission_requests.py)
+权限审批仍在进程内等待，经 Redis 转发答复，300 秒过期；提问却是持久的，助理为此用 `ApprovalInteraction` 搭了自己的持久审批。把审批改成意图为 `approval` 的持久提问卡片、重启后和提问一样续上，推迟到重新设计运行归属的那一批，与重构 1 的第二步一起设计（[修复计划](../plans/v2-review-fixes.md#八会话恢复与子-agent)重构 25，设计稿见[持久审批](../plans/durable-approvals.md)）。[权限请求](../../backend/permission/permission.py) · [助理的持久审批](../../backend/assistant/permission_requests.py)
 
 内核按名字或 `getattr` 读取的可选成员也登记在[注册校验](../../backend/agent/extensions/validation.py)的接口表里，接口数和成员数的上限在[结构检查](../../backend/tests/unit/test_kernel_structure.py)里，只减不增。
 

@@ -1,6 +1,6 @@
 ---
 name: light-video
-description: The Light home's 做一条视频 — one 15-second vertical clip for a small shop from a picked style and 0–3 photos, generated in the cloud with the shop name overlaid. Needs no desktop, so it works on the free plan. Use for single clips in chat or on the Light 做一条视频 page. Spoken presenter videos and multi-shot cuts use video-production.
+description: Make one 15-second vertical clip from a picked style and 0–3 photos, in chat or on the Light 做一条视频 page, generated in the cloud with the shop name overlaid; needs no desktop. Use fixed-template-video for an App-approved creator template with locked cuts, and video-production for open multi-shot or presenter videos.
 allowed-tools:
   - question
   - example_pick
@@ -9,6 +9,8 @@ allowed-tools:
 ---
 
 # 做一条视频（Light）
+
+Use this skill for the single-clip topic flow. The App selects separate instructions for an approved template render.
 
 One clip, made the way the first video is made: the style the owner picked in
 the gallery plus their photo become a single generation, then the shop name

@@ -32,7 +32,7 @@ void main() {
         final plan = BillingPlan.fromJson(json);
         final prices = json['prices_fen'] as Map<String, dynamic>;
         expect(plan.monthlyPriceFen, prices['monthly']);
-        expect(plan.yearlyPriceFen, prices['yearly']);
+        expect(plan.yearlyPriceFen, prices['yearly'] ?? 0);
       }
       expect(formatFen(0), '0');
       expect(formatFen(10), '0.1');

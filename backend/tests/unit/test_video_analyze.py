@@ -164,6 +164,32 @@ async def test_direct_media_url_is_sampled_transcribed_analysed_and_cached(env):
     assert forced.metadata.get("cached") is None and _kv(forced)["job_id"] != kv["job_id"]
 
 
+async def test_autopilot_reserves_transcription_and_blocks_another_analysis(env, monkeypatch):
+    from autopilot import ledger
+    from autopilot.tiers import minimum_credits_per_video
+    from billing.media import quote_transcription
+    from core.config import get_config
+
+    from unittest.mock import AsyncMock
+    transcribe = AsyncMock(wraps=va._transcribe)
+    monkeypatch.setattr(va, "_transcribe", transcribe)
+    ctx, _ = await _ctx(FakeSandbox())
+    ctx.session_id = uuid.uuid4().hex
+    cap = minimum_credits_per_video("medium")
+    price = quote_transcription(get_config().video_transcription.model, 25.3).credits
+    run = ledger.start(session_id=ctx.session_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                       template={"credits_cap_per_run": str(cap)})
+    ledger.guard_paid_step(ctx.session_id, kind="generation", credits=cap - price)
+
+    first = await execute(VideoAnalyzeArgs(source="https://v11-weba.douyinvod.com/abc/video.mp4"), ctx)
+    assert first.metadata["status"] == "completed"
+    assert run.reserved == cap and run.reservations[-1].kind == "transcription"
+    assert run.reservations[-1].credits == price
+    next_result = await execute(VideoAnalyzeArgs(source="https://v11-weba.douyinvod.com/def/video.mp4"), ctx)
+    assert next_result.metadata["budget_stop"] and next_result.metadata["status"] == "failed"
+    transcribe.assert_awaited_once()
+
+
 async def test_own_bucket_url_is_signed_for_ffmpeg_and_cached_by_unsigned_key(env):
     """A bare URL into the private asset bucket 403s in ffprobe; it must be presigned,
     and the cache key must be the stable unsigned object so a re-run hits the cache."""

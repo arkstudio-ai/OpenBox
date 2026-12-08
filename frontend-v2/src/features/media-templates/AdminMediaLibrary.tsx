@@ -13,16 +13,21 @@ import {
   useMediaScope,
   type Entry,
   type MediaStatus,
+  type Production,
   type Review,
   type Template,
 } from "./api"
+import { GuidedProduction } from "./GuidedProduction"
 import { button, field, Preview, primary, useMediaText } from "./shared"
 
 const states: MediaStatus[] = ["pending", "listed", "rejected", "superseded", "withdrawn"]
 const pageSize = 30
 const headers = ["name", "type", "category", "state", "actions"]
 const filterLabel = "text-n700 grid min-w-0 gap-1.5 text-xs leading-4 font-medium"
-const filterField = cn(field, "h-9 min-w-0 py-0 disabled:bg-hairsoft disabled:text-n600 disabled:cursor-not-allowed")
+const filterField = cn(
+  field,
+  "h-9 min-w-0 py-0 disabled:bg-hairsoft disabled:text-n600 disabled:cursor-not-allowed",
+)
 const inputLabels: Record<string, string> = {
   shop: "shop",
   brief: "brief",
@@ -91,7 +96,9 @@ function TrialInputs({ item }: { item: Review }) {
           ))}
         </dl>
       )}
-      {!inputs.length && !item.materials?.length && <p className="text-n600 text-sm">{t("noEvidence")}</p>}
+      {!inputs.length && !item.materials?.length && (
+        <p className="text-n600 text-sm">{t(missingAuthorEvidence(item))}</p>
+      )}
       {item.materials?.map((media, index) => (
         <div key={index} className="mt-2">
           <Preview media={media} />
@@ -101,32 +108,185 @@ function TrialInputs({ item }: { item: Review }) {
   )
 }
 
+function missingAuthorEvidence(item: Review) {
+  return item.source === "creator" && item.trial_session_id === null ? "authorDidNotTrial" : "noEvidence"
+}
+
+function ReviewEvidence({ item }: { item: Review }) {
+  const { tx: t } = useMediaText()
+  const trial = item.admin_trial
+  return (
+    <>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <section className="border-hair min-w-0 rounded-xl border p-3">
+          <h3 className="mb-2 font-medium">{t("original")}</h3>
+          <Preview media={item.original} />
+        </section>
+        <TrialInputs item={item} />
+        <section className="border-hair min-w-0 rounded-xl border p-3">
+          <h3 className="mb-2 font-medium">{t("trialResult")}</h3>
+          {item.trial_result ? (
+            <Preview media={item.trial_result} />
+          ) : (
+            <p className="text-n600 text-sm">{t(missingAuthorEvidence(item))}</p>
+          )}
+        </section>
+      </div>
+      {item.recipe && (
+        <details className="mt-2 text-sm">
+          <summary className="cursor-pointer">{t("recipe")}</summary>
+          <p className="mt-2 whitespace-pre-wrap">{item.recipe}</p>
+        </details>
+      )}
+      {((item.status === "pending" && item.source === "creator") || trial) && (
+        <section className="border-hair rounded-xl border p-3">
+          <h3 className="font-medium">{t("adminTrial")}</h3>
+          <p role="status" className="text-n700 mt-1 text-sm">
+            {t(`adminTrialStatus.${trial?.confirmed ? "confirmed" : (trial?.status ?? "idle")}`)}
+          </p>
+        </section>
+      )}
+      {!!item.decisions?.length && (
+        <section className="mt-2 text-sm">
+          <h3 className="font-medium">{t("history")}</h3>
+          {item.decisions.map((decision) => (
+            <p key={`${decision.created_at}-${decision.decision}`} className="text-n700 mt-1 break-words">
+              {t(`states.${decision.decision}`)} · {new Date(decision.created_at).toLocaleString()} ·{" "}
+              {decision.reviewer_id}
+              {decision.reason ? ` · ${decision.reason}` : ""}
+            </p>
+          ))}
+        </section>
+      )}
+    </>
+  )
+}
+
+type ReviewDecision = "listed" | "rejected" | "withdrawn"
+
+function ReviewActions({
+  item,
+  starting,
+  close,
+  openTrial,
+  choose,
+}: {
+  item: Review
+  starting: boolean
+  close: () => void
+  openTrial: () => void
+  choose: (decision: ReviewDecision) => void
+}) {
+  const { tx: t } = useMediaText()
+  const trial = item.admin_trial
+  const pending = item.status === "pending"
+  const pendingCreator = pending && item.source === "creator"
+  const trialLabel = trial?.confirmed
+    ? "viewAdminTrial"
+    : trial?.status === "failed"
+      ? "retryAdminTrial"
+      : trial
+        ? "resumeTrial"
+        : "startAdminTrial"
+  return (
+    <div className="mt-3 flex flex-wrap items-center justify-end gap-2 sm:gap-4.5">
+      <button className={button} disabled={starting} onClick={close}>
+        {t("close")}
+      </button>
+      {(pendingCreator || trial?.confirmed) && (
+        <button className={button} disabled={starting} onClick={openTrial}>
+          {t(trialLabel)}
+        </button>
+      )}
+      {pending && (
+        <button className={button} disabled={starting} onClick={() => choose("rejected")}>
+          {t("reject")}
+        </button>
+      )}
+      {pendingCreator && (
+        <button className={primary} disabled={starting || !trial?.confirmed} onClick={() => choose("listed")}>
+          {t("approve")}
+        </button>
+      )}
+      {item.status === "listed" && item.source !== "builtin" && (
+        <button className={button} onClick={() => choose("withdrawn")}>
+          {t("withdraw")}
+        </button>
+      )}
+    </div>
+  )
+}
+
 function Comparison({ row, close }: { row: Template; close: () => void }) {
   const { tx: t } = useMediaText()
   const errorMessage = useApiErrorMessage()
   const scope = useMediaScope()
   const cache = useQueryClient()
-  const [choice, setChoice] = useState<"listed" | "rejected" | "withdrawn" | null>(null)
+  const [choice, setChoice] = useState<ReviewDecision | null>(null)
   const [reason, setReason] = useState("")
+  const [trialSession, setTrialSession] = useState<string>()
+  const reviewKey = [...scope, "review", row.id]
   const query = useQuery({
-    queryKey: [...scope, "review", row.id],
+    queryKey: reviewKey,
     queryFn: () => http.get<Review>(`${MEDIA}/admin/${row.id}`),
     enabled: row.source !== "builtin",
   })
+  const item = row.source === "builtin" ? ({ ...row, original: row } as Review) : query.data
+  const trial = item?.admin_trial
+  const canList = Boolean(trial?.confirmed)
+  const start = useMutation({
+    mutationFn: () => http.post<Production>(`${MEDIA}/admin/${row.id}/trial`),
+    onSuccess: (task) => {
+      cache.setQueryData([...scope, "production", task.session_id], task)
+      setTrialSession(task.session_id)
+    },
+    onError: () => void cache.invalidateQueries({ queryKey: reviewKey }),
+  })
   const change = useMutation({
-    mutationFn: (decision: string) => http.post(`${MEDIA}/admin/${row.id}/decision`, { decision, reason }),
+    mutationFn: (decision: ReviewDecision) =>
+      http.post(`${MEDIA}/admin/${row.id}/decision`, {
+        decision,
+        reason,
+        ...(decision === "listed" ? { admin_trial_session_id: trial?.session_id } : {}),
+      }),
     onSuccess: async () => {
       await Promise.all([
         cache.invalidateQueries({ queryKey: [...scope, "admin"] }),
-        cache.invalidateQueries({ queryKey: [...scope, "review", row.id] }),
+        cache.invalidateQueries({ queryKey: [...scope, "catalog"] }),
+        cache.invalidateQueries({ queryKey: [...scope, "mine"] }),
+        cache.invalidateQueries({ queryKey: reviewKey }),
       ])
       setChoice(null)
       setReason("")
     },
+    onError: () => void cache.invalidateQueries({ queryKey: reviewKey }),
   })
-  const item = row.source === "builtin" ? ({ ...row, original: row } as Review) : query.data
+  if (trialSession && item) {
+    return (
+      <GuidedProduction
+        key={trialSession}
+        sessionId={trialSession}
+        edition={item}
+        confirmed={trial?.session_id === trialSession && canList}
+        adminReview
+        onConfirm={() => setTrialSession(undefined)}
+        onClose={() => {
+          setTrialSession(undefined)
+          void query.refetch()
+        }}
+      />
+    )
+  }
+  const error = change.error ?? start.error
   return (
-    <Dialog open wide onClose={change.isPending ? () => {} : close} label={t("review")}>
+    <Dialog
+      open
+      wide
+      onClose={() => {
+        if (!change.isPending && !start.isPending) close()
+      }}
+      label={t("review")}
+    >
       <DialogTitle>
         {row.title}
         {row.version ? ` · v${row.version}` : ""}
@@ -140,42 +300,10 @@ function Comparison({ row, close }: { row: Template; close: () => void }) {
       {!item && query.isPending && <p role="status">{t("loading")}</p>}
       {item && (
         <>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <section className="border-hair min-w-0 rounded-xl border p-3">
-              <h3 className="mb-2 font-medium">{t("original")}</h3>
-              <Preview media={item.original} />
-            </section>
-            <TrialInputs item={item} />
-            <section className="border-hair min-w-0 rounded-xl border p-3">
-              <h3 className="mb-2 font-medium">{t("trialResult")}</h3>
-              {item.trial_result ? (
-                <Preview media={item.trial_result} />
-              ) : (
-                <p className="text-n600 text-sm">{t("noEvidence")}</p>
-              )}
-            </section>
-          </div>
-          {item.recipe && (
-            <details className="mt-2 text-sm">
-              <summary className="cursor-pointer">{t("recipe")}</summary>
-              <p className="mt-2 whitespace-pre-wrap">{item.recipe}</p>
-            </details>
-          )}
-          {!!item.decisions?.length && (
-            <section className="mt-2 text-sm">
-              <h3 className="font-medium">{t("history")}</h3>
-              {item.decisions.map((decision) => (
-                <p key={`${decision.created_at}-${decision.decision}`} className="text-n700 mt-1 break-words">
-                  {t(`states.${decision.decision}`)} · {new Date(decision.created_at).toLocaleString()} ·{" "}
-                  {decision.reviewer_id}
-                  {decision.reason ? ` · ${decision.reason}` : ""}
-                </p>
-              ))}
-            </section>
-          )}
-          {change.error && (
+          <ReviewEvidence item={item} />
+          {error && (
             <p role="alert" className="text-dangerink text-sm">
-              {errorMessage(change.error)}
+              {errorMessage(error)}
             </p>
           )}
           {choice ? (
@@ -203,7 +331,7 @@ function Comparison({ row, close }: { row: Template; close: () => void }) {
                 </button>
                 <button
                   className={primary}
-                  disabled={change.isPending || (choice !== "listed" && !reason.trim())}
+                  disabled={change.isPending || (choice === "listed" ? !canList : !reason.trim())}
                   onClick={() => change.mutate(choice)}
                 >
                   {t(`decision.${choice}`)}
@@ -211,28 +339,16 @@ function Comparison({ row, close }: { row: Template; close: () => void }) {
               </DialogActions>
             </>
           ) : (
-            <DialogActions>
-              <button className={button} onClick={close}>
-                {t("close")}
-              </button>
-              {item.status === "pending" && (
-                <>
-                  <button className={button} onClick={() => setChoice("rejected")}>
-                    {t("reject")}
-                  </button>
-                  {item.source === "creator" && (
-                    <button className={primary} onClick={() => setChoice("listed")}>
-                      {t("approve")}
-                    </button>
-                  )}
-                </>
-              )}
-              {item.status === "listed" && item.source !== "builtin" && (
-                <button className={button} onClick={() => setChoice("withdrawn")}>
-                  {t("withdraw")}
-                </button>
-              )}
-            </DialogActions>
+            <ReviewActions
+              item={item}
+              starting={start.isPending}
+              close={close}
+              choose={setChoice}
+              openTrial={() => {
+                if (trial && trial.status !== "failed") setTrialSession(trial.session_id)
+                else start.mutate()
+              }}
+            />
           )}
         </>
       )}
@@ -352,7 +468,10 @@ export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: Admin
         </label>
         <button
           type="button"
-          className={cn(button, "h-9 justify-self-end whitespace-nowrap @min-[28rem]:col-span-2 @min-[46rem]:col-span-1")}
+          className={cn(
+            button,
+            "h-9 justify-self-end whitespace-nowrap @min-[28rem]:col-span-2 @min-[46rem]:col-span-1",
+          )}
           onClick={() => setTaxonomyOpen(true)}
         >
           <Settings2 size={16} aria-hidden="true" />

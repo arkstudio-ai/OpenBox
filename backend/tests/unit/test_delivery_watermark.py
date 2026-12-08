@@ -1,12 +1,14 @@
 """Verify delivery bytes and workspace-scoped removal through the public API."""
 import hashlib
 import io
+import json
 import shutil
 import subprocess
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -41,6 +43,9 @@ class Oss:
     async def get_object(self, key, **kwargs):
         return self.objects[key]
 
+    async def head(self, key):
+        return {"size": len(self.objects[key])} if key in self.objects else None
+
     async def get_object_chunks(self, key):
         yield self.objects[key]
 
@@ -55,6 +60,10 @@ class Oss:
     async def copy(self, source, target):
         self.objects[target] = self.objects[source]
         return {"size": len(self.objects[target])}
+
+    async def delete(self, key):
+        self.objects.pop(key, None)
+        return True
 
     def presign_get(self, key, **_options):
         return f"https://{self.host}/{key}"
@@ -213,6 +222,23 @@ async def test_trial_menu_pdf_keeps_a_clean_print_master(oss):
     assert oss.objects[restored.oss_key] == oss.objects[row.watermark["original_key"]]
 
 
+async def test_api_key_images_and_pdfs_publish_the_original(oss):
+    from db.models.session import Session
+
+    user = await account()
+    ctx = await context(user, "menu")
+    async with get_db_session() as db:
+        (await db.get(Session, ctx.session_id)).api_key_id = "fixture-key"
+    original = picture()
+    image = await image_gen._store_output(ctx, oss, original, "png", "menu", "menu", "generate", 0, 1)
+    row = await asset(image.asset_id)
+    assert row.watermark is None and oss.objects[row.oss_key] == original
+    exported = await image_to_pdf.execute(image_to_pdf.ImageToPdfArgs(asset_id=image.asset_id, paper="a4"), ctx)
+    assert not exported.metadata.get("error"), exported.output
+    assert (await asset(exported.metadata["asset_id"])).watermark is None
+    assert all(not key.startswith("delivery-originals/") for key in oss.objects)
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is required for delivery encoding")
 async def test_trial_video_publishes_marked_bytes_before_exposing_asset(oss, monkeypatch, tmp_path: Path):
     user = await account()
@@ -261,3 +287,157 @@ async def test_trial_video_publishes_marked_bytes_before_exposing_asset(oss, mon
             assert bright.getbbox() is not None
             async with client_for(user) as client:
                 await assert_preview_only(client, row)
+
+
+@pytest.mark.parametrize("reserved_before_fix", [False, True])
+async def test_api_key_deliverables_skip_watermark_publication(oss, monkeypatch, reserved_before_fix):
+    from api.v1.ids import internal_id
+    from assets.watermark import delivery_link
+    from sqlalchemy import select
+    from db.models.billing import UsageEvent
+    from db.models.video_job import VideoJob
+    from tests.unit.test_v1_routes import client as partner_client, key_identity
+    from tests.unit.test_video_compose import FakeIms, _timeline
+    from video.tools import compose as video_compose
+    from video.tools.receipts import tool_job_lines
+
+    oss.host = "fixture.oss-cn-hangzhou.aliyuncs.com"
+    user = await account()
+    workspace = user["default_workspace_id"]
+    async with partner_client(key_identity(user["id"], workspace)) as partner:
+        made = await partner.post("/sessions", json={"title": "API key delivery"})
+        assert made.status_code == 201, made.text
+        public_session = made.json()["id"]
+        ctx = ToolContext(user_id=user["id"], workspace_id=workspace,
+                          session_id=internal_id(public_session, "session"), message_id="delivery", part_id="tool")
+
+        monkeypatch.setenv("BILLING_MODE", "shadow")
+        publisher = AsyncMock(side_effect=AssertionError("Partner assets must publish directly"))
+        monkeypatch.setattr("assets.watermark.publish_video", publisher)
+        monkeypatch.setattr(video_jobs, "attach_completed", AsyncMock(return_value=False))
+        monkeypatch.setattr(video_jobs, "try_materialize", AsyncMock(return_value=None))
+
+        async def transfer(_url, store, key, _limit):
+            return await store.upload(key, "video/mp4", b"generated provider bytes")
+
+        monkeypatch.setattr(video_jobs, "copy_provider_video_to_oss", transfer)
+        segment, reservation, _ = await video_jobs.create_pending_job(
+            ctx=ctx, kind="segment", idempotency_key=uuid4().hex, model="wan3.0-video", prompt=None,
+            request_data={"duration": 5, "resolution": "720p"}, filename="generated.mp4", request_hash=uuid4().hex,
+        )
+        assert reservation.watermark is None
+        if reserved_before_fix:
+            async with get_db_session() as db:
+                row = await db.get(FileAsset, reservation.id)
+                row.watermark = delivery_link(workspace, row.id, row.oss_key)
+        await video_jobs.update_job(segment.id, status="queued")
+        done = await video_jobs.finalize_segment(segment, {"video_url": "https://fixture.test/raw"}, ctx,
+                                                       SimpleNamespace(max_provider_output_bytes=1_000_000))
+        generated = await asset(reservation.id)
+        assert done.status == "completed" and generated.status == "ready"
+        assert generated.watermark is None and oss.objects[generated.oss_key] == b"generated provider bytes"
+
+        ims = FakeIms()
+        monkeypatch.setattr(video_compose.ims_client, "submit_media_producing_job", ims.submit)
+        monkeypatch.setattr(video_compose.ims_client, "get_media_producing_job", ims.get)
+        submit = await video_compose.execute_compose(video_compose.VideoComposeArgs(
+            action="submit", idempotency_key=uuid4().hex, timeline=_timeline(generated.id),
+        ), ctx)
+        assert submit.metadata.get("job_id"), submit.output
+        async with get_db_session() as db:
+            composed = await db.get(VideoJob, submit.metadata["job_id"])
+            reserved = await db.get(FileAsset, composed.output_asset_id)
+            assert reserved.watermark is None
+            assert json.loads(ims.submits[0]["output_media_config"])["MediaURL"].endswith(reserved.oss_key)
+            output_key = reserved.oss_key
+            if reserved_before_fix:
+                reserved.watermark = delivery_link(workspace, reserved.id, reserved.oss_key)
+                output_key = reserved.watermark["original_key"]
+        await oss.upload(output_key, "video/mp4", b"composed provider bytes")
+        ims.finish(composed.provider_task_id)
+        delivered = await video_compose.execute_compose(video_compose.VideoComposeArgs(
+            action="wait", job_id=composed.id,
+        ), ctx)
+        output = await asset(composed.output_asset_id)
+        assert output.status == "ready" and output.watermark is None
+        assert oss.objects[output.oss_key] == b"composed provider bytes"
+        if reserved_before_fix:
+            assert output_key not in oss.objects
+        publisher.assert_not_awaited()
+
+        async with get_db_session() as db:
+            assert await db.scalar(select(PaymentOrder.id).where(PaymentOrder.workspace_id == workspace)) is None
+            generation, composition = [await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == key))
+                                       for key in (f"generate:{segment.id}", f"compose:{composed.id}")]
+        usage = (await partner.get("/usage", params={"session_id": public_session})).json()["items"]
+        reported = {entry["id"]: entry["credits"] for entry in usage}
+        assert generation.credits_per_cny == composition.credits_per_cny == 300
+        generate_lines = await tool_job_lines(done, ctx, generated)
+        assert f"credits={reported[generation.id]}" in generate_lines
+        assert f"credits={reported[composition.id]}" in delivered.output.splitlines()
+
+
+async def test_video_and_image_share_watermark_pixel_bounds(tmp_path):
+    from assets.watermark import _encode_video, mark_image
+
+    dimensions = (320, 240)
+    source = Image.new("RGB", dimensions, (200, 200, 200))
+    frame = tmp_path / "plain.png"
+    source.save(frame)
+    encoded, marked, decoded = (tmp_path / name for name in ("plain.mp4", "marked.mp4", "marked.png"))
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(frame), "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(encoded)], check=True, capture_output=True)
+    await _encode_video(encoded, marked)
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(marked), "-frames:v", "1", str(decoded)],
+                   check=True, capture_output=True)
+    with Image.open(decoded) as video, Image.open(io.BytesIO(mark_image(frame.read_bytes(), "image/png"))) as image:
+        assert video.size == image.size == dimensions
+        boxes = [value.convert("L").point(lambda level: 255 if level < 145 else 0).getbbox() for value in (video, image)]
+    assert all(boxes)
+    assert max(abs(video_edge - image_edge) for video_edge, image_edge in zip(*boxes)) <= 2
+
+
+async def test_bundled_watermark_font_is_required_for_image_and_video(monkeypatch, tmp_path):
+    from assets import watermark
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (100, 100)).save(buffer, format="PNG")
+    monkeypatch.setattr(watermark, "_WATERMARK_FONT", tmp_path / "unavailable.ttf")
+    message = "Cannot load delivery watermark font: unavailable.ttf"
+    with pytest.raises(watermark.WatermarkFontUnavailable, match=message):
+        watermark.mark_image(buffer.getvalue(), "image/png")
+    with pytest.raises(watermark.WatermarkFontUnavailable, match=message):
+        await watermark._encode_video(tmp_path / "input.mp4", tmp_path / "output.mp4")
+
+
+def test_delivery_label_contains_exact_text_and_the_font_draws_both_chinese_glyphs():
+    from PIL import ImageFont
+
+    from assets.watermark import _WATERMARK_FONT, _WATERMARK_LABEL
+
+    assert _WATERMARK_LABEL == "bossip-AI创作"
+    with _WATERMARK_FONT.open("rb") as file:
+        font = ImageFont.truetype(file, size=32)
+    missing = bytes(font.getmask("\U0010ffff"))
+    chinese_masks = [bytes(font.getmask(char)) for char in "创作"]
+    assert all(any(mask) and mask != missing for mask in chinese_masks)
+    assert chinese_masks[0] != chinese_masks[1]
+
+
+async def test_a_watermarked_transfer_marks_ready_only_the_object_it_published():
+    """A delivery re-keyed or deleted while the marked copy was published keeps its own state."""
+    ids = {}
+    async with get_db_session() as db:
+        for name, key, deleted in (("same", "videos/marked.mp4", False), ("rekeyed", "videos/clean.mp4", False),
+                                   ("deleted", "videos/marked.mp4", True)):
+            row = FileAsset(id=uuid4().hex, user_id="u1", workspace_id="w1", name=f"{name}.mp4", oss_key=key,
+                            mime="video/mp4", size=0, source="generated", status="pending", is_deleted=deleted,
+                            created_at=datetime.now(timezone.utc))
+            db.add(row)
+            ids[name] = row.id
+    for asset_id in ids.values():
+        await video_jobs.mark_asset(asset_id, status="ready", size=5, expected_key="videos/marked.mp4")
+    async with get_db_session() as db:
+        rows = {name: await db.get(FileAsset, asset_id) for name, asset_id in ids.items()}
+    assert (rows["same"].status, rows["same"].size) == ("ready", 5)
+    assert rows["rekeyed"].status == rows["deleted"].status == "pending"

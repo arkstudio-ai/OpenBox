@@ -1,5 +1,5 @@
 """Upgrade order snapshots and entitlement changes with an in-memory gateway."""
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -7,12 +7,14 @@ import pytest
 from sqlalchemy import select
 
 from billing.gpt_quota import quota_for_workspace
-from billing.payments import create_order, quote_order, settle_payment
+from billing.order_prices import subscription_price, upgrade_price
+from billing.payments import continue_order, create_order, quote_order, settle_payment
+from billing.plans import plan_catalog
 from billing.refunds import quote_refund
 from billing.service import BillingError, lock_balance, now, post_ledger
 from billing.subscriptions import active_subscription, add_months, utc
 from db.base import get_db_session
-from db.models.billing import BillingSubscription, CreditBalance
+from db.models.billing import BillingSubscription, CreditBalance, PaymentOrder
 from db.models.reseller import ResellerCommission
 from sandbox import desktop_activation
 from tests.unit.test_admin_resellers import account
@@ -45,9 +47,9 @@ def upgrade_terms(user):
 
 
 @pytest.mark.parametrize(("discount", "day", "price", "settlement", "fee", "invoice", "commission"), [
-    (False, 10, 66_633, 16_800, 336, 5_331, 44_166),
-    (True, 10, 73_300, 16_800, 336, 5_864, 50_300),
-    (False, 29, 98_237, 840, 17, 7_859, 89_521),
+    (False, 10, 66_633, 33_467, 669, 5_331, 27_166),
+    (True, 10, 73_300, 33_467, 669, 5_864, 33_300),
+    (False, 29, 98_237, 49_173, 983, 7_859, 40_222),
 ])
 async def test_upgrade_uses_paid_pro_prefix_and_preserves_unused_video(
     payment_adapter, monkeypatch, discount, day, price, settlement, fee, invoice, commission,
@@ -64,7 +66,7 @@ async def test_upgrade_uses_paid_pro_prefix_and_preserves_unused_video(
     upgraded = await create_order(**upgrade_terms(buyer), expected_amount_fen=price, request_key=uuid4().hex)
     assert upgraded["upgrade"] and upgraded["amount_fen"] == price
     await price_fields(upgraded, (price, settlement, fee, invoice))
-    receipt = paid_receipt(upgraded)
+    receipt = paid_receipt(upgraded).model_copy(update={"paid_at": clock[0]})
     await settle_payment("test", receipt)
     assert (await settle_payment("test", receipt))["duplicate"]
     async with get_db_session() as db:
@@ -100,8 +102,8 @@ async def test_upgrade_discounts_apply_the_prorated_floor_and_keep_prepaid_queue
     assert quote == {"amount_fen": expected, "list_price_fen": 66_633, "upgrade": True}
     order = await create_order(**upgrade_terms(buyer), coupon_code=allowed["code"],
                                expected_amount_fen=expected, request_key=uuid4().hex)
-    await price_fields(order, (66_633, 16_800, 336, 4_264))
-    await settle_payment("test", paid_receipt(order))
+    await price_fields(order, (66_633, 33_467, 669, 4_264))
+    await settle_payment("test", paid_receipt(order).model_copy(update={"paid_at": clock[0]}))
     async with get_db_session() as db:
         term = await db.get(BillingSubscription, queued["id"])
         assert utc(term.starts_at) == add_months(clock[0], 1)
@@ -121,3 +123,100 @@ async def test_paid_pro_has_only_one_upgrade_checkout_and_refund_waits_for_resol
     with pytest.raises(BillingError) as refund:
         await quote_refund(original["id"])
     assert refund.value.code == "REFUND_UPGRADE_PENDING"
+
+
+@pytest.mark.parametrize(("remaining", "price", "settlement", "fee", "invoice", "commission", "minimum"), [
+    (Decimal(1), 50_000, 25_200, 504, 4_000, 20_296, 28_000),
+    (Decimal(1) / 30, 98_237, 49_173, 983, 7_859, 40_222, 54_600),
+    (Decimal(0), 99_900, 50_000, 1_000, 7_992, 40_908, 55_500),
+])
+def test_upgrade_pricing_checkpoints(monkeypatch, remaining, price, settlement, fee, invoice, commission, minimum):
+    pro, maximum = (plan_catalog().plan(name) for name in ("pro", "max"))
+    order = upgrade_price(pro, maximum, 49_900, remaining)
+    assert (order.list_price_fen, order.amount_fen, order.settlement_price_fen,
+            order.payment_fee_fen, order.invoicing_fee_fen) == (price, price, settlement, fee, invoice)
+    assert price - settlement - fee - invoice == commission
+    if remaining == 0:
+        assert order == subscription_price(maximum, "monthly")
+
+    monkeypatch.setattr("billing.order_prices.discounted_price", lambda *_: minimum)
+    assert upgrade_price(pro, maximum, 49_900, remaining, 100).amount_fen == minimum
+    monkeypatch.setattr("billing.order_prices.discounted_price", lambda *_: minimum - 1)
+    with pytest.raises(BillingError) as refused:
+        upgrade_price(pro, maximum, 49_900, remaining, 100)
+    assert refused.value.code == "RESELLER_COUPON_PRICE_TOO_LOW"
+
+
+@pytest.mark.parametrize("hundredth", range(101))
+def test_upgrade_commission_and_floor_across_full_term(hundredth):
+    pro, maximum = (plan_catalog().plan(name) for name in ("pro", "max"))
+    remaining = Decimal(hundredth) / 100
+    order = upgrade_price(pro, maximum, 49_900, remaining)
+    assert order.amount_fen - order.settlement_price_fen - order.payment_fee_fen - order.invoicing_fee_fen <= 40_908
+    with pytest.raises(BillingError) as refused:
+        upgrade_price(pro, maximum, 49_900, remaining, 9_999)
+    assert refused.value.code == "RESELLER_COUPON_PRICE_TOO_LOW"
+
+
+def test_upgrade_commission_preserves_the_known_rounding_bound():
+    pro, maximum = (plan_catalog().plan(name) for name in ("pro", "max"))
+    order = upgrade_price(pro, maximum, 27_500, Decimal(1) / 28)
+    assert (order.amount_fen, order.settlement_price_fen, order.payment_fee_fen,
+            order.invoicing_fee_fen) == (98_918, 49_114, 982, 7_913)
+    assert order.amount_fen - order.settlement_price_fen - order.payment_fee_fen - order.invoicing_fee_fen <= 40_909
+
+
+@pytest.mark.parametrize("payment_timing", ["before_midnight", "after_midnight", "after_reservation", "missing", "legacy"])
+async def test_upgrade_settlement_uses_signed_payment_time(payment_adapter, monkeypatch, payment_timing):
+    _, _, buyer, original, clock = await paid_pro(monkeypatch)
+    workspace_id = buyer["default_workspace_id"]
+    opened = (clock[0] + timedelta(days=2)).replace(hour=15, minute=50, second=0, microsecond=0)
+    if payment_timing == "after_reservation":
+        opened -= timedelta(hours=1)
+    boundary = opened.replace(hour=16, minute=0)
+    assert boundary.tzinfo == timezone.utc
+    clock[0] = opened
+    order = await create_order(**upgrade_terms(buyer), request_key=uuid4().hex)
+    if payment_timing == "legacy":
+        async with get_db_session() as db:
+            row = await db.get(PaymentOrder, order["id"])
+            row.product = {key: value for key, value in row.product.items() if key != "upgrade_expires_at"}
+    clock[0] = boundary + timedelta(hours=1)
+    with pytest.raises(BillingError) as stale:
+        await continue_order(workspace_id=workspace_id, user_id=buyer["id"], order_id=order["id"])
+    assert stale.value.code == "PAYMENT_PRICE_CHANGED"
+    paid_at = {
+        "before_midnight": boundary - timedelta(seconds=1),
+        "after_midnight": boundary,
+        "after_reservation": opened + timedelta(minutes=30),
+        "missing": None,
+        "legacy": boundary - timedelta(seconds=1),
+    }[payment_timing]
+    receipt = paid_receipt(order).model_copy(update={"paid_at": paid_at})
+    result = await settle_payment("test", receipt)
+    assert (await settle_payment("test", receipt))["duplicate"]
+    async with get_db_session() as db:
+        row = await db.get(PaymentOrder, order["id"])
+        term = await active_subscription(db, workspace_id, clock[0])
+        assert row.provider_payment_id == receipt.payment_id
+        assert (utc(row.paid_at) if row.paid_at else None) == paid_at
+        if payment_timing == "before_midnight":
+            assert not result.get("reconcile_required") and term.order_id == order["id"]
+            assert utc(term.starts_at) == paid_at
+        else:
+            assert result["reconcile_required"] and row.cancellation_reason == "upgrade_payment_review"
+            assert term.order_id == original["id"] and row.checkout_url is None
+            assert await db.get(ResellerCommission, order["id"]) is None
+async def test_abandoned_upgrade_can_be_requoted_and_no_longer_blocks_refund(payment_adapter, monkeypatch):
+    _, _, buyer, original, clock = await paid_pro(monkeypatch)
+    clock[0] += timedelta(days=1)
+    first = await create_order(**upgrade_terms(buyer), request_key=uuid4().hex)
+    clock[0] += timedelta(days=1)
+    repriced = await quote_order(**upgrade_terms(buyer))
+    second = await create_order(**upgrade_terms(buyer), request_key=uuid4().hex)
+    assert second["id"] != first["id"] and second["amount_fen"] == repriced["amount_fen"] > first["amount_fen"]
+    clock[0] += timedelta(minutes=30)
+    assert (await quote_refund(original["id"]))["refund_fen"] > 0
+    async with get_db_session() as db:
+        assert (await db.get(PaymentOrder, first["id"])).status == "cancelled"
+        assert (await db.get(PaymentOrder, second["id"])).status == "cancelled"

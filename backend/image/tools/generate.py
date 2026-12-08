@@ -1669,10 +1669,13 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             f"- asset_id={item.asset_id}; name={item.name}; path={item.path}; "
             f"{item.mime}; {item.size} bytes; {card}; {workspace}"
         )
-    if credits is not None:
+    from billing.denomination import present_tool_credits
+
+    displayed_credits = await present_tool_credits(credits, ctx.session_id, usage_key=billing_key)
+    if displayed_credits is not None:
         from billing.media import billing_status_lines
 
-        lines.append(f"credits={format(credits.normalize(), 'f')}")
+        lines.append(f"credits={displayed_credits}")
         lines += billing_status_lines()
     lines += notes
     if len(stored) != args.n:
@@ -1690,7 +1693,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             "size": size,
             "requested_size": requested_size,
             "quality": quality,
-            "credits": format(credits.normalize(), "f") if credits is not None else None,
+            "credits": displayed_credits,
             "requested_count": args.n,
             "received_count": len(stored),
             **({"error": True, "failure_code": "image_provider_response_incomplete", "do_not_retry": True,

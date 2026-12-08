@@ -10,6 +10,7 @@ import { env } from "@/shared/config/env"
 import { getLogtoConfig, type LogtoConfig } from "@/shared/api/logto"
 import type { AuthUser } from "@/shared/types/api"
 import { readSignupAttribution, type SignupAttribution } from "./signupAttribution"
+import { safeReturnPath } from "@/shared/router/returnPath"
 
 const VERIFIER_KEY = "logto:code_verifier"
 const STATE_KEY = "logto:state"
@@ -46,7 +47,8 @@ async function pkceChallenge(verifier: string): Promise<string> {
  * workspace root instead of the page the person actually asked for.
  */
 export function rememberReturnPath(from: string | undefined): void {
-  if (from) sessionStorage.setItem(FROM_KEY, from)
+  const target = safeReturnPath(from)
+  if (target) sessionStorage.setItem(FROM_KEY, target)
   else sessionStorage.removeItem(FROM_KEY)
 }
 
@@ -54,7 +56,7 @@ export function rememberReturnPath(from: string | undefined): void {
 export function takeReturnPath(): string | undefined {
   const from = sessionStorage.getItem(FROM_KEY)
   sessionStorage.removeItem(FROM_KEY)
-  return from ?? undefined
+  return safeReturnPath(from)
 }
 
 /** Which Logto screen the redirect should land on. */
@@ -69,7 +71,7 @@ export async function beginLogtoLogin(
   const state = randomString(16)
   sessionStorage.setItem(VERIFIER_KEY, verifier)
   sessionStorage.setItem(STATE_KEY, state)
-  if (opts.firstScreen === "register" && opts.signup) {
+  if (opts.signup) {
     sessionStorage.setItem(SIGNUP_ATTRIBUTION_KEY, new URLSearchParams({ ...opts.signup }).toString())
   } else {
     sessionStorage.removeItem(SIGNUP_ATTRIBUTION_KEY)

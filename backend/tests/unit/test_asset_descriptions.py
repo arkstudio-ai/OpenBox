@@ -186,6 +186,18 @@ async def test_retry_is_owner_scoped_and_cannot_replace_existing_description(mon
     assert (await read(row)).description == "用户写的说明"
 
 
+async def test_retry_records_the_chat_model_it_was_queued_under(monkeypatch):
+    from api.assets import describe_asset
+    owner, _, workspace, main = await assistant()
+    row = await asset_for(owner, workspace, session_id=main.id, mime="image/png", size=100,
+                          description_state="failed", meta={"kept": 1})
+    monkeypatch.setattr("api.assets._oss_or_503", lambda: SimpleNamespace(presign_get=lambda key: "local"))
+    await describe_asset(row.id, current_user={"user_id": owner, "workspace_id": workspace})
+    saved = await read(row)
+    assert saved.description_state == "pending"
+    assert saved.meta == {"kept": 1, "description_chat_model": "openai/gpt-6.2-sol"}
+
+
 async def test_deleted_image_never_receives_a_late_caption(monkeypatch):
     row = await queued()
     leased = await work.claim()

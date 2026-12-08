@@ -1,22 +1,24 @@
 import { LandingTopbar } from "./LandingTopbar"
 import { LandingHero } from "./LandingHero"
-import { LandingBand } from "./LandingBand"
 import { LandingCapabilities } from "./LandingCapabilities"
-import { LandingFlow } from "./LandingFlow"
-import { LandingUseCases } from "./LandingUseCases"
+import { LandingVideo, LandingPoster } from "./LandingMedia"
+import { LandingAutopilot } from "./LandingAutopilot"
+import { LandingDownload } from "./LandingDownload"
 import { LandingFaq } from "./LandingFaq"
 import { LandingOutro } from "./LandingOutro"
+import "./landing.css"
 
 export default function LandingRoute() {
   return (
-    <div className="scr flex min-h-screen flex-col overflow-x-hidden bg-bg text-ink">
+    <div className="landing-page">
       <LandingTopbar />
-      <main className="flex-1">
+      <main>
         <LandingHero />
-        <LandingBand />
+        <LandingVideo />
+        <LandingPoster />
+        <LandingAutopilot />
         <LandingCapabilities />
-        <LandingFlow />
-        <LandingUseCases />
+        <LandingDownload />
         <LandingFaq />
         <LandingOutro />
       </main>

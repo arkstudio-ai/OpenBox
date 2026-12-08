@@ -1,14 +1,18 @@
 import { stageLegalConsent } from "@/shared/legal/consent"
 import { useState } from "react"
+import { useLocation } from "react-router"
 import { useTranslation } from "react-i18next"
 import { toast } from "@/shared/ui/Toast"
 import { useLogtoConfig } from "@/features/auth/api/auth"
-import { beginLogtoLogin } from "@/features/auth/lib/logto"
+import { beginLogtoLogin, rememberReturnPath } from "@/features/auth/lib/logto"
+import { readSignupAttribution } from "@/features/auth/lib/signupAttribution"
+import { authReturnPath } from "@/shared/router/returnPath"
 
 /** Divider + single-sign-on button. Renders nothing when Logto is disabled. */
 export function SsoButton({ accepted }: { accepted: boolean }) {
   const { t } = useTranslation("auth")
   const { data: config } = useLogtoConfig()
+  const location = useLocation()
   const [busy, setBusy] = useState(false)
   if (!config) return null
 
@@ -17,7 +21,9 @@ export function SsoButton({ accepted }: { accepted: boolean }) {
     stageLegalConsent()
     setBusy(true)
     try {
-      await beginLogtoLogin(config) // navigates away on success
+      const from = authReturnPath(location)
+      rememberReturnPath(from)
+      await beginLogtoLogin(config, { signup: readSignupAttribution(location.search, from) })
     } catch {
       setBusy(false)
       toast("error", t("errors.ssoFailed"))

@@ -5,6 +5,7 @@ import 'package:bossip_mobile/app/light_routes.dart';
 import 'package:bossip_mobile/features/chat/api/assets_api.dart';
 import 'package:bossip_mobile/features/chat/state/config_providers.dart';
 import 'package:bossip_mobile/features/light/api/light_api.dart';
+import 'package:bossip_mobile/features/light/media_templates_page.dart';
 import 'package:bossip_mobile/features/light/production/dish_import_sheet.dart';
 import 'package:bossip_mobile/features/light/production/production_api.dart';
 import 'package:bossip_mobile/features/light/production/production_history.dart';
@@ -121,6 +122,88 @@ void main() {
           home: Scaffold(body: body),
         ),
       );
+
+  for (final confirmed in [false, true]) {
+    testWidgets('my template submits with confirmed trial = $confirmed', (
+      tester,
+    ) async {
+      Map<String, dynamic>? submitted;
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid'))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              final Object data;
+              switch (request.path) {
+                case '/api/media-templates/mine':
+                  data = {
+                    'items': [
+                      {
+                        'id': 'mt_poster',
+                        'title': '新品海报',
+                        'version': 1,
+                        'source': 'creator',
+                        'entry_id': 'poster',
+                        'status': submitted == null ? 'draft' : 'pending',
+                        'trials': [
+                          if (confirmed)
+                            {'session_id': 'poster-trial', 'confirmed': true},
+                        ],
+                      },
+                    ],
+                  };
+                case '/api/media-templates/categories':
+                  data = {
+                    'entries': [
+                      {
+                        'id': 'poster',
+                        'scenes': [
+                          {'id': 'opening', 'label': '开业宣传'},
+                        ],
+                      },
+                    ],
+                  };
+                case '/api/media-templates/mt_poster/submit':
+                  submitted = request.data as Map<String, dynamic>;
+                  data = {'status': 'pending'};
+                default:
+                  fail('Unexpected request ${request.path}');
+              }
+              handler.resolve(Response(requestOptions: request, data: data));
+            },
+          ),
+        );
+      await tester.pumpWidget(
+        host(
+          const MediaTemplatesPage(),
+          overrides: [lightApiProvider.overrideWithValue(LightApi(dio))],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(confirmed ? '查看试做' : '到精简版试做'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, '提交审核'));
+      await tester.pumpAndSettle();
+      final submit = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, '提交审核'),
+      );
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开业宣传').last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(submit);
+      await tester.pumpAndSettle();
+      expect(submitted, {
+        if (confirmed) 'session_id': 'poster-trial',
+        'scene': 'opening',
+        'share_finished_preview': true,
+      });
+      expect(find.text('待审核'), findsOneWidget);
+    });
+  }
 
   testWidgets('video has one shared catalogue and selects a pinned template', (
     tester,

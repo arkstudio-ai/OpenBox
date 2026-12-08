@@ -208,6 +208,8 @@ async def test_cancel_during_poll_settles_actual_render_without_delivery(env, mo
     assert late.status == "cancelled" and late.result_data["ims_settlement_pending"]
     await age(job_id)
     await compose_recovery.sweep()
+    # The sweep hands the job to a background worker; let it settle first.
+    await asyncio.wait_for(asyncio.gather(*compose_recovery._watching.values()), 5)
     await compose.poll_compose_job(job)
     async with get_db_session() as db:
         terminal = await db.get(VideoJob, job_id)

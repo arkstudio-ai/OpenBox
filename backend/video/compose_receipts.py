@@ -46,8 +46,15 @@ def expired(job):
     return job.status == "failed" and (job.result_data or {}).get("reservation_expired") is True
 
 
-async def transition(job, *, conditions=(), asset_status=None, size=None, **values):
-    """Fence stale workers and commit delivery state and asset visibility together."""
+_KEEP = object()
+
+
+async def transition(job, *, conditions=(), asset_status=None, size=None, asset_watermark=_KEEP, **values):
+    """Fence stale workers and commit delivery state and asset visibility together.
+
+    ``asset_watermark`` replaces the output asset's watermark link (None: the
+    delivered file is the clean original).
+    """
     from trajectory.jobs import CONTEXT_KEY, record_job_in_tx
 
     if "request_data" in values:
@@ -66,9 +73,11 @@ async def transition(job, *, conditions=(), asset_status=None, size=None, **valu
         if task_id:
             await jobs.bind_provider_task(db, stored, task_id)
         trace = await record_job_in_tx(db, stored)
-        if asset_status and stored.output_asset_id:
+        if (asset_status or asset_watermark is not _KEEP) and stored.output_asset_id:
             asset = await db.get(FileAsset, stored.output_asset_id)
-            if asset and not asset.is_deleted:
+            if asset and not asset.is_deleted and asset_watermark is not _KEEP:
+                asset.watermark = asset_watermark
+            if asset and not asset.is_deleted and asset_status:
                 asset.status = asset_status
                 if size is not None:
                     asset.size = size

@@ -35,7 +35,8 @@ def _names(items):
 def test_the_entry_point_registers_memorys_context_and_obligation_units(kernel_extensions):
     for registry in (main._build_kernel_extensions(None), kernel_extensions):
         assert _names(registry.context_providers) == ["memory.recall"]
-        assert set(_names(registry.history_projections)) == {"memory.tool_projection", "skill.selected"}
+        assert set(_names(registry.history_projections)) == {"memory.tool_projection", "skill.selected",
+                                                             "light.fixed_template_skill"}
         assert _names(registry.context_isolations) == ["memory.isolation"]
         assert _names(registry.transient_outputs) == ["memory.transient_reads"]
         assert _names(registry.settlement_participants) == ["memory.extraction_receipt"]

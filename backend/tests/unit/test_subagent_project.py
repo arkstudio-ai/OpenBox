@@ -8,6 +8,7 @@ from core.config import PRODUCT_CHAT_MODEL
 from tool.task import TaskArgs, execute
 from tool.tool import ToolContext, ToolResult
 from agent.agent import AgentDef, SUBAGENT_ALL_CAPABILITIES
+from core.config import PRODUCT_CHAT_MODEL
 
 
 @pytest.mark.asyncio

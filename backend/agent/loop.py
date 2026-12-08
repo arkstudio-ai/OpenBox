@@ -264,7 +264,7 @@ class _StepRequest:
         "model_surface", "msgs", "scan", "compaction_pending", "last_assistant",
         "contributions", "read_scope_logged", "system", "workflow_context",
         "transient_context_present", "plan_review_context_present", "single_candidate",
-        "todo_notice_snapshot", "llm_messages", "variant",
+        "todo_notice_snapshot", "llm_messages", "chat_step",
     )
 
     @property
@@ -307,7 +307,7 @@ class _Run:
         "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
         "step", "follow_through_nudge", "last_assistant_msg",
         "last_finished", "config", "device_locales",
-        "inbox_accepted_at", "session_model_id", "model_id",
+        "inbox_accepted_at", "chat_route", "model_id",
         "doom_loop_history", "fresh_reveals", "continued_tools", "turn_tools",
         "turn_input",  # the input the turn answers (agent.turn_state.turn_input); kept across compactions
         "context_stall", "run_id",
@@ -643,8 +643,12 @@ async def _start_run(r: _Run) -> bool:
     r.device_locales = {}
     r.inbox_accepted_at = {}  # Inbox id -> accepted_at, for this run
 
+    from agent.extensions import chat_route
     from core.config import PRODUCT_CHAT_MODEL
-    r.session_model_id = r.model_id = PRODUCT_CHAT_MODEL
+    # A registered router may keep this conversation on its own route
+    # (agent.extensions.ChatRouter); each step resolves its model through it.
+    r.chat_route = await chat_route(r.session)
+    r.model_id = PRODUCT_CHAT_MODEL if r.chat_route is None else r.chat_route.model_id
     r.doom_loop_history = []  # Track tool parts across steps for doom loop detection
     r.fresh_reveals = frozenset()
     r.turn_tools = TurnToolState()
@@ -747,7 +751,7 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
                         user_id=r.user_id, trigger_message_id=driver.trigger_message_id)
                 r.last_step_info = await create_assistant_message(
                     r.session_id, parent_id or driver.trigger_message_id, agent=r.session.agent,
-                    model_id=r.session_model_id, user_id=r.user_id, run_fence=r.run_fence)
+                    model_id=r.model_id, user_id=r.user_id, run_fence=r.run_fence)
                 r.run_message_ids.add(r.last_step_info.id)
         if r.last_step_info and r.last_step_info.finish in (None, "unknown", "tool_calls", "tool-calls"):
             r.last_step_info.finish = "aborted"
@@ -818,7 +822,9 @@ async def _claim_step_inputs(r: _Run) -> "_StepFlow | None":
         if getattr(request_material.last_assistant, "error", None) is None:
             r.last_assistant_msg = request_material.last_assistant
         return _StepFlow.BREAK
-    if r.context_runs:
+    # A routed conversation's step model depends on the step's agent, so its
+    # prefetch starts once _resolve_step_agent has resolved it.
+    if r.context_runs and r.chat_route is None:
         from agent.extensions import prefetch_context
         prefetch_context(r.context_runs, _context_turn(r, r.turn_input, request_material.msgs))
 
@@ -845,10 +851,23 @@ async def _stop_before_provider(r: _Run, *, agent: str, model: str, code: str, m
 MAX_RUN_STEPS = 200
 
 
+async def routed_step(route, session, user_message, history):
+    """The step ``_resolve_step_agent`` resolves for ``user_message`` on a routed conversation, asked before the run.
+
+    ``memory.recall_ahead`` starts a turn's recall early with this step's
+    model; the run adopts that recall only when its own step has the same one.
+    """
+    agent_name = await choose_agent(session, user_message.id) or resolve_agent_name(
+        user_message, session, is_child=bool(getattr(session, "parent_id", None)))
+    pending = _find_pending_compaction(history)
+    return route.step(user_message, agent_model=get_agent(agent_name).model,
+                      compaction=pending[0] if pending else None)
+
+
 async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     """Open the session kind's turn budget, resolve this step's agent and model, open its trace."""
-    from agent.extensions import TurnInputRefused, current_turn_budget
-    from core.config import PRODUCT_CHAT_VARIANT
+    from agent.extensions import ChatStep, TurnInputRefused, current_turn_budget, prefetch_context
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
     from agent.recording import bind as bind_trace
     from agent.recording import record as record_trace
     from question import runtime as question_runtime
@@ -862,7 +881,7 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
             # failure would retry it indefinitely.
             r.step += 1
             return await _stop_before_provider(r, agent=r.kind_policy.bound_agent or r.session.agent,
-                model=r.session_model_id, code=refusal.code, message=refusal.message)
+                model=r.model_id, code=refusal.code, message=refusal.message)
         current_turn_budget.set(r.main_budget)
 
     # Get agent definition (copy to avoid mutating global).
@@ -902,7 +921,15 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
     r.agent_def = copy.copy(get_agent(r.agent_name))
     r.agent_def.permission = list(r.agent_def.permission)  # Deep copy the mutable list
 
-    r.step_request.variant = PRODUCT_CHAT_VARIANT
+    if r.chat_route is None:
+        r.step_request.chat_step = ChatStep(PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT)
+    else:
+        pending = r.step_request.compaction_pending
+        r.step_request.chat_step = r.chat_route.step(r.last_user, agent_model=r.agent_def.model,
+                                                     compaction=pending[0] if pending else None)
+    r.model_id = r.step_request.chat_step.model_id
+    if r.context_runs and r.chat_route is not None:
+        prefetch_context(r.context_runs, _context_turn(r, r.turn_input, r.step_request.msgs))
 
     r.step += 1
     if r.step_trace_scope is not None:
@@ -929,7 +956,7 @@ async def _resolve_step_agent(r: _Run) -> "_StepFlow | None":
         # turn, including teardown. Keep it alive until it can publish
         # its own update, even after the reply ends. A new turn fences it.
         task = asyncio.create_task(question_runtime.run_auxiliary(
-            r.ticket, "title", _ensure_title(r.session_id, r.turn_input, user_id=r.user_id)))
+            r.ticket, "title", _ensure_title(r.session_id, r.turn_input, user_id=r.user_id, route=r.chat_route)))
         _background_tasks.add(task)
         task.add_done_callback(_background_tasks.discard)
 
@@ -1091,7 +1118,7 @@ async def _bind_step_context(r: _Run, catalogue: StepCatalogue, authority) -> No
         project_id=r.session.project_id or "",
         agent_id=r.agent_name,
         model_id=r.model_id,
-        model_variant=r.step_request.variant,
+        chat_step=r.step_request.chat_step,
         sandbox=r.sandbox,
         sandbox_error=r.sandbox_error,
         bus=bus,
@@ -1547,7 +1574,8 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
 
     r.request_prefix = RequestPrefix(
         system=copy.deepcopy(request_material.system), tools=r.provider_step.tools,
-        variant=r.ctx.model_variant, cache_key=cache_key, native_plan=copy.deepcopy(r.provider_step.native_plan),
+        variant=request_material.chat_step.variant, cache_key=cache_key,
+        native_plan=copy.deepcopy(r.provider_step.native_plan),
         binding_digest=r.provider_step.binding.provider_digest,
         tool_choice="required" if (r.provider_step.structured is not None
                                    or getattr(r.provider_step.catalogue.scope.workflow, "requires_tool", False)) else None,
@@ -1571,7 +1599,7 @@ async def _size_step_request(r: _Run) -> "_StepFlow | None":
             reload_messages=functools.partial(_reload_surface, r),
             load_messages=functools.partial(_load_surface_messages, r),
             after_compaction=functools.partial(_trace_compaction_step, r),
-            resume_agent=r.agent_name, resume_variant=r.ctx.model_variant,
+            resume_agent=r.agent_name, resume_variant=r.step_request.chat_step.variant,
         )
         if outcome == COMPACTION_EXHAUSTED:
             r.failed = True

@@ -14,8 +14,12 @@ from session.session import set_session_title
 log = create_logger("agent.loop")
 
 
-async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default") -> None:
-    """Generate a title with the product chat model, falling back to truncation."""
+async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: str = "default", *,
+                        route=None) -> None:
+    """Generate a title on the conversation's route, falling back to truncation.
+
+    ``route`` is the run's ``agent.extensions.ChatRoute``; None is the product route.
+    """
     try:
         text = ""
         for part in (user_msg.parts or []):
@@ -32,8 +36,12 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         # Try LLM-based title generation
         try:
+            model_id, effort = PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+            if route is not None:
+                # A routed model keeps its own reasoning default.
+                model_id, effort = route.step(user_msg).model_id, None
             title = await _generate_title_with_llm(
-                text, model_id=PRODUCT_CHAT_MODEL, session_id=session_id, user_id=user_id,
+                text, model_id=model_id, session_id=session_id, user_id=user_id, reasoning_effort=effort,
             )
         except Exception as e:
             from question.runtime import RunRevoked
@@ -60,8 +68,9 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
 async def _generate_title_with_llm(
     user_text: str, *, model_id: str, session_id: str = "", user_id: str = "",
+    reasoning_effort: str | None = PRODUCT_CHAT_VARIANT,
 ) -> str | None:
-    """Generate a session title with the product chat model.
+    """Generate a session title with ``model_id``.
 
     No max_tokens limit — thinking models need space for reasoning before content.
     """
@@ -84,7 +93,7 @@ async def _generate_title_with_llm(
                 )},
             ],
             temperature=0.6,
-            extra_body={"reasoning_effort": PRODUCT_CHAT_VARIANT},
+            **({"extra_body": {"reasoning_effort": reasoning_effort}} if reasoning_effort else {}),
             **provider,
         )
 

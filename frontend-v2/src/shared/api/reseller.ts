@@ -32,6 +32,13 @@ export interface ResellerSale {
   max_discount_bps: number
 }
 
+export interface ResellerSalesInvitation {
+  id: string
+  target: string
+  max_discount_bps: number
+  expires_at: string
+}
+
 export interface ResellerCoupon {
   id: string
   code: string
@@ -129,6 +136,15 @@ export function useResellerSalesChoices() {
       }
       return items
     },
+  })
+}
+
+export function useResellerSalesInvitations() {
+  const key = useResellerKey()
+  return useQuery({
+    queryKey: [...key, "sales-invitations"],
+    retry: false,
+    queryFn: () => http.get<{ items: ResellerSalesInvitation[] }>(`${prefix}/invitations`),
   })
 }
 

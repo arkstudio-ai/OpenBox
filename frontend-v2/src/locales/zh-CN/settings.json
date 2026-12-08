@@ -59,7 +59,8 @@
   },
   "models": {
     "defaultAgent": "默认助手",
-    "defaultAgentHint": "新对话使用的助手配置。"
+    "defaultAgentHint": "新对话使用的助手配置。",
+    "saveFailed": "设置未保存，请稍后重试。"
   },
   "tools": {
     "skills": "技能",

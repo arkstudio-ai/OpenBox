@@ -197,7 +197,7 @@
 | 复现场景 | v2 的处理与验收 |
 |---|---|
 | 1. 视频提交返回 HTTP 429，响应含 `task.id` | 历史版本曾采用响应中的任务号直接发起状态查询。现行 N3 将此类任务号作为待核验线索，核对凭证前保持受理情况未知。[提交回归](../../backend/tests/unit/test_video_submit_regression.py) |
-| 2. 星海云在创建任务前返回内容安全检查暂不可用 | 路由层识别该通道约定的 503 拒绝回执。供应商允许短时重试时沿用原请求体与幂等键，最多再提交一次。未知 503、已有任务标识或供应商禁止重试时均停止自动提交。[判定实现](../../backend/video/providers/router.py) · [供应商回归](../../backend/tests/unit/test_video_submit_regression.py) |
+| 2. 星海云在创建任务前返回内容安全检查暂不可用 | 路由层识别该通道约定的 503 拒绝回执。供应商允许短时重试时沿用原请求体与幂等键，最多再提交一次。未知 503、已有任务标识或供应商禁止重试时均停止自动提交。用户在 App 对同一次渲染点重试时，Light 把这类镜头写入 `retry_rejected_jobs`，Agent 调用 `video_generate(action=retry_rejected)` 按原请求、原幂等键重新受理。按现行规则改写后的提示词换用 `:retry:N` 新键提交。[判定实现](../../backend/video/providers/router.py) · [供应商回归](../../backend/tests/unit/test_video_submit_regression.py) · [重试回归](../../backend/tests/unit/test_light_production.py) |
 | 3. Light 视频草稿换模板，模板时长与自定义时长冲突 | 模板优先入口从选模板开始。冲突返回两个时长，用户确认前草稿及其版本保持原值。确认后按“保留我的时长”或“使用模板时长”保存，渲染任务冻结本次选择。[表单回归](../../backend/tests/unit/test_light_production.py) · [移动端回归](../../mobile/test/features/light/production_media_test.dart) |
 | 4. 菜单识图超时后切换模型，再点重试 | 新请求先取当前制作会话的显式选择，其次取个人偏好，再用平台默认值。同一识图请求绑定图片和原模型，进行中返回状态，成功后重放已保存的菜品结果。聊天入口在 v2 的消息受理事务里记录显式选择，重复投递不会覆盖后来的选择。[识图实现](../../backend/light/dish_import.py) · [受理与识图回归](../../backend/tests/unit/test_light_production.py) |
 | 5. 从聊天记录重试已有视频的分析 | Web 和 Flutter 都提交原工具结果的 ID。服务端核对用户、会话、原结果和任务，只恢复可重试的分析，沿用原模型与素材。并发点击由数据库决定哪个请求执行，已完成的转录可复用。结果写回原消息，生成和合成均不再触发。[分析回归](../../backend/tests/unit/test_video_analyze.py) · [Web 回归](../../frontend-v2/src/features/chat/components/AssistantTurn.timing.test.tsx) · [Flutter 回归](../../mobile/test/features/chat/result_artifacts_test.dart) |

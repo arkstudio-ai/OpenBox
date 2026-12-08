@@ -8,7 +8,9 @@ import { UserRow } from "@/features/workspace/components/UserRow"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { ApiError, http, requestBlob } from "@/shared/api/http"
 import i18n from "@/shared/i18n"
+import QRCode from "qrcode"
 
+vi.mock("qrcode", () => ({ default: { toCanvas: vi.fn().mockResolvedValue(undefined) } }))
 vi.mock("@/shared/api/http", async (original) => ({
   ...(await original<typeof import("@/shared/api/http")>()),
   requestBlob: vi.fn(),
@@ -53,6 +55,13 @@ const members = [
   { id: "old", username: "销售甲", status: "active", max_discount_bps: 600 },
   { id: "new", username: "销售乙", status: "active", max_discount_bps: 800 },
 ]
+const invitation = {
+  id: "invite-fixture",
+  target: "new.sales",
+  max_discount_bps: 1025,
+  expires_at: "2030-08-01T00:00:00Z",
+}
+let pendingInvitations: Array<typeof invitation>
 const coupon = {
   id: "coupon",
   code: "FIXTURE20",
@@ -68,6 +77,7 @@ function page<T>(items: T[]) {
 }
 
 beforeEach(async () => {
+  pendingInvitations = []
   await i18n.changeLanguage("zh-CN")
   useAuthStore.setState({
     user: { id: "fixture", username: "operator", role: "user" } as NonNullable<
@@ -77,6 +87,7 @@ beforeEach(async () => {
   vi.mocked(http.get).mockImplementation(async (path) => {
     if (path.endsWith("/me")) return profile
     if (path.includes("/members?")) return page(members)
+    if (path.endsWith("/invitations")) return { items: pendingInvitations }
     if (path.includes("/customers?")) return page([client])
     if (path.includes("/coupons?")) return page([coupon])
     if (path.includes("/statements?"))
@@ -101,16 +112,23 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
-it("adds a sales account and updates its discount cap", async () => {
+it("recovers the invitation after editing or reloading, and allows revocation", async () => {
+  vi.mocked(http.post).mockImplementationOnce(async () => {
+    pendingInvitations = [invitation]
+    return { status: "pending", invitation_id: invitation.id }
+  })
   show("/app/reseller/members")
   fireEvent.change(await screen.findByLabelText("已有账号的用户名或 ID"), { target: { value: "new.sales" } })
   fireEvent.change(screen.getAllByLabelText("让利上限（%）")[0], { target: { value: "10.25" } })
-  fireEvent.click(screen.getByRole("button", { name: "添加销售" }))
+  fireEvent.click(screen.getByRole("button", { name: "邀请销售" }))
   await waitFor(() =>
     expect(http.post).toHaveBeenCalledWith("/api/reseller/members", {
       user: "new.sales",
       max_discount_bps: 1025,
     }),
+  )
+  expect(((await screen.findByLabelText("邀请链接，请转发给对方")) as HTMLInputElement).value).toContain(
+    "/reseller-invitation/invite-fixture",
   )
   fireEvent.click((await screen.findAllByRole("button", { name: "编辑" }))[0])
   fireEvent.change(screen.getAllByLabelText("让利上限（%）").at(-1)!, { target: { value: "4" } })
@@ -121,6 +139,23 @@ it("adds a sales account and updates its discount cap", async () => {
       status: "active",
     }),
   )
+  expect(((await screen.findByLabelText("邀请链接，请转发给对方")) as HTMLInputElement).value).toContain(
+    "/reseller-invitation/invite-fixture",
+  )
+  cleanup()
+  show("/app/reseller/members")
+  expect(((await screen.findByLabelText("邀请链接，请转发给对方")) as HTMLInputElement).value).toContain(
+    "/reseller-invitation/invite-fixture",
+  )
+  vi.mocked(http.post).mockImplementationOnce(async () => {
+    pendingInvitations = []
+    return { status: "revoked" }
+  })
+  fireEvent.click(screen.getByRole("button", { name: "撤销邀请" }))
+  await waitFor(() =>
+    expect(http.post).toHaveBeenCalledWith("/api/reseller/invitations/invite-fixture/revoke", {}),
+  )
+  await waitFor(() => expect(screen.queryByLabelText("邀请链接，请转发给对方")).toBeNull())
 })
 
 it("issues a coupon and transfers a customer within the reseller", async () => {
@@ -169,7 +204,7 @@ it("hides the entry and blocks direct navigation for a nonmember", async () => {
   fireEvent.click(screen.getByRole("button", { name: "更多" }))
   expect(await screen.findByText("设置")).toBeTruthy()
   expect(screen.queryByText("服务商管理")).toBeNull()
-  expect(screen.queryByRole("button", { name: "添加销售" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "邀请销售" })).toBeNull()
 })
 
 it("shows the sales workspace with an expiring customer and a capped payment coupon", async () => {
@@ -190,7 +225,7 @@ it("shows the sales workspace with an expiring customer and a capped payment cou
   expect(await screen.findByRole("heading", { name: "销售工作台" })).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "更多" }))
   expect(await screen.findByText("销售工作台", { selector: "button" })).toBeTruthy()
-  expect(screen.queryByRole("button", { name: "添加销售" })).toBeNull()
+  expect(screen.queryByRole("button", { name: "邀请销售" })).toBeNull()
   fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })
 
   const list = within(screen.getByRole("region", { name: "客户" }))
@@ -216,4 +251,33 @@ it("shows the sales workspace with an expiring customer and a capped payment cou
   )
   fireEvent.click(screen.getByRole("button", { name: "生成付款链接" }))
   expect(screen.getByRole("link", { name: "打开付款页" }).getAttribute("href")).toBe(checkout)
+  expect(screen.getByRole("img", { name: "让客户扫码打开付款页" })).toBeTruthy()
+  expect(vi.mocked(QRCode.toCanvas).mock.lastCall?.[1]).toBe(window.location.origin + checkout)
+})
+
+it("gives a salesperson a referral sign-up link to copy", async () => {
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/me")) return { ...profile, role: "sales", member_id: "old" }
+    if (path.includes("/customers?")) return page([])
+    throw new Error(`Unexpected sales endpoint ${path}`)
+  })
+  vi.mocked(http.post).mockResolvedValue({
+    path: "/register?reseller_referral=signed-token",
+    expires_at: "2027-12-31T16:00:00Z",
+  })
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+
+  show("/app/reseller/members", true)
+  const referral = within(await screen.findByRole("region", { name: "推荐注册链接" }))
+  fireEvent.click(referral.getByRole("button", { name: "生成推荐链接" }))
+  const url = `${window.location.origin}/register?reseller_referral=signed-token`
+  expect((await referral.findByLabelText<HTMLInputElement>("推荐链接")).value).toBe(url)
+  expect(http.post).toHaveBeenCalledWith("/api/reseller/referral", {})
+  expect(referral.getByText(/有效期至/)).toBeTruthy()
+  expect(referral.getByRole("img", { name: "让客户扫码注册" })).toBeTruthy()
+  expect(vi.mocked(QRCode.toCanvas).mock.lastCall?.[1]).toBe(url)
+  fireEvent.click(referral.getByRole("button", { name: "复制链接" }))
+  expect(await referral.findByText("推荐链接已复制。")).toBeTruthy()
+  expect(writeText).toHaveBeenCalledWith(url)
 })

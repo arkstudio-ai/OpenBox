@@ -8,7 +8,7 @@ product. Values are current reads, not remembered facts.
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, select
+from sqlalchemy import cast, func, select
 
 from assistant.commands import _authority
 from db.base import get_db_session
@@ -79,11 +79,13 @@ def _iso(value):
     return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value).isoformat()
 
 
-async def credits(*, user_id: str, workspace_id: str, main_id: str) -> dict:
+async def credits(*, user_id: str, workspace_id: str, main_id: str, include_entitlement_details: bool = True) -> dict:
     """Workspace balance (as on the billing page) and the user's own usage this month."""
+    from billing.denomination import video_ratio
+    from billing.meter import VIDEO
     from billing.service import billing_mode, lock_balance
     from billing.subscriptions import ensure_period_allowance
-    from db.models.billing import UsageEvent
+    from db.models.billing import CREDITS, UsageEvent
     from session.policy import usage_audience
     zone = ZoneInfo(MONTH_ZONE)
     now = datetime.now(zone)
@@ -92,18 +94,24 @@ async def credits(*, user_id: str, workspace_id: str, main_id: str) -> dict:
         await _authority(db, user_id=user_id, workspace_id=workspace_id, main_id=main_id)
         account = await lock_balance(db, workspace_id)
         await ensure_period_allowance(db, account)
-        totals = (await db.execute(select(
-            func.coalesce(func.sum(UsageEvent.total_tokens), 0),
-            func.coalesce(func.sum(case((UsageEvent.status == "charged", UsageEvent.credits), else_=0)), 0),
-        ).where(UsageEvent.workspace_id == workspace_id, UsageEvent.user_id == user_id,
-                UsageEvent.created_at >= start, usage_audience(user_id, UsageEvent)))).one()
-        from sandbox.entitlement import sandbox_access_status
-        execution_access = await sandbox_access_status(db, workspace_id)
-        return {"workspace_balance": str(account.balance), "billing_mode": billing_mode(),
-                "execution_access": execution_access,
-                "this_month": {"since": start.astimezone(zone).date().isoformat(), "time_zone": MONTH_ZONE,
-                               "my_tokens": int(totals[0] or 0), "my_charged_credits": str(totals[1] or 0)},
-                "note": "The billing page has plans, orders and the full ledger; buying is done there."}
+        charged = await db.scalar(select(func.coalesce(func.sum(cast(
+            UsageEvent.credits * video_ratio() / UsageEvent.credits_per_cny, CREDITS)), 0,
+        )).where(UsageEvent.workspace_id == workspace_id, UsageEvent.user_id == user_id,
+                UsageEvent.meter == VIDEO, UsageEvent.status == "charged",
+                UsageEvent.created_at >= start, usage_audience(user_id, UsageEvent)))
+        result = {
+            "workspace_balance": str(account.balance), "billing_mode": billing_mode(),
+            "this_month": {"since": start.astimezone(zone).date().isoformat(), "time_zone": MONTH_ZONE,
+                           "my_charged_credits": str(charged)},
+            "note": "The billing page has plans, orders and the full ledger; buying is done there.",
+        }
+        if include_entitlement_details:
+            from billing.gpt_quota import quota_for_workspace
+            from sandbox.entitlement import sandbox_access_status
+
+            quota = await quota_for_workspace(db, workspace_id, now.astimezone(timezone.utc))
+            result.update(gpt_quota=quota.public(), execution_access=await sandbox_access_status(db, workspace_id))
+        return result
 
 
 async def resources(*, user_id: str, workspace_id: str, main_id: str) -> dict:

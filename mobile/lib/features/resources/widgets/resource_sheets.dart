@@ -182,19 +182,20 @@ Future<ResourceAction?> showResourceActions(
             ),
             onTap: () => Navigator.pop(sheetContext, ResourceAction.rename),
           ),
-          ListTile(
-            dense: true,
-            leading: Icon(
-              Icons.file_download_outlined,
-              size: 18,
-              color: t.n600,
+          if (resource.url.isNotEmpty)
+            ListTile(
+              dense: true,
+              leading: Icon(
+                Icons.file_download_outlined,
+                size: 18,
+                color: t.n600,
+              ),
+              title: Text(
+                i18n.t('resources:actions.download'),
+                style: TextStyle(fontSize: FontSizes.base, color: t.ink),
+              ),
+              onTap: () => Navigator.pop(sheetContext, ResourceAction.download),
             ),
-            title: Text(
-              i18n.t('resources:actions.download'),
-              style: TextStyle(fontSize: FontSizes.base, color: t.ink),
-            ),
-            onTap: () => Navigator.pop(sheetContext, ResourceAction.download),
-          ),
           if (resource.canRemoveWatermark)
             ListTile(
               dense: true,

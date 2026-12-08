@@ -146,6 +146,122 @@ class PartnerContext:
     revision: int | None
 
 
+async def is_partner_session(db, session_id: str | None, *, workspace_id: str | None = None) -> bool:
+    """Identify delivery and model routes via a verified API-session lineage."""
+    if not session_id:
+        return False
+    from sqlalchemy import and_, or_, select
+    from sqlalchemy.orm import aliased
+    from db.models.session import Session
+    from db.models.subagent import SubagentDescriptor
+
+    root = select(Session.id, Session.parent_id, Session.api_key_id, Session.workspace_id,
+                  Session.user_id, Session.kind).where(Session.id == session_id)
+    if workspace_id is not None:
+        root = root.where(Session.workspace_id == workspace_id)
+    lineage = root.cte(recursive=True)
+    parent = aliased(Session)
+    edges = lineage.join(parent, and_(parent.id == lineage.c.parent_id,
+                                     parent.workspace_id == lineage.c.workspace_id,
+                                     parent.user_id == lineage.c.user_id))
+    edges = edges.outerjoin(SubagentDescriptor, and_(SubagentDescriptor.child_session_id == lineage.c.id,
+                                                    SubagentDescriptor.parent_session_id == parent.id,
+                                                    SubagentDescriptor.user_id == lineage.c.user_id))
+    # Normal conversation forks do not inherit the exemption. A persisted Task
+    # descriptor or a server-created cron session establishes the parent edge.
+    lineage = lineage.union(select(parent.id, parent.parent_id, parent.api_key_id, parent.workspace_id,
+                                   parent.user_id, parent.kind).select_from(edges).where(
+        or_(lineage.c.kind == "cron", SubagentDescriptor.id.is_not(None)),
+    ))
+    return bool(await db.scalar(select(lineage.c.api_key_id).where(lineage.c.api_key_id.is_not(None)).limit(1)))
+
+
+async def follows_partner_route(session) -> bool:
+    if session is None or not getattr(session, "parent_id", None):
+        return bool(getattr(session, "api_key_id", None))
+    from db.base import get_db_session
+
+    async with get_db_session() as db:
+        return await is_partner_session(db, session.id, workspace_id=getattr(session, "workspace_id", None))
+
+
+def resolve_partner_turn(
+    requested: str | None, variant: str | None, config, *, context: str = "", agent_model: str | None = None,
+    stored_compaction: bool = False,
+) -> tuple[str, str | None]:
+    """(model, variant) of an API-key turn, resolved against the deployment's partner chat settings."""
+    from agent.model.resolve import resolve
+    from core.config import PARTNER_LEGACY_CHAT_MODELS, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+
+    partner = getattr(config, "partner_chat", None)
+    if requested == PRODUCT_CHAT_MODEL and (variant == PRODUCT_CHAT_VARIANT or (stored_compaction and variant is None)):
+        # The fixed-route release saved this pair on API sessions and inbox
+        # messages even though /v1 did not offer model or effort selection.
+        requested, variant = None, None
+    uses_preset = partner and partner.product_chat and requested in PARTNER_LEGACY_CHAT_MODELS
+    if agent_model and not uses_preset:
+        requested = agent_model
+    model, _ = resolve(requested, partner or config, context=context)
+    return model, variant
+
+
+def route_reasoning(model_id: str):
+    """The reasoning an API-key conversation chooses on ``model_id``; None keeps the model's own.
+
+    The product chat model is pinned to one effort for consumer chat; the
+    partner contract offers low to xhigh on it, xhigh by default.
+    """
+    from agent.extensions import ReasoningProfile
+    from core.config import PRODUCT_CHAT_MODEL
+
+    if model_id.split("/", 1)[-1].lower() != PRODUCT_CHAT_MODEL.split("/", 1)[-1].lower():
+        return None
+    return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
+
+
+@dataclass(frozen=True)
+class PartnerRoute:
+    """An API-key conversation's chat route for one run (``agent.extensions.ChatRoute``)."""
+
+    model_id: str
+    variant: str | None
+    config: Any
+    session_id: str
+
+    @classmethod
+    def open(cls, session, config) -> "PartnerRoute":
+        model, variant = resolve_partner_turn(session.model, session.variant, config,
+                                              context=f"session {session.id}")
+        return cls(model, variant, config, session.id)
+
+    def step(self, user_message, *, agent_model: str | None = None, compaction=None):
+        from agent.extensions import ChatStep
+
+        model, variant = resolve_partner_turn(
+            getattr(user_message, "model", None) or self.model_id,
+            getattr(user_message, "variant", None) or self.variant,
+            self.config, context=f"step for {self.session_id}", agent_model=agent_model,
+        )
+        if compaction is not None and getattr(compaction, "model", None):
+            # A resumed compaction keeps the model its marker stored.
+            model, _ = resolve_partner_turn(compaction.model, getattr(compaction, "variant", None), self.config,
+                                            stored_compaction=True)
+        return ChatStep(model, variant, route_reasoning(model))
+
+
+async def spends_partner_credits(db, session) -> bool:
+    """A /v1 session, and each Task or scheduled session it starts, spends video credits.
+
+    Descendants have no API key of their own. Without this they would draw on
+    the consumer GPT allowance, which a partner workspace does not hold.
+    """
+    if session is None:
+        return False
+    if session.api_key_id:
+        return True
+    return bool(session.parent_id) and await is_partner_session(db, session.id, workspace_id=session.workspace_id)
+
+
 async def context_for_session(session_id: str | None) -> PartnerContext | None:
     """The partner tariff a session bills against, or None for ordinary sessions."""
     if not session_id:

@@ -107,6 +107,9 @@ abstract final class Paths {
   static const String skills = '/app/skills';
 
   static const String admin = '/app/admin';
+  static const String adminMediaTemplatesSection = 'media-templates';
+  static const String adminMediaTemplates =
+      '$admin/$adminMediaTemplatesSection';
   static const String adminNotifications = '/app/admin/notifications';
 
   /// The full trajectory viewer is a web admin route.

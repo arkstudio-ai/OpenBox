@@ -424,8 +424,8 @@ class ToolHooks(ToolPermissionPolicy):
         """Run only the around/body phase; no terminal state is published.
 
         Every call's body runs here the same way: its admissions, then
-        ``tool.started``, the body inside the wrappers, its finishers, the
-        recorded output (``stream``), and last the length limits.
+        ``tool.started``, the body inside the wrappers, the recorded output
+        (``stream``), and last the length limits.
         """
         if prepared.blocked_result is not None:
             return ToolDispatchOutcome(prepared.blocked_result)

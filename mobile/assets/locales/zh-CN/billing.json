@@ -68,21 +68,21 @@
     "topupRate": "1 元 = {{rate}} 积分",
     "rulesTitle": "积分订购规则",
     "rules": {
-      "periods": "免费版在注册及完成全部交付后各发放一次视频积分。付费套餐按付费账期发放视频积分，GPT 额度每周一北京时间 00:00 刷新。",
+      "periods": "免费版在注册及完成全部交付后各发放一次视频积分。付费套餐按付费账期发放视频积分，对话额度每周一北京时间 00:00 刷新。",
       "balance": "已到账的视频积分可累积使用。当期积分在该账期首次访问或使用时到账。",
       "renewal": "套餐采用手动续订，不自动扣款。再次订购会接在已购买的有效期之后生效；到期且未续订时恢复免费版。",
       "topup": "仅有效的付费套餐支持额外充值，单笔 ¥{{min}}–¥{{max}}。充值按 1 元 = {{rate}} 积分到账，不改变套餐与有效期。"
     },
     "signup": "注册即领 {{credits}} 视频积分",
     "completion": "完成海报、菜单和剪辑交付后加赠 {{credits}} 视频积分",
-    "trialGpt": "含 GPT 试用额度",
-    "weeklyGpt": "GPT 额度每周刷新",
+    "trialGpt": "含对话试用额度",
+    "weeklyGpt": "对话额度每周刷新",
     "cloudDesktop": "含一台云电脑"
   },
   "coupon": {
     "subscription": "套餐券码",
     "topup": "充值券码",
-    "openApp": "在应用内打开付款页",
+    "openApp": "在手机应用打开付款页",
     "invalid": "请输入有效的券码。",
     "checking": "正在核对券后价…",
     "total": "券后实付 ¥{{amount}}",
@@ -104,7 +104,6 @@
     }
   },
   "usage": {
-    "totalTokens": "累计词元",
     "empty": "还没有模型消耗记录",
     "balance": "当前空间视频积分",
     "points": "{{value}} 积分",
@@ -202,11 +201,11 @@
     "videoBalanceShort": "视频积分 {{value}}"
   },
   "quota": {
-    "weeklyUsed": "本周 GPT 已用 {{percent}}%",
-    "trialUsed": "GPT 试用已用 {{percent}}%",
+    "weeklyUsed": "本周对话已用 {{percent}}%",
+    "trialUsed": "对话试用已用 {{percent}}%",
     "reset": "北京时间 {{date}} 重置",
-    "exhausted": "GPT 额度已用完，北京时间 {{date}} 恢复。",
-    "trialExhausted": "GPT 试用额度已用完。",
-    "warning": "GPT 额度已使用 {{percent}}%。"
+    "exhausted": "对话额度已用完，北京时间 {{date}} 恢复。",
+    "trialExhausted": "对话试用额度已用完。",
+    "warning": "对话额度已使用 {{percent}}%。"
   }
 }

@@ -7,7 +7,7 @@ from typing import Any, Awaitable, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import (
-    AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext,
+    AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
     CONTEXT_FAILURES, CallWrapper, ContextIsolation, ContextProvider, ContinuationHandler, EffectAdapter, FileDelivery,
     FollowThrough, HistoryProjection, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
@@ -101,7 +101,8 @@ class Registration:
 _NOT_SLOTS = frozenset({"plugins", "required_plugins", "registrations", "_sealed"})
 #: Singleton slots and the value that means "none registered".
 _EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "timing": None,
-                "execution_space": None, "model_meter": None, "file_delivery": None}
+                "execution_space": None, "model_meter": None, "file_delivery": None,
+                "chat_router": None}
 #: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
 _SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
                     "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None,
@@ -165,6 +166,8 @@ class KernelExtensions:
     #: The driver's reservation hooks and the question runtime's run ends (one interface).
     run_participants: tuple[RunParticipant, ...] = ()
     agent_choices: tuple[AgentChoice, ...] = ()
+    #: None: every conversation stays on the product chat route.
+    chat_router: ChatRouter | None = None
     follow_throughs: tuple[FollowThrough, ...] = ()
     question_interactions: tuple[QuestionInteraction, ...] = ()
     answer_extras: tuple[AnswerExtra, ...] = ()
@@ -490,6 +493,12 @@ class KernelExtensions:
     def add_agent_choice(self, choice: AgentChoice) -> None:
         self._open()
         self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
+
+    def set_chat_router(self, router: ChatRouter) -> None:
+        self._open()
+        if self.chat_router is not None:
+            raise ValueError("one chat router is supported")
+        self.chat_router = _checked(router, "chat router")
 
     def add_follow_through(self, policy: FollowThrough) -> None:
         self._open()

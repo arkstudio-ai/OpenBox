@@ -7,6 +7,7 @@ from tool.batch import BatchArgs, Invocation, execute as execute_batch
 from tool.computer import computer_tool
 from tool.tool import ToolContext, ToolResult, define_tool
 from tests.unit.test_durable_questions import state  # noqa: F401
+from tests.unit.trajectory_producer_support import recording_spool  # noqa: F401
 
 
 class NoArgs(BaseModel):
@@ -358,3 +359,38 @@ async def test_batch_preserves_a_finished_sibling_when_an_earlier_slot_raises(st
         await execute_batch(calls, ctx)
     # The raising slot had started, so its outcome is unknown; the sibling keeps its receipt.
     assert terminals == [("held", "Tool outcome unknown"), ("charged", "paid receipt")]
+
+
+async def test_a_batch_records_each_child_call_under_the_batch_call(state, recording_spool):
+    from tool.framework.batch import batch_tool
+    from trajectory import TraceContext
+    from trajectory.capture import call_state, set_call_state
+
+    async def body(_args, _ctx):
+        return ToolResult(title="done")
+
+    tools = {name: define_tool(name, description=name, parameters=NoArgs, execute=body,
+                               sandbox_required=False, parallel_safe=True) for name in ("first", "second")}
+    ctx = await _batch_ctx(available_tools=frozenset(tools), _tool_execution_lookup=tools)
+    hooks = ctx._nested_tool_runtime.hooks
+    set_call_state(ctx, "context", TraceContext("u1", "s1", turn_id="turn", run_id="run", step_id="step"))
+    args = {"invocations": [{"tool": name, "parameters": {}} for name in tools]}
+    result = await hooks.wrap_execute("batch", batch_tool.execute, args, ctx, part_id="parent",
+                                      tool_info=batch_tool, provider_call_id="provider-batch")
+
+    assert result.metadata["completed_count"] == 2
+    calls = {}
+    for event in recording_spool.events("tool.requested", "tool.started", "tool.finished"):
+        calls.setdefault(event["call_id"], []).append(event)
+    parent = calls.pop("parent")
+    # Each child is its own call under the batch call; the batch stays a step-level call.
+    assert sorted(recorded[0]["data"]["tool"] for recorded in calls.values()) == ["first", "second"]
+    for recorded in calls.values():
+        assert [event["type"] for event in recorded] == ["tool.requested", "tool.started", "tool.finished"]
+        assert {event["parent_call_id"] for event in recorded} == {"parent"}
+        assert recorded[0]["data"]["provider_call_id"] is None
+    assert [event["type"] for event in parent] == ["tool.requested", "tool.started", "tool.finished"]
+    assert all(event.get("parent_call_id") is None for event in parent)
+    assert parent[0]["data"]["provider_call_id"] == "provider-batch"
+    # The batch's own context is still the batch call's, not its last child's.
+    assert call_state(ctx, "context").call_id == "parent"

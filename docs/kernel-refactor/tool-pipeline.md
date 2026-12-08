@@ -24,7 +24,7 @@ MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_too
 
 恢复已持久化的图片批次时，调度器按原用户、会话、消息和父调用定位子调用，再核对工具、位置及输入。已经返回的回执沿用原结果，运行中或结果未知的条目通过已有业务记录对账。图片上限收紧时，仅待派发的条目进入本次限额计算。相同位置的输入发生变化会报冲突。[图片批次恢复回归](../../backend/tests/unit/test_image_batch_recovery.py)
 
-显式 `batch` 只经持久化调度执行，每批只检查一次子项；没有持久化调度的调用（没有会话或消息）得到「Batch unavailable」。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py)
+显式 `batch` 只经持久化调度执行，每批只检查一次子项；没有持久化调度的调用（没有会话或消息）得到「Batch unavailable」。模型整条回复的限额仍在响应层计算。恢复时沿用已保存的回执，按当前规则检查新增位置。原生工具执行中遇到任务暂停时，处理器先按当前运行代次保存错误卡，再为同一调用发布一次 `tool.error`。尚未发布 `tool.running` 的位置只保存卡片；等待用户回答由提问流程接管。轨迹中每个子调用以自己的卡片 ID 为 `call_id`，`parent_call_id` 指向 batch 调用；子调用不带 batch 的供应商调用 ID，batch 自身的轨迹上下文保持不变。[批次入口](../../backend/tool/framework/batch.py) · [持久化调度](../../backend/agent/tools/nested_runtime.py) · [原生暂停回归](../../backend/tests/unit/test_processor_tool_concurrency.py) · [子调用轨迹回归](../../backend/tests/unit/test_batch_parallel_safety.py)
 
 MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、搜索索引与参数模型。目录过滤和每次调用的授权用同一条规则（`agent.tools.permission.aliased_rules`）：规则既可写规范 ID，也可写旧名字；几个工具共用的旧名字只认 deny 和通配规则。搜索后调用在校验参数时就核对该作用域中的发现记录，未发现的调用不会询问任何人。[目录和缓存](../../backend/mcp/catalogue.py) · [工具执行](../../backend/mcp/mcp_tool.py)
 

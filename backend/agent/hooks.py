@@ -229,6 +229,7 @@ class ToolHooks(ToolPermissionPolicy):
     async def prepare_execute(
         self, tool_id: str, execute_fn: Any, args: dict, ctx: ToolContext,
         *, part_id: str = "", isolate_context: bool = False, tool: ToolInfo | None = None,
+        parent_call_id: str | None = None,
     ) -> PreparedToolExecution:
         """Ordered preparation of one call: guards, validation, then permission.
 
@@ -236,6 +237,10 @@ class ToolHooks(ToolPermissionPolicy):
         arguments are validated before anything is asked or started, and the
         body receives that validated form; without it (a bare executor) they
         are passed on as sent.
+
+        ``parent_call_id`` names the running call this one is nested in (a
+        batch child). The child is traced under its own identity with that
+        parent; the parent's ``ctx`` keeps its own trace and provider request.
         """
         from agent import recording
         from agent.recording import bind, context_for_tool, public_value, record, requested_tool_schema
@@ -243,25 +248,35 @@ class ToolHooks(ToolPermissionPolicy):
         context = await context_for_tool(ctx)
         if context is not None:
             context = context.derive(call_id=part_id or None, part_id=part_id or None,
-                                     message_id=ctx.message_id or context.message_id)
+                                     message_id=ctx.message_id or context.message_id,
+                                     **({"parent_call_id": parent_call_id} if parent_call_id else {}))
+        caller_context = recording.context_of(ctx) if parent_call_id else None
         recording.attach(ctx, context)
-        with bind(context), _bind_tool_context(ctx):
-            if getattr(ctx, "_requested_part_id", None) != part_id:
-                tool_info, provider_call_id, arguments_raw = recording.pending_tool_request(ctx)
-                schema, schema_source = requested_tool_schema(ctx, tool_id, tool_info)
-                await record("tool.requested", {"tool": tool_id, "provider_call_id": provider_call_id,
-                    "arguments_raw": arguments_raw, "requested_arguments": public_value(args),
-                    "schema": schema, "schema_source": schema_source}, context=context)
-                ctx._requested_part_id = part_id
-            prepared = await self._prepare_execute_impl(tool_id, execute_fn, args, ctx,
-                part_id=part_id, isolate_context=isolate_context, tool=tool)
-            if prepared.blocked_result is not None:
-                result = prepared.blocked_result
-                status = "failed" if result.metadata.get("error_code") == "invalid_arguments" else "denied"
-                await record("tool.finished", {"tool": tool_id, "status": status,
-                    "title": result.title, "model_output": result.output,
-                    "metadata": public_value(result.metadata), "duration_ms": None}, context=context)
-            return prepared
+        try:
+            with bind(context), _bind_tool_context(ctx):
+                if getattr(ctx, "_requested_part_id", None) != part_id:
+                    # A nested call has no provider request of its own; the one
+                    # noted on ``ctx`` belongs to the parent.
+                    tool_info, provider_call_id, arguments_raw = (
+                        (tool, None, None) if parent_call_id else recording.pending_tool_request(ctx))
+                    schema, schema_source = requested_tool_schema(ctx, tool_id, tool_info)
+                    await record("tool.requested", {"tool": tool_id, "provider_call_id": provider_call_id,
+                        "arguments_raw": arguments_raw, "requested_arguments": public_value(args),
+                        "schema": schema, "schema_source": schema_source}, context=context)
+                    ctx._requested_part_id = part_id
+                prepared = await self._prepare_execute_impl(tool_id, execute_fn, args, ctx,
+                    part_id=part_id, isolate_context=isolate_context, tool=tool)
+                if prepared.blocked_result is not None:
+                    result = prepared.blocked_result
+                    status = "failed" if result.metadata.get("error_code") == "invalid_arguments" else "denied"
+                    await record("tool.finished", {"tool": tool_id, "status": status,
+                        "title": result.title, "model_output": result.output,
+                        "metadata": public_value(result.metadata), "duration_ms": None}, context=context)
+                return prepared
+        finally:
+            if parent_call_id:
+                # The isolated copy made above carries the child's context.
+                recording.attach(ctx, caller_context)
 
     async def _prepare_execute_impl(
         self,

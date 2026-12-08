@@ -206,6 +206,8 @@ class NestedToolRuntime:
             part_id=call.part.id,
             isolate_context=True,
             tool=tool,
+            # The parent's trace call id is its part id (dispatch_execute).
+            parent_call_id=self.parent_part_id or None,
         )
         if call.hook_prepared.blocked_result is not None:
             call.direct_result = call.hook_prepared.blocked_result

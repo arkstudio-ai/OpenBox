@@ -65,10 +65,9 @@ def _create_current_schema(connection, *, missing_internal_column: str | None = 
     from db.models.agent_inbox import AgentInboxItem
     from db.models.external_effect import ExternalEffect, ExternalEffectEvidence
     from db.models.resource_control import ResourceControlLease
-    from db.models.session_surface_event import SessionSurfaceEvent
     from db.models.subagent import SubagentDescriptor, SubagentOutbox, SubagentActivation
     for model in (AgentDriverState, AgentEvent, AgentInboxItem, ResourceControlLease, ExternalEffect, ExternalEffectEvidence,
-                  SessionSurfaceEvent, SubagentDescriptor, SubagentOutbox, SubagentActivation):
+                  SubagentDescriptor, SubagentOutbox, SubagentActivation):
         model.__table__.create(connection)
     from db.models.desktop_activation import DesktopActivation
     from db.models.desktop_event import DesktopEvent

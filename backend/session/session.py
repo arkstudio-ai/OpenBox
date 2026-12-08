@@ -1943,7 +1943,6 @@ async def delete_messages_from(
     user_id: str = "default",
     replacement_run_id: str | None = None,
     replacement_generation: int | None = None,
-    retry_model: str | None = None,
 ) -> str | None:
     """Drop `message_id` and everything after it. Returns the id of the last
     user message that survives, or None if the session has none left.
@@ -1953,10 +1952,10 @@ async def delete_messages_from(
     own failed turn as context and apologising for it.
 
     The live Surface uses a hard delete deliberately: a ``superseded`` flag
-    would require every context reader to remember a filter.  Before deletion,
-    the complete public branch is appended to ``session_surface_events`` in
-    this same transaction, preserving audit and recovery provenance without
-    leaking superseded messages back into model context.
+    would require every context reader to remember a filter.  The removal is
+    a ``surface.messages_removed`` event in this same transaction; the events
+    before it still hold the removed branch, so superseded messages stay
+    auditable without leaking back into model context.
 
     Raises ``RegenerateConflictError``, changing nothing, when the cutoff would
     remove a committed compaction summary but keep its boundary.
@@ -2027,23 +2026,12 @@ async def delete_messages_from(
             if doomed:
                 await _refuse_stranded_compaction_boundary(db, session_id, user_id, doomed)
 
-            surface_event = None
             if doomed:
                 from question import runtime
                 execution = await runtime.execution_locked(db, session_id, user_id)
                 invalidated_questions = await runtime.invalidate_locked(db, execution)
                 from session.agent_event_log import append_surface_remove_locked
-                from session.surface_log import append_surface_change_locked
 
-                surface_event = await append_surface_change_locked(
-                    db,
-                    session_row,
-                    kind="regenerate",
-                    anchor_message_id=message_id,
-                    hidden_message_ids=doomed,
-                    replacement_run_id=replacement_run_id,
-                    replacement_generation=replacement_generation,
-                )
                 await append_surface_remove_locked(
                     db,
                     session_row,
@@ -2069,11 +2057,6 @@ async def delete_messages_from(
             )
             last_user = survivor.scalar_one_or_none()
             if last_user is not None and run_fence is not None:
-                if surface_event is not None and retry_model:
-                    surface_event.public_snapshot = {
-                        **surface_event.public_snapshot,
-                        "retry_model": {"message_id": last_user, "model": retry_model},
-                    }
                 from agent.driver import bind_trigger_message_locked
 
                 _, run_id, generation = run_fence
@@ -2109,8 +2092,8 @@ async def delete_failed_turn(
     worse artefact than the error card was.
 
     Restricted to messages that actually carry an error, deliberately: this is
-    "dismiss a failure", not a general history-rewriting endpoint.  The public
-    turn is archived as an append-only Surface event in the delete transaction.
+    "dismiss a failure", not a general history-rewriting endpoint.  The removal
+    is a ``surface.messages_removed`` event in the delete transaction.
     Returns the number of messages removed, 0 if the id does not qualify.
     """
     from session.internal_parts import (
@@ -2155,16 +2138,8 @@ async def delete_failed_turn(
                 if not siblings:
                     doomed.append(row.parent_id)
 
-            from session.surface_log import append_surface_change_locked
             from session.agent_event_log import append_surface_remove_locked
 
-            await append_surface_change_locked(
-                db,
-                session_row,
-                kind="dismiss",
-                anchor_message_id=message_id,
-                hidden_message_ids=doomed,
-            )
             await append_surface_remove_locked(
                 db,
                 session_row,

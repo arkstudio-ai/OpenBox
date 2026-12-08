@@ -954,21 +954,6 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
             "created_at",
         }
     ),
-    "session_surface_events": frozenset(
-        {
-            "id",
-            "session_id",
-            "user_id",
-            "sequence",
-            "kind",
-            "anchor_message_id",
-            "replacement_run_id",
-            "replacement_generation",
-            "hidden_message_ids",
-            "public_snapshot",
-            "created_at",
-        }
-    ),
     "agent_events": frozenset(
         {
             "id",

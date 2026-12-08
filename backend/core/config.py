@@ -85,15 +85,23 @@ class McpServerConfig(BaseModel):
 
 
 class ModelConfig(BaseModel):
+    """One model route. A field set here is the model's profile (agent/model/profile.py);
+    one left out is seeded from the id by agent/model/capabilities.py."""
     id: str
     name: str | None = None       # Display name; defaults to last segment of id
     provider: str | None = None    # Defaults to first segment of id
+    # Output allowance of one response. Only a value written in the entry counts;
+    # this default never reaches a request.
     max_tokens: int = 200000
-    context_limit: int | None = None  # Override context window size (tokens)
+    context_limit: int | None = None  # Context window size (tokens)
     # Whether the model accepts image input. None = fall back to the family
-    # heuristic in agent.vision. Set it explicitly when a gateway exposes a
-    # text-only variant of an otherwise multimodal family.
+    # heuristic. Set it explicitly when a gateway exposes a text-only variant
+    # of an otherwise multimodal family.
     vision: bool | None = None
+    # The adapter that sends its requests: "litellm" (Chat Completions through
+    # LiteLLM) or "responses" (the OpenAI Responses API, reasoning summaries and
+    # native Tool Search). None = Chat Completions; the id never decides it.
+    channel: str | None = None
     # None uses chat defaults (30s first progress / 60s idle / 180s total
     # provider wait); explicit reasoning and compaction get 90s / 60s / 600s.
     first_progress_timeout_seconds: float | None = Field(default=None, gt=0, le=1800)
@@ -644,13 +652,18 @@ DEFAULT_AGENT_MODEL = "anthropic/claude-sonnet-4-20250514"
 PRODUCT_CHAT_MODEL = "openai/gpt-6.2-sol"
 PRODUCT_CHAT_VARIANT = "medium"
 PRODUCT_CHAT_TIER = "standard"
+#: Every effort the product chat model honours. The product route pins
+#: PRODUCT_CHAT_VARIANT among them; a chat route may offer them all
+#: (``agent.extensions.ReasoningProfile.unpinned``).
+PRODUCT_CHAT_EFFORTS = ("low", "medium", "high", "xhigh")
 PRODUCT_CHAT_CONTEXT_LIMIT = 1_050_000
 PRODUCT_CHAT_OUTPUT_LIMIT = 128_000
-#: (tier, model, variant, output tokens, context window): the product tiers declare
-#: their model's limits, which outrank the model layer's guesses from the id
-#: (``declared_model_limits``).
+#: (tier, model, reasoning variant, output allowance, context window, channel): what
+#: a product tier declares for its model, read by ``agent.model.profile``.
+#: The pinned route stays on Chat Completions by decision (plan 重构 19, 待拍板 6).
 PRODUCT_CHAT_TIERS = (
-    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, PRODUCT_CHAT_OUTPUT_LIMIT, PRODUCT_CHAT_CONTEXT_LIMIT),
+    (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, PRODUCT_CHAT_OUTPUT_LIMIT,
+     PRODUCT_CHAT_CONTEXT_LIMIT, "litellm"),
 )
 PARTNER_LEGACY_CHAT_MODELS = (
     PRODUCT_CHAT_MODEL,
@@ -658,14 +671,6 @@ PARTNER_LEGACY_CHAT_MODELS = (
     "openai/gemini-4-carbon-high",
     "openai/gemini-3.8-flash-tiered",
 )
-
-
-def declared_model_limits(model_id: str) -> tuple[int, int] | None:
-    """(output tokens, context window) a product tier declares for ``model_id``, else None."""
-    for _tier, model, _variant, output_limit, context_limit in PRODUCT_CHAT_TIERS:
-        if model == model_id:
-            return output_limit, context_limit
-    return None
 
 
 class PartnerChatConfig(BaseModel):
@@ -1119,11 +1124,11 @@ class OpenBoxConfig(BaseModel):
             tiers = []
             models = list(self.models)
             known = {model.id for model in models}
-            for tier, model, variant, output_limit, context_limit in PRODUCT_CHAT_TIERS:
+            for tier, model, variant, output_limit, context_limit, channel in PRODUCT_CHAT_TIERS:
                 tiers.append(ChatTierConfig(tier=tier, model=model, variant=variant))
                 if model not in known:
                     models.append(ModelConfig(id=model, vision=True, max_tokens=output_limit,
-                                              context_limit=context_limit))
+                                              context_limit=context_limit, channel=channel))
             self.models = models
             self.model_tiers.chat = tiers
             self.model = tiers[0].model

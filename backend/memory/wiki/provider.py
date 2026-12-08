@@ -40,7 +40,8 @@ class ConfiguredWikiModel:
         """Share transport/usage handling across compilation and concept extraction."""
         self.last_usage = None
         from core.config import get_config
-        from agent.model.llm import provider_kwargs, _needs_responses_api, _model_family
+        from agent.model.llm import provider_kwargs, _model_family
+        from agent.model.profile import model_profile
         config = get_config()
         memory = self.memory_config or config.memory
         provider = provider_kwargs(model)
@@ -60,7 +61,7 @@ class ConfiguredWikiModel:
                 ) or sum(len(uri) for uri in images) > 14_000_000:
             raise MemoryProviderError("invalid_review_images")
         bare_model = model.split("/", 1)[-1]
-        responses = _needs_responses_api(model)
+        responses = model_profile(model).channel == "responses"
         # JSON-mode providers require an explicit JSON instruction even when a
         # caller already describes the object shape (e.g. memory reconciliation).
         # Keep this transport requirement independent of each caller's prompt.

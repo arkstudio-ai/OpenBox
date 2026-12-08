@@ -122,10 +122,10 @@ class ChatCompletionsAdapter:
         # so they go through unmodified. DeepSeek also needs this path: the
         # LiteLLM 1.81 native transform reduces every non-none effort to merely
         # `thinking.enabled`, which would make low/high/max indistinguishable.
-        capabilities = request.capabilities
+        profile = request.profile
         extra_body = {}
         direct_kwargs = {}
-        if variant_kwargs and capabilities.reasoning_in_extra_body:
+        if variant_kwargs and profile.reasoning_in_extra_body:
             extra_body = dict(variant_kwargs)
             log.info(f"Sending reasoning parameters via extra_body: {extra_body}")
         else:
@@ -152,7 +152,7 @@ class ChatCompletionsAdapter:
         }
         if extra_body:
             call_kwargs["extra_body"] = extra_body
-        if capabilities.cache_key_param and request.cache_key:
+        if profile.cache_mode == "key" and request.cache_key:
             # LiteLLM forwards this request-level OpenAI parameter. Putting it
             # on a message is ineffective because the OpenAI transformer
             # strips message cache metadata.
@@ -197,7 +197,7 @@ class ChatCompletionsAdapter:
             observation = Observation(model_id, request.purpose,
                 first_seconds=limits.first_progress if limits else None,
                 idle_seconds=limits.idle if limits else None)
-            if request.capabilities.openai_compatible and "client" not in call_kwargs:
+            if request.profile.openai_compatible and "client" not in call_kwargs:
                 client = sdk_client(request.provider_kwargs, call_kwargs["timeout"])
                 if client is not None:
                     call_kwargs["client"] = client
@@ -284,7 +284,7 @@ class ChatCompletionsAdapter:
             # received_finish_reason is the upstream evidence; the emitted chunk
             # alone cannot prove that even a short filename arrived in full.
             from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
-            if request.capabilities.openai_compatible and isinstance(response, CustomStreamWrapper):
+            if request.profile.openai_compatible and isinstance(response, CustomStreamWrapper):
                 provider_finish_reason = response.received_finish_reason
             truncated = settle_finish(request.purpose, provider_finish_reason,
                                       received_text=received_text, has_tool_calls=bool(tool_calls))

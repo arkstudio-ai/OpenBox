@@ -144,6 +144,7 @@ _INTERFACES: dict[str, _Interface] = {
     "tool restriction": _Interface("ToolRestriction", ("name",), ("state", "admits", "admits_call", "instruction",
                                                                   "refusal")),
     "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
+    "model adapter": _Interface("agent.model.adapter.ModelAdapter", ("channel",), ("stream",)),
     "effect reconciler": _Interface("EffectReconciler", methods=("reconcile",),
                                     optional=("can_reconcile_without_handle",)),
     "file delivery": _Interface("FileDelivery", methods=("record_locked",)),

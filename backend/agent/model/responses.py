@@ -718,7 +718,6 @@ class ResponsesAdapter:
             if request.portable_fallback:
                 # The provider declined native tools. Price the actual replacement
                 # before opening a second HTTP stream with a different tool set.
-                from agent.model.capabilities import get_model_context_limit
                 from agent.model.retry import ContextOverflowError
                 from core.config import get_config
 
@@ -727,7 +726,7 @@ class ResponsesAdapter:
                     payload = {"input": wire.body["input"], "tools": wire.body.get("tools", [])}
                     profile = route_image_profile(model_id, provider_kwargs=provider_kwargs)
                     count, _ = await asyncio.to_thread(measure_wire_input, payload, image_profile=profile)
-                    if count >= config.input_threshold(get_model_context_limit(model_id), request.output_tokens):
+                    if count >= config.input_threshold(request.profile.context_limit, request.output_tokens):
                         raise ContextOverflowError("Portable tool request exceeds the context window budget")
 
             await run.open(wire.body, capture_level="provider_wire")

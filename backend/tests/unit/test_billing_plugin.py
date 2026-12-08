@@ -35,7 +35,7 @@ MODEL = "openai/qwen3.8-flash"  # priced, and served by the LiteLLM channel
 
 async def test_api_key_conversations_keep_the_partner_route(monkeypatch):
     from agent.extensions import ChatStep
-    from agent.model.capabilities import _get_variant_kwargs
+    from agent.model.profile import _get_variant_kwargs, model_profile
     from billing.partner import route_reasoning
     from billing.plugin import PartnerChatRouter
     from core.config import PRODUCT_CHAT_MODEL, load_config
@@ -58,6 +58,28 @@ async def test_api_key_conversations_keep_the_partner_route(monkeypatch):
     assert _get_variant_kwargs(PRODUCT_CHAT_MODEL, None, False, reasoning) == {"reasoning_effort": "xhigh"}
     assert _get_variant_kwargs(PRODUCT_CHAT_MODEL, "high", False, reasoning) == {"reasoning_effort": "high"}
     assert _get_variant_kwargs(PRODUCT_CHAT_MODEL, "high") == {"reasoning_effort": "medium"}
+    # The partner's efforts are the ones the product model's profile lists, unpinned.
+    own = model_profile(PRODUCT_CHAT_MODEL).reasoning
+    assert own.pinned and own.variants == ("medium",)
+    assert (reasoning.variants, reasoning.wire, reasoning.pinned) == (tuple(own.wire), own.wire, False)
+
+
+def test_a_step_route_reasoning_reaches_only_the_step_model(monkeypatch):
+    """A tool's call to another model from a partner step keeps that model's own reasoning."""
+    from agent.extensions import ChatStep
+    from agent.model import llm
+    from billing.partner import route_reasoning
+    from core.config import PRODUCT_CHAT_MODEL
+
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
+    ctx = ToolContext(chat_step=ChatStep(PRODUCT_CHAT_MODEL, None, route_reasoning(PRODUCT_CHAT_MODEL)))
+
+    def sent(model_id):
+        return llm._model_request(model_id, [], [], {}, variant=None, tool_choice=None, trace_ctx=ctx,
+                                  purpose="chat", cache_key="", max_output_tokens=None).variant_kwargs
+
+    assert sent(PRODUCT_CHAT_MODEL) == {"reasoning_effort": "xhigh"}
+    assert sent("deepseek/deepseek-v4-flash") == {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}
 
 
 def _billing_shape(registry):
@@ -354,7 +376,7 @@ async def test_a_held_task_opens_no_meter(account, traced, monkeypatch):
             async for _ in llm.stream_llm(None, [], [], {}, MODEL, ctx):
                 pass
         with pytest.raises(TaskSchedulingHeld):
-            await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
+            await llm.complete(MODEL, ctx, [], billing_kind="title")
     assert traced == [("run_current", "request"), ("task_hold",)] * 2
     assert await _events_for("m-held") == []
 
@@ -404,8 +426,8 @@ async def test_closing_a_stream_settles_the_observed_usage_once_even_when_cancel
 
 
 @pytest.mark.parametrize(("mode", "balance", "status"), METERED)
-async def test_metered_completion_is_admitted_metered_and_settled_in_the_original_order(
-        mode, balance, status, account, traced, monkeypatch):
+async def test_a_completion_is_a_metered_stream_of_its_kind(mode, balance, status, account, traced, monkeypatch):
+    """``complete`` reads one ``stream_llm`` reply: admitted, metered and settled as a stream is."""
     from agent.model import llm
 
     monkeypatch.setenv("BILLING_MODE", mode)
@@ -413,14 +435,13 @@ async def test_metered_completion_is_admitted_metered_and_settled_in_the_origina
     message_id = "m-" + uuid4().hex
     ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
     with ext.use(_registry(traced)):
-        response = await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL,
-                                                messages=[{"role": "user", "content": "hi"}])
-    assert response.choices[0].message.content == "A title"
+        reply = await llm.complete(MODEL, ctx, [{"role": "user", "content": "hi"}], billing_kind="title")
+    assert (reply.text, reply.finish_reason) == ("Hello world", "stop")
     [event] = await _events_for(message_id)
     assert traced == [
         ("run_current", "request"), ("task_hold",), _meter_start(account, message_id, "title"),
         ("bind_model_billing", True), ("begin_model_call", "title"), ("task_hold",),
-        ("provider", MODEL, False), ("meter_finish", NORMALIZED),
+        ("provider", MODEL, True), ("meter_finish", NORMALIZED),
         ("capture_billing", True, NORMALIZED, _credits(NORMALIZED), "title"),
     ]
     assert event.status == status and event.kind == "title"
@@ -436,32 +457,32 @@ async def test_a_failed_completion_is_settled_as_unreported(mode, account, trace
     await _set_balance(account.workspace_id, "5")
 
     async def fail(**kwargs):
-        traced.append(("provider", kwargs["model"], False))
+        traced.append(("provider", kwargs["model"], kwargs.get("stream", False)))
         raise RuntimeError("provider down")
     monkeypatch.setattr(litellm, "acompletion", fail)
     message_id = "m-" + uuid4().hex
     ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
     with ext.use(_registry(traced)):
         with pytest.raises(RuntimeError, match="provider down"):
-            await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
+            await llm.complete(MODEL, ctx, [], billing_kind="title")
     [event] = await _events_for(message_id)
     assert event.status == "unreported" and event.credits is None
     assert traced[-2:] == [("meter_finish", None), ("capture_billing", True, None, None, "title")]
     assert await _balance(account.workspace_id) == Decimal("5")
 
 
-@pytest.mark.parametrize("mode", ["off", None])
-async def test_an_unmetered_completion_opens_and_settles_nothing(mode, account, traced, monkeypatch):
+async def test_a_completion_priced_elsewhere_opens_and_settles_nothing(account, traced, monkeypatch):
+    """``metered=False`` (footage minutes, Light productions): the run checks run, no meter opens."""
     from agent.model import llm
 
-    monkeypatch.setenv("BILLING_MODE", mode or "enforce")
+    monkeypatch.setenv("BILLING_MODE", "enforce")
     message_id = "m-" + uuid4().hex
     ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
-    with ext.use(_registry(traced, billing=mode is not None)):
-        await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
-    asked = [_meter_start(account, message_id, "title")] if mode == "off" else []
-    assert traced == [("run_current", "request"), ("task_hold",), *asked, ("bind_model_billing", False),
-                      ("begin_model_call", "title"), ("task_hold",), ("provider", MODEL, False)]
+    with ext.use(_registry(traced)):
+        reply = await llm.complete(MODEL, ctx, [], billing_kind="footage_analyze", metered=False)
+    assert reply.text == "Hello world"
+    assert traced == [("run_current", "request"), ("task_hold",), ("begin_model_call", "footage_analyze"),
+                      ("task_hold",), ("provider", MODEL, True)]
     assert await _events_for(message_id) == []
 
 

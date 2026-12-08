@@ -1,4 +1,5 @@
 """Deployment model lookup for specialized callers."""
+from core.config import OpenBoxConfig
 from core.log import create_logger
 
 log = create_logger("agent.model")
@@ -33,7 +34,7 @@ def resolve(requested: str | None, config, *, context: str = "") -> tuple[str, s
     that was dropped, so callers can tell the user their old conversation
     switched models rather than silently changing behaviour underfoot.
     """
-    fallback = config.model or "anthropic/claude-sonnet-4-20250514"
+    fallback = config.model or OpenBoxConfig.model_fields["model"].default
     if not requested:
         return fallback, None
     if is_available(requested, config):

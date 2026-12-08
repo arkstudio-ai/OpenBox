@@ -131,8 +131,11 @@ def _field(part, key):
 
 
 def _single_clip_skill(part) -> bool:
+    from core.markdown import skill_call_name
+
+    # Current calls (and a person's /name selection) pass ``name``; older ones passed ``skill``.
     return (_field(part, "type") == "tool" and (_field(part, "canonical_tool_id") or _field(part, "tool")) == "skill"
-            and (_field(part, "input") or {}).get("skill") == "light-video")
+            and skill_call_name(_field(part, "input")) == "light-video")
 
 
 def _pointer(part):

@@ -1363,6 +1363,30 @@ def prune_tool_outputs_view(
     return detached
 
 
+async def clear_tool_copies(session_id: str, *, user_id: str, run_fence: tuple[str, str, int] | None,
+                            tool: str, key: str) -> int:
+    """Clear every copy ``(tool, key)`` still readable in the session, whatever pruning would keep.
+
+    For a copy that must stop being followed (a Skill a person may no longer
+    open): each becomes the cleared placeholder, as a pruned one does, and
+    stays cleared. Returns how many were cleared.
+    """
+    from session.request_checkpoint import load_canonical_model_surface
+    from session.session import update_part_data
+
+    surface = await load_canonical_model_surface(session_id, user_id=user_id, run_fence=run_fence)
+    policies = _PrunePolicies()
+    selected = [(value.get("message_id", "") or message.id, value.get("id", ""), value)
+                for message in surface.messages for value in map(_part_dict, message.parts or [])
+                if not _is_compacted(value) and policies.copy_key(value) == (tool, key)]
+    import time as time_mod
+
+    _mark_tool_outputs_compacted(selected, compacted_at=time_mod.time() * 1000)
+    for _, part_id, part_data in selected:
+        await update_part_data(part_id, part_data, user_id=user_id, run_fence=run_fence)
+    return len(selected)
+
+
 async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggressive: bool = False,
                              protect_from_id: str | None = None,
                              run_fence: tuple[str, str, int] | None = None) -> None:

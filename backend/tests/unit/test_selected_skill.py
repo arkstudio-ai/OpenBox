@@ -1,10 +1,15 @@
-"""Explicit Skill selection crosses the same turn, provider and permission boundaries as loading a tool."""
+"""A person's /name Skill selection is one recorded ``skill`` call (skill/selection.py).
+
+The step that first sees the selecting input records the loader's own result
+for each name before the model's request: the same render, metadata, size
+limit and supersede rule as a load, kept as ordinary tool history.
+"""
 import json
 
 import pytest
 
-from models.message import MessageWithParts, TextPart
-from skill.selection import SelectedSkillProjection
+from models.message import TextPart
+from skill.selection import selected_names
 from tests.replay import harness
 from tests.unit.test_durable_questions import state  # noqa: F401
 
@@ -13,178 +18,143 @@ from tests.unit.test_durable_questions import state  # noqa: F401
 def fresh_approvals(monkeypatch):
     # Each replay gets a new database and a fresh worker-side approval cache.
     monkeypatch.setattr("permission.permission._approved", {})
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
 
 
-def test_only_the_current_human_text_part_selects_a_workflow():
-    selected = {"actor_user_id": "owner", "selected_skills": ["guide"]}
-    human = TextPart(text="guide", origin="human", origin_ref=selected)
-    user = MessageWithParts(id="user-1", session_id="session", role="user", parts=[human])
-    plugin = SelectedSkillProjection()
-    assert plugin.needs_refresh([user])
-    assert not plugin.needs_refresh([user, user.model_copy(update={"parts": [TextPart(text="@skill:guide")]})])
-    for update in ({"synthetic": True}, {"ignored": True}, {"origin": "task_result"}, {"origin": "unknown"}):
-        assert not plugin.needs_refresh([user.model_copy(update={"parts": [human.model_copy(update=update)]})])
-    assert not plugin.needs_refresh([user.model_copy(update={"role": "assistant"})])
+def _skill_parts(observed) -> list[dict]:
+    return [part for message in observed["messages"] for part in message["parts"]
+            if part.get("type") == "tool" and part.get("tool") == "skill"]
+
+
+def _selections(observed) -> list[dict]:
+    return [part for part in _skill_parts(observed) if part["call_id"].startswith("input_")]
+
+
+def _messages(request) -> str:
+    return str(request["body"]["messages"])
+
+
+def test_only_a_persons_own_text_part_selects_skills():
+    ref = {"actor_user_id": "owner", "selected_skills": ["guide", "guide", "other"]}
+    human = TextPart(text="guide", origin="human", origin_ref=ref)
+    assert selected_names(human, "owner") == ("guide", "other")
+    assert selected_names(human, "someone-else") == ()
+    assert selected_names(TextPart(text="@skill:guide"), "owner") == ()
+    for update in ({"synthetic": True}, {"ignored": True}, {"origin": "task_result"}, {"origin": "unknown"},
+                   {"origin_ref": {**ref, "selected_skills": "guide"}},
+                   {"origin_ref": {**ref, "selected_skills": ["guide", 1]}}):
+        assert selected_names(human.model_copy(update=update), "owner") == ()
 
 
 @pytest.mark.parametrize("agent", ["build", "plan"])
 @pytest.mark.parametrize("rule", ["allow", "deny", "ask"])
-async def test_selected_workflow_in_the_first_provider_request_only_when_authorized(rule, agent, state, monkeypatch, tmp_path):
-    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+async def test_a_selection_is_recorded_once_before_the_first_request(rule, agent, state, monkeypatch, tmp_path):
+    report = {"file_path": "/workspace/report.txt"}
     case = {
+        "config": {"permission": {"skill": {"demo-guide": rule}}},
         "skills": {"demo-guide": "---\nname: demo-guide\ndescription: Demo guide\n---\nSELECTION_BODY_CANARY"},
         "turns": [
             {"user": "Do the work", "agent": agent, "selected_skills": ["demo-guide", "demo-guide"],
-             "replies": [{"text": "Done"}]},
+             "replies": [{"tool_calls": [{"id": "report", "name": "read", "arguments": report}]}, {"text": "Done"}],
+             "tools": [{"tool": "read", "args": report, "result": {"output": "Report ready."}}]},
             {"user": "A plain mention @skill:demo-guide", "replies": [{"text": "Hi"}]},
         ],
     }
-    case["config"] = {"permission": {"skill": {"demo-guide": rule}}}
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
-    first, next_turn = [str(request["body"]["messages"]) for request in observed["requests"]]
-    assert first.count("SELECTION_BODY_CANARY") == int(rule == "allow")
-    assert "SELECTION_BODY_CANARY" not in next_turn
-    encoded = json.dumps(observed["messages"])
-    assert "SELECTION_BODY_CANARY" not in encoded
-    assert ("selected_skill_versions" in encoded) is (rule == "allow")
-    assert not observed.get("permissions")
+    requests = [_messages(request) for request in observed["requests"]]
+    assert len(requests) == 3
+    # One call, recorded by the first step; the second step and the next turn read it as history.
+    [selection] = _selections(observed)
+    assert selection["input"] == {"name": "demo-guide"} and selection["status"] == "completed"
+    assert all(request.count("SELECTION_BODY_CANARY") == int(rule == "allow") for request in requests)
     if rule == "allow":
-        from session.request_checkpoint import load_canonical_model_surface
-        surface = await load_canonical_model_surface(harness.SESSION, user_id=harness.USER)
-        identity = surface.messages[0].parts[0].origin_ref["selected_skill_versions"]["demo-guide"]
-        assert identity.startswith("v2:") and len(identity.removeprefix("v2:")) == 64
-    if rule == "ask":
-        assert ("request approval" if agent == "build" else "require approval") in first
+        assert selection["title"] == "Loaded skill: demo-guide" and selection["metadata"]["skill_sha256"]
+    elif rule == "deny":
+        assert selection["metadata"]["skill_selection"] == "closed" and "unavailable" in selection["output"]
+    else:
+        assert selection["metadata"]["skill_selection"] == "approval"
+        assert ("request approval" if agent == "build" else "require approval") in requests[0]
+    assert not observed.get("permissions")
     if agent == "plan":
         assert all(t["function"]["name"] != "skill" for t in observed["requests"][0]["body"]["tools"])
 
 
 @pytest.mark.parametrize("approval", ["once", "always"])
 @pytest.mark.parametrize("policy", ["", "disable-model-invocation: true\n"])
-async def test_selected_workflow_keeps_its_approved_body_once_per_request(approval, policy, state, monkeypatch, tmp_path):
-    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+async def test_an_approval_selection_hands_the_model_one_load(approval, policy, state, monkeypatch, tmp_path):
     case = {"config": {"permission": {"skill": {"guide": "ask"}}},
         "skills": {"guide": f"---\nname: guide\ndescription: A guide\n{policy}---\nAPPROVED_BODY"},
         "turns": [
             {"user": "Use the guide", "selected_skills": ["guide"], "approvals": [approval], "replies": [
-                {"tool_calls": [{"id": "load_guide", "name": "skill", "arguments": {"skill": "guide"}}]},
+                {"tool_calls": [{"id": "load_guide", "name": "skill", "arguments": {"name": "guide"}}]},
                 {"text": "Done"}]},
             {"user": "Use the guide again", "selected_skills": ["guide"], "replies": [{"text": "OK"}]},
         ]}
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
     first, after_approval, next_turn = [request["body"]["messages"] for request in observed["requests"]]
     assert "request approval" in str(first) and "APPROVED_BODY" not in str(first)
-    assert str(after_approval).count("APPROVED_BODY") == 1 and "request approval" not in str(after_approval)
+    # The model's approved call loads the body the person selected, even one the model may not open itself.
+    assert str(after_approval).count("APPROVED_BODY") == 1
+    assert len(observed["permissions"]) == 1
+    # The next turn's selection is checked again: approved always, it records the body.
     assert ("request approval" in str(next_turn[-1])) is (approval == "once")
     assert ("APPROVED_BODY" in str(next_turn[-1])) is (approval == "always")
-    assert len(observed["permissions"]) == 1
 
 
-async def test_final_projection_rechecks_the_actual_skill_and_authority(monkeypatch):
-    from dataclasses import replace
+async def test_a_model_call_outside_the_selecting_turn_gets_no_user_surface(state, monkeypatch, tmp_path):
+    case = {"config": {"permission": {"skill": {"guide": "ask"}}},
+        "skills": {"guide": "---\nname: guide\ndescription: A guide\ndisable-model-invocation: true\n---\nAPPROVED_BODY"},
+        "turns": [
+            {"user": "Use the guide", "selected_skills": ["guide"], "replies": [{"text": "Shall I?"}]},
+            {"user": "Yes, go ahead", "approvals": ["once"], "replies": [
+                {"tool_calls": [{"id": "load_guide", "name": "skill", "arguments": {"name": "guide"}}]},
+                {"text": "Done"}]},
+        ]}
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    assert "APPROVED_BODY" not in json.dumps(observed["requests"], ensure_ascii=False)
 
-    from agent.extensions import plugin_state
-    from skill import selection as module
-    from skill.provider import ScopeKey, SkillRegistry
-    from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
-    from tool.framework.tool import ToolContext, ToolResult
 
-    registry = SkillRegistry(ttl_seconds=0)
-    owner = MemoryProvider("remote", 1, [candidate("guide", ScopeKey())])
-    registry.register(owner)
-    monkeypatch.setattr(module, "skill_registry_for", lambda _: registry)
-    original_load = owner.load
-    content = "Original private instructions"
+async def test_a_closed_reselection_clears_the_earlier_copy(state, monkeypatch, tmp_path):
+    from core.config import get_config
 
-    async def load(*args, **kwargs):
-        original = await original_load(*args, **kwargs)
-        return replace(original, content=content)
-    monkeypatch.setattr(owner, "load", load)
+    original = harness.ScriptedModel.__call__
 
-    part = TextPart(text="Apply", origin="human", origin_ref={"actor_user_id": "owner", "selected_skills": ["guide"]})
-    message = MessageWithParts(id="input", role="user", session_id="session", parts=[part])
-    async def pin(ctx, part, pins):
-        part.origin_ref["selected_skill_versions"] = pins
-    monkeypatch.setattr(module, "_pin", pin)
-    permitted = True
-    async def authorize(tool, args, *, ctx, check_only, input_reference):
-        assert check_only and input_reference
-        return None if permitted else ToolResult(title="Denied", output="Denied", metadata={"blocked": True})
-    ctx = ToolContext(session_id="session", user_id="owner", available_tools=frozenset({"skill"}), _authorize_tool=authorize)
-    projection = SelectedSkillProjection()
+    async def revoke_after_the_first_selection(self, **kwargs):
+        # The first turn's selection is recorded before its request.
+        if kwargs.get("stream"):
+            get_config().permission = {"skill": {"guide": "deny"}}
+        return await original(self, **kwargs)
 
-    async def body():
-        result = await projection.project([message], ctx=ctx)
-        return result[0].parts[-1].text
+    monkeypatch.setattr(harness.ScriptedModel, "__call__", revoke_after_the_first_selection)
+    case = {"skills": {"guide": "---\nname: guide\ndescription: A guide\n---\nGUIDE_BODY"},
+            "turns": [
+                {"user": "Use the guide", "selected_skills": ["guide"], "replies": [{"text": "Done"}]},
+                {"user": "Again with the guide", "selected_skills": ["guide"], "replies": [{"text": "OK"}]},
+            ]}
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first, second = [_messages(request) for request in observed["requests"]]
+    assert first.count("GUIDE_BODY") == 1
+    assert "GUIDE_BODY" not in second and "[Old tool result content cleared]" in second
+    assert "Do not follow an earlier copy" in second
+    loaded, closed = _selections(observed)
+    assert loaded["metadata"]["skill_sha256"] and closed["status"] == "completed"
+    assert closed["metadata"]["skill_selection"] == "closed" and "skill_sha256" not in closed["metadata"]
 
-    assert content in await body()
-    assert "guide" in plugin_state(ctx, "skill.selected")
-    from skill.skill_tool import SkillArgs, render_skill
-    snap = await registry.snapshot(ScopeKey(user_id="owner", workdir=ctx.workdir))
-    definition = await registry.load(snap, "guide")
-    assert (await render_skill(definition, SkillArgs(skill="guide"), ctx, snapshot=snap)).metadata["skill_unchanged"]
 
-    # Two human steers claimed together can select the same workflow. Pin each input,
-    # render the body only once, and keep the original unrestricted message unchanged.
-    batch = [message.model_copy(update={"id": message_id, "parts": [part.model_copy(update={
-        "origin_ref": {**part.origin_ref, "input_batch_id": "last", "inbox_id": message_id}
-    })]}) for message_id in ("first", "last")]
-    projected = await projection.project(batch, ctx=ctx)
-    assert sum(item.text.count(content) for msg in projected for item in msg.parts) == 1
-
-    # A mutable permission decision cannot be reused even within a single frozen step.
-    permitted = False
-    assert content not in await body()
-    assert not plugin_state(ctx, "skill.selected")
-    permitted = True
-    assert content in await body()
-    # Changing another entry refreshes discovery but leaves this selection active.
-    owner.candidates.append(candidate("another", ScopeKey()))
-    owner.generation += 1
-    assert content in await body()
-    previous_candidate = owner.candidates[0]
-    owner.candidates[0] = replace(previous_candidate, stable_id="replacement")
-    owner.generation += 1
-    assert content not in await body()
-    owner.candidates[0] = previous_candidate
-    owner.generation += 1
-    assert content in await body()
-
-    # Historical, unversioned identities can upgrade only while the original
-    # content, source and old scope-wide revision are still provable.
-    from skill.selection import _version_digest
-    legacy_pin = _version_digest([owner.id, previous_candidate.stable_id, "r1", content])
-    part.origin_ref["selected_skill_versions"] = {"guide": legacy_pin}
-    assert content not in await body()
-    legacy_pin = _version_digest([owner.id, previous_candidate.stable_id, f"r{owner.generation}", content])
-    part.origin_ref["selected_skill_versions"] = {"guide": legacy_pin}
-    assert content in await body()
-    assert part.origin_ref["selected_skill_versions"]["guide"].startswith("v2:")
-
-    # At the same provider revision the body itself changed.
-    content = "Different instructions"
-    assert content not in await body()
-    assert not plugin_state(ctx, "skill.selected")
-    content = "Original private instructions"
-    assert content in await body()
-    # The model can lose the tool while the user retains permission to select instructions.
-    ctx.available_tools = frozenset()
-    assert content in await body()
-    ctx.available_tools = frozenset({"skill"})
-    assert content in await body()
-    await projection.project([message.model_copy(update={"parts": [TextPart(text="retracted")]})], ctx=ctx)
-    assert not plugin_state(ctx, "skill.selected")
-
-    owner.available = False
-    async def unavailable(*args, **kwargs):
-        raise ConnectionError("offline")
-    monkeypatch.setattr(owner, "load", unavailable)
-    assert content not in await body()
-    assert not plugin_state(ctx, "skill.selected")
+async def test_an_oversize_selection_is_bounded_like_a_load(state, monkeypatch, tmp_path):
+    body = "\n".join(f"Inventory rule {index}: count every shelf twice." for index in range(3_000))
+    observed = await harness.run_case({
+        "skills": {"counts": f"---\nname: counts\ndescription: Inventory\n---\n{body}"},
+        "turns": [{"user": "Apply it", "selected_skills": ["counts"], "replies": [{"text": "Done."}]}],
+    }, monkeypatch, tmp_path / "workdir")
+    [selection] = _selections(observed)
+    assert selection["metadata"]["truncated"] and selection["metadata"]["skill_sha256"]
+    request = _messages(observed["requests"][0])
+    # Head and tail, as for any long tool result.
+    assert "Inventory rule 0:" in request and "Inventory rule 1500:" not in request
 
 
 async def test_compaction_without_a_selected_workflow_checkpoints_the_resumed_request_once(state, monkeypatch, tmp_path):
-    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
     observed = await harness.run_case(harness.load_case("compaction"), monkeypatch, tmp_path / "workdir")
     resumed = observed["messages"][-1]["id"]
     assert "Context was compacted" in str(observed["requests"][-1]["body"]["messages"])
@@ -192,8 +162,7 @@ async def test_compaction_without_a_selected_workflow_checkpoints_the_resumed_re
     assert len(checkpoints) == 1
 
 
-async def test_compaction_resumes_only_its_original_selected_workflow(state, monkeypatch, tmp_path):
-    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+async def test_compaction_summarises_a_selection_like_a_load(state, monkeypatch, tmp_path):
     case = {
         "config": {"models": [{"id": "openai/gpt-6.2-sol", "context_limit": 200_000}]},
         "skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nRESUMED_WORKFLOW_BODY"},
@@ -210,11 +179,12 @@ async def test_compaction_resumes_only_its_original_selected_workflow(state, mon
         ],
     }
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
-    first, summary, resumed, new_turn = [str(request["body"]["messages"]) for request in observed["requests"]]
-    assert first.count("RESUMED_WORKFLOW_BODY") == resumed.count("RESUMED_WORKFLOW_BODY") == 1
+    first, summary, resumed, new_turn = [_messages(request) for request in observed["requests"]]
+    assert first.count("RESUMED_WORKFLOW_BODY") == 1
+    # The summary is told the Skill was in use and must be loaded again; the selection is not recorded again.
+    assert "RESUMED_WORKFLOW_BODY" not in summary and "The guide skill was loaded here" in summary
     assert "Context was compacted" in resumed
-    assert "Process the records in this workspace." not in resumed
-    assert "RESUMED_WORKFLOW_BODY" not in summary and "RESUMED_WORKFLOW_BODY" not in new_turn
+    assert len(_selections(observed)) == 1
 
 
 @pytest.mark.parametrize("size", [100, 500])
@@ -291,7 +261,6 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
     monkeypatch.setattr(hashlib, "file_digest", count)
     monkeypatch.setattr(loop, "latency_phase", time_phase)
     monkeypatch.setattr(harness.ScriptedModel, "__call__", on_request)
-    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
     turn = {"user": "Check the three inventory files.", "selected_skills": ["guide-0"], "replies": [], "tools": []}
     for index in range(3):
         args = {"file_path": f"/workspace/stock-{index}.csv"}
@@ -313,96 +282,13 @@ async def test_multistep_preparation_reuses_unchanged_host_digests(size, state, 
     observed = await harness.run_case({"turns": [turn]}, monkeypatch, workdir)
     record_property("hash_reads_and_prepare_ms", str(samples))
     record_property("host_catalogue_scans", str(scans))
-    # Allow a directory cache expiry on a slow worker. Repeating both revision
-    # guards on every selected load breaches this budget (19 cold / 14 warm).
+    # Allow a directory cache expiry on a slow worker. Only the first step
+    # loads the selection; later steps read it from history.
     assert 0 < scans[0]["fingerprints"] <= 14
     assert all(0 < step["fingerprints"] <= 11 for step in scans[1:])
     assert len(observed["requests"]) == 4
-    assert all("UNIQUE_INSTRUCTIONS_0." in str(r["body"]["messages"]) for r in observed["requests"])
+    assert all(str(r["body"]["messages"]).count("UNIQUE_INSTRUCTIONS_0.") == 1 for r in observed["requests"])
     assert [reads for reads, _ in samples] == [size, fallback_files, fallback_files, fallback_files]
-
-
-async def test_pin_detects_changed_inline_reference_and_new_same_name_winner(monkeypatch, tmp_path):
-    from skill import selection
-    from skill.providers import host
-    from skill.provider import HostFilesystemSkillProvider, SkillRegistry
-    from tool.framework.tool import ToolContext, ToolResult
-
-    root = tmp_path / ".openbox" / "skills"
-    directory = root / "guide"
-    reference = directory / "references" / "details.md"
-    reference.parent.mkdir(parents=True)
-    reference.write_text("Original reference")
-    markdown = "---\nname: guide\ninline-references: [details.md]\n---\nAn honest guide."
-    (directory / "SKILL.md").write_text(markdown)
-    # Treat this fixture as a built-in so the host provider reads its references.
-    monkeypatch.setattr(host, "BUILTIN_BUNDLES", root.resolve())
-    installed = (directory / "SKILL.md").stat().st_ctime_ns
-    monkeypatch.setattr(host.time, "time_ns", lambda: installed + 10_000_000_000)
-    registry = SkillRegistry()
-    registry.register(HostFilesystemSkillProvider("builtin", 20, roots=[root]))
-    monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
-    async def save(ctx, part, pins):
-        part.origin_ref["selected_skill_versions"] = pins
-    monkeypatch.setattr(selection, "_pin", save)
-    allowed = True
-    async def allow(*args, **kwargs):
-        if not allowed:
-            return ToolResult(title="Denied", output="Denied", metadata={"blocked": True})
-    ctx = ToolContext(session_id="session", run_id="run", run_generation=1, user_id="owner", available_tools=frozenset({"skill"}), _authorize_tool=allow)
-    user = MessageWithParts(id="input", session_id="session", role="user", parts=[TextPart(
-        text="Go", origin="human", origin_ref={"actor_user_id": "owner", "selected_skills": ["guide"]})])
-    projection = SelectedSkillProjection()
-    async def project():
-        return (await projection.project([user], ctx=ctx))[0].parts[-1].text
-
-    original = await project()
-    assert "Original reference" in original
-    output = directory / "run-output.txt"
-    output.write_text("work file")
-    assert await project() == original
-    output.unlink()
-    allowed = False
-    denied = await project()
-    assert "Original reference" not in denied and "An honest guide" not in denied
-    allowed = True
-    assert "Original reference" in await project()
-    reference.write_text("Changed reference")
-    assert "unavailable" in await project()
-    reference.write_text("Original reference")
-    assert "Original reference" in await project()
-    registry.register(HostFilesystemSkillProvider("new-winner", 10, roots=[root]))
-    assert "unavailable" in await project()
-
-
-@pytest.mark.parametrize("agent", ["build", "plan"])
-async def test_oversize_selected_bodies_end_turn_before_any_model_or_summary(agent, state, monkeypatch, tmp_path):
-    from core.config import ModelConfig, PRODUCT_CHAT_MODEL
-    from session.session import update_session
-
-    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
-    original_config = harness.build_config
-
-    def limited_config(case):
-        config = original_config(case)
-        config.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=40_000, max_tokens=2_000)]
-        return config
-    monkeypatch.setattr(harness, "build_config", limited_config)
-    if agent == "plan":
-        await update_session(harness.SESSION, user_id=harness.USER, agent=agent)
-    names = ["counts", "locations", "suppliers"]
-    skills = {name: f"---\nname: {name}\ndescription: Inventory\n---\n" + "盘点" * 5_500 for name in names}
-    observed = await harness.run_case({"skills": skills, "turns": [
-        {"user": "Apply these workflows", "agent": agent, "selected_skills": names},
-        {"user": "Use just one", "agent": agent, "selected_skills": [names[0]], "replies": [{"text": "Done."}]},
-    ]}, monkeypatch, tmp_path / "workdir")
-    assert [request["turn"] for request in observed["requests"]] == [2]
-    assert "盘点" in str(observed["requests"][0]["body"]["messages"])
-    assert not any(part.get("type") == "compaction" for message in observed["messages"] for part in message["parts"])
-    error = next(message["error"] for message in observed["messages"] if message.get("error"))
-    assert error["code"] == "SELECTED_SKILLS_TOO_LARGE"
-    assert all(name in error["message"] for name in names)
-    assert "盘点" not in error["message"]
 
 
 @pytest.mark.parametrize("rule", ["allow", "deny", "ask"])
@@ -436,8 +322,7 @@ async def test_assistant_turn_reads_selected_skill_without_exposing_loader(rule,
         assert "require approval" in str(request["messages"])
 
 
-@pytest.mark.parametrize(("revoke", "compact"), [(False, False), (True, False), (False, True)])
-async def test_steer_revalidates_selected_body_until_next_turn(revoke, compact, state, monkeypatch, tmp_path):
+async def test_a_steer_does_not_record_the_selection_again(state, monkeypatch, tmp_path):
     from agent.inbox import accept_inbox_item
 
     original = harness.ScriptedModel.__call__
@@ -445,18 +330,11 @@ async def test_steer_revalidates_selected_body_until_next_turn(revoke, compact, 
 
     async def steer(self, **kwargs):
         nonlocal steered
-        if compact:
-            from agent.context.compaction import CHUNK_SUMMARY_PROMPT
-            if any(CHUNK_SUMMARY_PROMPT in str(m.get("content")) for m in kwargs.get("messages", ())):
-                self.replies.insert(0, {"text": "Appendix chunk reviewed."})
         if kwargs.get("stream") and not steered:
             steered = True
-            if revoke:
-                from core.config import get_config
-                get_config().permission = {"skill": {"guide": "deny"}}
             await accept_inbox_item(session_id=harness.SESSION, user_id=harness.USER, delivery="steer",
                                     prompt="Also review the appendix.", origin="human",
-                                    origin_ref={"actor_user_id": harness.USER})
+                                    origin_ref={"actor_user_id": harness.USER, "selected_skills": ["guide"]})
         return await original(self, **kwargs)
 
     monkeypatch.setattr(harness.ScriptedModel, "__call__", steer)
@@ -466,34 +344,13 @@ async def test_steer_revalidates_selected_body_until_next_turn(revoke, compact, 
             "tools": [{"tool": "read", "args": report, "result": {"output": "Report ready."}}]}
     case = {"skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nSTEER_SELECTED_BODY"},
             "turns": [turn, {"user": "A new topic.", "replies": [{"text": "OK."}]}]}
-    if compact:
-        from core.config import ModelConfig, PRODUCT_CHAT_MODEL
-        build_config = harness.build_config
-        def small_window(case):
-            config = build_config(case)
-            config.models = [ModelConfig(id=PRODUCT_CHAT_MODEL, context_limit=22_000, max_tokens=2_000)]
-            config.compaction.prune = False
-            return config
-        monkeypatch.setattr(harness, "build_config", small_window)
-        appendix = {"file_path": "/workspace/appendix.txt"}
-        turn["replies"][1:1] = [
-            {"tool_calls": [{"id": "appendix", "name": "read", "arguments": appendix}]},
-            {"text": "Report and appendix reviewed."},
-        ]
-        turn["tools"].append({"tool": "read", "args": appendix, "result": {"output": "Appendix data. " * 3_100}})
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
-    first, steered_request, *continuations, next_turn = [str(req["body"]["messages"]) for req in observed["requests"]]
-    if compact:
-        *summaries, resumed = continuations
-        assert summaries and all("STEER_SELECTED_BODY" not in chunk for chunk in summaries)
-        assert resumed.count("STEER_SELECTED_BODY") == 1 and "Context was compacted" in resumed
-    else:
-        assert not continuations
+    first, steered_request, next_turn = [_messages(request) for request in observed["requests"]]
     assert "Also review the appendix" in steered_request
-    assert first.count("STEER_SELECTED_BODY") == 1
-    assert steered_request.count("STEER_SELECTED_BODY") == int(not revoke)
-    assert "STEER_SELECTED_BODY" not in next_turn
-    assert "STEER_SELECTED_BODY" not in json.dumps(observed["messages"])
+    # The steer selected it again, so its step records a second copy: the newest supersedes the first.
+    assert first.count("STEER_SELECTED_BODY") == 1 and steered_request.count("STEER_SELECTED_BODY") == 2
+    assert len(_selections(observed)) == 2
+    assert next_turn.count("STEER_SELECTED_BODY") == 2
 
 
 @pytest.mark.parametrize("warm", [False, True])
@@ -524,20 +381,22 @@ async def test_partial_catalog_selects_only_provable_host_winners(warm, project,
     remote.candidates.clear()
     remote.generation += 1
     monkeypatch.setattr(selection, "skill_registry_for", lambda _: registry)
-    async def pin(ctx, part, pins):
-        part.origin_ref["selected_skill_versions"] = pins
-    monkeypatch.setattr(selection, "_pin", pin)
+    cleared = []
+
+    async def clear(session_id, *, user_id, run_fence, tool, key):
+        cleared.append(key)
+        return 0
+
     async def allowed(*args, **kwargs):
         return None
+    monkeypatch.setattr("agent.context.compaction.clear_tool_copies", clear)
     ctx._authorize_tool = allowed
     part = TextPart(text="Read", origin="human", origin_ref={"actor_user_id": "owner", "selected_skills": ["guide", "custom"]})
-    user = MessageWithParts(id="input", session_id="main", role="user", parts=[part])
-    projected = await SelectedSkillProjection().project([user], ctx=ctx)
-    text = projected[0].parts[-1].text
+    (_, guide), (_, custom) = await selection.selection_calls(part, ctx)
     # The platform name is reserved, so the missing personal source cannot shadow it.
-    assert "body:builtin:guide" in text
-    assert "body:global:custom" not in text and "body:personal:" not in text
-    assert "custom" in text and "unavailable" in text
+    assert "body:builtin:guide" in guide.output
+    assert "body:" not in custom.output and "unavailable" in custom.output
+    assert cleared == ["custom"]
 
     # Autonomous discovery, a guessed name and an explicit selection all use
     # the same confirmed winners when one source is offline.

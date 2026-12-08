@@ -130,7 +130,7 @@ async def test_recalled_memory_is_cited_by_digest_and_sources_and_never_stored(s
 GUIDE = "---\nname: guide\ndescription: A guide.\n---\n# Guide\n\nSELECTED_GUIDE_BODY\n"
 
 
-async def test_a_selected_skill_projection_is_stored_once_and_rebuilds(state, monkeypatch, tmp_path):
+async def test_a_selected_skill_is_recorded_history_not_a_request_addition(state, monkeypatch, tmp_path):
     dispatched = _capture_dispatched(monkeypatch)
     await harness.run_case({"skills": {"guide": GUIDE}, "turns": [{
         "user": "Use the guide", "selected_skills": ["guide"],
@@ -138,23 +138,15 @@ async def test_a_selected_skill_projection_is_stored_once_and_rebuilds(state, mo
                     {"text": "Done."}]}]}, monkeypatch, tmp_path / "workdir")
 
     checkpoints = await _checkpoints()
-    # Selected input is re-read close to dispatch, so each of the two steps checkpoints twice.
-    assert len(checkpoints) == len(dispatched) == 4
-    projections = set()
+    assert len(checkpoints) == len(dispatched) == 2
     for payload, sent in zip(checkpoints, dispatched):
-        assert "SELECTED_GUIDE_BODY" in sent["messages"]
-        projected = [entry for entry in payload["additions"] if entry["at"] == "project"]
-        assert len(projected) == 1, payload["additions"]
-        [entry] = projected
-        assert entry["name"] == "skill.selected" and "transient" not in entry
-        projections.add(entry["digest"])
+        # The selection is a completed skill call in the stored history; the
+        # model's own load of the same body is the unchanged pointer.
+        assert sent["messages"].count("SELECTED_GUIDE_BODY") == 1
+        assert not [entry for entry in payload["additions"] if entry["at"] == "project"]
         rebuilt = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER)
         assert rebuilt.exact and json.dumps(rebuilt.messages, ensure_ascii=False) == sent["messages"]
-    # The instructions part gets a new id on every step; the stored body does not.
-    [digest] = projections
-    [body] = [json.loads(body) for body in await _stored_bodies() if content_digest(json.loads(body)) == digest]
-    added = [part for part in json.loads(body)["parts"] if "kept" not in part]
-    assert len(added) == 1 and "id" not in added[0] and "SELECTED_GUIDE_BODY" in added[0]["text"]
+    assert all("SELECTED_GUIDE_BODY" not in body for body in await _stored_bodies())
 
 
 def test_a_projection_that_replaced_a_transient_read_keeps_only_its_digest_and_part_ids(monkeypatch):
@@ -181,7 +173,10 @@ def test_a_projection_that_replaced_a_transient_read_keeps_only_its_digest_and_p
     assert replaced["id"] == "part_read" and replaced["wire_tool_name"] == "memory_search"
     # A later projection of the same message carries the re-read text, so it is transient too.
     assert second.transient and second.sources == ("part:part_read",)
-    assert "id" not in json.loads(second.text)["parts"][-1]
+    # It cites what it kept, re-read part included, and records what it added whole.
+    *cited, added = json.loads(second.text)["parts"]
+    assert cited == [{"kept": "part_text"}, {"kept": "part_read"}]
+    assert added["text"] == "note" and added["id"] == annotated.parts[-1].id
 
 
 async def test_transient_system_text_is_cited_and_a_wrong_tool_set_is_refused(state):

@@ -313,6 +313,83 @@ def _tool_part_runtime_identity(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class InputCall:
+    """One call a person's input made to a tool (``ToolInfo.input_calls``), ready to record."""
+
+    tool: ToolInfo
+    input_part_id: str
+    index: int
+    arguments: dict
+    result: ToolResult
+
+
+def input_call_id(session_id: str, input_part_id: str, tool_id: str, index: int) -> str:
+    """The call id of an input's ``index``-th call to ``tool_id``: the same on every retry of its step."""
+    seed = f"{session_id}\0{input_part_id}\0{tool_id}\0{index}"
+    return "input_" + hashlib.sha256(seed.encode()).hexdigest()[:48]
+
+
+async def record_input_calls(
+    calls: list[InputCall],
+    *,
+    ctx: ToolContext,
+    binding: StepToolBinding,
+    parent_id: str,
+    model_id: str,
+    agent: str,
+) -> str:
+    """Record a person's input calls as one finished assistant message of completed tool parts.
+
+    The model reads them as calls already made, before its first request of
+    the step: the turn's later requests, pruning and compaction treat them as
+    ordinary tool history. Like the model's own calls, each part takes its
+    provider identity from the step's binding (a tool the step does not offer
+    keeps its id as its wire name) and its ``stream_seq`` from its position in
+    the message, and each result is bounded like a dispatched one. The message
+    and its parts commit in one fenced transaction, under ``input_call_id``
+    call ids, so a retried step finds them instead of recording them again.
+    Returns the message id.
+    """
+    from session.event_append import prepare_agent_event_write
+    from session.session import create_assistant_message_locked, save_part_locked
+    from db.base import get_db_session
+    from tool.framework.tool import bounded_result
+
+    wire_by_canonical = {str(canonical): str(wire) for wire, canonical in binding.provider_to_canonical.items()}
+    parts = []
+    for sequence, call in enumerate(calls):
+        tool_id = call.tool.canonical_id or call.tool.id
+        result = await bounded_result(call.result, ctx, narrowable=call.tool.narrowable_output,
+                                      runs_in_sandbox=False, duration=0.0)
+        failed = bool(result.metadata.get("error") or result.metadata.get("blocked"))
+        parts.append(ToolPartData(
+            tool=call.tool.id,
+            status=ToolStatus.ERROR if failed else ToolStatus.COMPLETED,
+            input=dict(call.arguments),
+            output=result.output,
+            error=result.output if failed else None,
+            title=result.title,
+            call_id=input_call_id(ctx.session_id, call.input_part_id, tool_id, call.index),
+            canonical_tool_id=tool_id,
+            wire_tool_name=_persistable_wire_name(wire_by_canonical.get(tool_id) or call.tool.id),
+            provider_binding_digest=binding.provider_digest,
+            provider_dialect=binding.dialect,
+            stream_seq=sequence,
+            metadata=persisted_tool_metadata(result.metadata, call.tool),
+            session_id=ctx.session_id,
+        ))
+    async with get_db_session() as db:
+        session_row = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id,
+                                                      run_fence=ctx.run_fence)
+        info = await create_assistant_message_locked(db, session_row, parent_id, model_id=model_id, agent=agent,
+                                                     run_fence=ctx.run_fence, finish="tool_calls")
+        for part in parts:
+            part.message_id = info.id
+            await save_part_locked(db, session_row, part, is_new=True, user_id=ctx.user_id, run_fence=ctx.run_fence)
+    return info.id
+
+
 @dataclass
 class _ToolCallOutcome:
     """One scheduler slot awaiting model-order result commit."""

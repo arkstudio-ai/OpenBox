@@ -149,7 +149,7 @@ from bus.events import (
 )
 from db.read_memo import ReadMemo, reading as reading_memo
 from models.message import (
-    SessionStatus, MessageWithParts, ReasoningPart, ToolPartData, ToolStatus,
+    SessionStatus, MessageWithParts, ReasoningPart, TextPart, ToolPartData, ToolStatus,
     StepStartPart, RetryPart,
 )
 from session.session import (
@@ -1279,6 +1279,10 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
         STRUCTURED_OUTPUT_TOOL,
         STRUCTURED_OUTPUT_TOOL,
     )
+    # So are the tools a person's input calls (_record_input_calls): their
+    # recorded calls stay in history on steps that do not offer them.
+    for tool in _input_call_tools():
+        provider_step.replay_provider_to_canonical.setdefault(tool.id, tool.canonical_id or tool.id)
     provider_binding = provider_tool_binding(
         r.model_id,
         provider_to_canonical=provider_step.replay_provider_to_canonical,
@@ -1296,6 +1300,58 @@ async def _bind_provider_tools(r: _Run) -> "_StepFlow | None":
         provider_step.replay_provider_to_canonical
     )
     request_material.refresh_before_dispatch = False
+
+
+def _input_call_tools() -> list[ToolInfo]:
+    """The registered tools a person's input can call (``ToolInfo.input_calls``)."""
+    from tool.framework.registry import list_tools
+    return [tool for tool in list_tools() if tool.input_calls is not None]
+
+
+async def _record_input_calls(r: _Run) -> "_StepFlow | None":
+    """Record the calls the turn's human input makes to tools (a /name Skill selection), once.
+
+    Each input part is asked once per tool: the step that first sees it
+    records the results before its request is sized, and every later step and
+    retry finds their call ids (``input_call_id``) in the surface. The model
+    then reads them as calls already made (agent/processor.py
+    ``record_input_calls``). A compaction step records nothing; the step after
+    it does, if the input is still in the surface.
+    """
+    request_material = r.step_request
+    if request_material.compaction_pending:
+        return None
+    tools = _input_call_tools()
+    messages = request_material.msgs
+    start = next((index for index, message in enumerate(messages) if message.id == r.turn_input.id), None)
+    if not tools or start is None:
+        return None
+    # Inputs claimed together arrive as consecutive user messages; the turn answers them all.
+    while start and messages[start - 1].role == "user":
+        start -= 1
+    from agent.processor import InputCall, input_call_id, record_input_calls
+    turn = messages[start:]
+    recorded = {part.call_id for message in turn if message.role == "assistant"
+                for part in message.parts if isinstance(part, ToolPartData)}
+    calls = []
+    for message in turn:
+        if message.role != "user":
+            continue
+        for part in message.parts:
+            if not isinstance(part, TextPart) or part.origin != "human" or part.synthetic or part.ignored:
+                continue
+            for tool in tools:
+                if input_call_id(r.session_id, part.id, tool.canonical_id or tool.id, 0) in recorded:
+                    continue
+                for index, (arguments, result) in enumerate(await tool.input_calls(part, r.ctx)):
+                    calls.append(InputCall(tool, part.id, index, arguments, result))
+    if not calls:
+        return None
+    message_id = await record_input_calls(calls, ctx=r.ctx, binding=r.provider_step.binding,
+                                          parent_id=r.last_user.id, model_id=r.model_id, agent=r.agent_name)
+    r.run_message_ids.add(message_id)
+    await _reload_surface(r)
+    return None
 
 
 async def _build_projected_llm_messages(
@@ -2662,6 +2718,7 @@ _STEP_PHASES = (
     _gather_step_context,
     _build_step_system,
     _bind_provider_tools,
+    _record_input_calls,
     _measure_tool_payload,
     _size_step_request,
     _open_assistant_step,

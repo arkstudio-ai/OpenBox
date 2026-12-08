@@ -514,8 +514,11 @@ async def test_dispatch_matches_its_durable_checkpoint_after_prefix_drift_and_tr
     assert [(r.payload["tool_schema_digest"], r.payload["prompt_shape_digest"]) for r in rows] == dispatched_digests
 
 
-async def test_interrupted_stream_refreezes_a_selected_skill_after_it_changes(state, monkeypatch, tmp_path):
+async def test_interrupted_stream_retry_reuses_the_recorded_selection(state, monkeypatch, tmp_path):
     from agent import loop
+    from agent.processor import input_call_id
+    from models.message import TextPart, ToolPartData
+    from session.request_checkpoint import load_canonical_model_surface
     from tests.replay import harness
 
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
@@ -531,6 +534,7 @@ async def test_interrupted_stream_refreezes_a_selected_skill_after_it_changes(st
 
         async def interrupted():
             yield await anext(stream)
+            # The Skill changes while the stream is cut: the retry must not load it again.
             (workdir / ".openbox/skills/guide/SKILL.md").write_text(content.replace(
                 "OLD_SELECTED_BODY", "CHANGED_SELECTED_BODY"), encoding="utf-8")
             raise RuntimeError("Internal server error")
@@ -541,10 +545,28 @@ async def test_interrupted_stream_refreezes_a_selected_skill_after_it_changes(st
     observed = await harness.run_case({
         "skills": {"guide": content},
         "turns": [{"user": "Use the guide", "selected_skills": ["guide"],
-                   "replies": [{"text": "unfinished draft"}, {"text": "Please reselect the guide."}]}],
+                   "replies": [{"text": "unfinished draft"}, {"text": "Done."}]},
+                  {"user": "Use the updated guide", "selected_skills": ["guide"], "replies": [{"text": "OK."}]}],
     }, monkeypatch, workdir)
-    first, retry = [str(req["body"]["messages"]) for req in observed["requests"]]
-    assert "OLD_SELECTED_BODY" in first
-    assert "OLD_SELECTED_BODY" not in retry and "CHANGED_SELECTED_BODY" not in retry
-    assert "unfinished draft" not in retry
-    assert "reselect" in retry
+    first, retry, next_turn = [str(req["body"]["messages"]) for req in observed["requests"]]
+
+    surface = await load_canonical_model_surface(harness.SESSION, user_id=harness.USER)
+    inputs = [part for message in surface.messages if message.role == "user"
+              for part in message.parts if isinstance(part, TextPart) and part.origin == "human"]
+    calls = [(message.id, part) for message in surface.messages if message.role == "assistant"
+             for part in message.parts if isinstance(part, ToolPartData) and part.tool == "skill"]
+    # One recorded call per selecting input, each in its own message, under the input's call id.
+    assert [part.call_id for _, part in calls] == [
+        input_call_id(harness.SESSION, inputs[0].id, "skill", 0),
+        input_call_id(harness.SESSION, inputs[1].id, "skill", 0),
+    ]
+    assert len({message_id for message_id, _ in calls}) == 2
+    recorded, reselected = (part for _, part in calls)
+    # The retry after the interrupted stream sends the same recorded call and body.
+    assert first.count(recorded.call_id) == retry.count(recorded.call_id) == 2
+    assert first.count("OLD_SELECTED_BODY") == retry.count("OLD_SELECTED_BODY") == 1
+    assert "CHANGED_SELECTED_BODY" not in retry and "unfinished draft" not in retry
+    # A fresh selection in a later turn records the changed body.
+    assert "OLD_SELECTED_BODY" in recorded.output and "CHANGED_SELECTED_BODY" in reselected.output
+    assert recorded.metadata["skill_sha256"] != reselected.metadata["skill_sha256"]
+    assert next_turn.count("CHANGED_SELECTED_BODY") == 1

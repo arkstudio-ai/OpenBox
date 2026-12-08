@@ -358,7 +358,7 @@ def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
     assert ids == [
         "bash", "read", "write", "edit", "apply_patch", "glob", "grep", "task", "batch",
         "question", "todo_write", "todo_read", "plan_enter", "plan_exit", "skill", "skill_search",
-        "web_fetch", "web_search", "invalid", "multiedit", "cron", "view_image", "share_file",
+        "web_fetch", "web_search", "multiedit", "cron", "view_image", "share_file",
         "image_gen", "image_to_pdf", "example_pick", "light_production_form", "media_template",
         "light_remake", "light_wan_story", "light_gallery", "video_generate", "video_transcribe",
         "video_compose", "music_search", "video_analyze", "footage_analyze", "hot_trends",

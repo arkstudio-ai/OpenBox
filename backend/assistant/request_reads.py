@@ -72,7 +72,7 @@ async def get_request(*, user_id, workspace_id, main_id, kind, request_id, db=No
             task, _ = await permissions.scope_for(db, row)
             request = permissions.request_for(row)
             binding = request.assistant
-            body = request.model_dump(include={"tool", "input", "patterns", "always", "metadata", "is_doom_loop"})
+            body = request.model_dump(include={"tool", "input", "patterns", "always", "metadata"})
             command = await permissions.decision_for(db, row.id)
             state = "pending"
             try:

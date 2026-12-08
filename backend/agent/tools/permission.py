@@ -329,14 +329,12 @@ def _get_permission_rules(config) -> list:
     Defaults preserve main's sandbox automation:
     - Allow ordinary sandbox tools, including Bash, by default
     - Ask before reading .env files (secrets shouldn't leak casually)
-    - Ask on doom loop detection
     """
     from permission.permission import Rule
 
     # Start with sandbox defaults (matching opencode's agent defaults).
     rules = [
         Rule(permission="*", pattern="*", action="allow"),
-        Rule(permission="doom_loop", pattern="*", action="ask"),
         # Deny question/plan tools by default (agents override via their own rules)
         Rule(permission="question", pattern="*", action="deny"),
         Rule(permission="plan_enter", pattern="*", action="deny"),

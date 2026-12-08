@@ -260,8 +260,6 @@ AGENTS: dict[str, AgentDef] = {
         subagent_capabilities=SUBAGENT_ALL_CAPABILITIES,
         prompt=PROMPT_EXPLORE,
         permission=[
-            {"permission": "todoread", "pattern": "*", "action": "deny"},
-            {"permission": "todowrite", "pattern": "*", "action": "deny"},
             {"permission": "task", "pattern": "*", "action": "deny"},
         ],
     ),
@@ -285,8 +283,6 @@ AGENTS: dict[str, AgentDef] = {
         subagent_capabilities=SUBAGENT_ALL_CAPABILITIES,
         prompt=PROMPT_GENERAL,
         permission=[
-            {"permission": "todoread", "pattern": "*", "action": "deny"},
-            {"permission": "todowrite", "pattern": "*", "action": "deny"},
             {"permission": "task", "pattern": "*", "action": "deny"},
         ],
     ),

@@ -27,7 +27,6 @@ class BuiltinTools:
         from tool.builtin.plan import plan_enter_tool, plan_exit_tool
         from tool.builtin.web_fetch import web_fetch_tool
         from tool.builtin.web_search import web_search_tool
-        from tool.framework.invalid import invalid_tool
         from tool.builtin.multiedit import multiedit_tool
         from tool.builtin.cron_tool import cron_tool
         from tool.builtin.view_image import view_image_tool
@@ -47,7 +46,7 @@ class BuiltinTools:
         return [
             bash_tool, read_tool, write_tool, edit_tool, apply_patch_tool, glob_tool, grep_tool, task_tool,
             batch, question_tool, todo_write_tool, todo_read_tool, plan_enter_tool, plan_exit_tool,
-            web_fetch_tool, web_search_tool, invalid_tool, multiedit_tool, cron_tool, view_image_tool,
+            web_fetch_tool, web_search_tool, multiedit_tool, cron_tool, view_image_tool,
             share_file_tool, computer_tool, browser_mode_tool, browser_action_tool, skill_manage_tool,
             creator_context_tool, capability_search_tool, desktop_login_tool,
             desktop_takeover_tool,

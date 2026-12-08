@@ -1,4 +1,5 @@
 """Persistent main turn fairness through real Inbox/Driver claim transactions."""
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -11,7 +12,7 @@ from assistant.service import ensure_main_session
 from db.base import close_engine, get_db_session, init_engine
 from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
 
@@ -27,7 +28,7 @@ async def enqueue(owner, workspace, main, mode, number):
             client_id=f"human-{number}", text=f"Human question {number}"))["inbox_id"]
     async with get_db_session() as db:
         await begin_session_write(db)
-        locked = await _lock_fenced(db, main.id, owner)
+        locked = await lock_fenced(db, main.id, owner)
         receipt = await inbox.accept_inbox_item_locked(db, locked, delivery="followup",
             prompt=f"Queued result {number}", client_id=f"report-{number}", origin="task_result",
             origin_ref={"result_id": f"result-{number}", "report_attempt": 1, "execution_mode": "report_only"})
@@ -115,3 +116,39 @@ async def test_new_engine_keeps_the_committed_turn_budget():
     await close_engine()
     init_engine(url)
     assert await take(owner, main) == ("task_result", report)
+
+
+async def test_stop_mid_reply_leaves_no_claim_that_blocks_the_next_main_turn(monkeypatch):
+    """A main turn stopped while streaming settles its claim, so the next message is claimed and answered."""
+    from agent import processor
+    from api import sessions as api
+    from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
+
+    config = _loop_config()
+    _patch_real_loop_runtime(monkeypatch, config=config, process_step=processor.process_step)
+    streamed, prompts = asyncio.Event(), []
+
+    async def provider(**kwargs):
+        prompts.append(str(kwargs["messages"]))
+        if len(prompts) == 1:
+            yield {"type": "text_delta", "text": "Partial answer"}
+            streamed.set()
+            await asyncio.Event().wait()
+        yield {"type": "text_delta", "text": "Second answer"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(processor, "stream_llm", provider)
+    owner, _, workspace = await accounts()
+    main = await ensure_main_session(user_id=owner, workspace_id=workspace, model=config.model)
+    first = await enqueue(owner, workspace, main, "ordinary", 1)
+    await inbox.wake_inbox_session(main.id, owner)
+    await asyncio.wait_for(streamed.wait(), timeout=5)
+
+    await api.abort_session(main.id, {"user_id": owner, "workspace_id": workspace})
+    second = await enqueue(owner, workspace, main, "ordinary", 2)
+    await inbox.wake_inbox_session(main.id, owner)
+    await inbox.quiesce_inbox_tasks(timeout=5)
+
+    async with get_db_session() as db:
+        rows = [await db.get(AgentInboxItem, item_id) for item_id in (first, second)]
+        assert [(row.state, row.outcome) for row in rows] == [("settled", "aborted"), ("settled", "succeeded")]
+    assert len(prompts) == 2 and "Human question 2" in prompts[1]

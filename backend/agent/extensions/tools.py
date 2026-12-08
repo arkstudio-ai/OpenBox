@@ -8,12 +8,13 @@ from typing import Any, Callable, Iterator
 
 from core.log import create_logger
 from .contracts import Outcome, ToolCall, ToolWrapper
-from .registry import extensions
+from .registry import dispatcher, extensions
 from .runs import outcome_of
 
 log = create_logger("agent.extensions")
 
 
+@dispatcher("propagate")
 def catalog_tools() -> list:
     """The installed catalogs' tools, in registration order; a catalog's exception reaches the caller."""
     found = []
@@ -36,6 +37,7 @@ def catalog_tools() -> list:
     return ordered
 
 
+@dispatcher("propagate")
 def pack_tools() -> list:
     """The installed packs' tools, in registration order; a pack's exception reaches the caller.
 
@@ -49,6 +51,7 @@ def pack_tools() -> list:
     return found
 
 
+@dispatcher("closed")
 def admit_pack_tools(tools: dict, *, user_id: str | None) -> dict:
     """A step's resolved tools after every pack withheld what it does not offer now.
 
@@ -73,6 +76,7 @@ def admit_pack_tools(tools: dict, *, user_id: str | None) -> dict:
     return tools
 
 
+@dispatcher("propagate")
 async def check_before_call(tool_id: str, args: dict, ctx) -> Any:
     """The first pack refusal of this call, or None. A pack's exception reaches the caller, never allows."""
     for pack in extensions().tool_packs:
@@ -90,18 +94,21 @@ async def check_before_call(tool_id: str, args: dict, ctx) -> Any:
 # that fails refuses the call, it never lets it through.
 
 
+@dispatcher("propagate")
 async def check_tool_guards(ctx) -> None:
     """Every registered guard, in registration order (``ToolContext.assert_dispatch_allowed``)."""
     for guard in extensions().tool_guards:
         await guard.check(ctx)
 
 
+@dispatcher("propagate")
 async def admit_tool_call(call: ToolCall) -> None:
     """Every registered admission, in registration order, before the body clock starts."""
     for admission in extensions().tool_admissions:
         await admission.admit(call)
 
 
+@dispatcher("propagate")
 async def run_tool_call(call: ToolCall, body: Callable[[], Any]) -> Any:
     """``body()`` inside every registered wrapper, the lowest ``order`` outermost."""
     proceed = body
@@ -120,6 +127,8 @@ def _wrapped(wrapper: ToolWrapper, call: ToolCall, proceed: Callable[[], Any]) -
 class _StagedCall:
     ctx: Any
     part_id: str
+    #: The call's arguments as the dispatcher validated them, or None.
+    arguments: Any = None
     open: bool = True
     claimed: bool = False
 
@@ -128,36 +137,36 @@ _staged_call: ContextVar[_StagedCall | None] = ContextVar("staged_tool_call", de
 
 
 @contextmanager
-def staged_tool_call(ctx, part_id: str) -> Iterator[None]:
+def staged_tool_call(ctx, part_id: str, arguments=None) -> Iterator[_StagedCall]:
     """A dispatcher runs this call's stages itself around the body it calls in this block.
 
-    The body claims the call (``claim_staged_call``) when it runs a pipeline of
-    its own (``define_tool``): it then runs none of these stages again.
+    The body claims the call (``claim_staged_call``) when it has a pipeline of
+    its own (``define_tool``): it then runs only the body, on ``arguments``.
     """
-    state = _StagedCall(ctx, part_id)
+    state = _StagedCall(ctx, part_id, arguments)
     token = _staged_call.set(state)
     try:
-        yield
+        yield state
     finally:
         state.open = False
         _staged_call.reset(token)
 
 
-def claim_staged_call(ctx) -> bool:
-    """``define_tool``: whether a dispatcher staged exactly this call, and nothing claimed it yet.
+def claim_staged_call(ctx) -> _StagedCall | None:
+    """``define_tool``: the staged call when a dispatcher staged exactly this call and nothing claimed it yet.
 
-    True claims it, so its body runs none of the stages. False means nobody
-    staged this call (a direct call, or a body's own nested call): the body runs
-    every stage itself.
+    Claiming it means the body runs alone. None means nobody staged this call
+    (a direct call, or a body's own nested call): the body runs every stage itself.
     """
     state = _staged_call.get()
     if (state is None or not state.open or state.claimed or state.ctx is not ctx
             or state.part_id != getattr(ctx, "part_id", None)):
-        return False
+        return None
     state.claimed = True
-    return True
+    return state
 
 
+@dispatcher("propagate")
 def tool_control_exceptions() -> tuple[type[BaseException], ...]:
     """Exception types a registered stage raises to stop a run; a generic tool error handler re-raises them."""
     registry = extensions()
@@ -174,6 +183,7 @@ def tool_control_exceptions() -> tuple[type[BaseException], ...]:
 STOPS_TOOL_CALL = frozenset({Outcome.ABORT, Outcome.END_TURN})
 
 
+@dispatcher("open")
 def stops_tool_call(error: BaseException) -> bool:
     """Whether a generic tool error handler re-raises ``error`` instead of reporting it as the tool's error.
 

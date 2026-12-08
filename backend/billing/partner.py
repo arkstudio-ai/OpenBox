@@ -211,7 +211,7 @@ def route_reasoning(model_id: str):
     The product chat model is pinned to one effort for consumer chat; the
     partner contract offers low to xhigh on it, xhigh by default.
     """
-    from agent.model.capabilities import ReasoningProfile
+    from agent.extensions import ReasoningProfile
     from core.config import PRODUCT_CHAT_MODEL
 
     if model_id.split("/", 1)[-1].lower() != PRODUCT_CHAT_MODEL.split("/", 1)[-1].lower():

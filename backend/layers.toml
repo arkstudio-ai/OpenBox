@@ -1,0 +1,143 @@
+# The backend's layers: the one table the import checks and the layer page read.
+#
+#   tests/unit/test_kernel_import_direction.py   checks the directions below against the source
+#   scripts/kernel_import_baseline.py            shows or rewrites the two ratchet baselines
+#   scripts/kernel_docs.py                       writes docs/kernel-refactor/layers.md from this file
+#
+# Every top-level package or module of backend/ is in exactly one layer, or in
+# not_layered. After changing this file run
+#     cd backend && uv run python scripts/kernel_docs.py --write
+# (a bare python3 >= 3.11 works too: only the standard library is used).
+# Descriptions are Chinese because they are rendered into the Chinese docs.
+
+#: Not runtime code. They are not layers, and no layer may import them.
+not_layered = ["tests", "scripts"]
+
+# Lowest first. ``may_import`` is checked for the layers that have it: every
+# other import of a file in that layer is a violation, recorded in
+# tests/unit/kernel_import_baseline.txt, which may only shrink. Layers without
+# ``may_import`` are not checked in that direction.
+[[layers]]
+name = "foundation"
+title = "基础层"
+packages = ["core", "db", "cache", "bus", "blob", "storage", "models", "audit"]
+may_import = ["foundation"]
+role = "配置、日志、数据库引擎与 ORM 模型、缓存、事件总线、对象与文件存储、审计。"
+
+[[layers]]
+name = "kernel"
+title = "内核"
+packages = ["agent", "session", "question", "permission", "command", "snapshot"]
+may_import = ["foundation", "kernel"]
+role = "回合编排、会话与事件、提问、权限、命令、快照，加上 `tool/` 的根目录兼容入口、框架和平台插件加载器。"
+
+[[layers]]
+name = "exec+ext"
+title = "执行与扩展"
+packages = ["sandbox", "lsp", "mcp", "skill"]
+role = "沙箱、LSP、MCP、Skill，以及 `tool/builtin/` 的通用工具。"
+
+[[layers]]
+name = "memory"
+title = "记忆"
+packages = ["memory", "wiki_compiler"]
+role = "记忆的抽取、召回、整理和 wiki 编译。"
+
+[[layers]]
+name = "platform-services"
+title = "平台服务"
+packages = ["auth", "billing", "trajectory", "cron", "notifications", "project", "assets", "reseller"]
+role = "跨产品的账号、计费、轨迹、定时任务、通知、项目与工作区、素材、分销。"
+
+[[layers]]
+name = "products"
+title = "产品"
+packages = ["assistant", "voice", "light", "image", "video", "platforms", "publish", "trends", "autopilot", "store"]
+role = "助理、语音、Light、图片、视频、第三方平台接入、发布、热点、自动营销、门店，以及 `tool/catalogs/` 的产品工具目录。"
+
+[[layers]]
+name = "interface"
+title = "接口"
+packages = ["api", "main", "kernel_plugins"]
+role = "HTTP 路由、进程入口和生产插件装配。"
+
+# tool/ is classified per subpackage. Its root holds only the lazy compatibility
+# table and its installation (kernel); every file in a subpackage has the
+# subpackage's layer.
+[tool]
+root_modules = ["__init__", "legacy_modules"]
+root_layer = "kernel"
+
+[tool.packages]
+framework = "kernel"
+platform_loader = "kernel"
+builtin = "exec+ext"
+catalogs = "products"
+
+# Modules whose layer differs from their package's: the agent-facing tools of a
+# platform service or of memory are product code.
+[modules]
+"assets.agent_tools" = "products"
+"memory.agent_tools" = "products"
+
+# What packages outside the kernel may import from it. A module listed with
+# "*" exposes every name without a leading underscore, and, when it is a
+# package, its submodules; one listed with names exposes exactly those names.
+# Everything else (another kernel module, a whole restricted module, or any
+# underscore name) is recorded in tests/unit/kernel_reverse_import_baseline.txt,
+# which may only shrink. Grow this list when a name is meant to be the
+# kernel's API, not to admit a new import.
+[kernel_public]
+"agent.extensions" = "*"
+"tool.framework.tool" = "*"
+"tool.framework.registry" = "*"
+"agent.effect_ledger" = "*"
+# Reading and creating sessions.
+"session.session" = [
+    "Session", "create_session", "get_session", "get_session_in_workspace", "list_sessions", "search_sessions",
+    "get_messages", "get_message_window", "MessageWindow", "HistoryCursorGone", "project_id_for", "plan_path",
+    "plan_path_for",
+]
+# A run's revocation and its check; work to run once the caller's transaction commits.
+"question.runtime" = ["RunRevoked", "assert_current", "after_commit"]
+# Accepting an input, and what accepting it raises.
+"agent.inbox" = ["accept_inbox_item", "accept_inbox_item_locked", "InboxError", "InboxIdempotencyConflict",
+                 "InboxAttachmentError", "InboxAttachmentDeliveryPending"]
+# The run generation bound to the current task (sandbox calls fence on it).
+"agent.driver" = ["current_lease"]
+# The step a routed conversation's run will resolve for a message (early recall).
+"agent.loop" = ["routed_step"]
+# A model's provider options (API base and key) for calls made outside the agent loop.
+"agent.model.llm" = ["provider_kwargs"]
+# Writing to a session row from a product transaction: open the write, lock the row
+# and refuse a revoked run.
+"session.internal_parts" = ["begin_session_write", "lock_fenced"]
+
+# Packages that are one product: imports between them are internal to it, not
+# a dependency between two products. Give each a reason, or pick a direction
+# and record the other side's imports as debts instead.
+[[products]]
+name = "媒体制作"
+packages = ["light", "video"]
+note = "Light 编排海报、视频、商业片的引导式制作，视频包负责视频生成、合成、供应商和任务恢复。Light 直接调用视频的工具、时间线和供应商；视频的任务提交、交付和恢复按 Light 的制作规则（重拍、分镜编辑、模板、语言、配乐）分支。两边共用一套制作状态，按一个产品维护。要拆开，先定方向：视频只经 Light 注册的接口取得这些规则。"
+
+# Names that say something other than what the code is.
+[[names]]
+name = "platforms/"
+note = "产品层：抖音等第三方平台的授权、令牌和发布。与平台服务层、`tool/platform_loader/` 无关。"
+
+[[names]]
+name = "tool/platform_loader/"
+note = "内核：发现、校验、按代际加载和退出管理员安装的平台插件（进程内的工具扩展）。与 `platforms/` 无关。"
+
+[[names]]
+name = "平台服务（platform-services）"
+note = "跨产品的服务层（账号、计费、轨迹等）。名字里的「平台」既不是 `platforms/`，也不是平台插件。"
+
+[[names]]
+name = "tool/"
+note = "一个目录跨三层：根目录、`framework/`、`platform_loader/` 属内核，`builtin/` 属执行与扩展，`catalogs/` 属产品。"
+
+[[names]]
+name = "core/model_tiers.py"
+note = "放在基础层的视频档位和模型选择规则，属于视频产品逻辑。"

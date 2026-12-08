@@ -236,7 +236,7 @@ def traced(monkeypatch):
     for setting in ("modify_params", "drop_params", "reasoning_auto_summary"):
         monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
     monkeypatch.setattr(litellm, "acompletion", acompletion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     return log
 
 

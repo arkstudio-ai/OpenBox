@@ -110,14 +110,14 @@ def enqueue_reward(db: AsyncSession, workspace_id: str) -> None:
     """Reconcile after the owning session transaction releases its locks."""
     import asyncio
 
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
 
     def settle() -> None:
         task = asyncio.create_task(settle_delivery_safely(workspace_id))
         _pending_rewards.add(task)
         task.add_done_callback(_pending_rewards.discard)
 
-    _after_commit(db, settle)
+    after_commit(db, settle)
 
 
 _pending_rewards: set = set()

@@ -244,10 +244,11 @@ async def test_tool_hooks_re_raise_an_exception_whose_outcome_stops_the_call(sto
     assert result.title == "Error in probe" and result.output == "ordinary failure"
 
 
-async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call():
+async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call(state):
     from pydantic import BaseModel
+    from tests.unit.test_batch_parallel_safety import _batch_ctx
     from tool.batch import batch_tool
-    from tool.tool import ToolContext, define_tool
+    from tool.tool import define_tool
 
     class Args(BaseModel):
         pass
@@ -255,13 +256,8 @@ async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call()
     async def held(args, ctx):
         raise _Held("child held")
 
-    ctx = ToolContext(session_id="s", user_id="u")
-    ctx._tool_execution_lookup = {"held": define_tool("held", description="x", parameters=Args, execute=held,
-                                                      sandbox_required=False)}
-
-    async def allow(*_args):
-        return None
-    ctx._authorize_tool = allow
+    ctx = await _batch_ctx(_tool_execution_lookup={"held": define_tool(
+        "held", description="x", parameters=Args, execute=held, sandbox_required=False)})
     with ext.use(_stopping_registry()), pytest.raises(_Held):
         await batch_tool.execute({"invocations": [{"tool": "held", "parameters": {}}]}, ctx)
 
@@ -690,6 +686,50 @@ async def test_one_plugins_failing_lifecycle_hook_does_not_skip_the_others():
                    ("start_background", "pool"), ("shutdown", "pool"), ("shutdown", "spool")]
 
 
+async def test_a_required_plugins_failing_startup_stops_startup():
+    """main.py's lifespan awaits ``startup``: a required plugin's failure reaches it and the app does not start."""
+    log = []
+    registry = ext.KernelExtensions().add(_Lifecycle("pool", log, fails={"startup"}), required=True).add(
+        _Lifecycle("spool", log))
+    with pytest.raises(RuntimeError, match="pool startup failed"):
+        await registry.startup(None)
+    assert log == [("startup", "pool")]
+
+
+def test_prompt_sections_and_recovery_hooks_refuse_a_taken_name():
+    from agent.extensions.contracts import RecoveryPhase
+
+    class Section:
+        name, order = "probe.section", 0
+
+        def render(self, context):
+            return None
+
+    class Hook:
+        name = "probe.hook"
+
+        async def recover(self):
+            return 0
+
+    registry = ext.KernelExtensions()
+    registry.add_prompt_section(Section())
+    with pytest.raises(ValueError, match="prompt section 'probe.section' is already registered"):
+        registry.add_prompt_section(Section())
+    registry.add_recovery_hook(Hook())
+    # Recovery reports count by name, so the name is taken in every phase.
+    with pytest.raises(ValueError, match="recovery hook 'probe.hook' is already registered"):
+        registry.add_recovery_hook(Hook(), phase=RecoveryPhase.BEFORE_DRIVER)
+
+
+def test_every_registry_slot_names_the_interface_its_registrations_are_checked_against():
+    from agent.extensions import registry as module
+    from agent.extensions.validation import _INTERFACES
+
+    slots = [name for name in ext.KernelExtensions.__dataclass_fields__ if name not in module._NOT_SLOTS]
+    unknown = [slot for slot in slots if module._slot_interface(slot) not in (*_INTERFACES, None)]
+    assert unknown == []
+
+
 def test_background_stops_survive_a_failing_plugin_and_never_replace_another():
     log = []
     registry = ext.KernelExtensions().add(_Lifecycle("broken", log, fails={"stop_background"}, stops=("a",))).add(
@@ -892,7 +932,7 @@ async def test_another_session_kind_runs_its_turns_with_its_own_budget(state, lo
         return chunks()
 
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
     async with database.get_db_session() as db:
         await db.execute(update(Session).where(Session.id == "s1").values(kind="probe_budgeted",

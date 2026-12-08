@@ -319,7 +319,7 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
     """One vision call, metered like any other LLM call (kind video_analyze)."""
     import litellm
 
-    from agent.model.llm import _get_provider_kwargs
+    from agent.model.llm import provider_kwargs
     from billing.meter import GPT
     from billing.pricing import normalize_usage
     from billing.service import UsageMeter
@@ -346,7 +346,7 @@ async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration
         payload = dict(model=model, messages=[{"role": "user", "content": content}],
                        temperature=0.2, max_tokens=6200, timeout=timeout,
                        tools=[{"type": "function", "function": contract}],
-                       **request_options(model, contract["name"], _get_provider_kwargs(model)))
+                       **request_options(model, contract["name"], provider_kwargs(model)))
         capture = await RequestCapture.start(ctx, purpose=purpose, model_id=model,
                                              payload=payload, capture_level="adapter_input")
         with provider_wait():

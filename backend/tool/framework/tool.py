@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 import posixpath
 from dataclasses import InitVar, dataclass, field
@@ -44,15 +43,24 @@ PLUGIN_FIELDS: dict[str, tuple[str, Any]] = {
 _UNSET: Any = object()
 
 
-def permission_arguments_key(arguments: dict) -> str:
-    return json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
-
-
 class DelegatedToolArguments(BaseModel):
-    """Validated arguments for a tool which delegates to a separately authorized operation."""
+    """Validated arguments for a tool which delegates to a separately authorized operation.
+
+    The dispatcher (``ToolHooks``) authorizes ``permission_target()`` once, on
+    these validated arguments, before the body runs.
+    """
 
     def permission_target(self) -> tuple[str, dict]:
         raise NotImplementedError
+
+    def permission_aliases(self) -> tuple[tuple[str, bool], ...]:
+        """Other names a permission rule may use for the target, each with whether several tools share it.
+
+        A rule naming an alias applies to the target as if it named the target;
+        for a shared alias only deny and wildcard rules do
+        (``agent.tools.permission.aliased_rules``).
+        """
+        return ()
 
 
 class ToolResult(BaseModel):
@@ -128,8 +136,6 @@ class ToolContext:
     # Production ``batch`` must use this instead of calling registry executors
     # directly; direct tool unit tests may omit it.
     _nested_tool_runtime: Any = None
-    _authorized_tool_id: str = ""
-    _authorized_tool_args_key: str = ""
     _on_output: Any = None  # Callback: async fn(output: str) for incremental output updates
     # Exact Agent ownership callback. Agent-loop contexts install the current
     # RunLease method; Cron/compaction/direct tool contexts intentionally leave
@@ -361,6 +367,7 @@ class ToolInfo:
 
 
 def validate_tool_arguments(tool_id, schema, args):
+    """``args`` validated (and repaired) against ``schema``, or the invalid-arguments result."""
     from tool.framework.argument_repair import validate
     try:
         return validate(schema, args, tool_id=tool_id)
@@ -369,6 +376,35 @@ def validate_tool_arguments(tool_id, schema, args):
         log.warning(f"Tool {tool_id} validation failed: {type(exc).__name__}")
         return ToolResult(title=f"Invalid input for {tool_id}", output=f"Parameter validation error: {exc}",
                           metadata={"error": True, "error_code": "invalid_arguments"})
+
+
+async def bounded_result(result: ToolResult, ctx, *, narrowable: bool, runs_in_sandbox: bool,
+                         duration: float) -> ToolResult:
+    """``result`` as the model is shown it: its output within the length limits, with its body time.
+
+    A result its body already bounded to these limits (a Task result) is left
+    as it is; the body's own ``truncated`` mark is kept either way. Only a tool
+    that runs in the sandbox may have its full output written there
+    (``bound_tool_output``).
+    """
+    from tool.framework.truncation import bound_tool_output
+    truncated = await bound_tool_output(result.output, ctx, narrowable=narrowable, runs_in_sandbox=runs_in_sandbox)
+    return ToolResult(
+        title=result.title,
+        output=truncated.content,
+        metadata={**result.metadata,
+                  "truncated": truncated.truncated or bool(result.metadata.get("truncated")),
+                  "duration": duration},
+    )
+
+
+async def authorize_delegated(arguments: DelegatedToolArguments, ctx) -> ToolResult | None:
+    """Authorize a delegated operation no dispatcher authorized (a direct call), through the call's callback."""
+    target, target_arguments = arguments.permission_target()
+    if ctx._authorize_tool is None:
+        return ToolResult(title="Permission unavailable", metadata={"blocked": True},
+                          output="The underlying tool permission could not be checked.")
+    return await ctx._authorize_tool(target, target_arguments)
 
 
 def define_tool(
@@ -398,20 +434,23 @@ def define_tool(
     narrowable_output: bool = False,
     check_batch: BatchCheck | None = None,
 ) -> ToolInfo:
-    """Factory function to create a tool with automatic validation and truncation."""
-    from tool.framework.truncation import bound_tool_output
+    """A tool whose body receives its validated arguments.
 
-    async def wrapped_execute(args: dict, ctx: ToolContext, *, _validated=None) -> ToolResult:
+    The dispatcher (``ToolHooks``) validates the arguments before the call
+    starts and bounds the result after it (docs/kernel-refactor/tool-pipeline.md);
+    when it staged this very call, only the body runs here. A call nobody
+    dispatched (a direct call) runs the same steps here, without permission.
+    """
+
+    async def wrapped_execute(args: dict, ctx: ToolContext) -> ToolResult:
         ctx = ctx or ToolContext()
         if execution_service is not None:
             from agent.execution_space import using_execution_space
             with using_execution_space(ctx):
-                return await _execute_call(args, ctx, _validated)
-        return await _execute_call(args, ctx, _validated)
+                return await _execute_call(args, ctx)
+        return await _execute_call(args, ctx)
 
-    async def _execute_call(args: dict, ctx: ToolContext, validated) -> ToolResult:
-        # A dispatcher (ToolHooks) that staged this very call runs its guards,
-        # admissions and wrappers itself; then only the body runs here.
+    async def _execute_call(args: dict, ctx: ToolContext) -> ToolResult:
         staged = claim_staged_call(ctx)
         if getattr(ctx, "sandbox_error", None) and needs_sandbox(sandbox_required, args):
             service = getattr(ctx, execution_service) if execution_service else None
@@ -421,60 +460,44 @@ def define_tool(
                     output=ctx.sandbox_error["detail"],
                     metadata={"error": True, **ctx.sandbox_error},
                 )
-        if not staged or type(validated) is not parameters:
+        validated = staged.arguments if staged is not None else None
+        if type(validated) is not parameters:
+            # A direct call, or a wrapper whose dispatcher validated another definition.
             validated = validate_tool_arguments(tool_id, parameters, args)
             if isinstance(validated, ToolResult):
                 return validated
+            if isinstance(validated, DelegatedToolArguments):
+                refusal = await authorize_delegated(validated, ctx)
+                if refusal is not None:
+                    return refusal
+        if staged is not None:
+            return await execute(validated, ctx)
+        return await _direct_call(args, validated, ctx)
 
+    async def _direct_call(args: dict, validated: BaseModel, ctx: ToolContext) -> ToolResult:
         from agent import recording
         trace = recording.context_of(ctx) or recording.current()
         if trace is not None:
             await recording.record("tool.started", {"tool": tool_id,
-                "effective_arguments": validated.model_dump(mode="json"),
+                "effective_arguments": recording.public_value(validated),
                 "timing_source": "producer_monotonic"}, context=trace)
-        # The hooks' output stream when they run this very call; a call made
-        # without them records into its own.
         stream = recording.tool_body(ctx, trace, tool=tool_id, owner=wrapped_execute)
-        # Execute: guards, admissions, then the body inside the registered
-        # wrappers (docs/kernel-refactor/tool-pipeline.md), each once: a staged
-        # call ran them in its dispatcher.
+        # Guards, admissions, then the body inside the registered wrappers,
+        # each once (docs/kernel-refactor/tool-pipeline.md).
         call = ToolCall(tool_id, args, ctx, ctx.part_id)
-        if not staged:
-            await ctx.assert_dispatch_allowed()
-            await admit_tool_call(call)
+        await ctx.assert_dispatch_allowed()
+        await admit_tool_call(call)
         ctx._body_started = time.monotonic()
         recording.retain_full_output(ctx, None)
-        if staged:
-            result = await execute(validated, ctx)
-        else:
-            result = await run_tool_call(call, lambda: execute(validated, ctx))
+        result = await run_tool_call(call, lambda: execute(validated, ctx))
         duration = time.monotonic() - ctx._body_started
-
-        # Preserve the execution result before the model-facing presentation
-        # applies its length budget. A later tool.finished stores that view.
+        # The execution result is recorded before the length limits apply.
         if trace is not None:
-            retained = recording.retained_output(ctx, result.output)
-            # The call's last output: a degraded budget keeps it (NOTES decision 7).
-            await stream.finish(retained, title=result.title, metadata=result.metadata,
-                                duration_ms=round(duration * 1000, 3))
+            await stream.finish(recording.retained_output(ctx, result.output), title=result.title,
+                                metadata=result.metadata, duration_ms=round(duration * 1000, 3))
+        return await bounded_result(result, ctx, narrowable=narrowable_output,
+                                    runs_in_sandbox=needs_sandbox(sandbox_required, args), duration=duration)
 
-        # Truncate output. A result its body already bounded to these limits
-        # (a Task result) is left as it is; the body's own ``truncated`` mark
-        # is kept either way. Only a tool that runs in the sandbox may have
-        # its full output written there.
-        truncated = await bound_tool_output(result.output, ctx, narrowable=narrowable_output,
-                                            runs_in_sandbox=needs_sandbox(sandbox_required, args))
-        return ToolResult(
-            title=result.title,
-            output=truncated.content,
-            metadata={**result.metadata,
-                      "truncated": truncated.truncated or bool(result.metadata.get("truncated")),
-                      "duration": duration},
-        )
-
-    # The shared hooks defer the dispatch boundary until validation succeeds.
-    # Identity lets a decorator keep its original two-argument call contract.
-    wrapped_execute._validates_arguments = wrapped_execute
     return ToolInfo(
         id=tool_id,
         description=description,

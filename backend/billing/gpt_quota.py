@@ -114,10 +114,10 @@ _ADMITTED_RUNS_KEPT = 4096
 
 
 def _run_key(session_id: str | None) -> tuple[str, str] | None:
-    from question.runtime import bound_ticket
+    from agent.driver import current_lease
 
-    ticket = bound_ticket(session_id) if session_id else None
-    return (session_id, ticket.run_id) if ticket is not None else None
+    lease = current_lease() if session_id else None
+    return (session_id, lease.run_id) if lease is not None and lease.session_id == session_id else None
 
 
 def _remember_run(run: tuple[str, str] | None) -> None:

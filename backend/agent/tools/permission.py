@@ -117,8 +117,13 @@ class ToolPermissionPolicy:
         ctx: ToolContext | None = None,
         check_only: bool = False,
         input_reference: bool = False,
+        aliases: tuple[tuple[str, bool], ...] = (),
     ) -> ToolResult | None:
-        """Apply doom-loop and permission policy to direct and nested calls."""
+        """Apply doom-loop and permission policy to direct and nested calls.
+
+        ``aliases`` are other names a rule may use for ``tool_id`` (an MCP
+        tool's legacy name, ``DelegatedToolArguments.permission_aliases``).
+        """
         if input_reference:
             if not check_only:
                 raise ValueError("Input references can only check read access")
@@ -177,6 +182,13 @@ class ToolPermissionPolicy:
                     },
                 )
 
+        planes = self.permission_planes
+        if aliases:
+            planes = perm_mod.PermissionPlanes(
+                aliased_rules(planes.trusted, tool_id, aliases), aliased_rules(planes.guards, tool_id, aliases),
+                tuple(aliased_rules(plane, tool_id, aliases) for plane in planes.inherited),
+                tuple(aliased_rules(plane, tool_id, aliases) for plane in planes.inherited_guards))
+
         # Deployment policy is a non-bypassable guard. Agent rules and
         # persisted user approvals are deliberately evaluated later and cannot
         # loosen an effective configured deny. Preflight every permission plane
@@ -184,7 +196,7 @@ class ToolPermissionPolicy:
         # cannot be hidden behind an earlier ask in a multi-file operation.
         for permission_name, patterns in checks:
             for pattern in patterns:
-                decision = self.permission_planes.decision(permission_name, pattern)
+                decision = planes.decision(permission_name, pattern)
                 if decision in {"guard_deny", "deny"}:
                     reason = "by platform policy" if decision == "guard_deny" else "in the current agent mode"
                     return ToolResult(title="Permission denied",
@@ -215,8 +227,9 @@ class ToolPermissionPolicy:
         # Evaluate the ordered trusted rules (defaults/config first, then the
         # current Agent's refinements). Read-like search tools retain their own
         # policy and additionally pass the read policy; neither plane can loosen
-        # the other. An "always" reply remains only a user preference for asks.
-        always_patterns = ["*"]
+        # the other. An "always" reply remains only a user preference for asks,
+        # remembered for the session's project (``ctx.project_id``).
+        project_id = (ctx.project_id if ctx is not None else "") or None
 
         try:
             for permission_name, patterns in checks:
@@ -225,12 +238,13 @@ class ToolPermissionPolicy:
                     permission=permission_name,
                     patterns=patterns,
                     input_data=args,
-                    config_rules=self.permission_planes.trusted,
-                    guard_rules=self.permission_planes.guards,
-                    authority_rulesets=self.permission_planes.inherited,
-                    authority_guard_rulesets=self.permission_planes.inherited_guards,
-                    always=always_patterns,
+                    config_rules=planes.trusted,
+                    guard_rules=planes.guards,
+                    authority_rulesets=planes.inherited,
+                    authority_guard_rulesets=planes.inherited_guards,
+                    always=self._always_patterns(patterns),
                     user_id=self.user_id,
+                    project_id=project_id,
                     **({"allow_prompt": False} if check_only else {}),
                 )
         except perm_mod.PermissionApprovalRequiredError:
@@ -294,6 +308,21 @@ class ToolPermissionPolicy:
         return [(tool_id, targets)]
 
     @staticmethod
+    def _always_patterns(patterns: list[str]) -> list[str]:
+        """What an "always" reply remembers: the whole tool, or a secret path exactly.
+
+        Always on one ``.env`` read must not answer a later ``.ssh`` or
+        credentials ask, so a call that names a secret is remembered by its
+        exact targets. A target containing ``*`` would match other targets as
+        a rule pattern, so it is not remembered at all.
+        """
+        from tool.framework.sensitive_paths import casefold_sensitive_subject
+
+        if not any(casefold_sensitive_subject(pattern) is not None for pattern in patterns):
+            return ["*"]
+        return [pattern for pattern in patterns if "*" not in pattern]
+
+    @staticmethod
     def _with_sensitive_casefold(patterns: list[str]) -> list[str]:
         """Retain exact subjects and add a canonical secret-policy projection."""
         from tool.framework.sensitive_paths import casefold_sensitive_subject
@@ -323,20 +352,42 @@ class ToolPermissionPolicy:
         )
 
 
+def aliased_rules(rules, permission: str, aliases) -> list:
+    """``rules`` with each rule that names one of ``aliases`` applied to ``permission`` instead.
+
+    ``aliases`` are ``(name, shared)`` pairs. A shared name (several tools
+    have it) is matched only by deny rules and by wildcard rules: an allow or
+    ask naming it exactly cannot choose one of those tools. Rule order is
+    kept, so the last matching rule still wins across both names. The MCP
+    catalogue filters its tools with the same function.
+    """
+    from core.wildcard import match as wildcard_match
+    from permission.permission import Rule
+
+    result = []
+    for rule in rules:
+        if not wildcard_match(permission, rule.permission) and any(
+            wildcard_match(name, rule.permission)
+            and (not shared or rule.action == "deny" or "*" in rule.permission)
+            for name, shared in aliases
+        ):
+            rule = Rule(permission=permission, pattern=rule.pattern, action=rule.action)
+        result.append(rule)
+    return result
+
+
 def _get_permission_rules(config) -> list:
     """Build permission rules from config.
 
     Defaults preserve main's sandbox automation:
     - Allow ordinary sandbox tools, including Bash, by default
     - Ask before reading .env files (secrets shouldn't leak casually)
-    - Ask on doom loop detection
     """
     from permission.permission import Rule
 
     # Start with sandbox defaults (matching opencode's agent defaults).
     rules = [
         Rule(permission="*", pattern="*", action="allow"),
-        Rule(permission="doom_loop", pattern="*", action="ask"),
         # Deny question/plan tools by default (agents override via their own rules)
         Rule(permission="question", pattern="*", action="deny"),
         Rule(permission="plan_enter", pattern="*", action="deny"),

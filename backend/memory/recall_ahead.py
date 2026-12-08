@@ -132,10 +132,8 @@ def start(lease, batch) -> None:
 
 
 async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, Any] | None:
-    from agent.agent import get_agent
-    from agent.context.pressure import _find_pending_compaction
-    from agent.extensions.runs import chat_route, choose_agent
-    from agent.turn_state import resolve_agent_name
+    from agent.extensions import chat_route
+    from agent.loop import routed_step
     from core.config import PRODUCT_CHAT_MODEL, get_config
     from db.base import get_db_session
     from db.models.session import Session
@@ -159,16 +157,10 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
     user_message = next((message for message in history if message.id == message_id), None)
     if user_message is None:
         return None
-    # The run resolves a routed conversation's step model with its agent
-    # (agent.loop._resolve_step_agent); this asks the same route the same way.
-    model_id = PRODUCT_CHAT_MODEL
+    # A routed conversation's run resolves its step model with the turn's
+    # agent; this asks the route the same way, so the run can adopt the recall.
     route = await chat_route(session)
-    if route is not None:
-        agent_name = resolve_agent_name(user_message, session, is_child=bool(getattr(session, "parent_id", None)))
-        agent = get_agent(await choose_agent(session, user_message.id) or agent_name)
-        pending = _find_pending_compaction(history)
-        model_id = route.step(user_message, agent_model=agent.model,
-                              compaction=pending[0] if pending else None).model_id
+    model_id = PRODUCT_CHAT_MODEL if route is None else (await routed_step(route, session, user_message, history)).model_id
     entry.inputs = recall_inputs(session, user_message, history, user_id=user_id,
         assistant_scope=assistant_scope, run_id=lease.run_id, model_id=model_id)
     if nothing_to_recall(entry.inputs.query, user_id, config.memory):

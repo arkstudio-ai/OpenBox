@@ -49,12 +49,15 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # (4bb0d546:docs/kernel-refactor/performance-round2.md), and for the tool turns by the
 # hold read define_tool no longer repeats inside a dispatched call (each tool
 # stage once per call). Event appends now allocate their sequence inside INSERT,
-# and model reads check only the seed version on a warm log.
+# and model reads check only the seed version on a warm log. Raised by one
+# statement and one commit 2026-12-08: the run-end notice reads its session in
+# a transaction of its own after the run's end committed, so a failing notice
+# no longer fails a finished turn (docs/plans/v2-review-fixes.md, 缺陷 18).
 BUDGET = {
-    ("baseline", "text"): (198, 54),
-    ("baseline", "tool"): (309, 92),
-    ("production", "text"): (237, 62),
-    ("production", "tool"): (349, 101),
+    ("baseline", "text"): (199, 55),
+    ("baseline", "tool"): (310, 93),
+    ("production", "text"): (238, 63),
+    ("production", "tool"): (350, 102),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2
@@ -154,7 +157,7 @@ def _harness(monkeypatch, scenario: str):
     monkeypatch.setattr(loop, "resolve_step_tools", tools)
     monkeypatch.setattr(loop, "get_agent", lambda _name: AgentDef(name="build", description="test"))
     monkeypatch.setattr(litellm, "acompletion", no_title)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
     # Timer-driven SQL (the abort poll every 0.5 s, hold observation, streaming
     # checkpoints, lease-check reuse) depends on wall time, not on the turn's

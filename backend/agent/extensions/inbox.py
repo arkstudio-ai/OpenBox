@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .contracts import Settlement
-from .registry import require_installed
+from .registry import dispatcher, require_installed
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +60,7 @@ class TurnResult:
             await deliver()
 
 
+@dispatcher("propagate")
 async def apply_inbox_locked(db, event) -> None:
     """Dispatch the exact transition in registration order. Any failure aborts the transaction."""
     registry = require_installed("apply an Inbox transition")
@@ -71,6 +72,7 @@ async def apply_inbox_locked(db, event) -> None:
         await subscription.apply_locked(db, event)
 
 
+@dispatcher("propagate")
 async def bind_voice_locked(db, session, asset_id: str, text: str) -> dict:
     """Exactly one handler must authenticate the recording before its reference enters the digest."""
     handlers = require_installed("bind a voice input").inbox_handlers.get(VoiceInput, ())

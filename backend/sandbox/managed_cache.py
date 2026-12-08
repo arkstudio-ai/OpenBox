@@ -7,10 +7,10 @@ def enabled():
 
 
 async def command(client, action, data, *, session_id=None, user_id=None):
-    from agent.driver import _current_lease
+    from agent.driver import current_lease
     from sandbox.runtime_operation import run_runtime_operation
     from core.identifier import ascending
-    lease = _current_lease.get()
+    lease = current_lease()
     if lease is None:
         raise RuntimeError("Managed cache needs a current Driver lease")
     if session_id and session_id != lease.session_id or user_id and user_id != lease.user_id:
@@ -44,8 +44,8 @@ async def rehydrate_command(client, source):
     if not enabled() or not isinstance(source, str):
         return source
     import re
-    from agent.driver import _current_lease
-    lease = _current_lease.get()
+    from agent.driver import current_lease
+    lease = current_lease()
     if lease is None:
         return source
     ids = set(re.findall(r"/workspace/\.openbox/cache/assets/([A-Za-z0-9_-]+)/", source))
@@ -100,8 +100,8 @@ async def stage_output(ctx, path, *, entry_id, name, size, oss_key, mime, oss):
     import time
     import json
     from sandbox.assets import _use_internal_oss
-    from agent.driver import _current_lease
-    lease = _current_lease.get()
+    from agent.driver import current_lease
+    lease = current_lease()
     incoming = f"/workspace/.openbox/pending/{lease.session_id}/incoming/{lease.run_id}/" if lease else None
     if incoming and path.startswith(incoming):
         pending = await command(ctx.sandbox, "pending-adopt", {"entry_id": entry_id,

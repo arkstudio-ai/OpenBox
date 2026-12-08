@@ -181,6 +181,18 @@ def _project_user(
     return None
 
 
+def _tool_output(part: dict) -> str:
+    """A tool part's output as the model reads it: pruning leaves a marker in its place."""
+    state = part.get("state", {})
+    if isinstance(state, dict):
+        time_info = state.get("time", {})
+        if isinstance(time_info, dict) and time_info.get("compacted"):
+            return "[Old tool result content cleared]"
+        if state.get("output"):
+            return state.get("output", "")
+    return part.get("output", "") or ""
+
+
 def _project_native_replay(
     parsed: list[dict],
     replay_items: list[dict],
@@ -228,7 +240,7 @@ def _project_native_replay(
             else p.get("tool", "")
         )
         tool_input = p.get("input") or {}
-        tool_output = p.get("output", "") or ""
+        tool_output = _tool_output(p)
         tool_error = p.get("error", "")
         tool_status = getattr(p.get("status", ""), "value", p.get("status", ""))
         tool_metadata = p.get("metadata") or {}
@@ -318,19 +330,10 @@ def _project_assistant(
                 else p.get("tool", "")
             )
             tool_input = p.get("input") or {}
-            tool_output = p.get("output", "") or ""
+            tool_output = _tool_output(p)
             tool_error = p.get("error", "")
             tool_status = p.get("status", "")
             tool_metadata = p.get("metadata") or {}
-
-            # Check if compacted
-            state = p.get("state", {})
-            if isinstance(state, dict):
-                time_info = state.get("time", {})
-                if isinstance(time_info, dict) and time_info.get("compacted"):
-                    tool_output = "[Old tool result content cleared]"
-                elif state.get("output"):
-                    tool_output = state.get("output", "")
 
             # Use the LLM's original call_id if available (critical for Kimi
             # which uses "functions.name:idx" format). Fallback to part_id.

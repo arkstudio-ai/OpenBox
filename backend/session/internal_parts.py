@@ -188,6 +188,14 @@ async def begin_session_write(db: AsyncSession) -> None:
         await db.execute(text("BEGIN IMMEDIATE"))
 
 
+class SessionNotFound(LookupError):
+    """The owned session is missing or deleted.
+
+    A ``LookupError`` so existing callers keep catching it; callers that must
+    tell it from a plugin's ``KeyError`` catch this type.
+    """
+
+
 async def lock_owned_session(
     db: AsyncSession,
     session_id: str,
@@ -203,11 +211,11 @@ async def lock_owned_session(
     ).scalar_one_or_none()
     if row is None:
         # Do not distinguish a missing session from another user's session.
-        raise LookupError("session not found")
+        raise SessionNotFound("session not found")
     return row
 
 
-async def _lock_fenced(db: AsyncSession, session_id: str, user_id: str) -> Session:
+async def lock_fenced(db: AsyncSession, session_id: str, user_id: str) -> Session:
     """Lock the owned session and refuse provider state from a revoked run.
 
     The execution row is read only when a run is bound to this session; a
@@ -529,7 +537,7 @@ async def save_internal_part(
                 session_id=session_id,
                 user_id=user_id,
             )
-            session_row = await _lock_fenced(db, session_id, user_id)
+            session_row = await lock_fenced(db, session_id, user_id)
             from session.agent_event_log import ensure_model_seed_locked
 
             await ensure_model_seed_locked(db, session_row)
@@ -751,7 +759,7 @@ async def commit_tool_reveals(
                 session_id=session_id,
                 user_id=user_id,
             )
-            session_row = await _lock_fenced(db, session_id, user_id)
+            session_row = await lock_fenced(db, session_id, user_id)
 
             # Validate the entire ownership/origin surface before allocating a
             # sequence or adding an ORM row. Duplicate origins are checked once.
@@ -979,7 +987,7 @@ async def rebuild_tool_exposure_state(
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
             await begin_session_write(db)
-            session_row = await _lock_fenced(db, session_id, user_id)
+            session_row = await lock_fenced(db, session_id, user_id)
             before = _normalize_state(session_row.tool_exposure_state)
             rebuilt = await _rebuild_projection_locked(
                 db,
@@ -1158,7 +1166,7 @@ async def get_valid_revealed_ids(
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
             await begin_session_write(db)
-            session_row = await _lock_fenced(db, session_id, user_id)
+            session_row = await lock_fenced(db, session_id, user_id)
             # An available response can still have been fetched before a
             # concurrent worker committed a newer generation. Generation
             # hashes are intentionally unordered, so a mismatch has no safe

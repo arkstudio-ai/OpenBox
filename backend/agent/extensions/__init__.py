@@ -16,7 +16,7 @@ from .contracts import (
     Contribution, FULL_HISTORY, FollowThrough, HistoryProjection, HoldCheck, HoldPoint, KindStep,
     Meter, ModelCall, ModelMeter, Outcome, OutcomeClassifier, PLAIN_SESSION_KIND,
     PROMPT_ORDER_PROJECT_BRIEF, PlainSessionKind, Plugin, PromptRequest, PromptSection,
-    QuestionInteraction, REFUSALS, ReadScope, RecordedDecision, Recorder, RecordingIdentity,
+    QuestionInteraction, REFUSALS, ReadScope, ReasoningProfile, RecordedDecision, Recorder, RecordingIdentity,
     RecoveryHook, Refusal, RunContinuation, RunParticipant, SessionCreation, SessionDefaults,
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
     SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolAdmission, ToolBody,
@@ -49,7 +49,7 @@ from .interactions import (
     question_changed_locked, question_continuation, question_deadline_changed,
     question_invalidated_locked, question_reply_owned_locked, question_resolved_locked,
     question_superseded_locked, question_visible, question_waiting_locked, read_run_continuation,
-    refuse_approval_reply, register_approval, run_cancel_requested_locked, run_finished_locked,
+    refuse_approval_reply, register_approval, run_cancel_requested_locked, run_finished,
     run_recovered_locked, run_released_locked, run_reserved_locked, take_approval_reply,
     take_question_reply, verify_decisions_locked,
 )

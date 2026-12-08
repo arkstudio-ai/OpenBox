@@ -22,7 +22,7 @@ def test_product_fields_are_not_kernel_fields():
     names = {item.name for item in dataclasses.fields(ToolContext)}
     assert not names & set(PLUGIN_FIELDS)
     assert set(PLUGIN_FIELDS) == set(VALUES)
-    assert len(names) <= 53  # Upper bound on kernel-owned fields.
+    assert len(names) <= 51  # Upper bound on kernel-owned fields.
 
 
 def test_defaults_are_unchanged_and_add_no_state():

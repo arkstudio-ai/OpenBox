@@ -105,7 +105,9 @@ Completed cache keys contain the full `ScopeKey`, registry epoch, and every
 provider revision. Concurrent observations for one key share a single in-flight
 task. Each request can reuse its complete scoped snapshot. For fixed host installation directories, a process-local LRU holds up to 2,000 SHA-256 digests keyed by absolute path, device, inode, change time, modification time and size. Each revision check enumerates directories and obtains fresh file metadata. The host revision includes root precedence and, within each root, the sorted relative paths and content digests of Skill manifests. Adding an unrelated README or changing directory enumeration order preserves an existing selection. The first hash verifies the open file's identity before and after reading. A scan error marks the revision incomplete and blocks loading against it until a complete scan succeeds.
 
-The personal library reads ownership, invocation policy and linked experience grants in one metadata query. Each observation rechecks the evidence for enabled experience-backed Skills. Saving a new or changed draft records its effective invocation flags. For an older draft missing those flags, the reader fetches the matching draft ZIP on demand and caches only the flags by digest and installation directory. [Personal library](../backend/skill/user_library.py)
+The desktop provider validates each catalogue row on its own. A row whose name or installation directory the registry would reject is dropped with a `sandbox_skill_rejected` diagnostic naming the package, and the other rows stay listed. The Action Server refuses such names at install time. [Desktop provider](../backend/skill/providers/sandbox.py)
+
+The personal library reads ownership, invocation policy and linked experience grants in one metadata query. Each observation rechecks the evidence for enabled experience-backed Skills. Experience Skills (`experience-<id>`) reach the Agent only through the personal provider while their grant is live; the desktop provider omits those directories, so a retired or revoked copy left on a desktop is not loadable. Retiring an experience uninstalls its desktop copy in the background, and the Skill page sync removes copies whose grant was revoked. [Experiences](../backend/memory/experiences.py) Saving a new or changed draft records its effective invocation flags. For an older draft missing those flags, the reader fetches the matching draft ZIP on demand and caches only the flags by digest and installation directory. [Personal library](../backend/skill/user_library.py)
 
 Simultaneous revision checks share work for the same scope, registry generation and supplied desktop observation. A subsequent check reads current revisions again. Disposal cancels and joins pending revision and catalogue reads before releasing the providers. [Lifecycle regressions](../backend/tests/unit/test_skill_provider_lifecycle.py)
 
@@ -123,17 +125,22 @@ remote fields and Skill bodies are never copied into the provider cache.
 Filesystem observations recheck their revision after every candidate has been
 read, so a mixed pre/post-edit scan is incomplete and cannot replace LKG.
 
-Registries are owned by their tenant-scoped `SandboxClient`; they are not kept
-in a process-global tenant map. `register()`, `unregister()`, and `dispose()`
-make test teardown and runtime client teardown explicit. The historical
-host-only `skill.skill.list_skills()` / `get_skill()` calls remain available for
-management integrations, while Agent resolution uses the scoped provider API.
+Each tenant-scoped `SandboxClient` carries its own registry
+(`skill_registry_for`), and host-only callers share one process registry;
+there is no process-global tenant map. A client's registry lives as long as
+that client object. No runtime client teardown disposes it:
+`dispose_skill_registry_for` and `SkillRegistry.dispose()` serve test teardown
+and the per-call registries of the scoped `skill.skill.get_skill()` /
+`list_skills()` forms. The unscoped host-only `skill.skill.list_skills()`
+remains for management integrations (the Skill page and the Assistant status
+tool). Agent resolution always uses the scoped provider API; a `skill` tool
+resolved without a scope offers no Skills and loads none.
 
 ## 工具和技能的维护边界
 
 内置技能及其资源由 [backend/.openbox/skills](../backend/.openbox/skills) 提供；工具可见性、延迟加载和调用准入分别由[工具注册](../backend/tool/framework/registry.py)与[工具流水线](kernel-refactor/tool-pipeline.md)承接。涉及口播视频的交互、素材与交付要求见[视频技能](../backend/.openbox/skills/video-production/SKILL.md)。已移除的 SkillJob 设计保存在[当时的移除决定](https://github.com/arkstudio-ai/OpenBox/blob/4bb0d546e14d7a8c6044c2a277c9225a052e3023/docs/archive/SKILL_SCRIPT_RUNTIME_REBUILD_PLAN.md)。
 
-内置 Skill 可在前置元数据的 `inline-references` 列出要随正文展示的 Markdown 文件名。加载器从该 Skill 的 `references/` 读取。ComfyUI H3 通过此声明提供提示词和 API 指南，两份运行工作流 JSON 随视频适配器打入 wheel。调整指南或停用 Skill 后，供应商仍可构图并处理已有作业。[H3 声明](../backend/.openbox/skills/comfyui-h3/SKILL.md) · [加载器](../backend/skill/skill_tool.py) · [运行资源](../backend/video/providers/workflows/)
+内置 Skill 可在前置元数据的 `inline-references` 列出要随正文展示的 Markdown 文件名。加载器从该 Skill 的 `references/` 读取。MiniMax H3（云端或已部署的 ComfyUI）通过此声明提供提示词和 API 指南，两份 ComfyUI 运行工作流 JSON 随视频适配器打入 wheel。调整指南或停用 Skill 后，供应商仍可构图并处理已有作业。[H3 声明](../backend/.openbox/skills/minimax-h3/SKILL.md) · [加载器](../backend/skill/skill_tool.py) · [运行资源](../backend/video/providers/workflows/)
 
 ## 商店发布与已安装副本
 
@@ -141,7 +148,9 @@ management integrations, while Agent resolution uses the scoped provider API.
 - 展示图标支持 Emoji 或 HTTPS 图片地址，图片加载失败有回退；不接收可执行 HTML / data URL。
 - 批量上传支持多选 ZIP、连续追加文件、移除待上传项、逐文件结果、仅重试失败项。普通用户的原有上传窗口也支持多选压缩包。
 - 每个管理端 ZIP 对应一个技能，SKILL.md 在根目录或一个包装目录内；保留脚本与附件。拒绝路径穿越、链接、重复路径、加密/损坏文件；清理 Finder 元数据，不执行导入包内的脚本。
-- 每批最多 20 个文件、单文件 32 MiB、整批 128 MiB；解压后 64 MiB、最多 2,000 个条目。新条目默认下架，同名不覆盖。
+- 每批最多 20 个文件、单文件 32 MiB、整批 128 MiB；每个包最多 1,000 个条目，单个成员解压后不超过 10 MiB，合计不超过 50 MiB，路径不得含 `:`。新条目默认下架，同名不覆盖。
+- 管理端上传、个人归档入库（`upsert_personal_snapshot`）以及把已存归档装到桌面（个人恢复、社区安装、商店安装）都经过同一套[归档策略](../backend/skill/archive.py)。不合规的旧归档在安装时返回 409，不会写到桌面。从桌面下载归档时读到 32 MiB 即停止；用户直接上传到自己桌面的压缩包按 50 MiB 流式读取，由 Action Server 解压检查。
+- `skill_manage(action="export")` 只在工作区生成 ZIP 供下载，不写个人归属。发布和社区上架仍以 Skill 页面记录的归属为准。
 - 编辑使用 revision 校验，过期表单返回 409；替换 SKILL.md 保留原包其他文件，公开版本不覆盖作者个人归档和已安装副本。
 - 删除是可恢复的商店删除，不自动卸载用户副本；恢复默认下架。批量删除按项报告结果，写入操作原因和审计。
 - 「用户安装」默认展示「虚拟机实际安装」，保留「平台安装记录」作为历史视图。安装流水不能作为当前文件存在的证据。

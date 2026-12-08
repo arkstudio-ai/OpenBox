@@ -6,10 +6,37 @@ from pydantic import BaseModel
 from tool.batch import BatchArgs, Invocation, execute as execute_batch
 from tool.computer import computer_tool
 from tool.tool import ToolContext, ToolResult, define_tool
+from tests.unit.test_durable_questions import state  # noqa: F401
 
 
 class NoArgs(BaseModel):
     pass
+
+
+async def _install_batch_dispatcher(ctx, hooks=None):
+    """Give ``ctx`` the production batch dispatcher, which saves each child under the step's message."""
+    from agent.hooks import ToolHooks
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question.runtime import now
+
+    ctx.message_id, ctx.part_id = "m-batch", "parent"
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id=ctx.session_id, user_id=ctx.user_id,
+                       role="assistant", created_at=now()))
+    if hooks is None:
+        hooks = ToolHooks(ctx.session_id, ctx.user_id)
+
+        async def allow(*_args, **_kwargs):
+            return None
+        hooks.authorize_tool = allow
+    ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+    return ctx
+
+
+async def _batch_ctx(hooks=None, **fields):
+    return await _install_batch_dispatcher(ToolContext(session_id="s1", user_id="u1", **fields), hooks)
 
 
 @pytest.mark.parametrize("count", [0, 26])
@@ -32,11 +59,11 @@ async def test_batch_length_is_validated_before_any_child_dispatch(count):
 
 
 @pytest.mark.asyncio
-async def test_generic_batch_rejects_computer(monkeypatch):
+async def test_generic_batch_rejects_computer(state, monkeypatch):
     import tool.registry as registry
 
     monkeypatch.setitem(registry._tools, "computer", computer_tool)
-    ctx = ToolContext(available_tools=frozenset({"batch", "computer"}))
+    ctx = await _batch_ctx(available_tools=frozenset({"batch", "computer"}))
 
     result = await execute_batch(
         BatchArgs(invocations=[
@@ -50,7 +77,7 @@ async def test_generic_batch_rejects_computer(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_nested_tool_cannot_escape_agent_allowlist(monkeypatch):
+async def test_nested_tool_cannot_escape_agent_allowlist(state, monkeypatch):
     import tool.registry as registry
 
     called = False
@@ -67,7 +94,7 @@ async def test_nested_tool_cannot_escape_agent_allowlist(monkeypatch):
         execute=dangerous,
     )
     monkeypatch.setitem(registry._tools, "not_exposed", tool)
-    ctx = ToolContext(available_tools=frozenset({"batch"}))
+    ctx = await _batch_ctx(available_tools=frozenset({"batch"}))
 
     result = await execute_batch(
         BatchArgs(invocations=[Invocation(tool="not_exposed", parameters={})]),
@@ -79,8 +106,9 @@ async def test_nested_tool_cannot_escape_agent_allowlist(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_nested_tool_runs_permission_callback(monkeypatch):
+async def test_nested_tool_runs_permission_callback(state, monkeypatch):
     import tool.registry as registry
+    from agent.hooks import ToolHooks
 
     called = False
 
@@ -102,10 +130,9 @@ async def test_nested_tool_runs_permission_callback(monkeypatch):
         assert args == {}
         return ToolResult(title="Permission denied", output="blocked", metadata={"blocked": True})
 
-    ctx = ToolContext(
-        available_tools=frozenset({"batch", "nested_test"}),
-        _authorize_tool=deny,
-    )
+    hooks = ToolHooks("s1", "u1")
+    hooks.authorize_tool = deny
+    ctx = await _batch_ctx(hooks, available_tools=frozenset({"batch", "nested_test"}))
     result = await execute_batch(
         BatchArgs(invocations=[Invocation(tool="nested_test", parameters={})]),
         ctx,
@@ -115,20 +142,17 @@ async def test_nested_tool_runs_permission_callback(monkeypatch):
     assert called is False
 
 
-async def test_nested_pause_propagates_to_the_parent_execution(monkeypatch):
+async def test_nested_pause_propagates_to_the_parent_execution(state, monkeypatch):
     import tool.registry as registry
     from assistant.scheduling import TaskHold, TaskSchedulingHeld
 
     async def interrupted(_args, _ctx):
         raise TaskSchedulingHeld(TaskHold("task", "paused", 2))
 
-    async def allow(*_args):
-        return None
-
     nested = define_tool("nested_test", description="test", parameters=NoArgs,
         execute=interrupted, sandbox_required=False, parallel_safe=True)
     monkeypatch.setitem(registry._tools, "nested_test", nested)
-    ctx = ToolContext(available_tools=frozenset({"batch", "nested_test"}), _authorize_tool=allow)
+    ctx = await _batch_ctx(available_tools=frozenset({"batch", "nested_test"}))
     with pytest.raises(TaskSchedulingHeld):
         await execute_batch(BatchArgs(invocations=[Invocation(tool="nested_test", parameters={})]), ctx)
 
@@ -206,7 +230,7 @@ async def test_repaired_batch_uses_the_same_children_for_policy_deadline_and_dis
 
 
 @pytest.mark.parametrize("nested", [False, True])
-async def test_batch_counts_returned_receipts_separately_from_provider_outcomes(nested):
+async def test_batch_counts_returned_receipts_separately_from_provider_outcomes(state, nested):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from pydantic import BaseModel
@@ -223,9 +247,11 @@ async def test_batch_counts_returned_receipts_separately_from_provider_outcomes(
         return replies[Item.model_validate(params).index]
 
     job = define_tool("job", description="Read job", parameters=Item, execute=body, sandbox_required=False)
-    dispatcher = SimpleNamespace(execute_batch=AsyncMock(return_value=replies)) if nested else None
-    ctx = ToolContext(_nested_tool_runtime=dispatcher, _tool_execution_lookup={"job": job},
-                      _authorize_tool=AsyncMock(return_value=None))
+    if nested:
+        ctx = ToolContext(_nested_tool_runtime=SimpleNamespace(execute_batch=AsyncMock(return_value=replies)),
+                          _tool_execution_lookup={"job": job})
+    else:
+        ctx = await _batch_ctx(_tool_execution_lookup={"job": job})
     result = await execute_batch(BatchArgs(invocations=[
         Invocation(tool="job", parameters={"index": index}) for index in range(len(replies))]), ctx)
     assert result.metadata == {"returned_count": 5, "completed_count": 1, "failed_count": 1, "pending_count": 2,
@@ -234,9 +260,8 @@ async def test_batch_counts_returned_receipts_separately_from_provider_outcomes(
     assert "1 completed, 1 failed, 3 remaining (2 pending, 1 outcome unknown, 5 calls returned)" in result.title
 
 
-async def test_unfenced_batch_commits_terminal_hooks_in_model_order(monkeypatch):
+async def test_batch_commits_terminal_hooks_in_model_order(state, monkeypatch):
     import asyncio
-    from unittest.mock import AsyncMock
     from agent.hooks import ToolHooks
 
     second_returned = asyncio.Event()
@@ -262,8 +287,7 @@ async def test_unfenced_batch_commits_terminal_hooks_in_model_order(monkeypatch)
         return await finalize(self, prepared, outcome)
 
     monkeypatch.setattr(ToolHooks, "finalize_execute", observe)
-    ctx = ToolContext(available_tools=frozenset(tools), _tool_execution_lookup=tools,
-                      _authorize_tool=AsyncMock(return_value=None))
+    ctx = await _batch_ctx(available_tools=frozenset(tools), _tool_execution_lookup=tools)
     args = BatchArgs(invocations=[Invocation(tool=name, parameters={}) for name in tools])
     result = await execute_batch(args, ctx)
     assert body_order == ["second", "first"]
@@ -271,9 +295,8 @@ async def test_unfenced_batch_commits_terminal_hooks_in_model_order(monkeypatch)
     assert result.metadata["completed_count"] == 2
 
 
-async def test_unfenced_batch_timeout_uses_terminal_hook_and_preserves_uncertainty(monkeypatch):
+async def test_batch_timeout_uses_terminal_hook_and_preserves_uncertainty(state, monkeypatch):
     import asyncio
-    from unittest.mock import AsyncMock
     from agent.hooks import ToolHooks
 
     async def waiting(_args, _ctx):
@@ -289,17 +312,15 @@ async def test_unfenced_batch_timeout_uses_terminal_hook_and_preserves_uncertain
         return await finalize(self, prepared, outcome)
 
     monkeypatch.setattr(ToolHooks, "finalize_execute", observe)
-    ctx = ToolContext(available_tools=frozenset({"waiting"}), _tool_execution_lookup={"waiting": tool},
-                      _authorize_tool=AsyncMock(return_value=None))
+    ctx = await _batch_ctx(available_tools=frozenset({"waiting"}), _tool_execution_lookup={"waiting": tool})
     result = await execute_batch(BatchArgs(invocations=[Invocation(tool="waiting", parameters={})]), ctx)
     assert terminals == [("waiting", "error", "tool_timeout")]
     assert result.metadata["unknown_count"] == 1
     assert result.metadata["do_not_retry"]
 
 
-async def test_unfenced_batch_preserves_a_finished_sibling_when_an_earlier_slot_raises(monkeypatch):
+async def test_batch_preserves_a_finished_sibling_when_an_earlier_slot_raises(state, monkeypatch):
     import asyncio
-    from unittest.mock import AsyncMock
     from agent.hooks import ToolHooks
     from assistant.scheduling import TaskHold, TaskSchedulingHeld
 
@@ -331,8 +352,9 @@ async def test_unfenced_batch_preserves_a_finished_sibling_when_an_earlier_slot_
 
     monkeypatch.setattr(ToolHooks, "dispatch_execute", signal_receipt)
     monkeypatch.setattr(ToolHooks, "finalize_execute", observe)
-    ctx = ToolContext(_tool_execution_lookup=tools, _authorize_tool=AsyncMock(return_value=None))
+    ctx = await _batch_ctx(_tool_execution_lookup=tools)
     calls = BatchArgs(invocations=[Invocation(tool=name, parameters={}) for name in tools])
     with pytest.raises(TaskSchedulingHeld):
         await execute_batch(calls, ctx)
-    assert terminals == [("held", "Tool interrupted"), ("charged", "paid receipt")]
+    # The raising slot had started, so its outcome is unknown; the sibling keeps its receipt.
+    assert terminals == [("held", "Tool outcome unknown"), ("charged", "paid receipt")]

@@ -163,6 +163,7 @@ MAX_STREAM_OUTPUT = 100_000  # Max characters to stream (prevent memory overflow
 IDLE_TIMEOUT = 60   # Seconds without output before triggering idle check
 MAX_IDLE_JUDGES = 5  # Max LLM judgment calls before force kill (~5 min total idle)
 MAX_TIMEOUT = 600   # Absolute safety cap sent to action server (10 min)
+JUDGE_OUTPUT_TOKENS = 4000  # Reasoning plus a one-word answer
 
 # Protected command patterns — prevent agents from killing the action_server
 # (the only communication channel between backend and container).
@@ -203,14 +204,27 @@ async def _judge_idle_command(
 ) -> str:
     """Ask LLM whether an idle command should be killed or kept waiting.
 
-    Returns: "kill", "wait", or "success".
+    Returns: "kill", "wait", or "success". Only a clear answer kills: an
+    empty or unreadable reply, or a failed call, keeps waiting, and
+    ``MAX_IDLE_JUDGES`` bounds how long that can go on.
     """
-    from agent.model.llm import _get_provider_kwargs, metered_completion
+    from agent.model.llm import (
+        provider_kwargs, _get_variant_kwargs, metered_completion, model_capabilities, reasoning_profile,
+        request_output_tokens,
+    )
     from core.config import get_config
 
     config = get_config()
     model_id = config.model
-    provider_kwargs = _get_provider_kwargs(model_id)
+    provider = provider_kwargs(model_id)
+    # The configured model is usually a reasoning model. Its reasoning tokens
+    # count against max_tokens, so a budget of a few tokens left no visible
+    # answer at all. Ask for its lightest effort and leave room to think.
+    variants = reasoning_profile(model_id).variants
+    variant = next((name for name in ("none", "off", "minimal", "low") if name in variants), None)
+    reasoning = _get_variant_kwargs(model_id, variant)
+    if reasoning and model_capabilities(model_id).reasoning_in_extra_body:
+        reasoning = {"extra_body": reasoning}
 
     prompt = f"""A shell command has been running with no output for {idle_seconds} seconds (total runtime: {total_seconds}s).
 
@@ -233,24 +247,41 @@ Reply with one word only: wait, kill, or success"""
             ctx=ctx or ToolContext(), billing_kind="bash_judge",
             model=model_id,
             messages=[{"role": "user", "content": prompt}],
-            max_tokens=10,
-            temperature=0.0,
-            **provider_kwargs,
+            max_tokens=request_output_tokens(model_id, variant, JUDGE_OUTPUT_TOKENS),
+            **reasoning,
+            **provider,
         )
-        raw_answer = response.choices[0].message.content.strip()
-        answer = re.sub(r"<think>[\s\S]*?</think>\s*", "", raw_answer).strip().lower()
-        log.info(f"[LLM Judge] Raw response: '{raw_answer}' → parsed: '{answer}'")
-        if answer in ("kill", "wait", "success"):
-            return answer
-        log.warning(f"[LLM Judge] Unrecognized response '{answer}', defaulting to kill")
-        return "kill"
+        raw_answer = (response.choices[0].message.content or "").strip()
+        # A reasoning block cut off by the token limit has no closing tag.
+        answer = re.sub(r"<think>[\s\S]*?(?:</think>|$)\s*", "", raw_answer).strip().lower()
+        named = set(re.findall(r"\b(wait|kill|success)\b", answer))
+        log.info(f"[LLM Judge] Raw response: '{raw_answer[:200]}' → parsed: {sorted(named)}")
+        if len(named) == 1:
+            return named.pop()
+        log.warning(f"[LLM Judge] No clear answer in '{answer[:200]}', keeping the command running")
+        return "wait"
     except Exception as e:
         from agent.driver import LeaseLostError
         from question.runtime import RunRevoked
         if isinstance(e, (LeaseLostError, RunRevoked)):
             raise
-        log.warning(f"[LLM Judge] LLM call failed: {e}")
-        return "kill"
+        log.warning(f"[LLM Judge] LLM call failed, keeping the command running: {e}")
+        return "wait"
+
+
+async def _stop(processes, pid: int) -> str:
+    """Kill an idle command; "" once done, else a note saying it may still be running."""
+    try:
+        await processes.kill_command(pid)
+        return ""
+    except Exception as exc:
+        from agent.driver import LeaseLostError
+        from question.runtime import RunRevoked
+        if isinstance(exc, (LeaseLostError, RunRevoked)):
+            raise
+        log.warning(f"Failed to kill process {pid}: {type(exc).__name__}: {exc}")
+        return (f"\n[Could not stop the idle process ({type(exc).__name__}); it may still be running "
+                f"until the {MAX_TIMEOUT}s limit]\n")
 
 
 async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
@@ -331,14 +362,14 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                     notice, decision = chunk.notice, chunk.decision
                     if chunk.forced:
                         log.info(f"Force killing idle process (pid={notice.pid}): {args.command[:80]}")
-                        await processes.kill_command(notice.pid)
-                        collected_output += f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n"
+                        collected_output += await _stop(processes, notice.pid) or (
+                            f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n")
                         await ctx.update_output(collected_output)
                     elif decision in ("kill", "success"):
                         log.info(f"LLM idle judgment: {decision}")
-                        await processes.kill_command(notice.pid)
                         suffix = "completed successfully" if decision == "success" else "killed (idle)"
-                        collected_output += f"\n[Process {suffix} after {notice.total_seconds}s]\n"
+                        collected_output += await _stop(processes, notice.pid) or (
+                            f"\n[Process {suffix} after {notice.total_seconds}s]\n")
                         await ctx.update_output(collected_output)
                     else:
                         log.info(f"LLM idle judgment: {decision}")

@@ -12,6 +12,8 @@ To see what an agent_tuning switch would change, record with
 OPENBOX_REPLAY_TUNING=<switch>[,<switch>] and discard the result afterwards:
 the ordinary recordings keep switches off. The internal profile is recorded separately.
 """
+import json
+
 import pytest
 
 from tests.replay import harness
@@ -33,6 +35,8 @@ async def test_replay(name, profile, state, monkeypatch, tmp_path):
     if profile == "internal":
         case["config"] = {**case.get("config", {}), "agent_tuning": dict.fromkeys(harness.INTERNAL_TUNING, True)}
     observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    if not profile and not harness.TUNING_FROM_ENV and not case.get("config", {}).get("agent_tuning"):
+        _assert_stable_system_message(observed["requests"])
     if harness.UPDATE:
         harness.write_recording(name, observed, profile=profile)
         return
@@ -43,6 +47,22 @@ async def test_replay(name, profile, state, monkeypatch, tmp_path):
     assert not diff, (
         f"replay of {name} differs from tests/replay/recordings/{name}. If the change is intended, "
         f"re-record with OPENBOX_REPLAY_UPDATE=1 and review the diff.\n{diff}")
+
+
+def _assert_stable_system_message(requests: list[dict]) -> None:
+    """With the default switches the system message heads every request's cached prefix:
+    it is byte-identical across the steps of a run and across turns sent the same tools."""
+    def system(request):
+        return [message for message in request["body"]["messages"] if message["role"] in {"system", "developer"}]
+
+    by_turn, by_tools = {}, {}
+    for request in requests:
+        tools = json.dumps(request["body"].get("tools"), sort_keys=True, ensure_ascii=False)
+        for key, seen in ((request["turn"], by_turn), (tools, by_tools)):
+            first = seen.setdefault(key, system(request))
+            assert system(request) == first, (
+                f"turn {request['turn']}: the system message changed between requests of "
+                f"{'one run' if seen is by_turn else 'turns sent the same tools'}")
 
 
 @pytest.mark.parametrize("switch", ["unified_base_prompt"])

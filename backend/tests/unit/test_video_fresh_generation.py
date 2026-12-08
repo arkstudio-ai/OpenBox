@@ -108,9 +108,16 @@ async def test_original_job_recovers_after_switching_new_submissions_to_another_
     monkeypatch.chdir(Path(__file__).resolve().parents[2])
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
-    skill = registry.get_tool("skill")
     generate = registry.get_tool("video_generate")
     ctx = await _context()
+    # The Agent always loads a Skill through its step's scoped catalogue; the
+    # host registry here is the one production builds without a desktop.
+    from skill.provider import ScopeKey, create_default_skill_registry
+    from tool.skill_tool import build_skill_tools_with_listing
+    skill, _ = await build_skill_tools_with_listing(
+        None, [], scope_key=ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id),
+        registry=create_default_skill_registry(),
+    )
     # A paid workspace's final video carries no delivery watermark (video/jobs.py),
     # so finalizing only needs the copy mocked below, not the bare OSS stand-in.
     async with get_db_session() as db:

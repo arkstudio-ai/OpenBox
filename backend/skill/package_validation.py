@@ -1,8 +1,12 @@
-"""Bounded, non-executing validation of an operator's untrusted ZIP upload."""
+"""The store's one-Skill package layout on top of the shared archive policy.
+
+Resource limits, path safety and integrity belong to ``skill.archive``; this
+module adds what a store package must also be: exactly one SKILL.md, at the
+root or inside one wrapper directory, with valid frontmatter.
+"""
 
 import hashlib
 import re
-import stat
 import zipfile
 import yaml
 import zlib
@@ -10,11 +14,9 @@ from io import BytesIO
 from pathlib import PurePosixPath
 
 from core.markdown import parse_frontmatter
+from skill.archive import validate_skill_zip
 from skill.invocation import frontmatter_policy
 
-MAX_ZIP_BYTES = 32 * 1024 * 1024
-MAX_EXPANDED_BYTES = 64 * 1024 * 1024
-MAX_MEMBERS = 2000
 MAX_MANIFEST_BYTES = 64 * 1024
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -75,44 +77,17 @@ def manifest_metadata(content: str) -> dict:
 
 
 def validate_zip(data: bytes) -> dict:
-    if not data or len(data) > MAX_ZIP_BYTES:
-        raise ValueError("ZIP must be non-empty and at most 32 MB")
+    # Sizes, paths, links, encryption, duplicates and every member's CRC.
+    validate_skill_zip(data)
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
             members = archive.infolist()
-            if not members or len(members) > MAX_MEMBERS:
-                raise ValueError("ZIP has too many files (maximum 2000)")
-            total = 0
-            names: set[str] = set()
-            manifests = []
-            for member in members:
-                path = PurePosixPath(member.filename)
-                mode = member.external_attr >> 16
-                if (
-                    path.is_absolute()
-                    or ".." in path.parts
-                    or "\\" in member.filename
-                    or ":" in member.filename
-                    or "\x00" in member.filename
-                    or (stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR))
-                    or member.flag_bits & 1
-                ):
-                    raise ValueError(
-                        "ZIP contains unsafe paths, links or encrypted members"
-                    )
-                key = str(path).casefold()
-                if key in names:
-                    raise ValueError("ZIP contains duplicate paths")
-                names.add(key)
-                total += member.file_size
-                if total > MAX_EXPANDED_BYTES:
-                    raise ValueError("Expanded ZIP exceeds 64 MB")
-                if (
-                    not member.is_dir()
-                    and path.name == "SKILL.md"
-                    and not packaging_metadata(member.filename)
-                ):
-                    manifests.append(member)
+            manifests = [
+                member for member in members
+                if not member.is_dir()
+                and PurePosixPath(member.filename).name == "SKILL.md"
+                and not packaging_metadata(member.filename)
+            ]
             # A single root/wrapped skill per ZIP; multiple ZIPs form a batch.
             if len(manifests) != 1:
                 raise ValueError("Each ZIP must contain exactly one SKILL.md")
@@ -129,18 +104,6 @@ def validate_zip(data: bytes) -> dict:
             if manifest.file_size > MAX_MANIFEST_BYTES:
                 raise ValueError("SKILL.md exceeds 64 KB")
             metadata = manifest_metadata(archive.read(manifest).decode("utf-8"))
-            # Read every member to validate CRC/decompression, one at a time.
-            for member in members:
-                if not member.is_dir():
-                    with archive.open(member) as stream:
-                        remaining = member.file_size + 1
-                        while remaining > 0:
-                            chunk = stream.read(min(remaining, 65536))
-                            if not chunk:
-                                break
-                            remaining -= len(chunk)
-                        if remaining == 0:
-                            raise ValueError("ZIP member exceeds declared size")
     except (
         zipfile.BadZipFile,
         UnicodeError,

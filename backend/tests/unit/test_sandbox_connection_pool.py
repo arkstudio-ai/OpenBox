@@ -177,7 +177,7 @@ async def test_manager_health_uses_cached_pool_and_shutdown_closes_it(action_ser
                        port=action_server.port, api_key="key-alice", project_id="default",
                        session_ids={"session-a"})
     manager._project_map[key] = info
-    manager._clients[key] = client
+    manager._clients[key] = {client.user_scope: client}
     manager._session_project["session-a"] = key
     provider = MagicMock()
     monkeypatch.setattr("sandbox.provider", provider)
@@ -197,7 +197,7 @@ async def test_manager_rotation_closes_old_pool_before_using_new_credentials(mon
     info = SandboxInfo(container_id="desktop-a", user_id="alice", host="127.0.0.1",
                        port=9000, api_key="old-key", project_id="default", session_ids={"session-a"})
     manager._project_map[key] = info
-    manager._clients[key] = old
+    manager._clients[key] = {user_scope_for("alice"): old}
     manager._session_project["session-a"] = key
     provider = MagicMock()
     provider.owns_containers = False
@@ -206,11 +206,11 @@ async def test_manager_rotation_closes_old_pool_before_using_new_credentials(mon
         id="desktop-a", host="127.0.0.1", port=9001, api_key="new-key", status=ContainerStatus.RUNNING))
     provider.client_base_url = None
     monkeypatch.setattr("sandbox.provider", provider)
-    monkeypatch.setattr(manager, "_ensure_session_dir", AsyncMock())
+    monkeypatch.setattr(manager, "ensure_session_dir", AsyncMock())
     await manager._acquire_for_user("session-a", "default", user_id="alice", owner="alice", prepare=prepare)
     with pytest.raises(RuntimeError, match="closed"):
         await old.execute("true")
-    new = manager._clients[key]
+    new = manager._clients[key][user_scope_for("alice")]
     assert new.api_key == "new-key" and new.base_url.endswith(":9001")
     assert new._reuse_connections
     await manager.release_all(destroy=False)

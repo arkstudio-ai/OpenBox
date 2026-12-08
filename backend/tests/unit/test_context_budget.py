@@ -334,7 +334,7 @@ async def test_compaction_reuses_chat_wire_prefix_and_caps_output(long_chat, mon
             return chunks()
         monkeypatch.setattr(litellm, "acompletion", completion)
         stream = llm._stream_litellm_direct
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _: {
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _: {
         "api_key": "fixture", "api_base": "https://fixture.invalid/v1",
     })
     events = [event async for event in stream(

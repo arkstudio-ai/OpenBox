@@ -1,0 +1,15 @@
+{
+ "description": "A browser workflow Skill is installed. Each turn's first step sees the deferred catalogue; loading the Skill activates it for the next step. The system message stays the same across the steps and both turns.",
+ "skills": {
+  "dev-browser": "---\nname: dev-browser\ndescription: Drive a real browser to read and operate web pages.\n---\n# Browser\n\nStart the browser, open the page, then read its visible text.\n"
+ },
+ "turns": [
+  {"user": "用浏览器看看 example.com 首页写了什么。",
+   "replies": [
+    {"tool_calls": [{"id": "call_skill_1", "name": "skill", "arguments": {"skill": "dev-browser"}}]},
+    {"text": "首页只有一个标题：Example Domain。"}
+   ]},
+  {"user": "好的，谢谢。",
+   "replies": [{"text": "不客气。"}]}
+ ]
+}

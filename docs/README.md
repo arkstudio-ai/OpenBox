@@ -2,7 +2,7 @@
 
 | 工作 | 从这里开始 |
 |---|---|
-| 理解或修改 Agent 执行链 | [v2 内核架构](architecture.md) · [开发约定](../backend/AGENTS.md) · [历次重构文档与交付状态](plans/agent-step-context-refactor.md#重构文档与交付状态) |
+| 理解或修改 Agent 执行链 | [v2 内核架构](architecture.md) · [后端分层](kernel-refactor/layers.md) · [开发约定](../backend/AGENTS.md) · [历次重构文档与交付状态](plans/agent-step-context-refactor.md#重构文档与交付状态) |
 | 扩展插件与工具 | [插件接口](kernel-refactor/plugin-interfaces.md) · [工具流水线](kernel-refactor/tool-pipeline.md) · [技能 Provider](SKILL_PROVIDER_LIFECYCLE.md) · [行为评测](kernel-refactor/eval-set.md) |
 | 修改个人助理、记忆和语音 | [助理与子会话](PERSONAL_ASSISTANT_DESIGN_V2.md) · [会话类型策略](kernel-refactor/assistant-session-kind.md) · [记忆提供者](kernel-refactor/memory-stage2-3.md) · [用户知识库](CONSUMER_KNOWLEDGE_IMPLEMENTATION.md) · [语音通话](VOICE_CALL_SPEC.md) |
 | 修改 Light、消息或移动端 | [Light 接口与术语](LIGHT_MODE_BACKEND.md) · [消息中心](MESSAGE_CENTER.md) · [移动通知](MOBILE_NOTIFICATIONS.md) · [Web / App 对齐清单](MOBILE_WEB_PARITY.md) |

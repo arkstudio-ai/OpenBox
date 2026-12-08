@@ -28,7 +28,7 @@ async def test_visual_schema_retry_uses_the_selected_model_and_keeps_the_origina
     monkeypatch.setattr(trajectory, "capture_service_dispatch", scope)
     config_value = config.OpenBoxConfig(models=[{"id": chosen}], model_tiers={"product_chat": True})
     monkeypatch.setattr(config, "get_config", lambda: config_value)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda model: {})
     monkeypatch.setattr(quality, "_check", AsyncMock())
     monkeypatch.setattr(quality, "owned_images", AsyncMock(return_value={"https://example.invalid/product": "card",
                                                                        "https://example.invalid/actual": "take"}))

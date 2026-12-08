@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import aclosing
 from datetime import datetime, timezone
 
 from core.log import create_logger
@@ -388,6 +389,7 @@ async def _generate_summary(messages, job: dict) -> str:
     """Generate a summary of conversation history using LLM."""
     from agent.context.history import to_llm_messages
     from agent.model.llm import stream_llm
+    from agent.model.provider_retry import stream_with_policy
 
     llm_messages = to_llm_messages(messages)
 
@@ -425,7 +427,7 @@ async def _generate_summary(messages, job: dict) -> str:
         ctx = ToolContext(session_id=job["session_id"], user_id=job["user_id"],
                           workspace_id=getattr(session, "workspace_id", None) or "",
                           chat_step=ChatStep(model_id, variant, route_reasoning(model_id)) if partner else None)
-        async for event in stream_llm(
+        async with aclosing(stream_with_policy(lambda: stream_llm(
             agent_def=None,
             system=[],
             messages=llm_messages,
@@ -434,11 +436,12 @@ async def _generate_summary(messages, job: dict) -> str:
             ctx=ctx,
             billing_kind="cron_summary",
             variant=variant,
-        ):
-            if event["type"] == "text_delta":
-                summary += event["text"]
-            elif event["type"] == "error":
-                break
+        ))) as stream:
+            async for event in stream:
+                if event["type"] == "text_delta":
+                    summary += event["text"]
+                elif event["type"] == "error":
+                    break
     except Exception as e:
         log.warning(f"Summary LLM call failed: {e}")
 

@@ -499,7 +499,7 @@ async def _legacy_exchange(db, session, job):
 async def _finish_legacy_reply(db, session, child):
     from bus import bus
     from bus.events import MESSAGE_UPDATED
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
     from session.agent_event_log import append_message_events_locked
     from session.session import record_projection_in_tx
 
@@ -509,7 +509,7 @@ async def _finish_legacy_reply(db, session, child):
     message = {"id": child.id, "role": "assistant", "finish": "stop"}
     await record_projection_in_tx(db, session.id, session.user_id, "message.committed",
         {"message": {**message, "session_id": session.id}, "operation": "updated"}, message_id=child.id)
-    _after_commit(db, lambda: bus.publish(MESSAGE_UPDATED, {
+    after_commit(db, lambda: bus.publish(MESSAGE_UPDATED, {
         "userId": session.user_id, "sessionId": session.id, "message": message}))
 
 
@@ -532,7 +532,7 @@ async def deliver_superseded(job, *, legacy_workers_stopped=False) -> bool:
     from db.models.video_job import VideoJob
     from light import remake_case
     from models.message import TextPart
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
     from session import session as session_mod
     from session.agent_event_log import prepare_agent_event_write
     from tool.framework.tool import ToolContext
@@ -579,7 +579,7 @@ async def deliver_superseded(job, *, legacy_workers_stopped=False) -> bool:
                 text=SUPERSEDED_PROMPT, agent=session.agent, model=None, synthetic=True, user_id=job.user_id,
                 variant=None, client_message_id=None, output_format=None, run_fence=None, origin="human",
                 origin_ref={"actor_user_id": job.user_id, "entrypoint": "superseded_delivery", "job_id": job.id})
-            _after_commit(db, lambda: session_mod._publish_user_message(user, user_id=job.user_id, run_fence=None))
+            after_commit(db, lambda: session_mod._publish_user_message(user, user_id=job.user_id, run_fence=None))
             parent_id = user.id
         assistant = child or await session_mod.create_assistant_message_locked(db, session, parent_id,
             agent=session.agent, finish="stop")

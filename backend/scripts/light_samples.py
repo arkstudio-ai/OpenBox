@@ -236,11 +236,16 @@ async def main() -> int:
         for item in wanted:
             print(json.dumps({"id": item, "prompt": VIDEO_PROMPTS.get(item) or IMAGE_PROMPTS[item][1]}, ensure_ascii=False))
         return 0
-    # Same shared infrastructure the server sets up at startup (main.py).
+    # Same shared infrastructure and kernel plugins the server sets up at startup
+    # (main.py): the sessions and the video and image tool bodies below reach
+    # credit holds, metering and delivery records only through the plugins.
+    from agent.extensions import install
     from cache import set_cache
     from cache.redis_cache import RedisCache
     from core.config import get_config
     from db.base import init_engine
+    from kernel_plugins import production_extensions, verify
+    install(verify(production_extensions()))
     config = get_config()
     init_engine(config.database_url, config.db_pool_size, config.db_pool_overflow)
     config._cache = RedisCache(config.redis_url)

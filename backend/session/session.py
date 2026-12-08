@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select, tuple_, update
 
-from agent.extensions import agent_session_kind, session_created_locked, session_kind
+from agent.extensions import agent_session_kind, require_installed, session_created_locked, session_kind
 from bus import bus
 from bus.events import SESSION_STATUS, SESSION_TITLE
 from db.base import get_db_session
@@ -176,6 +176,9 @@ async def create_session(
     video_resolution: str = "",
 ) -> Session:
     """Create a new session."""
+    # Without the deployment's plugins the session would get no creation
+    # participants, and the paid tools later run in it no credit hold.
+    require_installed("Creating a session")
     if strict_project:
         from project.workspace import get_project
         if not project_id or await get_project(project_id, user_id, workspace_id or None) is None:
@@ -1161,9 +1164,9 @@ async def _insert_user_message_locked(
     await mark_recording_in_tx(db, execution, user_id=user_id, session_id=session_id, context=trace)
     if new_turn:
         invalidated = await runtime.invalidate_locked(db, execution)
-        runtime._after_commit(db, lambda: runtime.publish_invalidated(invalidated))
+        runtime.after_commit(db, lambda: runtime.publish_invalidated(invalidated))
         from session.status import discard_pending_abort
-        runtime._after_commit(db, lambda: discard_pending_abort(session_id))
+        runtime.after_commit(db, lambda: discard_pending_abort(session_id))
     msg_row = MessageORM(
         id=msg_id,
         session_id=session_id,
@@ -1302,7 +1305,7 @@ async def create_assistant_message(
 async def create_assistant_message_locked(db, session_row, parent_id, *, model_id=None, agent=None,
                                           run_fence=None, step_start=None, finish=None) -> MessageInfo:
     """Append under the owning Session lock and publish only after commit."""
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
     from session.agent_event_log import append_message_events_locked, append_part_event_locked, ensure_surface_seed_locked
 
     session_id, user_id = session_row.id, session_row.user_id
@@ -1390,7 +1393,7 @@ async def create_assistant_message_locked(db, session_row, parent_id, *, model_i
         if step_start is not None:
             _publish_part(step_start, is_new=True, user_id=user_id, run_fence=run_fence)
 
-    _after_commit(db, publish)
+    after_commit(db, publish)
 
     return info
 
@@ -1568,7 +1571,7 @@ async def save_parts(parts: Sequence[MessagePart], *, is_new: bool = False, user
 async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, user_id: str,
                            run_fence: RunFence | None) -> None:
     """Persist under prepare_agent_event_write's owned fence and publish on commit."""
-    from question.runtime import _after_commit
+    from question.runtime import after_commit
     from session.agent_event_log import (
         append_part_event_locked, ensure_surface_seed_locked, json_safe_copy, sanitize_public_part_data,
     )
@@ -1656,7 +1659,7 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
         # This attempt and its receipt commit together, even if backoff is interrupted.
         totals = await _add_step_tokens_locked(db, session_id, user_id, session_row.token_usage,
                                                session_row.model, part.usage, update_context=False)
-        _after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
+        after_commit(db, lambda: _publish_session_tokens(session_id, user_id, totals, run_fence))
     # A repeated create of the same stable Part is an idempotent retry,
     # while a later update that returns A -> B -> A is three real events.
     if not is_new or created_now:
@@ -1677,7 +1680,7 @@ async def save_part_locked(db, session_row, part: MessagePart, *, is_new: bool, 
         {"part": part_dict, "operation": "created" if is_new else "updated"},
         message_role=message_row.role, message_id=msg_id, part_id=part.id)
 
-    _after_commit(db, lambda: _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence))
+    after_commit(db, lambda: _publish_part(part, is_new=is_new, user_id=user_id, run_fence=run_fence))
 
 
 def _publish_part(part: MessagePart, *, is_new: bool, user_id: str, run_fence: RunFence | None) -> None:
@@ -1905,6 +1908,36 @@ async def get_message_window(
     return MessageWindow(messages=_assemble(session_id, messages, parts), has_more=has_more)
 
 
+class RegenerateConflictError(ValueError):
+    """The cutoff would remove a committed compaction summary but keep its boundary."""
+
+
+async def _refuse_stranded_compaction_boundary(db, session_id: str, user_id: str, doomed: list[str]) -> None:
+    """Refuse a cutoff between a committed compaction boundary and its summary.
+
+    The summary is newer than its boundary, so only such a cutoff (in practice
+    the summary's own id) removes one without the other. A summary answers no
+    prompt: there is nothing to regenerate, and the boundary left behind used
+    to make every later projection fail.
+    """
+    from db.models.agent_event import AgentEvent
+
+    removed = set(doomed)
+    replacements = (await db.execute(
+        select(AgentEvent.payload).where(
+            AgentEvent.session_id == session_id,
+            AgentEvent.user_id == user_id,
+            AgentEvent.kind == "surface.replacement",
+            AgentEvent.message_id.in_(doomed),
+        )
+    )).scalars().all()
+    if any(str((payload or {}).get("boundary_user_message_id") or "") not in removed
+           for payload in replacements):
+        raise RegenerateConflictError(
+            "A compaction summary cannot be regenerated; regenerate a reply instead"
+        )
+
+
 async def delete_messages_from(
     session_id: str,
     message_id: str,
@@ -1926,6 +1959,9 @@ async def delete_messages_from(
     the complete public branch is appended to ``session_surface_events`` in
     this same transaction, preserving audit and recovery provenance without
     leaking superseded messages back into model context.
+
+    Raises ``RegenerateConflictError``, changing nothing, when the cutoff would
+    remove a committed compaction summary but keep its boundary.
     """
     from session.internal_parts import (
         begin_session_write,
@@ -1990,6 +2026,8 @@ async def delete_messages_from(
                     ),
                 ).order_by(MessageORM.created_at, MessageORM.id)
             )).scalars().all())
+            if doomed:
+                await _refuse_stranded_compaction_boundary(db, session_id, user_id, doomed)
 
             surface_event = None
             if doomed:
@@ -2021,11 +2059,14 @@ async def delete_messages_from(
                 await record_projection_in_tx(db, session_id, user_id, "history.regenerated",
                     {"from_message_id": message_id, "removed_message_ids": doomed})
 
+            # A compaction boundary is control input, never the prompt a run
+            # answers; the loop picks its own trigger the same way.
             survivor = await db.execute(
                 select(MessageORM.id).where(
                     MessageORM.session_id == session_id,
                     MessageORM.user_id == user_id,
                     MessageORM.role == "user",
+                    or_(MessageORM.agent.is_(None), MessageORM.agent != "compaction"),
                 ).order_by(MessageORM.created_at.desc(), MessageORM.id.desc()).limit(1)
             )
             last_user = survivor.scalar_one_or_none()

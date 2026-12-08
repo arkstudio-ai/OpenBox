@@ -16,7 +16,7 @@ identity) and the tool-schema normalisation both dialects send.
 
 The capability and channel names below stay importable from here, and the
 facade resolves a request through this module's names, so a caller or test
-that replaces ``agent.llm._get_provider_kwargs`` (or ``_get_variant_kwargs``,
+that replaces ``agent.llm.provider_kwargs`` (or ``_get_variant_kwargs``,
 ``_get_max_output_tokens``, ``request_timeout``, ``_needs_responses_api``)
 still changes what is sent.
 """
@@ -332,7 +332,7 @@ def resolved_subagent_provider_binding(model_id: str, config: Any) -> dict[str, 
     }
 
 
-def _get_provider_kwargs(model_id: str) -> dict:
+def provider_kwargs(model_id: str) -> dict:
     """Extract provider-specific kwargs (api_key, api_base) from config.
 
     Uses ModelConfig.provider first, with the model-id prefix as legacy default.
@@ -734,7 +734,7 @@ def _model_request(
         messages=messages,
         tools=tools,
         capabilities=model_capabilities(model_id),
-        provider_kwargs=_get_provider_kwargs(model_id),
+        provider_kwargs=provider_kwargs(model_id),
         variant=variant,
         variant_kwargs=_get_variant_kwargs(model_id, variant, visual_inspection,
                                            getattr(getattr(trace_ctx, "chat_step", None), "reasoning", None)),

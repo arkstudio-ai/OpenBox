@@ -370,12 +370,62 @@ async def test_judge_preserves_run_fences_instead_of_turning_them_into_kill(monk
         "provider_error": lambda: RuntimeError("provider unavailable"),
     }[failure]()
     monkeypatch.setattr(config, "get_config", lambda: SimpleNamespace(model="fixture"))
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda model: {})
     monkeypatch.setattr(llm, "metered_completion", AsyncMock(side_effect=error))
 
     if failure == "provider_error":
-        assert await bash._judge_idle_command("fixture", "", 60, 60) == "kill"
+        # A failed call is no evidence the command hangs; MAX_IDLE_JUDGES bounds the wait.
+        assert await bash._judge_idle_command("fixture", "", 60, 60) == "wait"
     else:
         with pytest.raises(type(error)) as raised:
             await bash._judge_idle_command("fixture", "", 60, 60)
         assert raised.value is error
+
+
+def _judge_answers(monkeypatch, content, model="openai/gpt-6.2-sol"):
+    from agent import llm
+    from core import config
+
+    settings = config.OpenBoxConfig()
+    settings.model = model
+    completion = AsyncMock(return_value=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content))]))
+    monkeypatch.setattr(config, "get_config", lambda: settings)
+    monkeypatch.setattr(llm, "provider_kwargs", lambda model: {})
+    monkeypatch.setattr(llm, "metered_completion", completion)
+    return completion
+
+
+@pytest.mark.parametrize("content", [None, "", "   ", "<think>the build is slow</think>", "<think>should it kill",
+                                     "maybe", "wait or kill"])
+async def test_an_empty_or_unreadable_judgment_keeps_the_command_running(monkeypatch, content):
+    _judge_answers(monkeypatch, content)
+    assert await bash._judge_idle_command("pip install -q torch", "", 60, 60) == "wait"
+
+
+@pytest.mark.parametrize("content,decision", [
+    ("kill", "kill"), ("Kill.", "kill"), ("<think>no progress</think>\nkill", "kill"),
+    ("WAIT", "wait"), ("success", "success"),
+])
+async def test_a_clear_judgment_is_followed(monkeypatch, content, decision):
+    _judge_answers(monkeypatch, content)
+    assert await bash._judge_idle_command("fixture", "", 60, 60) == decision
+
+
+async def test_the_pinned_reasoning_model_is_asked_like_its_other_calls(monkeypatch):
+    from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    completion = _judge_answers(monkeypatch, "wait", PRODUCT_CHAT_MODEL)
+    await bash._judge_idle_command("fixture", "", 60, 60)
+    kwargs = completion.await_args.kwargs
+    # Its profile offers one effort, sent as session titles send it, and the
+    # reasoning gets room before the one-word answer.
+    assert kwargs["extra_body"] == {"reasoning_effort": PRODUCT_CHAT_VARIANT}
+    assert kwargs["max_tokens"] >= bash.JUDGE_OUTPUT_TOKENS
+    assert "temperature" not in kwargs
+
+
+async def test_a_model_with_a_lighter_effort_is_asked_for_it(monkeypatch):
+    completion = _judge_answers(monkeypatch, "wait", "deepseek/deepseek-v4-flash")
+    await bash._judge_idle_command("fixture", "", 60, 60)
+    kwargs = completion.await_args.kwargs
+    assert kwargs["extra_body"] == {"thinking": {"type": "disabled"}}

@@ -167,6 +167,9 @@ class ReadFileRequest(BaseModel):
     offset: int = 0  # 0-based line offset
     limit: int = 2000  # max lines to return
 
+class ReadTextRequest(BaseModel):
+    path: str
+
 class GlobRequest(BaseModel):
     pattern: str
     path: str = "/workspace"
@@ -704,6 +707,21 @@ def _exec_env() -> dict[str, str]:
     return env
 
 
+async def _until_disconnected(request: Request) -> None:
+    """Return once the client of ``request`` has gone away.
+
+    Uvicorn does not cancel a handler whose client disconnects; it answers the
+    next ``receive()`` after the body with ``http.disconnect`` instead.
+    """
+    try:
+        message = await request.receive()
+    except Exception:
+        message = {}
+    if message.get("type") != "http.disconnect":
+        # No way to observe this client: only cancellation ends the request.
+        await asyncio.Event().wait()
+
+
 @app.post("/execute", response_model=ExecuteResponse)
 async def execute(req: ExecuteRequest, request: Request):
     started = time.monotonic()
@@ -726,19 +744,31 @@ async def execute(req: ExecuteRequest, request: Request):
             env=env,
             start_new_session=True,
         )
+        output = asyncio.ensure_future(process.communicate())
+        disconnected = asyncio.ensure_future(_until_disconnected(request))
         try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=req.timeout
-            )
-        except asyncio.TimeoutError:
+            done, _ = await asyncio.wait({output, disconnected}, timeout=req.timeout,
+                                         return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            # The request itself was cancelled (Stop on the backend, shutdown):
+            # nobody will read the result, so the command must not keep running.
+            _kill_process_tree(process)
+            output.cancel()
+            raise
+        finally:
+            disconnected.cancel()
+        if output not in done:
             _kill_process_tree(process)
             try:
-                await asyncio.wait_for(process.communicate(), timeout=2)
+                await asyncio.wait_for(output, timeout=2)
             except asyncio.TimeoutError:
                 pass
             exit_code = -1
             _emit_execute_trace(request, req.command, started=started, exit_code=exit_code)
-            return ExecuteResponse(exit_code=exit_code, stdout="", stderr=f"Command timed out after {req.timeout}s")
+            reason = ("Client disconnected; command killed" if disconnected in done
+                      else f"Command timed out after {req.timeout}s")
+            return ExecuteResponse(exit_code=exit_code, stdout="", stderr=reason)
+        stdout, stderr = output.result()
         exit_code = process.returncode or 0
         response = ExecuteResponse(
             exit_code=exit_code,
@@ -883,6 +913,44 @@ async def read_file(req: ReadFileRequest):
         "path": req.path,
     }
 
+# --- Read Text ---
+#: The whole file travels in one JSON response and the backend's edit tools
+#: hold several copies of it (before, after, the recorded change). 10 MiB
+#: covers the long single-line files agents do edit, such as minified bundles,
+#: inline SVG and JSON data, while bounding the memory of one call.
+TEXT_READ_LIMIT = 10 * 1024 * 1024
+
+
+@app.post("/read_text")
+async def read_text(req: ReadTextRequest):
+    """The file's exact text for tools that write it back: no numbering, clipping or replacement.
+
+    ``/read_file`` is the read tool's display. Bytes are decoded strictly and
+    line endings are kept, so a write of the returned text changes only what
+    the caller edited.
+    """
+    try:
+        # Non-blocking: opening a FIFO must not hang the request.
+        descriptor = os.open(req.path, os.O_RDONLY | os.O_NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(status_code=404, detail=f"File not found: {req.path}")
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise HTTPException(status_code=400, detail=f"Not a file: {req.path}")
+        with open(descriptor, "rb", closefd=False) as source:
+            data = source.read(TEXT_READ_LIMIT + 1)
+    finally:
+        os.close(descriptor)
+    if len(data) > TEXT_READ_LIMIT:
+        raise HTTPException(status_code=413,
+                            detail=f"File is larger than the {TEXT_READ_LIMIT // (1024 * 1024)} MiB text limit: {req.path}")
+    try:
+        content = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=415,
+                            detail=f"File is not UTF-8 text (invalid byte at offset {exc.start}): {req.path}")
+    return {"content": content, "size": len(data), "path": req.path}
+
 # --- Glob ---
 @app.post("/glob")
 async def glob_files(req: GlobRequest):
@@ -991,9 +1059,6 @@ async def execute_stream(req: ExecuteRequest, request: Request):
 
         import json as json_mod
 
-        # Emit started event with PID so the client can kill the process later
-        yield {"event": "started", "data": json_mod.dumps({"pid": process.pid})}
-
         # Global timeout killer: runs in parallel with the reader.
         # If the process exceeds the timeout, kill it so the reader can finish.
         timeout_seconds = req.timeout or 120
@@ -1094,6 +1159,8 @@ async def execute_stream(req: ExecuteRequest, request: Request):
             await asyncio.gather(*pending, return_exceptions=True)
 
         try:
+            # Emit started event with PID so the client can kill the process later
+            yield {"event": "started", "data": json_mod.dumps({"pid": process.pid})}
             async for event in reader():
                 yield event
 
@@ -1110,6 +1177,11 @@ async def execute_stream(req: ExecuteRequest, request: Request):
             exit_code = -1
         finally:
             timeout_task.cancel()
+            if process.returncode is None:
+                # The client went away and sse-starlette closed this generator:
+                # nobody reads the command any more. After a normal exit the
+                # shell has a returncode, so its background jobs keep running.
+                _kill_process_tree(process)
 
         if timed_out_flag:
             exit_code = -1
@@ -1633,6 +1705,39 @@ def _safe_skill_name(name: str) -> str:
     except OSError:
         raise HTTPException(status_code=400, detail=f"Invalid skill name: {name!r}")
     return cleaned
+
+
+def _catalogue_name_valid(name) -> bool:
+    """The backend's Skill catalogue rule (core/markdown.py ``valid_skill_name``).
+
+    The backend drops a listed row whose name breaks it, so the agent would
+    never see such a package. Refusing it here names the package to the user.
+    """
+    text = str(name)
+    return (
+        0 < len(text) <= 500
+        and text not in (".", "..")
+        and not any(ch in "/\\" or ord(ch) < 32 or ord(ch) == 127 for ch in text)
+    )
+
+
+def _require_catalogue_names(root: Path, install_dir: str) -> None:
+    """Refuse a package whose directory or any SKILL.md name the catalogue rejects."""
+    if not _catalogue_name_valid(install_dir):
+        raise HTTPException(status_code=400, detail=f"Invalid skill name: {install_dir!r}")
+    for skill_md in _find_skill_mds(root):
+        meta = _parse_skill_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
+        # Mirrors _scan_skills_in_dir's fallback once the package is in place.
+        fallback = install_dir if skill_md.parent == root else skill_md.parent.name
+        name = meta.get("name") or fallback
+        if not _catalogue_name_valid(name):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{skill_md.relative_to(root).as_posix()} declares name {str(name)[:200]!r}; "
+                    "a Skill name must be one line without '/' or '\\'"
+                ),
+            )
 
 
 def _validate_skill_url(url: str) -> str:
@@ -2531,6 +2636,7 @@ async def install_skill(req: InstallSkillRequest):
             if not _find_skill_mds(staging):
                 shutil.rmtree(staging, ignore_errors=True)
                 raise HTTPException(status_code=400, detail="No SKILL.md found after install")
+            _require_catalogue_names(staging, skill_name)
             if target.exists():
                 shutil.rmtree(target)
             staging.replace(target)
@@ -2545,12 +2651,13 @@ async def install_skill(req: InstallSkillRequest):
         # the same skill work as a zip and fail from git.
         install_log = _run_skill_install_script(target)
     elif req.content:
-        skill_name = req.name
-        if not skill_name:
-            # Try to extract name from frontmatter
-            meta = _parse_skill_frontmatter(req.content)
-            skill_name = meta.get("name") or "unnamed-skill"
-        skill_name = _safe_skill_name(skill_name)
+        meta = _parse_skill_frontmatter(req.content)
+        skill_name = _safe_skill_name(req.name or meta.get("name") or "unnamed-skill")
+        if not _catalogue_name_valid(skill_name) or not _catalogue_name_valid(meta.get("name") or skill_name):
+            raise HTTPException(
+                status_code=400,
+                detail="A Skill name must be one line without '/' or '\\'",
+            )
         target = SKILLS_DIR / skill_name
         target.mkdir(parents=True, exist_ok=True)
         (target / "SKILL.md").write_text(req.content, encoding="utf-8")
@@ -2688,6 +2795,7 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
                 status_code=400,
                 detail=f"No SKILL.md found in archive. Expected SKILL.md at root, skills/*/SKILL.md, or .claude/skills/*/SKILL.md.\nFiles found: {', '.join(found_files)}",
             )
+        _require_catalogue_names(extract_root, skill_name)
 
         # Validation passed — move to skills directory. Stage the new copy
         # beside the target first so a failed move cannot leave the user with

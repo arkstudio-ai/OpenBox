@@ -21,7 +21,7 @@ def _install(monkeypatch, rows):
         return chunks()
 
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _: {})
 
 
 async def _events(purpose="chat"):

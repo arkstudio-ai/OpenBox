@@ -279,13 +279,13 @@ async def test_snapshot_and_high_water_share_one_postgres_snapshot(monkeypatch):
         idempotency_key="create", prompt="Report", project_id=main.project_id, title="Before snapshot")
     from assistant import snapshot as snapshots
     from session.agent_event_log import append_agent_event_locked
-    from session.internal_parts import _lock_fenced, begin_session_write
+    from session.internal_parts import lock_fenced, begin_session_write
     real = snapshots.list_tasks
 
     async def race(**kwargs):
         async with get_db_session() as db:
             await begin_session_write(db)
-            row = await _lock_fenced(db, main.id, owner)
+            row = await lock_fenced(db, main.id, owner)
             (await db.get(AssistantTask, task["task_id"])).title = "After snapshot"
             await append_agent_event_locked(db, row, kind="assistant.business.read", payload={"test": True})
         return await real(**kwargs)

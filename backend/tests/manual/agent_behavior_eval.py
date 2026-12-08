@@ -284,6 +284,18 @@ class LocalSandbox:
                 return None
             raise
 
+    async def read_text(self, path: str) -> str:
+        self.calls.append(f"read_text:{path}")
+        target = self.host(path)
+        if not target.exists():
+            raise FileNotFoundError(f"File not found: {path}")
+        if not target.is_file():
+            raise ValueError(f"Not a file: {path}")
+        try:
+            return target.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"File is not UTF-8 text: {path}") from exc
+
     async def read_file_raw(self, path: str) -> str:
         target = self.host(path)
         if not target.is_file():
@@ -414,8 +426,8 @@ class ObservedProvider:
         if remaining <= estimated:
             self.limit_hit = self.limit_hit or "tokens"
         if self.limit_hit:
-            from agent.driver import _current_lease
-            lease = _current_lease.get()
+            from agent.driver import current_lease
+            lease = current_lease()
             if lease is not None:
                 lease.abort.set()
             yield {"type": "error", "error": BudgetExceeded(f"evaluation limit reached: {self.limit_hit}")}

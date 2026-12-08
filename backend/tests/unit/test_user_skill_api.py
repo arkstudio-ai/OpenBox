@@ -5,14 +5,16 @@ import uuid
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from api import metadata
 from core.config import get_config
 from db.base import get_db_session
 from db.models.notification import Notification
 from db.models.skill_install import SkillInstall
+from db.models.user_skill import UserSkill
 from db.repository.user_repo import PgUserRepo
+from tests.unit.test_user_skill_library import snapshot_zip
 from skill.user_library import (
     annotate_installed_skills,
     get_owned_skill,
@@ -46,7 +48,7 @@ class FakeSkillSandbox:
         )
 
     async def download_skill_archive(self, name: str):
-        return b"PK\x03\x04live-snapshot"
+        return snapshot_zip("live-snapshot")
 
     async def add_mcp_server(self, *, name: str, config: dict):
         self.added_mcp.append((name, config))
@@ -94,6 +96,35 @@ async def clean_overrides():
         await session.execute(delete(CatalogOverride))
 
 
+async def test_upload_refuses_an_oversized_archive_without_reading_it_whole(monkeypatch):
+    import io
+
+    from fastapi import UploadFile
+
+    from sandbox.manager import sandbox_manager
+
+    class CountingFile(io.BytesIO):
+        consumed = 0
+
+        def read(self, size=-1):
+            chunk = super().read(size)
+            CountingFile.consumed += len(chunk)
+            return chunk
+
+    sandbox = FakeSkillSandbox()
+
+    async def client_for(**_kwargs):
+        return sandbox
+
+    monkeypatch.setattr(sandbox_manager, "get_client_any", client_for)
+    monkeypatch.setattr(metadata, "_SKILL_UPLOAD_MAX_BYTES", 2 * 1024 * 1024)
+    upload = UploadFile(CountingFile(b"x" * (16 * 1024 * 1024)), filename="huge.zip")
+    with pytest.raises(HTTPException) as refused:
+        await metadata.upload_skill_archive(file=upload, name="", current_user={"user_id": "uploader"})
+    assert refused.value.status_code == 413
+    assert sandbox.uploads == [] and CountingFile.consumed <= 4 * 1024 * 1024
+
+
 @pytest.fixture
 async def skill_api_users():
     suffix = uuid.uuid4().hex[:10]
@@ -111,7 +142,7 @@ async def test_published_skill_appears_installs_and_keeps_buyer_provenance(
 ):
     owner_id, buyer_id, suffix = skill_api_users
     slug = f"shared-greeting-{suffix}"
-    archive = b"PK\x03\x04safe-community-snapshot"
+    archive = snapshot_zip("safe-community-snapshot")
     created = await upsert_personal_snapshot(
         owner_id,
         {
@@ -204,7 +235,7 @@ async def test_published_skill_appears_installs_and_keeps_buyer_provenance(
 async def test_private_skill_download_is_owner_only(monkeypatch, skill_api_users):
     owner_id, buyer_id, suffix = skill_api_users
     slug = f"private-greeting-{suffix}"
-    archive = b"PK\x03\x04private-snapshot"
+    archive = snapshot_zip("private-snapshot")
     await upsert_personal_snapshot(
         owner_id,
         {"name": slug, "install_dir": slug, "description": "Private", "files": []},
@@ -240,7 +271,7 @@ async def test_missing_personal_skill_restores_only_to_its_owner_sandbox(
 ):
     owner_id, buyer_id, suffix = skill_api_users
     slug = f"restore-personal-{suffix}"
-    archive = b"PK\x03\x04durable-restore"
+    archive = snapshot_zip("durable-restore")
     created = await upsert_personal_snapshot(
         owner_id,
         {
@@ -285,7 +316,7 @@ async def test_community_install_conflict_and_provenance_failure_roll_back_exact
     created = await upsert_personal_snapshot(
         owner_id,
         {"name": slug, "install_dir": slug, "description": "Rollback", "files": []},
-        b"PK\x03\x04rollback-snapshot",
+        snapshot_zip("rollback-snapshot"),
     )
     published = await publish_personal_skill(owner_id, created["id"])
     catalog_id = f"community:{published['id']}"
@@ -329,6 +360,50 @@ async def test_community_install_conflict_and_provenance_failure_roll_back_exact
 
 
 @pytest.mark.asyncio
+async def test_a_legacy_unsafe_store_package_is_not_replayed_onto_a_desktop(
+    monkeypatch, skill_api_users
+):
+    import io
+    import zipfile
+
+    owner_id, buyer_id, suffix = skill_api_users
+    slug = f"legacy-unsafe-{suffix}"
+    created = await upsert_personal_snapshot(
+        owner_id,
+        {"name": slug, "install_dir": slug, "description": "Legacy", "files": []},
+        snapshot_zip("legacy"),
+    )
+    published = await publish_personal_skill(owner_id, created["id"])
+    unsafe = io.BytesIO()
+    with zipfile.ZipFile(unsafe, "w") as bundle:
+        bundle.writestr("../escape/SKILL.md", "---\nname: escape\n---\n")
+    # Rows saved before every write path validated can still hold such bytes.
+    async with get_db_session() as session:
+        await session.execute(
+            update(UserSkill)
+            .where(UserSkill.id == published["id"])
+            .values(archive_data=unsafe.getvalue(), published_archive_data=unsafe.getvalue())
+        )
+    sandbox = FakeSkillSandbox()
+
+    async def client_for(*, user_id: str):
+        return sandbox
+
+    from sandbox.manager import sandbox_manager
+
+    monkeypatch.setattr(sandbox_manager, "get_client_any", client_for)
+
+    with pytest.raises(HTTPException) as refused:
+        await metadata.install_from_catalog(
+            metadata.InstallCatalogBody(id=f"community:{published['id']}", kind="skill"),
+            current_user={"user_id": buyer_id},
+        )
+    assert refused.value.status_code == 409
+    assert "archive check" in refused.value.detail
+    assert sandbox.uploads == []
+
+
+@pytest.mark.asyncio
 async def test_uninstall_deletes_personal_owner_row_but_only_store_provenance(
     monkeypatch, skill_api_users
 ):
@@ -342,7 +417,7 @@ async def test_uninstall_deletes_personal_owner_row_but_only_store_provenance(
             "description": "Owner draft",
             "files": [],
         },
-        b"PK\x03\x04owner-draft",
+        snapshot_zip("owner-draft"),
     )
     personal_sandbox = FakeSkillSandbox(
         installed=[
@@ -363,7 +438,7 @@ async def test_uninstall_deletes_personal_owner_row_but_only_store_provenance(
             "description": "Published package",
             "files": [],
         },
-        b"PK\x03\x04published-package",
+        snapshot_zip("published-package"),
     )
     published = await publish_personal_skill(owner_id, store_owner["id"])
     await record_store_installation(
@@ -608,7 +683,7 @@ async def test_publish_listing_follows_the_review_switch_and_the_publisher(
     await upsert_personal_snapshot(
         owner_id,
         {"name": slug, "install_dir": slug, "description": "Queue me", "files": []},
-        b"PK\x03\x04queued-snapshot",
+        snapshot_zip("queued-snapshot"),
     )
 
     admin_id = f"skill_api_admin_{suffix}"
@@ -665,7 +740,7 @@ async def test_withdraw_is_author_only_and_takes_the_entry_off_the_shelf(
     created = await upsert_personal_snapshot(
         owner_id,
         {"name": slug, "install_dir": slug, "description": "Take me back", "files": []},
-        b"PK\x03\x04withdrawable",
+        snapshot_zip("withdrawable"),
     )
     published = await publish_personal_skill(owner_id, created["id"])
     catalog_id = f"community:{published['id']}"
@@ -690,7 +765,7 @@ async def test_withdraw_is_author_only_and_takes_the_entry_off_the_shelf(
     await upsert_personal_snapshot(
         owner_id,
         {"name": draft_slug, "install_dir": draft_slug, "description": "", "files": []},
-        b"PK\x03\x04never-published",
+        snapshot_zip("never-published"),
     )
     with pytest.raises(HTTPException) as never:
         await metadata.withdraw_skill(draft_slug, current_user={"user_id": owner_id})

@@ -104,7 +104,7 @@ async def test_partner_early_recall_uses_the_agent_selected_for_the_turn(monkeyp
                         AsyncMock(return_value=SimpleNamespace(messages=[message])))
     monkeypatch.setattr("billing.partner.follows_partner_route", AsyncMock(return_value=True))
     monkeypatch.setattr("assistant.plans.agent_for_turn", AsyncMock(return_value="build"))
-    monkeypatch.setattr("agent.agent.get_agent", get_agent)
+    monkeypatch.setattr("agent.loop.get_agent", get_agent)
     recall = AsyncMock(return_value={"items": []})
     monkeypatch.setattr(recall_ahead, "recall", recall)
     entry = recall_ahead._Early(started=0)

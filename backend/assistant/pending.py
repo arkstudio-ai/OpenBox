@@ -139,7 +139,7 @@ async def finish_locked(db, session, execution, row, *, enqueue=True):
                    "only its original request through the normal tools; the choice itself executed no work.",
             origin="system_recovery", origin_ref={"entrypoint": "assistant_card_answer", "question_id": row.id})
         from agent.inbox import schedule_inbox_wake
-        runtime._after_commit(db, lambda: schedule_inbox_wake(session.id, session.user_id))
+        runtime.after_commit(db, lambda: schedule_inbox_wake(session.id, session.user_id))
     return {"state": "decision_recorded", "execution_confirmed": False,
             "request_id": row.id, "result": result, "original_call": original}
 
@@ -260,7 +260,7 @@ async def answer(ctx, *, request_id, version, answers, source_message_ids, proje
             from bus import bus
             from question.question import _event
             payload = _event(row)
-            runtime._after_commit(db, lambda: bus.publish("question.replied", payload))
+            runtime.after_commit(db, lambda: bus.publish("question.replied", payload))
         part = await db.get(Part, row.part_id)
         return {"state": "decision_recorded", "applied": changed, "execution_confirmed": False,
             "request_id": row.id, "result": part.data.get("output"),

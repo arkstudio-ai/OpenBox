@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from agent import context_pressure, processor as P
-from agent.model.provider_retry import MAX_STREAM_REPLAYS, run_provider_attempts
+from agent.model.provider_retry import run_provider_attempts
+from agent.model.retry import PROVIDER_RETRY_POLICY, RetryPolicy
 from tool.tool import ToolResult
 
 
@@ -47,8 +48,12 @@ def _error():
     return {"type": "error", "error": RuntimeError(INTERRUPTED)}
 
 
-async def _run_step(monkeypatch, attempts, *, saved, executed=None, max_retries=5):
-    """Run one step against a provider that answers with ``attempts`` in turn."""
+async def _run_step(monkeypatch, attempts, *, saved, executed=None, attempts_allowed=5):
+    """Run one step against a provider that answers with ``attempts`` in turn.
+
+    ``attempts`` lists the events of each ``stream_llm`` call; None keeps the
+    real ``stream_llm`` and adapter (see ``_scripted_completions``).
+    """
     calls = []
 
     def stream_llm(**_kwargs):
@@ -82,8 +87,12 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None, max_retries=
 
     monkeypatch.setattr("session.session.save_parts", save_final)
     monkeypatch.setattr(P, "save_part", capture)
-    monkeypatch.setattr(P, "stream_llm", stream_llm)
+    if attempts is not None:
+        monkeypatch.setattr(P, "stream_llm", stream_llm)
+    # The real adapter builds provider tool definitions, which the stub cannot
+    # describe; the adapter tests only need text.
     tool = SimpleNamespace(execute=execute)
+    tools = {"read": tool} if attempts is not None else {}
     info = _Info()
     parts = P.StreamAttemptParts()
     async def attempt():
@@ -94,7 +103,7 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None, max_retries=
             agent_def=SimpleNamespace(name="build"),
             system=[],
             llm_messages=[],
-            tools={"read": tool},
+            tools=tools,
             model_id="gateway/model-a",
             ctx=_Ctx(),
             hooks=_Hooks(),
@@ -103,13 +112,14 @@ async def _run_step(monkeypatch, attempts, *, saved, executed=None, max_retries=
             abort=_NotAborted(),
             doom_loop_history=[],
             attempt_parts=parts,
-            execution_lookup={"canonical:read": tool},
-            step_executable_ids=frozenset({"canonical:read"}),
-            provider_to_canonical={"read": "canonical:read"},
+            execution_lookup={f"canonical:{name}": t for name, t in tools.items()},
+            step_executable_ids=frozenset(f"canonical:{name}" for name in tools),
+            provider_to_canonical={name: f"canonical:{name}" for name in tools},
             provider_binding_digest="b" * 64,
             provider_dialect="litellm",
         )
-    result, _ = await run_provider_attempts(attempt, noop, max_retries=max_retries, delay_for=lambda *_: 0)
+    policy = RetryPolicy(attempts=attempts_allowed, initial_delay=0)
+    result, _ = await run_provider_attempts(attempt, noop, policy=policy)
     await parts.close_pending(user_id="u1", run_fence=None)
     return result, calls, info
 
@@ -184,7 +194,7 @@ async def test_replays_are_bounded_and_the_user_sees_a_plain_message(monkeypatch
         [{"type": "text_delta", "text": "half"}, _error()],
     ], saved=saved)
 
-    assert len(calls) == MAX_STREAM_REPLAYS + 1
+    assert len(calls) == PROVIDER_RETRY_POLICY.stream_replays + 1
     assert result.outcome is P.StepOutcome.ERROR
     assert result.error == P.STREAM_INTERRUPTED_MESSAGE
     assert "litellm" not in result.error
@@ -193,7 +203,7 @@ async def test_replays_are_bounded_and_the_user_sees_a_plain_message(monkeypatch
 @pytest.mark.asyncio
 async def test_failure_before_any_output_still_uses_the_loop_retry_budget(monkeypatch):
     saved = []
-    result, calls, _info = await _run_step(monkeypatch, [[_error()]], saved=saved, max_retries=0)
+    result, calls, _info = await _run_step(monkeypatch, [[_error()]], saved=saved, attempts_allowed=0)
 
     assert len(calls) == 1
     assert result.outcome is P.StepOutcome.RETRY
@@ -222,3 +232,72 @@ async def test_committed_provider_events_never_reopen_a_stream(monkeypatch, kind
     result, sends, _ = await _run_step(monkeypatch, [[{"type": kind}, _error()]], saved=[])
     assert result.outcome is P.StepOutcome.ERROR
     assert len(sends) == 1
+
+
+# -- Through the real stream_llm and Chat Completions adapter ------------------
+
+def _chunk(content=None, finish=None):
+    """One streamed LiteLLM delta; ``finish`` is the provider's terminal marker."""
+    return SimpleNamespace(usage=None, choices=[SimpleNamespace(index=0, finish_reason=finish,
+        delta=SimpleNamespace(content=content, reasoning_content=None, tool_calls=None))])
+
+
+CLEAN_END_WITHOUT_FINISH = [_chunk("half an ans")]
+COMPLETE = [_chunk("the whole answer"), _chunk(finish="stop")]
+
+
+def _scripted_completions(monkeypatch, replies):
+    """LiteLLM answers each request with the next reply's chunks, then ends its stream cleanly."""
+    import litellm
+    from unittest.mock import AsyncMock
+    from agent.model import llm
+    sent = []
+
+    async def acompletion(**kwargs):
+        reply = replies[min(len(sent), len(replies) - 1)]
+        sent.append(kwargs)
+
+        async def stream():
+            for chunk in reply:
+                yield chunk
+        return stream()
+
+    for setting in ("modify_params", "drop_params", "reasoning_auto_summary"):
+        monkeypatch.setattr(litellm, setting, getattr(litellm, setting))
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    monkeypatch.setattr(llm, "_admit", AsyncMock())
+    monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=None))
+    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
+    return sent
+
+
+async def test_stream_ending_cleanly_without_finish_marker_is_replayed(monkeypatch):
+    """A gateway closing the SSE stream after partial text (idle timeout, rolling restart)."""
+    saved = []
+    sent = _scripted_completions(monkeypatch, [CLEAN_END_WITHOUT_FINISH, COMPLETE])
+    result, _calls, info = await _run_step(monkeypatch, None, saved=saved)
+
+    assert len(sent) == 2
+    assert result.outcome is P.StepOutcome.CONTINUE
+    assert result.text == "the whole answer"
+    assert info.error is None
+    assert _texts(saved)[-2:] == ["", "the whole answer"]
+
+
+async def test_stream_ending_without_finish_marker_is_replayed_only_up_to_the_limit(monkeypatch):
+    sent = _scripted_completions(monkeypatch, [CLEAN_END_WITHOUT_FINISH])
+    result, _calls, _info = await _run_step(monkeypatch, None, saved=[])
+
+    assert len(sent) == PROVIDER_RETRY_POLICY.stream_replays + 1
+    assert result.outcome is P.StepOutcome.ERROR
+    assert result.error == P.STREAM_INTERRUPTED_MESSAGE
+
+
+async def test_unusable_finish_reason_still_fails_fast(monkeypatch):
+    sent = _scripted_completions(monkeypatch, [[_chunk("half"), _chunk(finish="content_filter")]])
+    result, _calls, _info = await _run_step(monkeypatch, None, saved=[])
+
+    assert len(sent) == 1
+    assert result.outcome is P.StepOutcome.ERROR
+    assert result.error.startswith("模型回复未完整结束（content_filter）")

@@ -14,7 +14,7 @@ Agent 与 Skill 继续调用 `image_gen`、`video_generate` 等稳定工具。�
 
 Agent 通过 `image_gen(action="models")` 读取当前用户通道的模型和参数，通过 `video_generate(action="models", model_scope="selected")` 读取当前会话的视频选择。两者都支持 `model_scope="available"` 比较部署提供的选项。查询不会切换模型。图片和视频的 `action="validate"` 使用实际提交前的参数与素材检查，返回有效规格或拒绝原因。读取自有素材可能访问存储，查询和预检都不会创建生成作业。图片提交可用 `expected_model` 绑定已核对的选择，用户切换到另一模型时会在提交前提示。已知并且获准的简单请求可以直接提交。新增适配器时同步维护能力声明和校验，并以一次查询和一次无付费预检核对两者。
 
-图片适配器可以直接返回成品，也可以返回任务号、回执和收取成品的方法。恢复 worker 启动时显式注册图片恢复器。图片域核验回执、资产和计费，通用账本在锁内检查所有者、幂等键和运行代次。结果未知时进入人工核对。[图片装配](../backend/image/plugin.py) · [图片恢复](../backend/image/recovery.py) · [副作用账本](../backend/agent/effect_ledger.py)
+图片适配器可以直接返回成品，也可以返回任务号、回执和收取成品的方法。恢复 worker 启动时显式注册图片恢复器。图片域核验回执、资产和计费，通用账本在锁内检查所有者、幂等键和运行代次。结果未知时进入人工核对，列出这些记录的查询见[部署手册](DEPLOY.md#七列出待人工核对的外部副作用)。[图片装配](../backend/image/plugin.py) · [图片恢复](../backend/image/recovery.py) · [副作用账本](../backend/agent/effect_ledger.py)
 
 启用 `model_tiers.product_video` 后，Web、移动端、Light 和助理共用[视频档位目录](../backend/video/catalog.py)。省钱档使用 ComfyUI H3，快速档使用星海云 H3，质量档使用 Wan 3.0。可选模型、分辨率和价格来自当前配置及资费表。星海云通过现有的 `video_generate` 提交，以本地作业 ID 作为付费请求的幂等键。Light 的引导渲染与续跑通过步骤上下文把目标成片时长交给合成工具，验证和提交都会检查时间线。[星海云协议](../backend/video/providers/jusuanhub.py) · [Light 工作流](../backend/light/workflow.py)
 

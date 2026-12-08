@@ -35,7 +35,7 @@ from models.message import TextPart, ToolPartData
 from question import question as q, runtime
 from question.continuation import apply_answers
 from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 from session.session import create_assistant_message, save_part, update_message_info
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import MAIN_MESSAGES, finish_turn, followup, main_turn, tool_call
@@ -362,7 +362,7 @@ async def test_main_session_report_waits_for_a_pending_confirmation_card():
     before = await generation(main.id)
     async with get_db_session() as db:
         await begin_session_write(db)
-        locked = await _lock_fenced(db, main.id, owner)
+        locked = await lock_fenced(db, main.id, owner)
         report = (await inbox.accept_inbox_item_locked(db, locked, delivery="followup", prompt="Task result",
             client_id="report-1", origin="task_result",
             origin_ref={"result_id": "result-1", "report_attempt": 1, "execution_mode": "report_only"})).id

@@ -77,10 +77,10 @@ async def _generate_title_with_llm(
     try:
         import litellm
         litellm.drop_params = True
-        from agent.model.llm import _get_provider_kwargs, metered_completion
+        from agent.model.llm import provider_kwargs, metered_completion
         from tool.framework.tool import ToolContext
 
-        provider_kwargs = _get_provider_kwargs(model_id)
+        provider = provider_kwargs(model_id)
 
         response = await metered_completion(
             ctx=ToolContext(session_id=session_id, user_id=user_id), billing_kind="title",
@@ -94,7 +94,7 @@ async def _generate_title_with_llm(
             ],
             temperature=0.6,
             **({"extra_body": {"reasoning_effort": reasoning_effort}} if reasoning_effort else {}),
-            **provider_kwargs,
+            **provider,
         )
 
         title = (response.choices[0].message.content or "").strip()

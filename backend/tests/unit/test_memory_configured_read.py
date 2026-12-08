@@ -36,7 +36,7 @@ def test_presentation_hint_cannot_invent_a_request_or_change_read_authority(hint
 
 
 async def test_voice_language_is_planned_in_the_same_request_without_history(monkeypatch):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda model: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda model: {
         "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "test-only"})
     calls = []
     async def respond(request):
@@ -90,7 +90,7 @@ def test_strict_schema_fixes_tuple_types_without_authorizing_fabricated_evidence
 
 
 async def test_verified_official_read_route_sends_strict_schema(monkeypatch):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda model: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda model: {
         "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "test-only"})
     async def respond(request):
         body = json.loads(request.content)
@@ -185,7 +185,7 @@ def test_current_input_only_cannot_require_prior_context():
 
 @pytest.mark.parametrize("second_policy", ["allowed", "current_only", "uncertain"])
 async def test_context_conflict_repair_is_bounded_and_keeps_original_request(monkeypatch, second_policy):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda model: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda model: {
         "api_base": "https://test.invalid/v1", "api_key": "test-only"})
     query = "照这些条件，还要买什么吗？"
     seen = []
@@ -239,7 +239,7 @@ def test_legal_region_error_is_separate_from_model_latency():
 
 
 async def test_explicit_gateway_identity_does_not_reuse_another_providers_secret(monkeypatch):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda model: {"api_base": "https://old.invalid/v1", "api_key": "old-key"})
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda model: {"api_base": "https://old.invalid/v1", "api_key": "old-key"})
     monkeypatch.setenv("MEMORY_READ_ROUTER_API_KEY", "gateway-key")
     async def respond(request):
         assert str(request.url) == "https://gateway.invalid/v1/chat/completions"
@@ -261,7 +261,7 @@ async def test_explicit_gateway_identity_does_not_reuse_another_providers_secret
 
 async def test_qwen_internal_binding_does_not_inherit_other_credentials(monkeypatch):
     from core.config import OpenBoxConfig, _load_json, _resolve_env_vars
-    from agent.llm import _get_provider_kwargs
+    from agent.llm import provider_kwargs
 
     monkeypatch.setenv("BAILIAN_KEY", "official-test-key")
     monkeypatch.setenv("OPENAI_API_KEY", "uee-test-key")
@@ -274,7 +274,7 @@ async def test_qwen_internal_binding_does_not_inherit_other_credentials(monkeypa
     # All Qwen callers (chat, memory extraction, voice summary and read router)
     # resolve this same declared binding, despite retaining the openai/ wire id.
     for model in ("openai/qwen3.8-max", "openai/qwen3.8-flash"):
-        assert _get_provider_kwargs(model) == {
+        assert provider_kwargs(model) == {
             "api_base": "https://internal.invalid/v1",
             "api_key": "internal-test-key"}
 
@@ -308,7 +308,7 @@ async def test_native_jev_cannot_be_sent_as_chat_completions(monkeypatch, model,
     def unexpected_provider(*args, **kwargs):
         pytest.fail("A native JEV model must not resolve Chat Completions credentials or transport")
 
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", unexpected_provider)
+    monkeypatch.setattr("agent.llm.provider_kwargs", unexpected_provider)
     monkeypatch.setattr("memory.providers.configured_read.shared_client", unexpected_provider)
     config = MemoryConfig(read_router_model=prefix + model)
     await warm_connection(config)
@@ -318,7 +318,7 @@ async def test_native_jev_cannot_be_sent_as_chat_completions(monkeypatch, model,
 
 def test_gateway_endpoint_and_channel_credentials_partition_cache(monkeypatch):
     provider = {"api_base": "https://gateway-a.invalid/v1", "api_key": "channel-a"}
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda model: provider)
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda model: provider)
     config = MemoryConfig(read_router_model="openai/qwen3.8-flash")
     original = cache_identity(config)
     assert cache_identity(config) == original
@@ -331,7 +331,7 @@ def test_gateway_endpoint_and_channel_credentials_partition_cache(monkeypatch):
 
 
 async def test_custom_endpoint_without_its_own_key_fails_closed(monkeypatch):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda model: {"api_base": "https://old.invalid", "api_key": "old-key"})
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda model: {"api_base": "https://old.invalid", "api_key": "old-key"})
     monkeypatch.delenv("MEMORY_READ_ROUTER_API_KEY", raising=False)
     with pytest.raises(MemoryProviderError, match="read_router_not_configured"):
         await evaluate({}, MemoryConfig(read_router_model="other/model", read_router_url="https://new.invalid"))
@@ -343,7 +343,7 @@ async def test_custom_endpoint_without_its_own_key_fails_closed(monkeypatch):
     {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(answer())}}], "error": {"code": "gateway_failed"}},
 ])
 async def test_incomplete_gateway_result_never_records_completed(monkeypatch, result):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda model: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda model: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
     outcomes=[]
     monkeypatch.setattr("agent.gateway.Observation.finish", lambda self, outcome, error: outcomes.append(outcome))
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200,json=result))) as client:
@@ -353,7 +353,7 @@ async def test_incomplete_gateway_result_never_records_completed(monkeypatch, re
 
 
 async def test_protocol_repair_stays_in_original_budget_and_counts_both_attempts(monkeypatch):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
     sent = []
     async def respond(request):
         sent.append(json.loads(request.content))
@@ -375,7 +375,7 @@ async def test_protocol_repair_stays_in_original_budget_and_counts_both_attempts
 ])
 async def test_incidental_time_quote_keeps_policy_without_retry_or_record_filter(monkeypatch, query, quote):
     from memory.time_context import resolve_query_time
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {
         "api_base": "https://gateway.invalid", "api_key": "test-key"})
     sent = []
     def respond(request):
@@ -394,7 +394,7 @@ async def test_incidental_time_quote_keeps_policy_without_retry_or_record_filter
 
 
 async def test_transport_error_is_not_retried_as_a_protocol_repair(monkeypatch):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
     requests = []
     def respond(request):
         requests.append(request)
@@ -408,7 +408,7 @@ async def test_transport_error_is_not_retried_as_a_protocol_repair(monkeypatch):
 async def test_fallback_attempt_does_not_retry_invalid_protocol_or_use_jev_credentials(monkeypatch):
     monkeypatch.setenv("JEV_KEY", "jev-only-secret")
     monkeypatch.setenv("MEMORY_READ_ROUTER_API_KEY", "primary-override-secret")
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {
         "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "official-qwen-only"})
     from memory.read_routing import fallback_config
     config = fallback_config(MemoryConfig(read_router_model="", read_router_url="https://primary.invalid"))
@@ -426,7 +426,7 @@ async def test_fallback_attempt_does_not_retry_invalid_protocol_or_use_jev_crede
 
 
 async def test_protocol_repair_cannot_restart_the_total_deadline(monkeypatch):
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {"api_base": "https://gateway.invalid", "api_key": "test-key"})
     deadlines = []
     timeout = asyncio.timeout
 
@@ -461,7 +461,7 @@ async def test_protocol_repair_cannot_restart_the_total_deadline(monkeypatch):
 async def test_transport_warmup_is_input_free_throttled_and_shares_the_actual_read_pool(monkeypatch):
     from memory.providers import common, configured_read
     seen = []
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {
         "api_base": "https://gateway.invalid/v1", "api_key": "test-key"})
 
     def respond(request):
@@ -498,7 +498,7 @@ async def test_transport_warmup_is_input_free_throttled_and_shares_the_actual_re
 ])
 async def test_jev_routing_without_a_router_model_warms_its_actual_origins(monkeypatch, jev_url, heads):
     from memory.providers import common, configured_read
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {
         "api_base": "https://gateway.invalid/v1", "api_key": "test-key"})
     seen = []
     def respond(request):
@@ -524,7 +524,7 @@ async def test_jev_routing_without_a_router_model_warms_its_actual_origins(monke
 
 async def test_warmup_failure_does_not_retry_or_resolve_read_scope(monkeypatch):
     from memory.providers import common, configured_read
-    monkeypatch.setattr("agent.llm._get_provider_kwargs", lambda _: {
+    monkeypatch.setattr("agent.llm.provider_kwargs", lambda _: {
         "api_base": "https://gateway.invalid/v1", "api_key": "test-key"})
     methods = []
     def unavailable(request):

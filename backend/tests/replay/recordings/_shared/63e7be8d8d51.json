@@ -109,7 +109,7 @@
      "Performs exact string replacements in files.",
      "",
      "Usage:",
-     "- You must use your Read tool at least once in the conversation before editing. This tool will error if you attempt an edit without reading the file.",
+     "- Read the file with your Read tool before editing it, so that old_string matches its current content. If the file changed since your last read, the edit is still applied and the result warns you to re-read it.",
      "- When editing text from Read tool output, ensure you preserve the exact indentation (tabs/spaces) as it appears AFTER the line number prefix. The line number prefix format is: line number + tab. Everything after that tab is the actual file content to match. Never include any part of the line number prefix in the old_string or new_string.",
      "- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.",
      "- Only use emojis if the user explicitly requests it. Avoid adding emojis to files unless asked.",
@@ -720,7 +720,7 @@
      "",
      "Usage:",
      "- This tool will overwrite the existing file if there is one at the provided path.",
-     "- If this is an existing file, you MUST use the Read tool first to read the file's contents. This tool will fail if you did not read the file first.",
+     "- If this is an existing file, read it with the Read tool first. If the file changed since your last read, it is still overwritten and the result warns you to re-read it.",
      "- ALWAYS prefer editing existing files in the codebase. NEVER write new files unless explicitly required.",
      "- NEVER proactively create documentation files (*.md) or README files. Only create documentation files if explicitly requested by the user.",
      "- Only use emojis if the user explicitly requests it. Avoid writing emojis to files unless asked."

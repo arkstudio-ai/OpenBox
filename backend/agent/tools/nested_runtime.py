@@ -205,7 +205,7 @@ class NestedToolRuntime:
             self.ctx,
             part_id=call.part.id,
             isolate_context=True,
-            argument_schema=tool.parameters,
+            tool=tool,
         )
         if call.hook_prepared.blocked_result is not None:
             call.direct_result = call.hook_prepared.blocked_result

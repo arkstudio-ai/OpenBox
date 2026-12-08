@@ -605,7 +605,7 @@ async def test_visual_provider_call_reaches_transport_and_preserves_report(monke
         message=SimpleNamespace(content=GOOD_JSON, tool_calls=[]))], usage=None)
     send = AsyncMock(return_value=response)
     monkeypatch.setattr(litellm, "acompletion", send)
-    monkeypatch.setattr("agent.model.llm._get_provider_kwargs", lambda _: {})
+    monkeypatch.setattr("agent.model.llm.provider_kwargs", lambda _: {})
     monkeypatch.setattr(RequestCapture, "start", AsyncMock(return_value=AsyncMock()))
     monkeypatch.setattr(UsageMeter, "start", AsyncMock(return_value=None))
     report, _, _ = await va._complete(ToolContext(), model="openai/vision", frames=["https://example.test/frame"],

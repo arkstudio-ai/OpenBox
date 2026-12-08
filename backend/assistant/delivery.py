@@ -11,7 +11,7 @@ from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask, TaskResult
 from session.agent_event_log import append_agent_event_locked
-from session.internal_parts import _lock_fenced, begin_session_write
+from session.internal_parts import lock_fenced, begin_session_write
 
 log = create_logger("assistant.delivery")
 
@@ -30,7 +30,7 @@ async def reconcile_report(result_id: str) -> bool:
         if task is None:
             return False
         try:
-            main = await _lock_fenced(db, task.assistant_session_id, task.user_id)
+            main = await lock_fenced(db, task.assistant_session_id, task.user_id)
         except LookupError:
             result = await db.scalar(select(TaskResult).where(TaskResult.id == result_id).with_for_update())
             if result.delivery_state != "accepted":

@@ -3,7 +3,10 @@
 These are the projectors as they were before the incremental fold (V2 P3b),
 copied verbatim except for imports. Tests replay the same events through both
 and require identical public Surfaces, model Surfaces, digests and turn maps.
-Do not change this file to make a test pass.
+Do not change this file to make a test pass. Both apply compaction
+replacements through the one shared ``_apply_replacement_projection``: that
+step runs on the finished projection, not incrementally, and owns which
+replacements still apply after dismiss or regenerate.
 """
 from __future__ import annotations
 
@@ -378,15 +381,6 @@ def _oracle_model_surface(
     # their contents once below, after discarded messages have been removed.
     model_states = list(public.get("messages") or [])
     for replacement in replacements:
-        visible_ids = {str(item.get("id")) for item in model_states}
-        boundary_id = str(replacement.get("boundary_user_message_id") or "")
-        summary_id = str(replacement.get("summary_message_id") or "")
-        if boundary_id not in visible_ids and summary_id not in visible_ids:
-            # A later regenerate/dismiss removed the whole compaction attempt;
-            # immutable provenance stays in history but no longer shadows rows.
-            continue
-        if (boundary_id in visible_ids) != (summary_id in visible_ids):
-            raise AgentEventProjectionError("partial compaction replacement Surface")
         model_states = _apply_replacement_projection(model_states, replacement)
 
     model_states = [

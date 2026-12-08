@@ -930,7 +930,7 @@ class RunParticipant(Protocol):
 
     Every method is optional: at each call point the kernel calls, in
     registration order, every registered participant that defines it (the
-    Protocol's own stubs do not count). The lifecycle callbacks run in the caller's transaction
+    Protocol's own stubs do not count). The ``_locked`` callbacks run in the caller's transaction
     after the kernel locked the Session row, writes only through ``db``, never
     commits or opens another database session, and locks only the product's own
     rows after the Session row; its exception rolls the transaction back.
@@ -959,10 +959,13 @@ class RunParticipant(Protocol):
       None; the driver then invalidates that run's questions, revokes it and
       sets the Session idle in the same transaction.
 
-    The question runtime's run end (``question/runtime.py``):
+    The question runtime's run end (``question/runtime.py``), after its
+    transaction committed:
 
-    - ``finished_locked``: a run ended in error or completed idle
-      (``finish_run``), or a lost lease ended it in error.
+    - ``finished``: a run ended in error or completed idle (``finish_run``), or
+      a lost lease ended it in error. It opens its own transaction; its
+      exception is logged and never raised, since the run's outcome is
+      already durable (a notice is not part of the turn).
 
     Optional ``claim_kinds``: the ``(plugin, kind)`` of each ``Claim`` this
     participant carries out (``reserved_locked`` consumes it).
@@ -986,7 +989,7 @@ class RunParticipant(Protocol):
 
     async def cancel_requested_locked(self, db, session, *, expected_run_id: str | None) -> str | None: ...
 
-    async def finished_locked(self, db, session, ticket, *, failed: bool) -> None: ...
+    async def finished(self, ticket, *, failed: bool) -> None: ...
 
 
 class AgentChoice(Protocol):
@@ -1001,6 +1004,21 @@ class AgentChoice(Protocol):
     async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
 
 
+@dataclass(frozen=True)
+class ReasoningProfile:
+    """Selectable effort ids for one exact model route (``agent.model.capabilities.reasoning_profile``).
+
+    Values are model-owned rather than one global enum: DeepSeek's strongest
+    tier is ``max``, while recent GPT-5 models call the equivalent tier
+    ``xhigh``.  Keeping that distinction lets the API advertise only values
+    the selected model can actually honor. A chat route may offer its own
+    (``ChatStep.reasoning``).
+    """
+
+    variants: tuple[str, ...] = ()
+    default_variant: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class ChatStep:
     """The model one step of a conversation calls, and the reasoning it may choose there.
@@ -1011,9 +1029,8 @@ class ChatStep:
 
     model_id: str
     variant: str | None
-    #: The reasoning controls offered on ``model_id``
-    #: (``agent.model.capabilities.ReasoningProfile``); None keeps the model's own.
-    reasoning: Any = None
+    #: The reasoning controls offered on ``model_id``; None keeps the model's own.
+    reasoning: ReasoningProfile | None = None
 
 
 class ChatRoute(Protocol):

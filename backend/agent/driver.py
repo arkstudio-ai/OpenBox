@@ -143,6 +143,11 @@ def reset_current_lease(token) -> None:
     _current_lease.reset(token)
 
 
+def current_lease() -> RunLease | None:
+    """The generation bound to this asyncio context (``bind_current_lease``), or None outside a run."""
+    return _current_lease.get()
+
+
 def current_run_fence() -> tuple[str, str, int] | None:
     """Return ``(session_id, run_id, generation)`` for transport fencing."""
     lease = _current_lease.get()
@@ -1349,10 +1354,10 @@ async def request_abort(
                 execution = await runtime.execution_locked(db, session_id, user_id)
                 if execution.run_id in {None, target_run}:
                     rows = await runtime.invalidate_locked(db, execution, "cancelled")
-                    runtime._after_commit(db, lambda: runtime.publish_invalidated(rows))
+                    runtime.after_commit(db, lambda: runtime.publish_invalidated(rows))
                 # A reserved report may not have a Question ticket yet. Its
                 # exact local Driver still needs the committed abort signal.
-                runtime._after_commit(db, lambda: runtime.revoke(target_run, "cancelled"))
+                runtime.after_commit(db, lambda: runtime.revoke(target_run, "cancelled"))
                 stopped_session.status = "idle"
                 report_stopped = True
     if report_stopped:

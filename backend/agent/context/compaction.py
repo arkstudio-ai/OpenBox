@@ -7,10 +7,11 @@ from bus.events import SESSION_COMPACTION_START, SESSION_COMPACTION_COMPLETE
 from models.message import TokenUsage
 from agent.model.capabilities import _heuristic_context_limit, get_model_context_limit
 from core.log import create_logger
-from core.token import token_estimate
 from agent.context.history import to_llm_messages
 from agent.model.stream import iter_until_abort
+from agent.model.tool_payload import proxy_token_count
 from agent.context.budget import RequestPrefix, count_payload, measure_request, summary_output_tokens
+from agent.turn_state import COMPACTION_RESUME_ORIGIN, STAGE_RESUME_ORIGIN
 
 log = create_logger("compaction")
 
@@ -70,7 +71,6 @@ Keep any completed evidence ledger from earlier summaries verbatim.
 
 STAGE_SUMMARY_TAIL_TOKENS = 32_000
 STAGE_EVIDENCE_HEADING = "## Previously reported source evidence (verbatim)"
-STAGE_RESUME_ORIGIN = "stage_summary_continuation"
 _SOURCE_URL = re.compile(r"https?://[^\s<>]+")
 _MEDIA_TIME = re.compile(r"(?<![\d:])(?:\d{1,2}:)?\d{1,2}:[0-5]\d(?![\d:])")
 
@@ -93,14 +93,6 @@ def stage_evidence_text(messages: list) -> str:
     return "\n\n".join(evidence)
 
 
-def is_stage_summary_continuation(message) -> bool:
-    for part in message.parts or ():
-        origin = part.get("origin_ref") if isinstance(part, dict) else getattr(part, "origin_ref", None)
-        if origin and origin.get("entrypoint") == STAGE_RESUME_ORIGIN:
-            return True
-    return False
-
-
 async def project_compaction_memory_view(messages: list, *, session_id: str, user_id: str) -> list:
     """Drop temporary memory bodies even for compactions without loop callbacks.
 
@@ -111,30 +103,6 @@ async def project_compaction_memory_view(messages: list, *, session_id: str, use
     from agent.extensions import project_history
 
     return await project_history(messages, session_id=session_id, user_id=user_id, for_compaction=True)
-
-
-async def is_overflow(tokens: TokenUsage | None, model_id: str = "") -> bool:
-    """Check if the current token usage exceeds the model's context limit.
-
-    Uses model_id to determine the context window size. Falls back to 200K.
-    Respects config.compaction.auto and config.compaction.reserved.
-    """
-    if not tokens:
-        return False
-
-    # Check config
-    try:
-        from core.config import get_config
-        config = get_config()
-        if config.compaction and config.compaction.auto is False:
-            return False
-    except Exception:
-        config = None
-
-    from agent.context.budget import threshold_tokens
-    # Normalized input already includes cache reads/writes.
-    count = tokens.total or (tokens.input + tokens.output)
-    return count >= threshold_tokens(model_id)
 
 
 async def create_compaction(session_id: str, auto: bool = True, user_id: str = "default",
@@ -270,8 +238,7 @@ class CompactionInterrupted(RuntimeError):
 TOOL_MARKUP = re.compile(r"<tool_call>|</tool_call>|\]<\]minimax\[>\[|<\|tool_calls?_(?:begin|start)\|>", re.IGNORECASE)
 
 
-async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Event | None = None,
-                          provenance=None, **kwargs):
+async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Event | None = None, **kwargs):
     """Use chat's interruptible provider stream for every summary request."""
     from contextlib import aclosing
     from agent.model.llm import stream_llm
@@ -289,9 +256,6 @@ async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Eve
             if outcome_of(exc) is not Outcome.END_TURN:
                 raise
             raise CompactionInterrupted() from exc
-    checkpoint = (await provenance.requested(kwargs["messages"], kwargs["model_id"], kwargs["billing_kind"])
-                  if provenance else None)
-    consumed = False
     # The terminal event, deadline and settlement callback describe the same
     # provider attempt. Closing an interrupted stream can deliver its only receipt.
     receipt = {}
@@ -305,9 +269,6 @@ async def _summary_stream(*, spent: list[dict] | None = None, abort: asyncio.Eve
                         receipt.update(usage)
                     if abort is not None and abort.is_set():
                         raise CompactionInterrupted()
-                    if provenance and not consumed and event["type"] != "error":
-                        await provenance.consumed(checkpoint)
-                        consumed = True
                     yield event
             if abort is not None and abort.is_set():
                 raise CompactionInterrupted()
@@ -482,7 +443,6 @@ async def _chunked_summarize(
     user_id: str,
     prefix: RequestPrefix | None = None,
     abort: asyncio.Event | None = None,
-    provenance=None,
     *,
     instructions: str = "",
     usage: list[dict] | None = None,
@@ -541,7 +501,6 @@ async def _chunked_summarize(
                 ctx._native_tool_plan = prefix.native_plan
                 async with aclosing(_summary_stream(
                     spent=spent, abort=abort,
-                    provenance=provenance,
                     agent_def=None,
                     system=prefix.system,
                     messages=request_msgs,
@@ -637,7 +596,9 @@ async def process_compaction(
     Uses the guarded history projection to build proper messages that include
     tool calls and results — not just text — so the summary is comprehensive.
 
-    Returns "continue" or "stop".
+    Returns "continue" after an automatic compaction, "stop" after a manual
+    one or a failed summary, and "interrupted" when Stop or the turn's budget
+    ended the summary.
     """
     from session.session import create_assistant_message, update_message_info, save_part, create_user_message
     from models.message import TextPart
@@ -719,7 +680,7 @@ async def process_compaction(
             "compaction_id": compaction_id, "status": "cancelled", "applied": False,
             "duration_ms": (time.monotonic() - compaction_started) * 1000,
         }, context=compaction_trace)
-        return "stop"
+        return "interrupted"
 
     # Freeze the original immutable source before deriving a compact provider
     # view. Provider failure or CAS drift must never permanently prune the live
@@ -758,7 +719,6 @@ async def process_compaction(
     mark("range_frozen")
     messages = compaction_range.source.messages()
     tail_start_id = compaction_range.tail_start_id
-    provenance = None
     if stage_summary:
         instructions = STAGE_SUMMARY_RULES
     summary_prompt = COMPACTION_PROMPT + ("\n\n" + instructions if instructions else "")
@@ -779,9 +739,8 @@ async def process_compaction(
     )
 
     # Build messages using the full LLM message builder (includes tool calls/results)
-    if provenance is None:
-        compaction_messages = (await build_messages(messages) if build_messages
-                               else to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
+    compaction_messages = (await build_messages(messages) if build_messages
+                           else to_llm_messages(messages, user_id=user_id, memory_projection_verified=True))
     # The shared system prefix carries the platform rules. History, including
     # tool output, has no platform-owned step block in a summary request.
 
@@ -831,7 +790,7 @@ async def process_compaction(
         log.info(f"Chunked compaction: {estimated_tokens} tokens > {safe_limit} safe limit, splitting into chunks")
         try:
             chunk_summaries = await _chunked_summarize(
-                compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort, provenance,
+                compaction_messages, model_id, safe_limit, session_id, user_id, prefix, abort,
                 instructions=instructions or "", usage=spent, workspace_id=workspace_id,
                 final_prompt=summary_prompt, run_fence=run_fence, request_budget=request_budget,
             )
@@ -895,7 +854,6 @@ async def process_compaction(
             summary_text, cut = "", False
             async with aclosing(_summary_stream(
                 spent=spent, abort=abort,
-                provenance=provenance,
                 agent_def=None,
                 system=prefix.system,
                 messages=request_messages,
@@ -1017,7 +975,6 @@ async def process_compaction(
             model_id=model_id,
             usage=stream_usage,
             run_fence=run_fence,
-            assistant_manifest=provenance.receipt() if provenance else None,
         )
     except Exception as exc:
         # A plugin's refusal of the replacement (agent.extensions.REFUSALS) is a rejected summary too.
@@ -1092,7 +1049,7 @@ async def process_compaction(
             session_id=session_id,
             text="Context was compacted. Continue working on the current task.",
             origin="system_recovery", origin_ref={
-                "entrypoint": STAGE_RESUME_ORIGIN if stage_summary else "compaction_continuation",
+                "entrypoint": STAGE_RESUME_ORIGIN if stage_summary else COMPACTION_RESUME_ORIGIN,
             },
             agent=session.agent if session else "build",
             model=model_id,
@@ -1194,7 +1151,7 @@ def _select_prunable_tool_outputs(
                 time_info = state.get("time", {})
                 if isinstance(time_info, dict) and time_info.get("compacted"):
                     break
-            estimate = token_estimate(value.get("output", "") or "")
+            estimate = proxy_token_count(value.get("output", "") or "")
             total += estimate
             protect_limit = 10_000 if aggressive else PRUNE_PROTECT
             if total > protect_limit:
@@ -1425,7 +1382,7 @@ def _select_with_tool_policies(
             if policies.copy_key(value) is not None:
                 if index in kept or _is_compacted(value):
                     continue
-                estimate = token_estimate(value.get("output", "") or "")
+                estimate = proxy_token_count(value.get("output", "") or "")
                 pruned += estimate
                 to_prune.append((value.get("message_id", "") or msg.id, value.get("id", ""), value))
                 continue
@@ -1436,7 +1393,7 @@ def _select_with_tool_policies(
                 continue
             if _is_compacted(value):
                 break
-            estimate = token_estimate(value.get("output", "") or "")
+            estimate = proxy_token_count(value.get("output", "") or "")
             total += estimate
             protect_limit = 10_000 if aggressive else PRUNE_PROTECT
             if total > protect_limit:

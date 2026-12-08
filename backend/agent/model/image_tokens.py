@@ -42,16 +42,16 @@ def route_image_profile(model_id: str, *, provider_kwargs: Mapping | None = None
     profile = _OPENAI_TILES.get(model_id)
     if profile is None:
         return None
-    from agent.model.llm import OPENAI_DEFAULT_API_BASE, _get_provider_kwargs
+    from agent.model import llm
 
-    options = _get_provider_kwargs(model_id) if provider_kwargs is None else provider_kwargs
+    options = llm.provider_kwargs(model_id) if provider_kwargs is None else provider_kwargs
     # LiteLLM provider options can override the model, client, body or endpoint.
     # Only the plain official route has a declared profile.
     if options.keys() - {"api_base", "api_key", "base_url", "endpoint", "max_tokens"}:
         return None
     for key in ("api_base", "base_url", "endpoint"):
         endpoint = options.get(key)
-        if endpoint is not None and (not isinstance(endpoint, str) or endpoint.rstrip("/") != OPENAI_DEFAULT_API_BASE):
+        if endpoint is not None and (not isinstance(endpoint, str) or endpoint.rstrip("/") != llm.OPENAI_DEFAULT_API_BASE):
             return None
     return profile if options.get("api_base") else None
 

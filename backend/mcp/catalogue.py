@@ -438,8 +438,16 @@ def checked_arguments(validator, arguments):
     raise ValueError(f"MCP arguments do not satisfy the declared {error.validator} constraint")
 
 
-def make_raw_schema_model(input_schema: dict, canonical_id: str) -> type[BaseModel]:
-    """Expose the provider-facing schema and check wire arguments against the MCP contract."""
+def make_raw_schema_model(
+    input_schema: dict,
+    canonical_id: str,
+    aliases: tuple[tuple[str, bool], ...] = (),
+) -> type[BaseModel]:
+    """Expose the provider-facing schema and check wire arguments against the MCP contract.
+
+    ``aliases`` are the other names a permission rule may give this tool: its
+    legacy name, marked when other tools share it.
+    """
     validator = input_validator(input_schema)
     # Ensure it's a proper object schema and sanitize
     schema = dict(input_schema)
@@ -453,6 +461,9 @@ def make_raw_schema_model(input_schema: dict, canonical_id: str) -> type[BaseMod
 
         def permission_target(self):
             return canonical_id, self.model_dump()
+
+        def permission_aliases(self):
+            return aliases
 
         @model_validator(mode="before")
         @classmethod
@@ -602,8 +613,13 @@ async def get_normalization_artifacts(
 def get_cached_schema_models(
     cache_key: str,
     bindings: list[McpBinding],
+    aliases: dict[str, tuple[tuple[str, bool], ...]],
 ) -> dict[str, type[BaseModel]]:
-    """Normalize only permitted direct schemas and cache successful models."""
+    """Normalize only permitted direct schemas and cache successful models.
+
+    ``aliases`` (by canonical ID) depend only on the whole catalogue, which a
+    cache key fixes, so a cached model keeps the right ones.
+    """
 
     with _MCP_NORMALIZATION_LOCK:
         entry = _MCP_NORMALIZATION_CACHE.get(cache_key)
@@ -614,7 +630,8 @@ def get_cached_schema_models(
         if binding.canonical_id in existing:
             continue
         try:
-            built[binding.canonical_id] = make_raw_schema_model(binding.input_schema, binding.canonical_id)
+            built[binding.canonical_id] = make_raw_schema_model(
+                binding.input_schema, binding.canonical_id, aliases[binding.canonical_id])
         except Exception as exc:
             # Never negative-cache malformed or transient normalization
             # failures; a later call may recover, while this call fails the

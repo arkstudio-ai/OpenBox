@@ -73,7 +73,7 @@ async def wire(monkeypatch):
                 return await original(**{**kwargs, "client": sdk})
 
             monkeypatch.setattr(litellm, "acompletion", completion)
-            monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+            monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
             yield captured
 
 

@@ -382,3 +382,29 @@ python -m video.reconcile_submission --legacy-direct-deliveries --submitter-stop
 ```
 
 `recovered` 是本次修复数量。工具在同一事务中核对所属会话、视频任务、素材和旧消息。已交付的成片卡只回填回执，能确认归属的旧交换用于补齐缺失内容。忙碌会话或素材不可用时，任务列在 `pending`，条件恢复后可重跑。历史卡片或消息证据互相冲突时，原占位保留在 `conflicts`，供人工核对。已修复的任务再次运行时自动跳过。该入口只恢复聊天投递，扫描包含超过七天的历史占位。
+
+## 七、列出待人工核对的外部副作用
+
+副作用账本把结果无法自动确认的外部调用（已发往供应商、查询不到结果的图片任务，以及云桌面上结果未知的操作）停在 `manual_review`。这个状态是终态：恢复扫描不再查询，也不会重发。目前没有管理页面或 API 读取这些行，在部署主机的 compose 目录用只读查询列出：
+
+```bash
+docker compose exec -T postgres psql -U openbox -d openbox -c "
+SELECT e.id, e.tenant_id, e.session_id, e.adapter, e.provider, e.operation,
+       e.provider_handle, e.last_error, e.reconcile_count, e.updated_at
+FROM external_effects e
+WHERE e.state = 'manual_review'
+ORDER BY e.updated_at DESC
+LIMIT 100;"
+```
+
+某一行的阶段记录（提交、受理、每次对账的依据）按顺序读 `external_effect_evidence`：
+
+```bash
+docker compose exec -T postgres psql -U openbox -d openbox -c "
+SELECT sequence, phase, evidence, created_at
+FROM external_effect_evidence
+WHERE effect_id = '<上一条查询的 id>'
+ORDER BY sequence;"
+```
+
+拿 `provider` 和 `provider_handle` 到供应商控制台核对结果。云桌面类适配器（`sandbox_tool`、`sandbox_preparation`、`sandbox_runtime`、`computer`）属于助理 Task 的行，由所有者看过桌面后在助理里确认，转为 `failed` 并记下确认人（`acknowledge_effects`）；不要手工改状态。其余行没有放行入口，核对结论记在运维记录里。[副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)

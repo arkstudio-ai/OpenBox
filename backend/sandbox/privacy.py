@@ -60,8 +60,8 @@ async def require_shared_runtime(session_id: str | None = None) -> None:
     Synthetic management IDs and unbound ordinary maintenance remain valid.
     A caller-supplied ID cannot grant access or replace the Driver's ID.
     """
-    from agent.driver import _current_lease
-    lease = _current_lease.get()
+    from agent.driver import current_lease
+    lease = current_lease()
     ids = {value for value in (session_id, lease.session_id if lease else None)
            if isinstance(value, str) and value}
     if not ids:
@@ -81,8 +81,8 @@ async def require_session_asset_sources(assets, *, session_id: str, user_id: str
 
 async def _driver_actor(db):
     """The current Driver Session's owner and workspace, if a run is bound."""
-    from agent.driver import _current_lease
-    lease = _current_lease.get()
+    from agent.driver import current_lease
+    lease = current_lease()
     if lease is None:
         return None
     session = await db.get(Session, lease.session_id)

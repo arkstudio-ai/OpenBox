@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from agent.extensions.contracts import ReasoningProfile
 from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, declared_model_limits
 from core.log import create_logger
 
@@ -36,20 +37,6 @@ THINKING_OUTPUT_RESERVE = 8000
 
 
 # -- The record ----------------------------------------------------------------
-
-@dataclass(frozen=True)
-class ReasoningProfile:
-    """Selectable effort ids for one exact model route.
-
-    Values are model-owned rather than one global enum: DeepSeek's strongest
-    tier is ``max``, while recent GPT-5 models call the equivalent tier
-    ``xhigh``.  Keeping that distinction here lets the API advertise only
-    values the selected model can actually honor.
-    """
-
-    variants: tuple[str, ...] = ()
-    default_variant: str | None = None
-
 
 @dataclass(frozen=True)
 class ModelCapabilities:

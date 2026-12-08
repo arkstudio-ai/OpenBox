@@ -877,6 +877,64 @@ async def repair_interrupted_session(
                 )
 
 
+async def settle_stopped_generation(stopped, lease) -> tuple[str, ...]:
+    """Close the turn a released generation left open and settle what it claimed.
+
+    ``stopped`` names that generation (``session_id``, ``user_id``, ``run_id``,
+    ``generation``); ``lease`` is the exact maintenance generation that now
+    owns the Session. Stop revokes a run before waiting for it, so a run
+    stopped mid-step fails its next fenced write and releases without its own
+    finalization. This writes what that finalization would have: the reply
+    and its open tool cards close as ``aborted`` (the canonical tail repair
+    expired-driver recovery uses, under the run's logical identity), and the
+    input it claimed settles ``aborted`` with that reply. A generation that
+    closed itself leaves nothing to do. Returns the settled Inbox ids.
+    """
+    from session.agent_event_log import (
+        ensure_surface_seed_locked,
+        prepare_agent_event_write,
+        repair_canonical_tail_locked,
+    )
+    from db.models.agent_event import AgentEvent
+
+    maintenance_fence = (lease.session_id, lease.run_id, lease.generation)
+    async with get_db_session() as db:
+        session = await prepare_agent_event_write(
+            db, session_id=lease.session_id, user_id=lease.user_id, run_fence=maintenance_fence,
+        )
+        # Every Message the run wrote, and the User event that opened its
+        # turn, carries its run fence and logical turn id.
+        turn_id = await db.scalar(select(AgentEvent.turn_id).where(
+            AgentEvent.session_id == stopped.session_id,
+            AgentEvent.run_id == stopped.run_id,
+            AgentEvent.generation == stopped.generation,
+            AgentEvent.turn_id.is_not(None),
+        ).order_by(AgentEvent.sequence).limit(1))
+        if turn_id is None:
+            return ()
+        await ensure_surface_seed_locked(db, session)
+        await repair_canonical_tail_locked(
+            db,
+            session,
+            run_fence=maintenance_fence,
+            target_user_message_id=turn_id,
+            allow_unanchored_assistant=True,
+        )
+    from agent.inbox import rebind_recovered_claims, settle_claimed_inbox_items
+
+    if not await rebind_recovered_claims(stopped, lease):
+        return ()
+    terminal_id = await _recovered_terminal_message_id(RecoveredDriver(
+        session_id=stopped.session_id,
+        user_id=stopped.user_id,
+        run_id=stopped.run_id,
+        generation=stopped.generation,
+        phase="idle",
+        trigger_message_id=turn_id,
+    ))
+    return await settle_claimed_inbox_items(lease, result_message_id=terminal_id, outcome="aborted")
+
+
 async def repair_expired_sessions(
     records: list[RecoveredDriver],
 ) -> list[RepairResult]:

@@ -614,8 +614,8 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
         await lock_actor(db, user_id)
         # Continuation controls may write both main and execution state. Keep
         # the same main -> execution order as coordination and report delivery.
-        from session.internal_parts import _lock_fenced
-        main = await _lock_fenced(db, main_id, user_id)
+        from session.internal_parts import lock_fenced
+        main = await lock_fenced(db, main_id, user_id)
         await require_membership(db, user_id, workspace_id)
         existing = await db.scalar(select(AssistantCommand).where(
             AssistantCommand.actor_user_id == user_id, AssistantCommand.workspace_id == workspace_id,

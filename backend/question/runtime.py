@@ -301,7 +301,7 @@ async def run_auxiliary(ticket: RunTicket, purpose: str, work):
         current_timing.reset(timing_token)
 
 
-def _after_commit(db, action) -> None:
+def after_commit(db, action) -> None:
     """Apply in-process state only once the owning transaction commits."""
     db.sync_session.info.setdefault(_AFTER_COMMIT, []).append(action)
 
@@ -313,7 +313,7 @@ def _claim_once(db, memory: _Recent, key: str) -> bool:
     if key in memory or marker in pending:
         return False
     pending.add(marker)
-    _after_commit(db, lambda: memory.add(key))
+    after_commit(db, lambda: memory.add(key))
     return True
 
 
@@ -669,9 +669,7 @@ async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bo
         status = await waiting_status(db, execution, "error" if failed else "idle")
         session.status = status
         execution.updated_at = now()
-        if status == "error" or (status == "idle" and completed and not interrupted):
-            from agent.extensions import run_finished_locked
-            await run_finished_locked(db, session, ticket, failed=status == "error")
+        ended = status == "error" or (status == "idle" and completed and not interrupted)
         # An abort signal (user stop, shutdown, revocation) is not a completion.
         trace_status = ("cancelled" if interrupted or aborted else "failed" if failed else
                         "waiting" if status in ("waiting_input", "queued") else "completed")
@@ -686,6 +684,10 @@ async def finish_run(ticket: RunTicket, *, failed: bool = False, interrupted: bo
                 await record("turn.finished", {"status": "completed"}, context=context, db=db,
                              event_id=f"turn_finish:{context.turn_id}")
     await publish_status(ticket.session_id, ticket.user_id, status)
+    if ended:
+        # Only the transaction that cleared the run gets here, so the end is told once.
+        from agent.extensions import run_finished
+        await run_finished(ticket, failed=status == "error")
 
 
 async def invalidate_locked(db, execution: SessionExecution, status: str = "superseded") -> list:
@@ -737,7 +739,7 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
         # for a crashed run, and its late finish cannot claim the session.
         execution.run_id = None
         execution.lease_until = None
-        _after_commit(db, lambda: revoke(superseded.run_id, status))
+        after_commit(db, lambda: revoke(superseded.run_id, status))
     execution.generation += 1
     execution.resume_pending = False
     execution.resume_error = None
@@ -784,7 +786,7 @@ async def _recover_expired_run(session_id: str, user_id: str) -> None:
             execution.run_id = None
             execution.lease_until = None
             _trace_run_started.pop(expired.run_id, None)
-            _after_commit(db, lambda: revoke(expired.run_id, "superseded"))
+            after_commit(db, lambda: revoke(expired.run_id, "superseded"))
             return
         if execution.run_origin == "question" and not execution.run_progress:
             execution.resume_pending = True
@@ -796,14 +798,15 @@ async def _recover_expired_run(session_id: str, user_id: str) -> None:
         session.status = status
         if status == "error":
             execution.resume_error = "Execution interrupted. Your answers are saved; send a message to continue."
-            from agent.extensions import run_finished_locked
-            await run_finished_locked(db, session, expired, failed=True)
         resume_error = execution.resume_error
-        _after_commit(db, lambda: revoke(expired.run_id, "lease_lost"))
+        after_commit(db, lambda: revoke(expired.run_id, "lease_lost"))
     await publish_status(session_id, user_id, status, error=(
         {"code": "EXECUTION_INTERRUPTED", "message": resume_error}
         if status == "error" else None
     ))
+    if status == "error":
+        from agent.extensions import run_finished
+        await run_finished(expired, failed=True)
 
 
 async def recover_expired_runs() -> None:

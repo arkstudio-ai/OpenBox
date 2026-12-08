@@ -485,8 +485,8 @@ async def prepare_agent_event_write(
             execution = await runtime.execution_locked(db, session_id, user_id)
             runtime.assert_current_locked(execution, session_id)
         return session_row
-    from session.internal_parts import _lock_fenced
-    return await _lock_fenced(db, session_id, user_id)
+    from session.internal_parts import lock_fenced
+    return await lock_fenced(db, session_id, user_id)
 
 
 def _event_key(
@@ -1571,15 +1571,6 @@ class EventFold:
         # their contents once below, after discarded messages have been removed.
         model_states = self.public_messages()
         for replacement in self.replacements:
-            visible_ids = {str(item.get("id")) for item in model_states}
-            boundary_id = str(replacement.get("boundary_user_message_id") or "")
-            summary_id = str(replacement.get("summary_message_id") or "")
-            if boundary_id not in visible_ids and summary_id not in visible_ids:
-                # A later regenerate/dismiss removed the whole compaction attempt;
-                # immutable provenance stays in history but no longer shadows rows.
-                continue
-            if (boundary_id in visible_ids) != (summary_id in visible_ids):
-                raise AgentEventProjectionError("partial compaction replacement Surface")
             model_states = _apply_replacement_projection(model_states, replacement)
 
         model_states = [
@@ -1836,6 +1827,15 @@ def _apply_replacement_projection(
     messages: list[dict[str, Any]],
     replacement: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
+    visible_ids = {str(item.get("id")) for item in messages}
+    if str(replacement.get("summary_message_id") or "") not in visible_ids:
+        # A later regenerate/dismiss removed the summary: either the whole
+        # compaction attempt, or (before regenerate refused summary ids) the
+        # summary alone. Immutable provenance stays in history but no longer
+        # shadows rows; a boundary left behind reads like a failed attempt.
+        return list(messages)
+    if str(replacement.get("boundary_user_message_id") or "") not in visible_ids:
+        raise AgentEventProjectionError("partial compaction replacement Surface")
     source = replacement.get("source")
     if not isinstance(source, Mapping):
         raise AgentEventProjectionError("compaction replacement has no source")
@@ -1890,8 +1890,19 @@ def _apply_replacement_projection(
          if str(item.get("id")) == tail_start_id),
         -1,
     )
-    if tail_index < 0 or original_boundary < 0 or tail_index >= original_boundary:
+    if original_boundary < 0 or tail_index >= original_boundary:
         raise AgentEventProjectionError("compaction replacement tail is invalid")
+    if tail_index < 0:
+        # Dismissing a failed turn removes its Messages after the replacement
+        # was committed, and that turn may be where the tail began. The tail
+        # still begins right after the summarised range, so it now starts at
+        # the first Message after the last surviving covered one. Stored
+        # events stay as they are; Sessions dismissed this way read again.
+        tail_index = 1 + max(
+            (index for index, item in enumerate(original[:original_boundary])
+             if str(item.get("id")) in covered_ids),
+            default=-1,
+        )
     tail = [
         item for item in original[tail_index:original_boundary]
         if str(item.get("id")) not in covered_ids
@@ -2400,11 +2411,15 @@ def _step_balance(parts: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, An
 #: Recovery codes on a tool part closed by tail repair.
 TOOL_NOT_STARTED = "tool_not_started"
 TOOL_OUTCOME_UNKNOWN = "tool_outcome_unknown"
+QUESTION_NOT_ANSWERED = "question_not_answered"
 RECOVERY_ERRORS = {
     TOOL_NOT_STARTED: "Tool was not started before recovery. It was not executed.",
     TOOL_OUTCOME_UNKNOWN: (
         "Tool outcome is unknown after recovery. Do not retry automatically; "
         "inspect external state or ask the user."
+    ),
+    QUESTION_NOT_ANSWERED: (
+        "The question was not answered in this conversation. Ask again if the answer is still needed."
     ),
 }
 
@@ -2417,6 +2432,7 @@ async def close_open_parts_locked(
     *,
     run_fence: RunFence | None,
     now: datetime,
+    close_questions: bool = False,
 ) -> tuple[int, int]:
     """Close one Assistant Message's open parts; ``(repaired tools, closed steps)``.
 
@@ -2427,6 +2443,10 @@ async def close_open_parts_locked(
     one. Each change appends its part event under ``run_fence``, in part
     order, then the closing step-finishes. Whether the Message itself is
     closed, and its event, is the caller's rule.
+
+    A card waiting for an answer is the question runtime's while its
+    checkpoint can still be answered; only ``close_questions`` (a copy that
+    has no checkpoint, such as a fork) closes it, as a cancelled question.
     """
     starts: list[dict[str, Any]] = []
     finishes = 0
@@ -2440,11 +2460,18 @@ async def close_open_parts_locked(
             finishes += 1
         elif part_type == "tool":
             status = getattr(data.get("status"), "value", data.get("status"))
-            if status not in {"pending", "running"}:
+            if status == "waiting_input" and close_questions:
+                code = QUESTION_NOT_ANSWERED
+            elif status in {"pending", "running"}:
+                code = TOOL_NOT_STARTED if status == "pending" else TOOL_OUTCOME_UNKNOWN
+            else:
                 continue
-            code = TOOL_NOT_STARTED if status == "pending" else TOOL_OUTCOME_UNKNOWN
             metadata = dict(data.get("metadata") or {})
             metadata.update({"recovery_code": code, "recovered_at": now.isoformat()})
+            if code == QUESTION_NOT_ANSWERED:
+                # The clients' existing label for a card that can no longer be answered.
+                metadata["question_status"] = "cancelled"
+                data["title"] = "Question cancelled"
             data.update({"status": "error", "error": RECOVERY_ERRORS[code], "metadata": metadata})
             part_row.data = data
             await append_part_event_locked(

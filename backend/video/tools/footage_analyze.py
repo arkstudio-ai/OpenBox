@@ -125,7 +125,7 @@ async def _vision(frames: list[tuple[float, str]], *, duration: float, orientati
     """One vision call over the timed frames; its tokens are inside the per-minute price."""
     import litellm
 
-    from agent.model.llm import _get_provider_kwargs
+    from agent.model.llm import provider_kwargs
     from question.runtime import assert_current
 
     await assert_current("request")
@@ -140,7 +140,7 @@ async def _vision(frames: list[tuple[float, str]], *, duration: float, orientati
         response = await asyncio.wait_for(litellm.acompletion(
             model=model, messages=[{"role": "user", "content": content}], temperature=0.2,
             max_tokens=4000, timeout=ATTEMPT_SECONDS,
-            **request_options(model, None, _get_provider_kwargs(model))), ATTEMPT_SECONDS)
+            **request_options(model, None, provider_kwargs(model))), ATTEMPT_SECONDS)
         return parse_picture(response.choices[0].message.content or "")
 
     return await first_answer(attempt, hedge_after=HEDGE_SECONDS)

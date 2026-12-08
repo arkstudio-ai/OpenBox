@@ -10,11 +10,11 @@
 | 改回合、模型步骤或工具执行 | [loop.py](agent/loop.py) 编排一轮，[processor.py](agent/processor.py) 编排一步，模型和上下文分别在 [model/](agent/model/) 与 [context/](agent/context/)，步内工具选择和调度在 [tools/](agent/tools/)。工具定义、执行包装和公开契约放在 [framework/](tool/framework/)。 |
 | 改落库和读取 | 主库的 ORM 映射在 `db/models/`，迁移在 `db/migrations/versions/`。改表时一并核对读写入口、已有记录，以及会在升级后继续执行的任务。 |
 
-内核包含 `agent/`、`session/`、`question/`、`permission/`、`command/`、`snapshot/` 以及 `tool/framework/`、`tool/platform_loader/` 和工具包根目录的兼容入口。新增仓库内依赖只指向内核或基础层（`core`、`db`、`cache`、`bus`、`blob`、`storage`、`models`、`audit`）。函数内导入、`TYPE_CHECKING` 和模块名为字面量的动态导入也计入检查。新增后端顶层包时，在[分层表](tests/unit/test_kernel_import_direction.py)登记归属。新增导入使用实现所属子包。旧模块名只用于兼容已有调用者和平台插件。[当前目录与边界](../docs/architecture.md)
+内核包含 `agent/`、`session/`、`question/`、`permission/`、`command/`、`snapshot/` 以及 `tool/framework/`、`tool/platform_loader/` 和工具包根目录的兼容入口。内核新增的仓库内依赖只指向内核或基础层（`core`、`db`、`cache`、`bus`、`blob`、`storage`、`models`、`audit`），基础层只依赖基础层。内核以外的包只导入内核公开接口列出的模块和名字，不导入下划线开头的名字。函数内导入、`TYPE_CHECKING` 和模块名为字面量的动态导入也计入检查。新增后端顶层包或公开接口时，在[分层数据](layers.toml)登记，再生成[分层说明](../docs/kernel-refactor/layers.md)。新增导入使用实现所属子包。旧模块名只用于兼容已有调用者和平台插件。[当前目录与边界](../docs/architecture.md)
 
 ## 新能力接到哪里
 
-产品包实现[内核协议](agent/extensions/contracts.py)，在 [kernel_plugins.py](kernel_plugins.py) 的 `production_extensions()` 中装配。产品运行必需的能力登记到 `REQUIRED`，由启动入口 `verify` 检查。独立执行回合或模型调用的进程也要先安装生产注册表。新增插件可参照[轨迹实现](trajectory/plugin.py)或[记忆实现](memory/plugin.py)。
+产品包实现[内核协议](agent/extensions/contracts.py)，在 [kernel_plugins.py](kernel_plugins.py) 的 `production_extensions()` 中装配。产品离不开的插件加入时标 `required=True`，它的登记就成为必需登记，由启动入口 `verify` 检查，清单由 `scripts/kernel_docs.py` 生成到[插件接口](../docs/kernel-refactor/plugin-interfaces.md#必需登记)。独立创建会话、执行回合或模型调用的进程也要先安装生产注册表。新增插件可参照[轨迹实现](trajectory/plugin.py)或[记忆实现](memory/plugin.py)。
 
 | 需要介入的时刻 | 选择的接口 |
 |---|---|
@@ -35,7 +35,7 @@
 ## 按改动验证
 
 - 修改内核文件，在仓库根目录运行 `make check-kernel`，并记录依赖方向、结构约束、执行空间调用、单轮 SQL 预算和双配置回放的结果。改插件装配时，在 `backend/` 运行 `uv run --extra test pytest tests/unit/test_kernel_plugins.py -q`，再选对应业务入口的测试。
-- 移除上层导入后，在 `backend/` 运行 `uv run python scripts/kernel_import_baseline.py --write`，随变更提交基线。使用 `--allow-increase` 须说明新增依赖的原因。单轮 SQL 减少时，下调[用例中的预算](tests/unit/test_kernel_turn_sql_budget.py)，提高预算时给出原因。
+- 移除越层导入后，在 `backend/` 运行 `uv run python scripts/kernel_import_baseline.py --write`，随变更提交两份基线。改动 `layers.toml` 后运行 `uv run python scripts/kernel_docs.py --write`。使用 `--allow-increase` 须说明新增依赖的原因。单轮 SQL 减少时，下调[用例中的预算](tests/unit/test_kernel_turn_sql_budget.py)，提高预算时给出原因。
 - 回放出现差异时，核对模型收到的请求和落库事件。确认是预期改变后，在 `backend/` 运行 `OPENBOX_REPLAY_UPDATE=1 uv run --extra test pytest tests/replay -q`，审阅并说明录制差异。每个场景各保留一份默认配置和内部部署配置（两组的具体开关见[回放配置](tests/replay/harness.py)）的 [SQLite 回放](tests/replay/test_replay.py)。更新基线时一并审阅两组结果。改变提示、工具可见性或技能加载的实验默认关闭，并增加对应的[行为评测](../docs/kernel-refactor/eval-set.md)。
 - 下节与[部署采用的删除策略](policies/deletion-boundary.md)须逐字一致。修改条款时同步两处，在 `backend/` 运行 `uv run --extra test pytest tests/unit/test_deletion_boundary.py -q`。部署在 `instructions` 中列出独立策略文件。[删除授权与部署说明](../docs/DELETION_BOUNDARY.md)
 

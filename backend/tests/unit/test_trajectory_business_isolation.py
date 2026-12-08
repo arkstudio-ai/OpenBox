@@ -78,7 +78,7 @@ def scripted_provider(loop_harness, monkeypatch):  # noqa: F811
         return stream()
     monkeypatch.setattr(litellm, "acompletion", completion)
     monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
     monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 100)
     monkeypatch.setattr(UsageMeter, "start", AsyncMock(return_value=None))
@@ -137,6 +137,7 @@ async def test_business_flows_with_recording_on_never_touch_trajectory_tables(
                     data={"id": "p-step", "type": "step-start", "snapshot": "snap-before",
                           "session_id": "s1", "message_id": prompt.id}, created_at=runtime.now()))
     monkeypatch.setattr(revert.snapshot, "track", AsyncMock(return_value="snap-now"))
+    monkeypatch.setattr(revert.snapshot, "save_revert_point", AsyncMock(return_value=True))
     monkeypatch.setattr(revert.snapshot, "restore", AsyncMock(return_value=True))
     assert await revert.revert_to_message("s1", prompt.id, user_id="u1")
 

@@ -89,7 +89,7 @@ class PersonalLibrarySkillProvider:
 
     async def observe(self, scope: ScopeKey) -> SkillProviderSnapshot:
         owned_revision, owned = await self._owned(scope)
-        remote = await self._sandbox_provider.observe(scope)
+        remote = await self._sandbox_provider.observe_all(scope)
         revision = f"{owned_revision}|{remote.revision}"
         by_name = {str(row.get("name") or ""): row for row in owned if row.get("name")}
         by_dir = {

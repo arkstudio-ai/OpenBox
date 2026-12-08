@@ -29,7 +29,7 @@ async def test_litellm_summary_requires_a_normal_terminal_chunk(monkeypatch, pur
         return provider_chunks()
 
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     events = [event async for event in llm._stream_litellm_direct(
         "openai/gpt-4o", [], [{"role": "user", "content": "Summarize"}], {}, purpose=purpose,
     )]
@@ -61,7 +61,7 @@ async def test_responses_summary_requires_a_completed_event(monkeypatch, purpose
     responses = [_FakeResponse(200, lines=[f"data: {json.dumps(event)}" for event in data]
                                + ["data: [DONE]"])]
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_kwargs: _FakeAsyncClient(responses, []))
-    monkeypatch.setattr(llm, "_get_provider_kwargs", lambda _model: {
+    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {
         "api_key": "fixture-key", "api_base": "https://fixture.invalid/v1",
     })
     events = [event async for event in llm._stream_responses_api(

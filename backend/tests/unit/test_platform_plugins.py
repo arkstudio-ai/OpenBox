@@ -562,6 +562,10 @@ async def test_raw_plugin_arguments_are_validated_into_the_declared_model(tmp_pa
     assert valid.output == "typed"
     assert invalid.title == "Invalid input for plugin_echo"
     assert "validation error" in invalid.output.lower()
+    # Defect 14: without error metadata the call ended as completed.
+    from agent.tools.result_metadata import ToolDispatchOutcome
+    assert ToolDispatchOutcome.for_result(invalid).terminal_event == "error"
+    assert invalid.metadata["error_code"] == "invalid_arguments"
 
 
 @pytest.mark.asyncio

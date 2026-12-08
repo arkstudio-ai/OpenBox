@@ -48,3 +48,32 @@ async def test_a_run_that_fails_before_settling_is_finished_when_it_closes(state
     assert await harness.loop.run_loop("s1", user_id="u1") is None
     assert len(finishes) == 1 and finishes[0]["failed"] is True
     assert (await read(SessionExecution, "s1")).run_id is None
+
+
+@pytest.mark.parametrize("error", [KeyError, RuntimeError])
+async def test_closing_a_run_releases_its_lease_whatever_finishing_the_ticket_raised(state, no_network,
+                                                                                      monkeypatch, error):
+    """Only the session's deletion is tolerated; any other failure propagates after the lease is released."""
+    from db.models.agent_driver import AgentDriverState
+    from db.models.session import Session
+    from question import runtime
+    from tests.unit.test_durable_questions import read
+    harness = await _turn(monkeypatch)
+
+    async def cleanup_failed(_run):
+        raise RuntimeError("cleanup failed")
+
+    async def preserve_failed(*args, **kwargs):
+        raise RuntimeError("database unavailable")
+
+    async def finish_failed(ticket, **flags):
+        raise error("finish failed")
+    monkeypatch.setattr(harness.loop, "_post_loop_cleanup", cleanup_failed)
+    monkeypatch.setattr(harness.loop, "_preserve_failed_run", preserve_failed)
+    monkeypatch.setattr(runtime, "finish_run", finish_failed)
+    with pytest.raises(error, match="finish failed"):
+        await harness.loop.run_loop("s1", user_id="u1")
+    driver = await read(AgentDriverState, "s1")
+    assert driver.run_id is None and driver.phase == "idle"
+    assert (await read(Session, "s1")).status == "error"
+

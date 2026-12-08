@@ -1,6 +1,7 @@
 """The transcript writer keeps the rows equal to what their events fold to."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -17,6 +18,9 @@ from db.models.user import User
 from session import transcript_writer
 from session.event_append import prepare_agent_event_write
 from tests.unit.event_log_parity import verify_agent_event_parity
+
+# Read before tests/conftest.py turns sampling off for every test.
+_SAMPLED = transcript_writer._sampled
 
 
 async def _new_session() -> tuple[str, str]:
@@ -112,3 +116,44 @@ async def test_a_removal_deletes_the_rows_its_event_names():
         parts = list((await db.execute(select(Part.message_id).where(Part.session_id == session_id))).scalars())
     assert messages == [prompt] and parts == [prompt]
     assert (await verify_agent_event_parity(session_id, user_id=user_id, require_closed=False)).ok is True
+
+
+@pytest.mark.asyncio
+async def test_the_parity_check_compares_the_fold_with_the_rows_and_only_logs(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(transcript_writer.log, "warning", lambda message, *args, **_: warnings.append(message % args))
+    user_id, session_id = await _new_session()
+    _, reply, part_id = await _exchange(user_id, session_id)
+    assert await transcript_writer.check_transcript_parity(session_id, user_id) is True
+    async with get_db_session() as db:
+        part = await db.get(Part, part_id)
+        part.data = {**part.data, "text": "written behind the log"}
+    assert await transcript_writer.check_transcript_parity(session_id, user_id) is False
+    assert warnings == [f"transcript parity mismatch in session {session_id}: "
+                        f"message {reply}: fields [], parts ['{part_id}']"]
+    # A Session without a log has nothing to compare.
+    assert await transcript_writer.check_transcript_parity(f"ses_none_{uuid4().hex[:8]}", user_id) is None
+
+
+@pytest.mark.asyncio
+async def test_a_sampled_write_is_checked_once_it_commits(monkeypatch):
+    checked = []
+
+    async def check(session_id, user_id):
+        checked.append(session_id)
+        return True
+
+    assert not _SAMPLED(0) and _SAMPLED(1)
+    monkeypatch.setattr(transcript_writer, "_sampled", lambda rate: True)
+    monkeypatch.setattr(transcript_writer, "check_transcript_parity", check)
+    user_id, session_id = await _new_session()
+    with pytest.raises(RuntimeError, match="rolled back"):
+        async with get_db_session() as db:
+            owner = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
+            await transcript_writer.append(db, owner, transcript_writer.MessageCreated(
+                id=f"msg_rb_{uuid4().hex[:8]}", role="user"))
+            raise RuntimeError("rolled back")
+    assert checked == []
+    await _exchange(user_id, session_id)
+    await asyncio.gather(*transcript_writer._PARITY_TASKS)
+    assert checked and set(checked) == {session_id}

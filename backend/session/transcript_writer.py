@@ -16,6 +16,10 @@ Session's write lock (``prepare_agent_event_write``):
    its bus announcement is published once the transaction commits. A change
    that carries neither is written silently (tail repair writes so).
 
+A sample of writes (``transcript_parity_sample_rate``) is followed, once it
+commits, by ``check_transcript_parity``: the fold of the whole log compared
+with the rows, in one read snapshot. A mismatch is logged, never raised.
+
 A Session that this transaction appends anything else to first is seeded by
 the caller before that append (``prepare``): the seed must be its first event.
 
@@ -26,17 +30,20 @@ would leave a readable model Surface unreadable, is refused with
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import random
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.extensions import session_kind
+from core.log import create_logger
 from db.models.agent_event import AgentEvent
 from db.models.internal_part import InternalPart
 from db.models.message import Message
@@ -58,6 +65,9 @@ from session.event_fold import (
     json_safe_copy,
     surface_delta,
 )
+
+
+log = create_logger("session.transcript")
 
 
 class TranscriptConflictError(ValueError):
@@ -250,6 +260,7 @@ async def append(
         written = None
     else:
         raise TypeError(f"not a transcript change: {type(change).__name__}")
+    _sample_parity(db, session_row)
     return written
 
 
@@ -564,6 +575,7 @@ async def _copy_surface(db, session_row, change: SurfaceCopied) -> None:
     # The seed is the complete copied Surface image: one event folds into all of it.
     if await ensure_surface_seed_locked(db, session_row) is None:
         raise TranscriptConflictError("a copied Surface needs a Session without events")
+    _sample_parity(db, session_row)
 
 
 # -- Events ------------------------------------------------------------------
@@ -816,6 +828,88 @@ async def _append_provider_replay(
         part_id=row.id,
         idempotency_key=f"provider-replay:{row.id}",
     )
+
+
+# -- Sampled parity ------------------------------------------------------------
+
+
+# Running parity checks, kept referenced until they finish.
+_PARITY_TASKS: set[asyncio.Task] = set()
+
+
+def _sampled(rate: float) -> bool:
+    """Whether this write is followed by a parity check (tests replace it)."""
+    return rate > 0 and random.random() < rate
+
+
+def _sample_parity(db, session_row: Session) -> None:
+    from core.config import get_config
+
+    if not _sampled(get_config().transcript_parity_sample_rate):
+        return
+    from question.runtime import after_commit
+
+    key = (session_row.id, session_row.user_id)
+
+    def start() -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(check_transcript_parity(*key), name=f"transcript-parity:{key[0]}")
+        _PARITY_TASKS.add(task)
+        task.add_done_callback(_PARITY_TASKS.discard)
+
+    after_commit(db, start)
+
+
+async def check_transcript_parity(session_id: str, user_id: str) -> bool | None:
+    """Whether the fold of the Session's log equals its rows, read in one snapshot.
+
+    Logs a mismatch; None when the Session cannot be checked (no log, or the
+    read failed). Never raises: production runs it on a sample of writes.
+    """
+    from db.base import begin_snapshot, get_db_session
+    from session.event_append import _surface_snapshot_locked
+    from session.fold_cache import load_event_fold_locked
+
+    try:
+        async with get_db_session(read_only=True) as db:
+            await begin_snapshot(db)
+            session_row = (await db.execute(select(Session).where(
+                Session.id == session_id, Session.user_id == user_id,
+            ))).scalar_one_or_none()
+            if session_row is None or (await db.execute(select(AgentEvent.id).where(
+                    AgentEvent.session_id == session_id).limit(1))).scalar_one_or_none() is None:
+                return None
+            projected = (await load_event_fold_locked(db, session_row)).public_surface()
+            live = await _surface_snapshot_locked(db, session_row)
+    except Exception:
+        log.warning("transcript parity check could not read session %s", session_id, exc_info=True)
+        return None
+    if projected == live:
+        return True
+    log.warning("transcript parity mismatch in session %s: %s", session_id, _first_difference(projected, live))
+    return False
+
+
+def _first_difference(projected: Mapping[str, Any], live: Mapping[str, Any]) -> str:
+    events = {str(item.get("id")): item for item in projected.get("messages") or []}
+    rows = {str(item.get("id")): item for item in live.get("messages") or []}
+    if events.keys() != rows.keys():
+        return (f"messages only in the log {sorted(events.keys() - rows.keys())[:5]}, "
+                f"only in rows {sorted(rows.keys() - events.keys())[:5]}")
+    for message_id, state in events.items():
+        row = rows[message_id]
+        if state == row:
+            continue
+        fields = sorted(key for key in set(state) | set(row) if key != "parts" and state.get(key) != row.get(key))
+        parts = {str(part.get("id")): part for part in state.get("parts") or []}
+        row_parts = {str(part.get("id")): part for part in row.get("parts") or []}
+        differing = sorted(part_id for part_id in parts.keys() | row_parts.keys()
+                           if parts.get(part_id) != row_parts.get(part_id))
+        return f"message {message_id}: fields {fields}, parts {differing[:5]}"
+    return "message order"
 
 
 # -- Facts and announcements ---------------------------------------------------

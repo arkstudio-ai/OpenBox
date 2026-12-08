@@ -1009,6 +1009,13 @@ class OpenBoxConfig(BaseModel):
     # never mistake a test stack for the real product.
     app_env: Literal["", "dev", "staging", "prod"] = ""
 
+    # -- Transcript parity sampling --
+    # The share of transcript writes followed, once they commit, by a check
+    # that the event log's fold equals the message and part rows
+    # (session/transcript_writer.py). A mismatch is logged, never raised. The
+    # check reads the whole Session, so keep it low; 0 turns it off.
+    transcript_parity_sample_rate: float = Field(default=0.001, ge=0, le=1)
+
     # -- Authentication / quotas --
     jwt_secret: str = ""
     jwt_access_expire_minutes: int = 15
@@ -1412,6 +1419,7 @@ def _apply_env_overrides(data: dict) -> dict:
         "blob_local_path": "BLOB_LOCAL_PATH",
         "gcs_bucket": "GCS_BUCKET",
         "app_env": "APP_ENV",
+        "transcript_parity_sample_rate": "TRANSCRIPT_PARITY_SAMPLE_RATE",
         "jwt_secret": "JWT_SECRET",
         "jwt_access_expire_minutes": "JWT_ACCESS_EXPIRE_MINUTES",
         "jwt_refresh_expire_days": "JWT_REFRESH_EXPIRE_DAYS",
@@ -1457,7 +1465,7 @@ def _apply_env_overrides(data: dict) -> dict:
                                 "fleet_channel_down_alert_sec"}:
                 data[field_name] = int(value)
             elif field_name in {"monthly_cost_limit", "pool_max_unit_price_cny",
-                                "pool_min_account_balance_multiple"}:
+                                "pool_min_account_balance_multiple", "transcript_parity_sample_rate"}:
                 data[field_name] = float(value)
             elif field_name in {"debug", "wuying_auto_pay", "wuying_auto_renew",
                                 "pool_enabled", "pool_auto_purchase",

@@ -20,36 +20,50 @@ GOOD_JSON = '{"form":"口播","topic":"留白","audience":"装修人群","hook":
             '"recreate_elements":{"presenter":"女","scene":"书房","pace":"稳","caption_style":"底部白字","music":"无"},"risk_notes":""}'
 
 
-def test_structured_vision_reads_function_arguments_when_content_is_empty():
-    """MiniMax may put the report in a tool call and leave content empty."""
-    function = SimpleNamespace(name="report_video_analysis", arguments=GOOD_JSON)
-    response = SimpleNamespace(choices=[SimpleNamespace(
-        finish_reason="tool_calls",
-        message=SimpleNamespace(content=None, tool_calls=[SimpleNamespace(function=function)]),
-    )])
-    text = va._vision_output(response, "report_video_analysis")
+def _replying(monkeypatch, *events):
+    """The provider stream answers each reading with ``events``; no meter is opened."""
+    from agent.model import llm
+
+    async def meter(model_id, ctx, billing_kind):
+        return None
+
+    async def provider(model_id, system, messages, tools, **kwargs):
+        for event in events:
+            yield event
+
+    monkeypatch.setattr(llm, "_start_meter", meter)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
+
+
+async def _read(**options):
+    return await va._complete(ToolContext(), model="openai/vision", frames=["https://example.test/frame"],
+                              duration=1, transcript="", timeout=2, **options)
+
+
+async def test_structured_vision_reads_the_same_json_written_as_text(monkeypatch):
+    """A model that cannot call the function writes the report as text."""
+    _replying(monkeypatch, {"type": "text_delta", "text": GOOD_JSON},
+              {"type": "finish", "reason": "stop", "usage": {}})
+    text, _usage, _credits = await _read()
     assert parse_analysis(text).topic == "留白"
     assert "structure" in va._vision_contract("video_analyze")["parameters"]["properties"]
     assert "has_text" in va._vision_contract("video_screen_text")["parameters"]["properties"]
 
 
-def test_structured_vision_rejects_truncated_report_even_if_json_parses():
-    response = SimpleNamespace(choices=[SimpleNamespace(
-        finish_reason="length", message=SimpleNamespace(content=GOOD_JSON, tool_calls=[]),
-    )])
+async def test_structured_vision_rejects_truncated_report_even_if_json_parses(monkeypatch):
+    from agent.model.adapter import OutputLimitReached
+    _replying(monkeypatch, {"type": "text_delta", "text": GOOD_JSON},
+              {"type": "error", "error": OutputLimitReached("length")})
     with pytest.raises(AnalysisParseError, match="truncated"):
-        va._vision_output(response, "report_video_analysis")
+        await _read()
 
 
-def test_structured_vision_does_not_accept_unrelated_function_as_analysis():
-    response = SimpleNamespace(choices=[SimpleNamespace(
-        finish_reason="tool_calls", message=SimpleNamespace(content=None, tool_calls=[
-            SimpleNamespace(function=SimpleNamespace(name="unrelated", arguments=GOOD_JSON)),
-        ]),
-    )])
+async def test_structured_vision_does_not_accept_unrelated_function_as_analysis(monkeypatch):
+    _replying(monkeypatch, {"type": "tool_call", "tool": "unrelated", "args": {"topic": "x"}, "call_id": "c"},
+              {"type": "finish", "reason": "tool_calls", "usage": {}})
+    text, _usage, _credits = await _read()
     with pytest.raises(AnalysisParseError):
-        parse_analysis(va._vision_output(response, "report_video_analysis"))
-
+        parse_analysis(text)
 
 class FakeSandbox:
     base_url = "http://sandbox.test"
@@ -570,22 +584,30 @@ async def test_chat_retry_of_owned_video_reuses_transcription_after_vision_timeo
 
 
 async def test_visual_provider_call_reaches_transport_and_preserves_report(monkeypatch):
-    import litellm
-    from unittest.mock import AsyncMock
-    from billing.service import UsageMeter
-    from trajectory.capture import RequestCapture
+    """The reading goes through the model profile: forced report call, visual effort, allowance, meter kind."""
+    import json
+    from agent.model import llm
 
-    response = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop",
-        message=SimpleNamespace(content=GOOD_JSON, tool_calls=[]))], usage=None)
-    send = AsyncMock(return_value=response)
-    monkeypatch.setattr(litellm, "acompletion", send)
-    monkeypatch.setattr("agent.model.llm.provider_kwargs", lambda _: {})
-    monkeypatch.setattr(RequestCapture, "start", AsyncMock(return_value=AsyncMock()))
-    monkeypatch.setattr(UsageMeter, "start", AsyncMock(return_value=None))
-    report, _, _ = await va._complete(ToolContext(), model="openai/vision", frames=["https://example.test/frame"],
-                                       duration=1, transcript="", timeout=2)
-    assert report == GOOD_JSON
-    send.assert_awaited_once()
+    sent, kinds = [], []
+
+    async def meter(model_id, ctx, billing_kind):
+        kinds.append(billing_kind)
+        return None
+
+    async def provider(model_id, system, messages, tools, **kwargs):
+        sent.append((model_id, messages, sorted(tools), kwargs))
+        yield {"type": "tool_call", "tool": "report_video_analysis", "args": json.loads(GOOD_JSON), "call_id": "c"}
+        yield {"type": "finish", "reason": "tool_calls", "usage": {"input": 10, "output": 5}}
+
+    monkeypatch.setattr(llm, "_start_meter", meter)
+    monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
+    report, usage, credits = await va._complete(ToolContext(), model="openai/vision", frames=["https://example.test/frame"],
+                                                duration=1, transcript="", timeout=2)
+    assert json.loads(report) == json.loads(GOOD_JSON) and usage == {"input": 10, "output": 5} and credits is None
+    [(model_id, messages, tools, kwargs)] = sent
+    assert (model_id, tools, kinds) == ("openai/vision", ["report_video_analysis"], ["video_analyze"])
+    assert messages[0]["content"][1] == {"type": "image_url", "image_url": {"url": "https://example.test/frame"}}
+    assert (kwargs["tool_choice"], kwargs["visual_inspection"], kwargs["max_output_tokens"]) == ("required", True, 6200)
 
 
 @pytest.mark.parametrize("action", ["analyze", "screen_text"])

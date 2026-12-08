@@ -327,7 +327,7 @@ async def test_a_held_task_opens_no_meter(account, traced, monkeypatch):
             async for _ in llm.stream_llm(None, [], [], {}, MODEL, ctx):
                 pass
         with pytest.raises(TaskSchedulingHeld):
-            await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
+            await llm.complete(MODEL, ctx, [], billing_kind="title")
     assert traced == [("run_current", "request"), ("task_hold",)] * 2
     assert await _events_for("m-held") == []
 
@@ -377,8 +377,8 @@ async def test_closing_a_stream_settles_the_observed_usage_once_even_when_cancel
 
 
 @pytest.mark.parametrize(("mode", "balance", "status"), METERED)
-async def test_metered_completion_is_admitted_metered_and_settled_in_the_original_order(
-        mode, balance, status, account, traced, monkeypatch):
+async def test_a_completion_is_a_metered_stream_of_its_kind(mode, balance, status, account, traced, monkeypatch):
+    """``complete`` reads one ``stream_llm`` reply: admitted, metered and settled as a stream is."""
     from agent import llm
 
     monkeypatch.setenv("BILLING_MODE", mode)
@@ -386,14 +386,13 @@ async def test_metered_completion_is_admitted_metered_and_settled_in_the_origina
     message_id = "m-" + uuid4().hex
     ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
     with ext.use(_registry(traced)):
-        response = await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL,
-                                                messages=[{"role": "user", "content": "hi"}])
-    assert response.choices[0].message.content == "A title"
+        reply = await llm.complete(MODEL, ctx, [{"role": "user", "content": "hi"}], billing_kind="title")
+    assert (reply.text, reply.finish_reason) == ("Hello world", "stop")
     [event] = await _events_for(message_id)
     assert traced == [
         ("run_current", "request"), ("task_hold",), _meter_start(account, message_id, "title"),
         ("bind_model_billing", True), ("begin_model_call", "title"), ("task_hold",),
-        ("provider", MODEL, False), ("meter_finish", NORMALIZED),
+        ("provider", MODEL, True), ("meter_finish", NORMALIZED),
         ("capture_billing", True, NORMALIZED, _credits(NORMALIZED), "title"),
     ]
     assert event.status == status and event.kind == "title"
@@ -409,32 +408,32 @@ async def test_a_failed_completion_is_settled_as_unreported(mode, account, trace
     await _set_balance(account.workspace_id, "5")
 
     async def fail(**kwargs):
-        traced.append(("provider", kwargs["model"], False))
+        traced.append(("provider", kwargs["model"], kwargs.get("stream", False)))
         raise RuntimeError("provider down")
     monkeypatch.setattr(litellm, "acompletion", fail)
     message_id = "m-" + uuid4().hex
     ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
     with ext.use(_registry(traced)):
         with pytest.raises(RuntimeError, match="provider down"):
-            await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
+            await llm.complete(MODEL, ctx, [], billing_kind="title")
     [event] = await _events_for(message_id)
     assert event.status == "unreported" and event.credits is None
     assert traced[-2:] == [("meter_finish", None), ("capture_billing", True, None, None, "title")]
     assert await _balance(account.workspace_id) == Decimal("5")
 
 
-@pytest.mark.parametrize("mode", ["off", None])
-async def test_an_unmetered_completion_opens_and_settles_nothing(mode, account, traced, monkeypatch):
+async def test_a_completion_priced_elsewhere_opens_and_settles_nothing(account, traced, monkeypatch):
+    """``metered=False`` (footage minutes, Light productions): the run checks run, no meter opens."""
     from agent import llm
 
-    monkeypatch.setenv("BILLING_MODE", mode or "enforce")
+    monkeypatch.setenv("BILLING_MODE", "enforce")
     message_id = "m-" + uuid4().hex
     ctx = ToolContext(session_id=account.session.id, user_id=account.user["id"], message_id=message_id)
-    with ext.use(_registry(traced, billing=mode is not None)):
-        await llm.metered_completion(ctx=ctx, billing_kind="title", model=MODEL, messages=[])
-    asked = [_meter_start(account, message_id, "title")] if mode == "off" else []
-    assert traced == [("run_current", "request"), ("task_hold",), *asked, ("bind_model_billing", False),
-                      ("begin_model_call", "title"), ("task_hold",), ("provider", MODEL, False)]
+    with ext.use(_registry(traced)):
+        reply = await llm.complete(MODEL, ctx, [], billing_kind="footage_analyze", metered=False)
+    assert reply.text == "Hello world"
+    assert traced == [("run_current", "request"), ("task_hold",), ("begin_model_call", "footage_analyze"),
+                      ("task_hold",), ("provider", MODEL, True)]
     assert await _events_for(message_id) == []
 
 

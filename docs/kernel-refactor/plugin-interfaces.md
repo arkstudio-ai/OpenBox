@@ -35,7 +35,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 
 | 模块 | `propagate` | `open` | `closed` | `declared` |
 |---|---|---|---|---|
-| [`context`](../../backend/agent/extensions/context.py) | `open_context_runs`、`context_read_scope`、`context_isolated`、`withheld_tools`、`guard_transient_part`、`project_history`、`history_needs_refresh`、`settle_participants_locked`、`start_model_meter`、`long_context_cutoff` | `claim_context`、`close_context_runs` | `transient_operation` | `render_prompt_sections`、`prefetch_context`、`gather_context` |
+| [`context`](../../backend/agent/extensions/context.py) | `open_context_runs`、`context_read_scope`、`context_isolated`、`withheld_tools`、`guard_transient_part`、`project_history`、`history_needs_refresh`、`settle_participants_locked`、`start_model_meter`、`model_adapter`、`long_context_cutoff` | `claim_context`、`close_context_runs` | `transient_operation` | `render_prompt_sections`、`prefetch_context`、`gather_context` |
 | [`inbox`](../../backend/agent/extensions/inbox.py) | `apply_inbox_locked`、`bind_voice_locked` |  |  |  |
 | [`interactions`](../../backend/agent/extensions/interactions.py) | `question_continuation`、`continuation_asked_from`、`answer_interpreters`、`card_kinds`、`check_answer_gates`、`accept_answer_locked`、`bind_question_locked`、`question_waiting_locked`、`question_deadline_changed`、`question_changed_locked`、`check_question_read`、`question_visible`、`take_question_reply`、`question_reply_owned_locked`、`question_resolved_locked`、`detached_keeper`、`question_superseded_locked`、`question_invalidated_locked`、`verify_decisions_locked`、`decision_failed_locked`、`decisions_applied_locked`、`inbox_resumer`、`answer_extras`、`read_run_continuation`、`run_reserved_locked`、`run_recovered_locked`、`run_released_locked`、`run_cancel_requested_locked`、`register_approval`、`approval_waiting`、`approval_resolved`、`take_approval_reply`、`refuse_approval_reply`、`consume_approval`、`approval_application_failed`、`close_approval` | `run_finished` |  |  |
 | [`registry`](../../backend/agent/extensions/registry.py) | `KernelExtensions.mount` | `KernelExtensions.start_background`、`KernelExtensions.stop_background`、`KernelExtensions.shutdown` |  | `KernelExtensions.startup` |
@@ -296,8 +296,8 @@ class AnswerGate(Protocol):            # 用户对持久化提问的答复；按
 
 | 接口 | 何时调用 | 失败策略 | 顺序 |
 |---|---|---|---|
-| 模型计量 `start` | `stream_llm`、`metered_completion` 里运行检查（当前运行、Task 挂起）之后、构造请求之前；随后内核调 `bind_model_billing` | 抛出即拒绝，什么都不发；返回 None 表示这次不计量 | 只有一个 |
-| 模型计量 `Meter.finish` | 流的 finish/error 事件交付前一次；消费者提前关流时在 `finally` 里用已观察到的用量结算，受 `asyncio.shield` 保护；`metered_completion` 的 `finally` 一次 | 异常原样抛给调用方 | 每次调用恰好一次 |
+| 模型计量 `start` | `stream_llm`（`complete` 经它调用）里运行检查（当前运行、Task 挂起）之后、构造请求之前；随后内核调 `bind_model_billing` | 抛出即拒绝，什么都不发；返回 None 表示这次不计量 | 只有一个 |
+| 模型计量 `Meter.finish` | 流的 finish/error 事件交付前一次；消费者提前关流时在 `finally` 里用已观察到的用量结算，受 `asyncio.shield` 保护；`complete` 的每次尝试各结算一次 | 异常原样抛给调用方 | 每次调用恰好一次 |
 | 模型计量 `long_context_cutoff` | `context_budget.stage_summary_threshold` | 异常原样抛出；没注册时是 None | — |
 | 答复闸门 `check` | `question._resolve` 收到答案（不含拒绝）时、交给助理接管和应用之前；不在事务里 | 抛出即拒绝这次答复，异常到调用方 | 注册顺序，第一个拒绝生效 |
 | 答复闸门 `accepted_locked` | `resolve_locked` 接受答案时，在锁住会话的那个事务里 | 只许改传进来的会话行，不做 I/O；异常原样抛出 | 注册顺序 |

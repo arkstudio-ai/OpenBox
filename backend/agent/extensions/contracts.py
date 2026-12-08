@@ -158,7 +158,7 @@ class Meter(Protocol):
 
 
 class ModelMeter(Protocol):
-    """Admits and meters every model call (``agent.llm.stream_llm``, ``metered_completion``).
+    """Admits and meters every metered model call (``agent.llm.stream_llm`` and ``complete``, which reads it).
 
     ``start`` runs after the run checks (current run, Task hold) and before the
     request is built: it refuses the call by raising (nothing is sent), returns
@@ -862,7 +862,7 @@ class HoldPoint(StrEnum):
     RUN_START = "run_start"
     #: ``loop._claim_step_inputs``: own transaction, before each step claims input.
     STEP = "step"
-    #: ``llm.stream_llm`` / ``metered_completion``: own transaction, before the
+    #: ``llm.stream_llm`` (and ``complete``): own transaction, before the
     #: meter opens and again just before dispatch (``ChannelDeps.dispatch_allowed``).
     MODEL_REQUEST = "model_request"
     #: Delivering a claimed input's attachments (``agent.inbox``): own transaction.

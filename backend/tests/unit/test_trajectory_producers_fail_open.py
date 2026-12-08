@@ -103,17 +103,17 @@ async def test_job_updates_commit(state, failing_emitter):
 
 
 async def test_billing_and_metered_requests_settle(state, failing_emitter, monkeypatch):
-    import litellm
-    from agent.llm import metered_completion
+    from agent import llm
     from trajectory.capture import capture_billing
     await capture_billing(TraceContext("u1", "s1", request_id="req-1"), SimpleNamespace(event_id="usage-1"),
                           {"input": 1}, "0.01", "chat")
     monkeypatch.setattr("billing.service.UsageMeter.start", AsyncMock(return_value=None))
-    response = SimpleNamespace(usage=None, choices=[SimpleNamespace(index=0, finish_reason="stop",
-                                                                    message=SimpleNamespace(content="A title"))])
-    monkeypatch.setattr(litellm, "acompletion", AsyncMock(return_value=response))
-    result = await metered_completion(ctx=_ctx(), billing_kind="title", model="test/model", messages=[])
-    assert result is response
+    async def reply(*args, **kwargs):
+        yield {"type": "text_delta", "text": "A title"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(llm, "_stream_litellm_direct", reply)
+    result = await llm.complete("test/model", _ctx(), [], billing_kind="title")
+    assert result.text == "A title"
 
 
 async def test_paid_dispatch_and_media_submit_reach_the_provider(state, failing_emitter, monkeypatch):

@@ -118,7 +118,7 @@ async def test_one_batch_is_one_charge_by_total_minutes(monkeypatch):
         return {"text": "大家好，这里是巷口面馆", "sentences": [{"from_sec": 0.4, "to_sec": 2.6, "text": "大家好"}],
                 "words": [{"from_sec": 0.4, "to_sec": 0.8, "text": "大家"}]}
 
-    async def fake_vision(frames, *, duration, orientation, speech, model):
+    async def fake_vision(frames, *, duration, orientation, speech, model, ctx):
         assert [at for at, _ in frames] == fa._frame_times(duration)
         assert all("video%2Fsnapshot" in url or "video/snapshot" in url for _, url in frames)
         return {"subject": "门头", "segments": [{"from_sec": 0, "to_sec": 3, "shot": "门头", "usable": True}],
@@ -259,7 +259,7 @@ async def test_a_clip_read_on_upload_is_not_read_again(monkeypatch):
         calls["asr"] += 1
         return {"text": "欢迎光临", "sentences": [{"from_sec": 0, "to_sec": 1.5, "text": "欢迎光临"}]}
 
-    async def fake_vision(frames, *, duration, orientation, speech, model):
+    async def fake_vision(frames, *, duration, orientation, speech, model, ctx):
         calls["vision"] += 1
         assert "转写" not in speech  # picture and speech are read side by side, not in sequence
         return {"subject": "门头", "segments": [{"from_sec": 0, "to_sec": 3, "shot": "门头", "usable": True}],

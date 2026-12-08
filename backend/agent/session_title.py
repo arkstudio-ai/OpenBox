@@ -63,32 +63,25 @@ async def _generate_title_with_llm(
 ) -> str | None:
     """Generate a session title with the product chat model.
 
-    No max_tokens limit — thinking models need space for reasoning before content.
+    The model's own output allowance: a thinking model needs room to reason before it writes.
     """
     try:
-        import litellm
-        litellm.drop_params = True
-        from agent.model.llm import provider_kwargs, metered_completion
+        from agent.model.llm import complete
         from tool.framework.tool import ToolContext
 
-        provider = provider_kwargs(model_id)
-
-        response = await metered_completion(
-            ctx=ToolContext(session_id=session_id, user_id=user_id), billing_kind="title",
-            model=model_id,
-            messages=[
+        reply = await complete(
+            model_id, ToolContext(session_id=session_id, user_id=user_id),
+            [
                 {"role": "user", "content": (
                     "Generate a short title (max 10 words) for this conversation based on the user's message below. "
                     "Reply with ONLY the title text, nothing else. No quotes, no explanation.\n\n"
                     f"User message: {user_text[:500]}"
                 )},
             ],
-            temperature=0.6,
-            extra_body={"reasoning_effort": PRODUCT_CHAT_VARIANT},
-            **provider,
+            billing_kind="title", variant=PRODUCT_CHAT_VARIANT,
         )
 
-        title = (response.choices[0].message.content or "").strip()
+        title = reply.text.strip()
         # Clean up: remove thinking tags, quotes, get first non-empty line
         import re
         title = re.sub(r"<think>[\s\S]*?</think>\s*", "", title)

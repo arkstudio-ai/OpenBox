@@ -185,7 +185,7 @@ async def test_completed_tool_can_publish_its_receipt_after_hold():
 
 async def test_held_provider_checkpoint_and_stream_start_no_request_or_billing(monkeypatch):
     monkeypatch.setenv('LITELLM_LOCAL_MODEL_COST_MAP', 'true')
-    from agent.llm import metered_completion, stream_llm
+    from agent.llm import complete, stream_llm
     from session.agent_event_log import checkpoint_model_request
     args, _, lease, _ = await running()
     fence = (lease.session_id, lease.run_id, lease.generation)
@@ -205,7 +205,7 @@ async def test_held_provider_checkpoint_and_stream_start_no_request_or_billing(m
             async for _ in stream_llm(None, [], [], {}, 'test/model', ctx):
                 raise AssertionError('No provider output is allowed')
         with pytest.raises(TaskSchedulingHeld):
-            await metered_completion(ctx=ctx, billing_kind='title', model='test/model', messages=[])
+            await complete('test/model', ctx, [], billing_kind='title')
         async with get_db_session() as db:
             assert not await db.scalar(select(AgentEvent.id).where(AgentEvent.session_id == lease.session_id,
                 AgentEvent.kind == 'model.requested'))
@@ -233,9 +233,12 @@ async def test_hold_after_meter_admission_still_blocks_provider_transport(monkey
     try:
         if mode == 'completion':
             with pytest.raises(TaskSchedulingHeld):
-                await llm.metered_completion(ctx=ctx, billing_kind='title', model=config.model, messages=[])
+                await llm.complete(config.model, ctx, [], billing_kind='title')
         else:
             model = 'openai/gpt-5.1' if mode == 'responses' else config.model
+            if mode == 'responses':
+                from tests.support.model_routes import route_to_responses
+                route_to_responses(monkeypatch, model)
             events = [event async for event in llm.stream_llm(None, [], [], {}, model, ctx)]
             assert len(events) == 1 and events[0]['type'] == 'error'
             assert isinstance(events[0]['error'], TaskSchedulingHeld)

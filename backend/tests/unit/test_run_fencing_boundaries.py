@@ -32,10 +32,9 @@ class LabelArgs(BaseModel):
 @pytest.fixture
 def provider(monkeypatch):
     """Scripted provider adapters and billing meter that count what reaches them."""
-    import litellm
     from agent import llm
     from billing.service import UsageMeter
-    calls = SimpleNamespace(meters=[], streams=[], completions=[])
+    calls = SimpleNamespace(meters=[], streams=[])
 
     async def start(**kwargs):
         calls.meters.append(kwargs["kind"])
@@ -43,18 +42,14 @@ def provider(monkeypatch):
 
     async def adapter(*args, purpose="chat", **kwargs):
         calls.streams.append(purpose)
+        if purpose == "title":
+            yield {"type": "text_delta", "text": "Launch video plan"}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    async def completion(**kwargs):
-        calls.completions.append(kwargs["model"])
-        return SimpleNamespace(usage=None, choices=[SimpleNamespace(
-            index=0, finish_reason="stop", message=SimpleNamespace(content="Launch video plan"))])
     monkeypatch.setattr(UsageMeter, "start", start)
     monkeypatch.setattr(llm, "_stream_litellm_direct", adapter)
     monkeypatch.setattr(llm, "_stream_responses_api", adapter)
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
-    monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(litellm, "drop_params", litellm.drop_params)
     # Every check below must reach the database rather than reuse an earlier one.
     monkeypatch.setattr(runtime, "VERIFIED_REUSE_SECONDS", 0)
     return calls
@@ -79,13 +74,12 @@ async def _paid_submit(submitted: list) -> None:
 
 
 async def test_revoked_run_starts_no_provider_request_meter_or_paid_submit(state, provider):
-    from agent.llm import metered_completion
+    from agent.llm import complete
     ctx = ToolContext(session_id="s1", user_id="u1", workspace_id="w1")
     submitted = []
     requests = {
         "stream_llm": lambda: _llm_request(ctx),
-        "metered_completion": lambda: metered_completion(ctx=ctx, billing_kind="bash_judge",
-                                                         model="test/model", messages=[]),
+        "complete": lambda: complete("test/model", ctx, [], billing_kind="bash_judge"),
         "capture_service_dispatch": lambda: _paid_submit(submitted),
     }
     ticket = await runtime.start_run("s1", "u1")
@@ -93,8 +87,8 @@ async def test_revoked_run_starts_no_provider_request_meter_or_paid_submit(state
         for request in requests.values():
             await request()
     await runtime.finish_run(ticket)
-    reached = (list(provider.meters), list(provider.streams), list(provider.completions), list(submitted))
-    assert reached == (["chat", "bash_judge"], ["chat"], ["test/model"], [True])
+    reached = (list(provider.meters), list(provider.streams), list(submitted))
+    assert reached == (["chat", "bash_judge"], ["chat", "bash_judge"], [True])
 
     for name, request in requests.items():
         ticket = await runtime.start_run("s1", "u1")
@@ -103,7 +97,7 @@ async def test_revoked_run_starts_no_provider_request_meter_or_paid_submit(state
         with acting_as(ticket), pytest.raises(runtime.RunRevoked) as refused:
             await request()
         assert refused.value.reason == "superseded", name
-    assert (provider.meters, provider.streams, provider.completions, submitted) == reached
+    assert (provider.meters, provider.streams, submitted) == reached
 
 
 async def test_title_and_suggestions_may_follow_the_finished_run_but_never_a_new_turn(state, provider):
@@ -121,7 +115,7 @@ async def test_title_and_suggestions_may_follow_the_finished_run_but_never_a_new
     await runtime.run_auxiliary(ticket, "title", loop._ensure_title("s1", user_message, user_id="u1"))
     await runtime.run_auxiliary(ticket, "suggestions", _llm_request(suggestions_ctx, "suggestions"))
     assert (await read(Session, "s1")).title == "Launch video plan"
-    assert len(provider.completions) == 1 and provider.streams == ["suggestions"]
+    assert provider.streams == ["title", "suggestions"]
 
     await create_user_message("s1", "Actually, a podcast", user_id="u1")
     async with database.get_db_session() as db:
@@ -131,7 +125,7 @@ async def test_title_and_suggestions_may_follow_the_finished_run_but_never_a_new
     with pytest.raises(runtime.RunRevoked):
         await runtime.run_auxiliary(ticket, "suggestions", _llm_request(suggestions_ctx, "suggestions"))
     assert (await read(Session, "s1")).title == ""
-    assert len(provider.completions) == 1 and provider.streams == ["suggestions"]
+    assert provider.streams == ["title", "suggestions"]
 
 
 @pytest.fixture

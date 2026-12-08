@@ -298,13 +298,6 @@ def _vision_contract(purpose: str) -> dict[str, Any]:
     }
 
 
-def _vision_output(response: Any, name: str) -> str:
-    from video.vision_contract import output
-    try:
-        return output(response, name)
-    except ValueError as exc:
-        raise AnalysisParseError(str(exc)) from exc
-
 async def _transcribe(audio_url: str) -> dict[str, Any]:
     from video import transcription
 
@@ -314,67 +307,25 @@ async def _transcribe(audio_url: str) -> dict[str, Any]:
 async def _complete(ctx: ToolContext, *, model: str, frames: list[str], duration: float, transcript: str,
                     timeout: int, prompt_text: str | None = None,
                     purpose: str = "video_analyze") -> tuple[str, dict[str, Any], Any]:
-    """One vision call, metered like any other LLM call (kind video_analyze)."""
-    import litellm
+    """One vision call through the model profile, metered as video_analyze.
 
-    from agent.model.llm import provider_kwargs
-    from billing.meter import GPT
-    from billing.pricing import normalize_usage
-    from billing.service import UsageMeter
+    Returns ``(report text, usage, credits)``. The kind draws on the GPT
+    quota (billing.meter), never on credits, so ``credits`` is None.
+    """
+    from video.vision_contract import ReportTruncated, report
 
     text_part = prompt_text or PROMPT.format(n=len(frames), duration=round(duration, 1), transcript=transcript or "（无）")
+    contract = _vision_contract(purpose)
+    text_part += f"\n调用 {contract['name']} 提交结果；如果不能调用函数，只返回同一结构的 JSON。"
     content: list[dict[str, Any]] = [{"type": "text", "text": text_part}]
     content += [{"type": "image_url", "image_url": {"url": u}} for u in frames]
-    from question.runtime import assert_current
-    # A revoked run starts no vision request and opens no billing meter.
-    await assert_current("request")
-    meter = await UsageMeter.start(model_id=model, session_id=ctx.session_id, user_id=ctx.user_id,
-                                   message_id=ctx.message_id, kind="video_analyze")
-    from trajectory.capture import set_call_state
-    set_call_state(ctx, "billing_event_id", getattr(meter, "event_id", None))
-    usage = None
-    credits = None
-    capture = None
     try:
-        from trajectory.capture import RequestCapture, litellm_chunk_blocks
-        from agent.timing import provider_wait
-        from video.vision_contract import request_options
-        contract = _vision_contract(purpose)
-        content[0]["text"] += f"\n调用 {contract['name']} 提交结果；如果不能调用函数，只返回同一结构的 JSON。"
-        payload = dict(model=model, messages=[{"role": "user", "content": content}],
-                       temperature=0.2, max_tokens=6200, timeout=timeout,
-                       tools=[{"type": "function", "function": contract}],
-                       **request_options(model, contract["name"], provider_kwargs(model)))
-        capture = await RequestCapture.start(ctx, purpose=purpose, model_id=model,
-                                             payload=payload, capture_level="adapter_input")
-        with provider_wait():
-            async with asyncio.timeout(timeout):
-                response = await litellm.acompletion(**payload)
-        await capture.chunk(response, blocks=litellm_chunk_blocks(response))
-        if getattr(response, "usage", None):
-            usage = normalize_usage(response.usage)
-            await capture.capture_usage(usage)
-        text = _vision_output(response, contract["name"])
-        await capture.finish("completed", reason="stop")
-    except BaseException as exc:
-        if capture is not None:
-            await capture.finish("cancelled" if isinstance(exc, asyncio.CancelledError) else "failed", error=exc)
-        raise
-    finally:
-        if meter:
-            from trajectory.capture import capture_billing
-            async def settle():
-                charged = await meter.finish(usage)
-                await capture_billing(capture.context if capture is not None else None,
-                                      meter, usage, charged, purpose)
-                return charged
-            settlement = asyncio.create_task(settle())
-            try:
-                credits = await asyncio.shield(settlement)
-            except asyncio.CancelledError:
-                await settlement
-                raise
-    return text, usage or {}, None if getattr(meter, "meter", None) == GPT else credits if getattr(meter, "expose_credits", True) else None
+        async with asyncio.timeout(timeout):
+            text, reply = await report(ctx, model, content, contract, billing_kind="video_analyze", max_tokens=6200,
+                                       metered=True)
+    except ReportTruncated as exc:
+        raise AnalysisParseError(str(exc)) from exc
+    return text, {k: v for k, v in reply.usage.items() if k not in ("cost", "credits")}, None
 
 
 # ── job plumbing ─────────────────────────────────────────────────────────────

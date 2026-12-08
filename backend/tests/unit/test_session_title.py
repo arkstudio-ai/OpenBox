@@ -1,6 +1,5 @@
 """Titles use the chat selection and its provider, independent of helper models."""
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -25,11 +24,9 @@ def completion(monkeypatch):
         },
     })
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
-        content='<think>internal reasoning</think>"新店活动规划"',
-    ))])
-    mock = AsyncMock(return_value=response)
-    monkeypatch.setattr(llm, "metered_completion", mock)
+    reply = llm.Completion('<think>internal reasoning</think>"新店活动规划"', (), "stop", {})
+    mock = AsyncMock(return_value=reply)
+    monkeypatch.setattr(llm, "complete", mock)
     return mock
 
 
@@ -47,14 +44,12 @@ async def test_title_uses_the_product_route_for_all_historical_choices(
     await loop._ensure_title("s1", message, user_id="u1")
 
     completion.assert_awaited_once()
+    model_id, ctx, _messages = completion.call_args.args
     request = completion.call_args.kwargs
-    assert request["model"] == PRODUCT_CHAT_MODEL
-    assert request["extra_body"]["reasoning_effort"] == PRODUCT_CHAT_VARIANT
-    provider = "openai"
-    assert request["api_key"] == f"{provider}-test-key"
-    assert request["api_base"] == f"https://{provider}.invalid/v1"
+    assert model_id == PRODUCT_CHAT_MODEL
+    assert request["variant"] == PRODUCT_CHAT_VARIANT
     assert request["billing_kind"] == "title"
-    assert (request["ctx"].session_id, request["ctx"].user_id) == ("s1", "u1")
+    assert (ctx.session_id, ctx.user_id) == ("s1", "u1")
     assert (await read(Session, "s1")).title == "新店活动规划"
 
 
@@ -68,7 +63,7 @@ async def test_title_failure_keeps_text_fallback_without_switching_models(state,
     await loop._ensure_title("s1", message, user_id="u1")
 
     completion.assert_awaited_once()
-    assert completion.call_args.kwargs["model"] == PRODUCT_CHAT_MODEL
+    assert completion.call_args.args[0] == PRODUCT_CHAT_MODEL
     assert (await read(Session, "s1")).title == "帮我规划新店活动"
 
 
@@ -76,7 +71,6 @@ async def test_title_failure_keeps_text_fallback_without_switching_models(state,
 async def test_reply_streams_and_finishes_while_title_is_still_pending(
     state, loop_harness, monkeypatch, outcome,
 ):
-    import litellm
     from agent import driver
     from bus.events import MESSAGE_TEXT_DELTA, SESSION_TITLE
     from session.session import get_messages
@@ -85,8 +79,8 @@ async def test_reply_streams_and_finishes_while_title_is_still_pending(
     release_title = asyncio.Event()
     title_tasks = []
 
-    async def title_provider(**kwargs):
-        assert kwargs["model"] == PRODUCT_CHAT_MODEL
+    async def title_provider(model_id, ctx, messages, **kwargs):
+        assert model_id == PRODUCT_CHAT_MODEL
         title_tasks.append(asyncio.current_task())
         title_started.set()
         # No clock-based delay: the title cannot finish until this test has
@@ -94,9 +88,7 @@ async def test_reply_streams_and_finishes_while_title_is_still_pending(
         await release_title.wait()
         if outcome == "failure":
             raise RuntimeError("title provider failed")
-        return SimpleNamespace(usage=None, choices=[SimpleNamespace(
-            message=SimpleNamespace(content="异步标题验证"),
-        )])
+        return llm.Completion("异步标题验证", (), "stop", {})
 
     async def reply_provider(**kwargs):
         await asyncio.wait_for(title_started.wait(), 5)
@@ -104,8 +96,7 @@ async def test_reply_streams_and_finishes_while_title_is_still_pending(
         yield {"type": "text_delta", "text": "正常输出"}
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
-    monkeypatch.setattr(litellm, "acompletion", title_provider)
-    monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
+    monkeypatch.setattr(llm, "complete", title_provider)
     monkeypatch.setattr(loop_harness.processor, "stream_llm", reply_provider)
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
     await update_session("s1", user_id="u1", title="", model="openai/selected")
@@ -148,7 +139,7 @@ async def test_manual_rename_wins_over_pending_automatic_title(state, completion
     release_title = asyncio.Event()
     model_response = completion.return_value
 
-    async def delayed(**_kwargs):
+    async def delayed(*_args, **_kwargs):
         title_started.set()
         await release_title.wait()
         return model_response

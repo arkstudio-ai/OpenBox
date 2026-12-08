@@ -1837,6 +1837,7 @@ async def delete_messages_from(
                     tuple(doomed),
                     fact=transcript_writer.Fact("history.regenerated",
                         {"from_message_id": message_id, "removed_message_ids": doomed}),
+                    summary_refusal="A compaction summary cannot be regenerated; regenerate a reply instead",
                 ), run_fence=run_fence)
 
             # A compaction boundary is control input, never the prompt a run
@@ -1929,6 +1930,8 @@ async def delete_failed_turn(
                 tuple(doomed),
                 fact=transcript_writer.Fact("history.reverted",
                     {"reason": "dismiss_failed_turn", "removed_message_ids": doomed}),
+                summary_refusal="A compaction summary cannot be dismissed; the conversation's earlier context"
+                                " depends on it",
             ))
 
     log.info(f"Dismissed failed turn {message_id} in {session_id} ({len(doomed)} message(s))")

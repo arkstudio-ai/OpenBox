@@ -61,6 +61,7 @@ from session.event_append import (
 )
 from session.event_fold import (
     AgentEventProjectionError,
+    EventFold,
     RunFence,
     json_safe_copy,
     surface_delta,
@@ -181,6 +182,9 @@ class MessagesRemoved:
 
     message_ids: tuple[str, ...]
     fact: Fact | None = None
+    # The refusal when the removal would take a compaction summary but keep
+    # its boundary, in the words of the caller's action.
+    summary_refusal: str = "A compaction summary cannot be removed while its compaction boundary stays"
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,7 +468,7 @@ async def _finish_part(db, session_row, change: PartCreated | PartUpdated, row: 
 async def _remove_messages(db, session_row, change: MessagesRemoved, run_fence) -> None:
     from session.internal_parts import delete_internal_parts_for_messages_locked
 
-    await _check_removal(db, session_row, change.message_ids)
+    await _check_removal(db, session_row, change)
     event = await _append_removal(
         db, session_row, message_ids=list(change.message_ids), run_fence=run_fence,
     )
@@ -481,38 +485,50 @@ async def _remove_messages(db, session_row, change: MessagesRemoved, run_fence) 
     await _record(db, session_row, change.fact)
 
 
-async def _check_removal(db, session_row, message_ids: Sequence[str]) -> None:
+async def _check_removal(db, session_row, change: MessagesRemoved) -> None:
     """Refuse a removal the log's replacement records do not allow."""
-    from session.fold_cache import load_event_fold_locked
+    from session.fold_cache import _project_fold, load_event_fold_locked
 
     fold = await load_event_fold_locked(db, session_row)
-    removed = set(message_ids)
+    removed = set(change.message_ids)
     for replacement in fold.replacements:
         summary = str(replacement.get("summary_message_id") or "")
         boundary = str(replacement.get("boundary_user_message_id") or "")
         # A summary answers no prompt, and the boundary left behind would read
         # as a compaction that never finished.
         if summary in removed and summary in fold.messages and boundary not in removed:
-            raise TranscriptConflictError(
-                "A compaction summary cannot be regenerated; regenerate a reply instead"
-            )
-    try:
-        fold.model_surface()
-    except AgentEventProjectionError:
-        # Already unreadable: this removal is not what breaks it.
-        return
+            raise TranscriptConflictError(change.summary_refusal)
+    # Projection is CPU work over the whole Session, done while the caller
+    # holds the Session locks: a long Session builds it off the ASGI loop.
+    problem = await _project_fold(_unreadable_after_removal, fold, list(change.message_ids))
+    if problem is not None:
+        raise TranscriptConflictError(f"Removing these messages would leave the conversation unreadable: {problem}")
+
+
+def _unreadable_after_removal(fold: EventFold, message_ids: list[str]) -> str | None:
+    """Why removing these Messages would make a readable model Surface unreadable, if it would.
+
+    Only the Surface after the removal is built. The current one is built
+    only when that fails, to tell a removal that breaks the Surface from one
+    that was already unreadable, which is not this removal's doing.
+    """
     trial = fold.clone()
     trial.apply({
-        "id": None, "sequence": fold.sequence + 1, "session_id": session_row.id, "event_key": "",
+        "id": None, "sequence": fold.sequence + 1, "session_id": fold.session_id, "event_key": "",
         "kind": "surface.messages_removed", "run_id": None, "generation": None, "turn_id": None,
         "step_id": None, "message_id": None, "part_id": None, "tool_call_id": None,
-        "payload": {"message_ids": list(message_ids), "version": 1},
+        "payload": {"message_ids": message_ids, "version": 1},
     })
     try:
         trial.model_surface()
+        return None
     except AgentEventProjectionError as exc:
-        raise TranscriptConflictError(f"Removing these messages would leave the conversation unreadable: {exc}") \
-            from None
+        problem = str(exc)
+    try:
+        fold.model_surface()
+    except AgentEventProjectionError:
+        return None
+    return problem
 
 
 # -- Provider replay and copies ------------------------------------------------
@@ -870,8 +886,8 @@ async def check_transcript_parity(session_id: str, user_id: str) -> bool | None:
     read failed). Never raises: production runs it on a sample of writes.
     """
     from db.base import begin_snapshot, get_db_session
-    from session.event_append import _surface_snapshot_locked
-    from session.fold_cache import load_event_fold_locked
+    from session.event_append import _surface_rows_locked
+    from session.fold_cache import _project_fold, load_event_fold_locked
 
     try:
         async with get_db_session(read_only=True) as db:
@@ -882,20 +898,32 @@ async def check_transcript_parity(session_id: str, user_id: str) -> bool | None:
             if session_row is None or (await db.execute(select(AgentEvent.id).where(
                     AgentEvent.session_id == session_id).limit(1))).scalar_one_or_none() is None:
                 return None
-            projected = (await load_event_fold_locked(db, session_row)).public_surface()
-            live = await _surface_snapshot_locked(db, session_row)
+            fold = await load_event_fold_locked(db, session_row)
+            messages, parts = await _surface_rows_locked(db, session_row)
+            # Building every row's state and comparing is CPU work over the
+            # whole Session: a long one runs off the ASGI loop, like projections.
+            difference = await _project_fold(_parity_difference, fold, session_id, messages, parts)
     except Exception:
         log.warning("transcript parity check could not read session %s", session_id, exc_info=True)
         return None
-    if projected == live:
+    if difference is None:
         return True
-    log.warning("transcript parity mismatch in session %s: %s", session_id, _first_difference(projected, live))
+    log.warning("transcript parity mismatch in session %s: %s", session_id, difference)
     return False
 
 
-def _first_difference(projected: Mapping[str, Any], live: Mapping[str, Any]) -> str:
-    events = {str(item.get("id")): item for item in projected.get("messages") or []}
-    rows = {str(item.get("id")): item for item in live.get("messages") or []}
+def _parity_difference(fold: EventFold, session_id: str, messages: list[Message], parts: list[Part]) -> str | None:
+    """Where the loaded rows differ from the fold, or None. The fold's states are compared, not copied."""
+    from session.event_append import surface_snapshot_of
+
+    live = surface_snapshot_of(session_id, messages, parts)["messages"]
+    projected = fold.public_messages()
+    return None if projected == live else _first_difference(projected, live)
+
+
+def _first_difference(projected: Sequence[Mapping[str, Any]], live: Sequence[Mapping[str, Any]]) -> str:
+    events = {str(item.get("id")): item for item in projected}
+    rows = {str(item.get("id")): item for item in live}
     if events.keys() != rows.keys():
         return (f"messages only in the log {sorted(events.keys() - rows.keys())[:5]}, "
                 f"only in rows {sorted(rows.keys() - events.keys())[:5]}")

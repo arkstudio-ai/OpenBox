@@ -119,6 +119,28 @@ async def test_a_removal_deletes_the_rows_its_event_names():
 
 
 @pytest.mark.asyncio
+async def test_a_long_session_checks_removals_and_parity_off_the_event_loop(monkeypatch):
+    from session import fold_cache
+
+    threaded = []
+    to_thread = asyncio.to_thread
+
+    async def spy(work, *args, **kwargs):
+        threaded.append(work.__name__)
+        return await to_thread(work, *args, **kwargs)
+
+    monkeypatch.setattr(fold_cache, "PROJECTION_THREAD_MIN_EVENTS", 1)
+    monkeypatch.setattr(asyncio, "to_thread", spy)
+    user_id, session_id = await _new_session()
+    prompt, reply, _ = await _exchange(user_id, session_id)
+    async with get_db_session() as db:
+        owner = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
+        await transcript_writer.append(db, owner, transcript_writer.MessagesRemoved((reply,)))
+    assert await transcript_writer.check_transcript_parity(session_id, user_id) is True
+    assert {"_unreadable_after_removal", "_parity_difference"} <= set(threaded)
+
+
+@pytest.mark.asyncio
 async def test_the_parity_check_compares_the_fold_with_the_rows_and_only_logs(monkeypatch):
     warnings = []
     monkeypatch.setattr(transcript_writer.log, "warning", lambda message, *args, **_: warnings.append(message % args))

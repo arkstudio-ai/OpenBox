@@ -11,6 +11,7 @@ from api import sessions as routes
 from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
+from models.message import MessageInfo
 from session.event_append import prepare_agent_event_write
 from session.transcript_writer import _append_removal
 from session.request_checkpoint import load_canonical_model_surface
@@ -126,10 +127,38 @@ async def test_regenerate_refuses_a_compaction_summary_and_changes_nothing(monke
         await routes.regenerate_message(session_id, summary, None, {"user_id": user_id})
 
     assert refused.value.status_code == 409
+    assert refused.value.detail == "A compaction summary cannot be regenerated; regenerate a reply instead"
     run_loop.assert_not_called()
     assert [message.id for message in await get_messages(session_id, user_id=user_id)] == before
     assert (await get_driver_state(session_id)).phase == "idle"
     assert await _model_ids(session_id, user_id) == [boundary, summary, *later]
+
+
+@pytest.mark.asyncio
+async def test_dismiss_refuses_a_compaction_summary_in_its_own_words(monkeypatch):
+    user_id, session_id = await _seed_session()
+    await _closed_turn(session_id, user_id, prompt="old context" * 80)
+    boundary, summary = await _compact(session_id, user_id, tail_start_id=None)
+    # A failed summary whose boundary has another reply: dismissing it alone
+    # would keep the boundary of a compaction whose summary is gone.
+    await create_assistant_message(session_id, boundary, model_id="openai/test", agent="compaction",
+                                   user_id=user_id)
+    await update_message_info(MessageInfo(
+        id=summary, session_id=session_id, role="assistant", parent_id=boundary,
+        error={"name": "ProviderError", "message": "No response"},
+    ), user_id=user_id)
+    before = [message.id for message in await get_messages(session_id, user_id=user_id)]
+    session = await get_session(session_id, user_id=user_id)
+    monkeypatch.setattr(routes, "_require_session_owned", AsyncMock(return_value=session))
+
+    with pytest.raises(HTTPException) as refused:
+        await routes.dismiss_failed_turn(session_id, summary, {"user_id": user_id})
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail == (
+        "A compaction summary cannot be dismissed; the conversation's earlier context depends on it"
+    )
+    assert [message.id for message in await get_messages(session_id, user_id=user_id)] == before
 
 
 @pytest.mark.asyncio

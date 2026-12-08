@@ -511,6 +511,12 @@ async def _surface_snapshot_locked(
     db: AsyncSession,
     session_row: Session,
 ) -> dict[str, Any]:
+    messages, parts = await _surface_rows_locked(db, session_row)
+    return surface_snapshot_of(session_row.id, messages, parts)
+
+
+async def _surface_rows_locked(db: AsyncSession, session_row: Session) -> tuple[list[Message], list[Part]]:
+    """The Session's Message and Part rows in Surface order."""
     messages = list((await db.execute(
         select(Message).where(
             Message.session_id == session_row.id,
@@ -530,12 +536,17 @@ async def _surface_snapshot_locked(
                 Part.user_id == session_row.user_id,
             ).order_by(Part.created_at, Part.id)
         )).scalars().all())
+    return messages, parts
+
+
+def surface_snapshot_of(session_id: str, messages: Sequence[Message], parts: Sequence[Part]) -> dict[str, Any]:
+    """The public Surface of these loaded rows; reads only loaded columns, so a thread may build it."""
     by_message: dict[str, list[dict[str, Any]]] = {}
     for part in parts:
         by_message.setdefault(part.message_id, []).append(public_part_state(part))
     return {
         "version": SURFACE_SCHEMA_VERSION,
-        "session_id": session_row.id,
+        "session_id": session_id,
         "messages": [
             {**public_message_state(message), "parts": by_message.get(message.id, [])}
             for message in messages

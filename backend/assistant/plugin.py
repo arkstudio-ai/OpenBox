@@ -347,10 +347,56 @@ class FollowThroughReminders:
         return reminder
 
 
+#: The Agent event kinds the assistant appends as evidence: Task, control, request,
+#: budget, report and private-main records, and the desktop observations of resource
+#: control (assistant/resource_observations.py). No Surface is projected from them.
+EVIDENCE_KINDS = frozenset({
+    "assistant.submission.accepted",
+    "assistant.isolation.created",
+    "assistant.task.linked",
+    "assistant.queue.claimed",
+    "assistant.continuation.queued",
+    "assistant.continuation.resolved",
+    "assistant.continuation.sources_projected",
+    "assistant.budget.started",
+    "assistant.budget.request",
+    "assistant.budget.tool",
+    "assistant.task.changed",
+    "assistant.submission.applied",
+    "assistant.control.changed",
+    "assistant.request.changed",
+    "assistant.permission.asked",
+    "assistant.permission.closed",
+    "assistant.request.displayed",
+    "assistant.control.accepted",
+    "assistant.control.observed",
+    "assistant.control.resumed",
+    "assistant.control.blocked",
+    "assistant.execution.completed",
+    "assistant.result.accepted",
+    "assistant.result.processed",
+    "assistant.report.failed",
+    "assistant.report.sources_read",
+    "assistant.report.sources_projected",
+    "assistant.result.sources_read",
+    "assistant.history.read",
+    "assistant.business.read",
+    "assistant.message.committed",
+    "assistant.context.consumed",
+    "assistant.decision.proposed",
+    "assistant.decision.recorded",
+    "assistant.compaction.requested",
+    "assistant.compaction.consumed",
+    "assistant.compaction.committed",
+    "resource.observed",
+})
+
+
 class AssistantPlugin:
     name = "assistant"
 
     def register(self, registry) -> None:
+        registry.add_evidence_kinds(EVIDENCE_KINDS)
         registry.add_tool_guard(TaskHoldGuard())
         registry.add_tool_guard(TurnBudgetGuard())
         registry.add_tool_admission(TurnBudgetAdmission())

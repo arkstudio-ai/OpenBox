@@ -104,7 +104,9 @@ _EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "t
                 "execution_space": None, "model_meter": None, "file_delivery": None}
 #: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
 _SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
-                    "recovery_groups": "recovery hook", "reaction_reasons": None}
+                    "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None}
+#: Slots that hold names (a frozenset of strings), each name one registration.
+_NAME_SLOTS = frozenset({"reaction_reasons", "evidence_kinds"})
 
 
 def _slot_interface(slot: str) -> str | None:
@@ -173,6 +175,9 @@ class KernelExtensions:
     auxiliary_contexts: tuple[AuxiliaryContext, ...] = ()
     #: Why a person may say a reply was not helpful ("down" reactions); none without a plugin.
     reaction_reasons: frozenset[str] = frozenset()
+    #: Agent event kinds a product appends as evidence only: no projection is built from them
+    #: (session/agent_event_log.py keeps the kernel's own).
+    evidence_kinds: frozenset[str] = frozenset()
     plugins: tuple[Plugin, ...] = ()
     #: Plugins added with ``required=True``: the product cannot run without them.
     required_plugins: frozenset[str] = frozenset()
@@ -237,8 +242,8 @@ class KernelExtensions:
             if slot in _EMPTY_SLOTS:
                 if value is not _EMPTY_SLOTS[slot]:
                     found.append(_entry(slot, _label(value), value))
-            elif slot == "reaction_reasons":
-                found += [_entry(slot, reason, reason) for reason in sorted(value)]
+            elif slot in _NAME_SLOTS:
+                found += [_entry(slot, name, name) for name in sorted(value)]
             elif slot in ("recovery_groups", "inbox_handlers"):
                 found += [_entry(slot, f"{getattr(key, 'name', None) or getattr(key, '__name__', key)}: {_label(item)}",
                                  item) for key, items in value.items() for item in items]
@@ -486,6 +491,23 @@ class KernelExtensions:
     def add_reaction_reasons(self, reasons) -> None:
         self._open()
         self.reaction_reasons = self.reaction_reasons | frozenset(reasons)
+
+    def add_evidence_kinds(self, kinds) -> None:
+        """Agent event kinds this product appends as evidence only, before any session is read.
+
+        The event fold skips them; one it meets unregistered is refused unless the
+        event says it may be skipped (session/agent_event_log.py).
+        """
+        self._open()
+        kinds = frozenset(kinds)
+        for kind in kinds:
+            # The append limit (append_agent_event_locked) and a dotted product prefix.
+            if not isinstance(kind, str) or not 1 <= len(kind) <= 48 or "." not in kind:
+                raise IncompleteRegistration(f"evidence kind {kind!r} is not a dotted name of 1..48 characters")
+        taken = kinds & self.evidence_kinds
+        if taken:
+            raise ValueError(f"evidence kinds already registered: {', '.join(sorted(taken))}")
+        self.evidence_kinds = self.evidence_kinds | kinds
 
     def seal(self) -> None:
         self._sealed = True

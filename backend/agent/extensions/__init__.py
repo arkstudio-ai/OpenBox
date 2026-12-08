@@ -59,6 +59,7 @@ from .runs import (
     run_recovery_hooks,
 )
 from .sessions import (
-    agent_session_kind, guard_history_part, owner_only_kinds, reaction_reasons, reserved_agents,
-    reserved_tools, session_created_locked, session_kind, suggestion_context, tool_restrictions,
+    agent_session_kind, evidence_kinds, guard_history_part, owner_only_kinds, reaction_reasons,
+    reserved_agents, reserved_tools, session_created_locked, session_kind, suggestion_context,
+    tool_restrictions,
 )

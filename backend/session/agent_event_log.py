@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import JSON, delete, event as sa_event, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.extensions import session_kind, transient_operation
+from agent.extensions import evidence_kinds, session_kind, transient_operation
 from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -1087,7 +1087,9 @@ _MODEL_SEED_KINDS = frozenset({"surface.seed", "surface.model_seed", "surface.mo
 # compaction replacement describes which projected Surface range its
 # summary shadows, while the compatible SQL Surface continues to keep
 # the visible transcript rows.  Fork lineage likewise never inserts or
-# removes a Message by itself.
+# removes a Message by itself.  These are the kernel's own: a product
+# registers the evidence kinds it appends at startup
+# (``KernelExtensions.add_evidence_kinds``).
 _EVIDENCE_EVENT_KINDS = frozenset({
     "turn.started",
     "turn.finished",
@@ -1097,51 +1099,12 @@ _EVIDENCE_EVENT_KINDS = frozenset({
     "surface.model_import",
     "provider.transcript",
     "model.requested",
-    "resource.runtime_requested",
-    "resource.observed",
     "attachment.delivery_failed",
     "session.forked",
     "inbox.accepted",
     "inbox.claimed",
     "inbox.canceled",
     "inbox.settled",
-    "assistant.submission.accepted",
-    "assistant.isolation.created",
-    "assistant.task.linked",
-    "assistant.queue.claimed",
-    "assistant.continuation.queued",
-    "assistant.continuation.resolved",
-    "assistant.continuation.sources_projected",
-    "assistant.budget.started",
-    "assistant.budget.request",
-    "assistant.budget.tool",
-    "assistant.task.changed",
-    "assistant.submission.applied",
-    "assistant.control.changed",
-    "assistant.request.changed",
-    "assistant.permission.asked",
-    "assistant.permission.closed",
-    "assistant.request.displayed",
-    "assistant.control.accepted",
-    "assistant.control.observed",
-    "assistant.control.resumed",
-    "assistant.control.blocked",
-    "assistant.execution.completed",
-    "assistant.result.accepted",
-    "assistant.result.processed",
-    "assistant.report.failed",
-    "assistant.report.sources_read",
-    "assistant.report.sources_projected",
-    "assistant.result.sources_read",
-    "assistant.history.read",
-    "assistant.business.read",
-    "assistant.message.committed",
-    "assistant.context.consumed",
-    "assistant.decision.proposed",
-    "assistant.decision.recorded",
-    "assistant.compaction.requested",
-    "assistant.compaction.consumed",
-    "assistant.compaction.committed",
 })
 # Digests of the newest prefixes, for a caller that compares two adjacent ones.
 _RECENT_DIGESTS = 256
@@ -1426,7 +1389,7 @@ class EventFold:
                 self.excluded_message_ids.update(excluded)
             return
 
-        if kind in _EVIDENCE_EVENT_KINDS:
+        if kind in _EVIDENCE_EVENT_KINDS or kind in evidence_kinds():
             return
         raise AgentEventProjectionError(f"unsupported Agent event kind: {kind}")
 

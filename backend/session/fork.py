@@ -13,15 +13,11 @@ from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
-from db.models.internal_part import InternalPart
 from db.models.message import Message as MessageORM
 from db.models.part import Part as PartORM
 from db.models.project import Project
-from session.event_append import (
-    append_agent_event_locked,
-    ensure_surface_seed_locked,
-    prepare_agent_event_write,
-)
+from session import transcript_writer
+from session.event_append import append_agent_event_locked, prepare_agent_event_write
 from session.event_fold import (
     model_excluded_message_ids,
     project_private_event_state,
@@ -219,6 +215,7 @@ async def clone_stable_event_prefix_locked(
         for source_part_id in source_part_ids
     }
     latest_created_at = now
+    copied: list[dict[str, Any]] = []
     for ordinal, state in enumerate(source_states):
         source_message_id = str(state["id"])
         message_id = message_id_map[source_message_id]
@@ -229,10 +226,9 @@ async def clone_stable_event_prefix_locked(
         )
         latest_created_at = max(latest_created_at, created_at)
         parent_id = state.get("parent_id")
-        row = MessageORM(
+        parts: list[dict[str, Any]] = []
+        copied.append(dict(
             id=message_id,
-            session_id=destination_row.id,
-            user_id=source_row.user_id,
             role=role,
             agent=state.get("agent"),
             model=state.get("model") if role == "user" else None,
@@ -249,8 +245,8 @@ async def clone_stable_event_prefix_locked(
             format=deepcopy(state.get("format")),
             structured=deepcopy(state.get("structured")),
             created_at=created_at,
-        )
-        db.add(row)
+            parts=parts,
+        ))
         for part_state in state.get("parts") or []:
             if not isinstance(part_state, Mapping):
                 continue
@@ -269,21 +265,17 @@ async def clone_stable_event_prefix_locked(
                 message_id_map=message_id_map,
                 part_id_map=part_id_map,
             )
-            db.add(PartORM(
+            parts.append(dict(
                 id=part_id,
-                message_id=message_id,
-                session_id=destination_row.id,
-                user_id=source_row.user_id,
                 type=str(part_state.get("type") or data.get("type") or "text"),
                 data=data,
                 **identity_by_part.get(source_part_id, {}),
                 created_at=_created_at(part_state.get("created_at"), created_at),
             ))
-    await db.flush()
 
     # The seed is the complete child Surface image. The imports that follow
     # are model-private or model-only; public projection stays row-identical.
-    await ensure_surface_seed_locked(db, destination_row)
+    await transcript_writer.append(db, destination_row, transcript_writer.SurfaceCopied(tuple(copied)))
     for source_event in source_events:
         replacement = _remap_replacement_for_child(
             source_event,
@@ -351,36 +343,10 @@ async def clone_stable_event_prefix_locked(
             "created_at": record.created_at,
         }
         imported_provider_replay.append(imported)
-        db.add(InternalPart(
-            id=imported_id,
-            session_id=destination_row.id,
-            message_id=imported_message_id,
-            user_id=source_row.user_id,
-            kind=record.kind,
-            capability_key_digest=record.capability_key_digest,
-            response_chain_id=record.response_chain_id,
-            stream_seq=record.stream_seq,
-            origin_seq=imported_origin_seq,
-            dedupe_key=None,
-            data=deepcopy(record.data),
-            created_at=_created_at(record.created_at, now),
-        ))
         imported_origin_seq += 1
-    if imported_provider_replay:
-        await db.flush()
-        await append_agent_event_locked(
-            db,
-            destination_row,
-            kind="surface.model_import",
-            payload={
-                "model": {
-                    "version": 1,
-                    "part_replay": {},
-                    "provider_replay": imported_provider_replay,
-                }
-            },
-            idempotency_key=f"fork-model-import:{destination_row.id}",
-        )
+    await transcript_writer.append(db, destination_row, transcript_writer.ProviderReplayImported(
+        tuple(imported_provider_replay), idempotency_key=f"fork-model-import:{destination_row.id}",
+    ))
     part_map_digest = hashlib.sha256(json.dumps(
         part_id_map,
         ensure_ascii=True,

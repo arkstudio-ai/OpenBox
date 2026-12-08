@@ -178,12 +178,14 @@ class ProviderReplayAdded:
 
 @dataclass(frozen=True, slots=True)
 class ProviderReplayImported:
-    """Private provider replay copied into a Session (a fork): its rows' columns.
+    """Private provider replay copied into a Session (a fork).
 
-    Appended as one ``surface.model_import`` under ``idempotency_key``.
+    ``records`` are the items as its one ``surface.model_import`` event
+    carries them (``private_provider_state``); a row is inserted for each.
+    The event is appended under ``idempotency_key``.
     """
 
-    rows: tuple[Mapping[str, Any], ...]
+    records: tuple[Mapping[str, Any], ...]
     idempotency_key: str
 
 
@@ -507,13 +509,17 @@ async def _add_provider_replay(db, session_row, change: ProviderReplayAdded, run
 
 
 async def _import_provider_replay(db, session_row, change: ProviderReplayImported) -> None:
-    from session.event_append import append_agent_event_locked, private_provider_state
+    from session.event_append import append_agent_event_locked
 
-    rows = [InternalPart(session_id=session_row.id, user_id=session_row.user_id, **columns)
-            for columns in change.rows]
-    if not rows:
+    if not change.records:
         return
-    db.add_all(rows)
+    now = datetime.now(timezone.utc)
+    db.add_all([InternalPart(
+        session_id=session_row.id,
+        user_id=session_row.user_id,
+        **{key: deepcopy(value) for key, value in record.items() if key != "created_at"},
+        created_at=_stored_time(record.get("created_at"), now),
+    ) for record in change.records])
     await db.flush()
     await append_agent_event_locked(
         db,
@@ -522,10 +528,23 @@ async def _import_provider_replay(db, session_row, change: ProviderReplayImporte
         payload={"model": {
             "version": 1,
             "part_replay": {},
-            "provider_replay": [private_provider_state(row) for row in rows],
+            "provider_replay": [deepcopy(dict(record)) for record in change.records],
         }},
         idempotency_key=change.idempotency_key,
     )
+
+
+def _stored_time(value: Any, fallback: datetime) -> datetime:
+    """An event's ISO time as a row column (``fallback`` when it has none)."""
+    if not isinstance(value, str):
+        return fallback
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return fallback
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 async def _copy_surface(db, session_row, change: SurfaceCopied) -> None:

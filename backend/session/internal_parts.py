@@ -584,15 +584,10 @@ async def save_internal_part(
                 data=clean_data,
                 created_at=datetime.now(timezone.utc),
             )
-            db.add(row)
-            await db.flush()
-            from session.event_append import append_provider_replay_event_locked
+            from session import transcript_writer
 
-            await append_provider_replay_event_locked(
-                db,
-                session_row,
-                row,
-                run_fence=run_fence,
+            await transcript_writer.append(
+                db, session_row, transcript_writer.ProviderReplayAdded(row), run_fence=run_fence,
             )
             _call_fault(_fault_injector, "after_insert")
             session_row.tool_exposure_state = state

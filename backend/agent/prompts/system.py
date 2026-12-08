@@ -14,6 +14,9 @@ from typing import Iterable
 from agent.prompts.base import compose_base_prompt
 from agent.prompts.sections import browser_challenge, has_browser_tools, on_demand_internet_and_browser
 
+#: The agents whose prompt is this one (agent/agent.py); every other agent has its own.
+BASE_PROMPT_AGENTS = frozenset({"build", "plan"})
+
 
 _INTERNET_AND_BROWSER = """\
 # Internet Research & Browser Use

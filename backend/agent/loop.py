@@ -1225,7 +1225,6 @@ async def _build_step_system(r: _Run) -> "_StepFlow | None":
         user_id=r.user_id,
         project_id=r.session.project_id or "",
         workspace_id=r.session.workspace_id,
-        sandbox=r.sandbox,
         include_user_memory=not isolated and not any(c.replaces_user_context for c in request_material.contributions),
         memory_isolated=isolated,
         session_kind=r.session.kind,
@@ -2751,7 +2750,6 @@ async def _build_system_prompt(
     user_id: str = "",
     project_id: str = "",
     workspace_id: str = "",
-    sandbox=None,
     include_user_memory: bool = True,
     memory_isolated: bool = False,
     session_kind: str | None = None,
@@ -2762,23 +2760,29 @@ async def _build_system_prompt(
 ) -> list[str]:
     """Build the system prompt for an LLM call.
 
-    Includes agent prompt, environment info, and instruction files.
-    The build and plan agents share the base prompt (agent/prompts/system.py).
+    The agent's prompt, the instruction files, then the registered sections
+    by order: the workspace's (sandbox/prompt.py, environment first), the
+    account identity, the persona, memory, the project brief. The build and
+    plan agents share the base prompt (agent/prompts/system.py).
     ``prompt_tool_ids`` is the agent's static eligible tool set; the base
     prompt's tool-specific text is gated on it.
     """
+    from agent.extensions import PROMPT_ORDER_PROJECT_BRIEF, PromptRequest, render_prompt_sections
+    from agent.prompts.system import BASE_PROMPT_AGENTS
+    from agent.subagent_authority import current_frozen_subagent_agent
+
     locale = device_locale or DeviceLocale()
     local_now = locale.now()
     calendar = f"Today's date: {local_now.date().isoformat()}"
     if locale.timezone:
         calendar += f"\nUser's time zone: {locale.timezone}."
-
-    from agent.extensions import PROMPT_ORDER_PROJECT_BRIEF, PromptRequest, render_prompt_sections
+    base_prompt = agent_def.name in BASE_PROMPT_AGENTS
+    frozen_subagent = current_frozen_subagent_agent(agent_def.name)
     prompt_request = PromptRequest(
         agent_name=agent_def.name, model_id=model_id, user_id=user_id, project_id=project_id,
         workspace_id=workspace_id, session_kind=session_kind, memory_isolated=memory_isolated,
         include_user_memory=include_user_memory, carries_settings=memory_packet, calendar=calendar,
-        language=locale.language,
+        language=locale.language, workdir=workdir, base_prompt=base_prompt and frozen_subagent is None,
     )
     # An agent bound to a session kind (the personal assistant) gets the whole
     # prompt its kind assembles (agent.extensions.SessionKindPolicy.system_prompt).
@@ -2789,97 +2793,35 @@ async def _build_system_prompt(
             return bound_prompt
 
     parts = []
-
-    # Agent-specific prompt:
-    # - Build/plan agents use the base prompt for their eligible tools
-    # - Other agents (explore, title, compaction) use their own static prompts
-    from agent.subagent_authority import current_frozen_subagent_agent
-
-    frozen_subagent = current_frozen_subagent_agent(agent_def.name)
     if frozen_subagent is not None and frozen_subagent.prompt:
         # A descriptor-bound Task preset is already the exact accepted system
         # prompt plus persona overlay. Names such as build/plan must not route
         # around that durable composition on a cold worker.
         parts.append(frozen_subagent.prompt)
-    elif agent_def.name in ("build", "plan"):
+    elif base_prompt:
         from agent.prompts.system import get_system_prompt
         parts.append(get_system_prompt(
             model_id, workspace_id=workspace_id or None, tool_ids=prompt_tool_ids,
             model_invocable_skills=model_invocable_skills,
         ))
     elif agent_def.prompt:
+        # Other agents (explore, title, a config-defined one) use their own static prompts.
         parts.append(agent_def.prompt)
     else:
         parts.append("You are a helpful AI coding assistant.")
 
-    config = None
     # Load instruction files (AGENTS.md, CLAUDE.md, etc.)
     try:
         from session.instruction import instruction_system_with_config
         from core.config import get_config
-        config = get_config()
-        instructions = await instruction_system_with_config(config, discover_local=False)
+        instructions = await instruction_system_with_config(get_config(), discover_local=False)
         parts.extend(instructions)
     except Exception as e:
         log.debug(f"Could not load instruction files: {e}")
 
-    # Environment info (separate part for cache control purposes)
-    sandbox_provider = str(
-        getattr(config, "sandbox_provider", "docker") or "docker"
-    ).lower()
-    if sandbox_provider == "wuying":
-        platform = "linux (Alibaba Cloud Wuying workstation)"
-        access = "action-server managed workspace access"
-        package_managers = "pip and npm/npx; system packages depend on workspace policy"
-    else:
-        platform = "linux (Docker sandbox)"
-        access = "sandbox-scoped user access"
-        package_managers = "apt-get, pip, npm/npx (subject to sandbox policy)"
-
-    env_info = (
-        f"You are powered by the model {model_id}.\n"
-        f"<env>\n"
-        f"  Platform: {platform}\n"
-        f"  Shell: bash\n"
-        f"  Access: {access}\n"
-        f"  Package managers: {package_managers}\n"
-        f"  Pre-installed: python3, pip, git, curl, wget, jq, build-essential\n"
-        f"  Network: internet access available\n"
-        f"  Working directory: {workdir}\n"
-        f"  {calendar}\n"
-        f"</env>"
-    )
-    parts.append(env_info)
-    from sandbox.managed_cache import enabled as managed_cache_enabled
-    if managed_cache_enabled():
-        parts.append(
-            "<local_files>\n"
-            "OSS is the durable source for attachments and completed media. Download an asset only when needed; "
-            "its stable path includes asset_id under /workspace/.openbox/cache/assets/. "
-            "Use $TMPDIR for processing inputs, extracted frames and temporary downloads. "
-            "Write final renders/deliverables into $OPENBOX_PENDING_ROOT, so a crash before share_file can recover them. "
-            "Keep source code and configuration in the project. Upload completed deliverables with share_file "
-            "before finishing the task; the platform protects uploads in /workspace/.openbox/pending/. "
-            "Do not manually clear pending. Completed task cache may be reclaimed; rematerialize an asset by "
-            "asset_id if its cached path is gone. A low-space refusal means defer large jobs until reclamation succeeds.\n"
-            "</local_files>"
-        )
-    if agent_def.name in ("build", "plan") and frozen_subagent is None:
-        parts.append(
-            "<task_execution>\n"
-            "Match the workflow to the user's deliverable. A workspace may contain ordinary documents, "
-            "tables or media and is not necessarily a code repository. Repository exploration, git status/log, "
-            "builds and code tests apply only when relevant to the requested software or version-control work. "
-            "Do not add them to ordinary file creation. Automatic change snapshots are managed by the platform. "
-            "Use known paths and prior tool receipts; search only for information actually missing. "
-            "After writing an artifact, verify its required content or behavior once with the appropriate tool. "
-            "When the result is verified, deliver it; repeat checks only after a change, failure or new uncertainty.\n"
-            "</task_execution>"
-        )
-
-    # Plugin sections (agent/extensions.py) ordered below the project brief
-    # render here, after the static parts: first the account identity of the
-    # user's own chats (assistant/session_kind.py, order 0); the rest render last.
+    # Sections below the project brief render first: the workspace's
+    # (environment, local files, how to work in it), then the account identity
+    # of the user's own chats (assistant/session_kind.py, order 0), the persona.
     parts.extend(await render_prompt_sections(prompt_request, stop=PROMPT_ORDER_PROJECT_BRIEF))
 
     # The owner's project brief (project/plugin.py, at PROMPT_ORDER_PROJECT_BRIEF)

@@ -216,6 +216,11 @@ class PromptRequest:
     #: The kernel's calendar line (date, time zone, accepted time) and the device language.
     calendar: str = ""
     language: str | None = None
+    #: The sandbox working directory of the run.
+    workdir: str = "/workspace"
+    #: The agent's prompt is the base prompt (agent/prompts/system.py): build and
+    #: plan, not a Task preset that carries its own accepted prompt.
+    base_prompt: bool = False
 
 
 class PromptSection(Protocol):

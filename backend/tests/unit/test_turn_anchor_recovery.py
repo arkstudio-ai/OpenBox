@@ -9,7 +9,7 @@ from core.identifier import ascending
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.message import Message
-from session import event_append
+from session import transcript_writer
 from session.event_fold import AgentEventProjectionError
 from session.request_checkpoint import load_canonical_model_surface
 from session.tail_repair import repair_canonical_tail
@@ -105,7 +105,7 @@ async def test_existing_unanchored_resume_is_readable_without_rewriting_events(m
     try:
         # Reproduce the immutable production history written by the old code.
         with monkeypatch.context() as patch:
-            patch.setattr(event_append, "_logical_turn_id_locked", old_turn_fallback)
+            patch.setattr(transcript_writer, "_logical_turn_id", old_turn_fallback)
             assistant = await create_assistant_message(
                 session_id, steer_id, user_id=user_id, run_fence=fence,
             )

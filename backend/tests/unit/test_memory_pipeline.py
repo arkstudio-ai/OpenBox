@@ -22,7 +22,8 @@ from db.models.workspace import Workspace, WorkspaceMember
 from memory import jobs, service
 from memory.extraction import ConfiguredMemoryExtractor, ExtractionProviderError, ExtractionSchemaError, MemoryExtractionWorker, validate_proposals
 from models.message import TextPart
-from session.event_append import append_surface_remove_locked, prepare_agent_event_write
+from session.event_append import prepare_agent_event_write
+from session.transcript_writer import _append_removal
 from session.session import create_assistant_message, save_part, update_message_info
 
 
@@ -241,7 +242,7 @@ async def test_direct_regeneration_freezes_original_user_on_new_branch(monkeypat
     trigger = (await inbox.get_inbox_item(accepted.id, user_id=seed[0])).message_id
     async with get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id=seed[3], user_id=seed[0], run_fence=None)
-        await append_surface_remove_locked(db, owner, message_ids=[original.id])
+        await _append_removal(db, owner, message_ids=[original.id])
     lease = await reserve_run(seed[3], seed[0], trigger_message_id=trigger)
     fence = (seed[3], lease.run_id, lease.generation)
     try:
@@ -315,7 +316,7 @@ async def test_source_edit_and_abandoned_branch_cancel_old_commit(monkeypatch):
         await jobs.commit_extraction(lease, frozen, validate_proposals(_proposal(frozen), frozen))
     async with get_db_session() as db:
         session = await prepare_agent_event_write(db, session_id=seed[3], user_id=seed[0], run_fence=None)
-        await append_surface_remove_locked(db, session, message_ids=[assistant.id])
+        await _append_removal(db, session, message_ids=[assistant.id])
     with pytest.raises(jobs.ExtractionSourceInvalid, match="branch_abandoned"):
         await jobs.read_extraction_input(lease)
 
@@ -406,7 +407,7 @@ async def test_backfill_preview_omits_unavailable_frozen_boundaries(monkeypatch,
             await db.execute(update(Session).where(Session.id == seed[3]).values(is_deleted=True))
         elif change == "branch_removed":
             owner = await prepare_agent_event_write(db, session_id=seed[3], user_id=seed[0], run_fence=None)
-            await append_surface_remove_locked(db, owner, message_ids=[assistant.id])
+            await _append_removal(db, owner, message_ids=[assistant.id])
         else:
             receipt = await db.scalar(select(MemoryTurnCompletion).where(MemoryTurnCompletion.session_id == seed[3]))
             part = await db.get(Part, receipt.source_boundaries[0]["part_id"])

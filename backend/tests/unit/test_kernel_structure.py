@@ -3,7 +3,7 @@ import ast
 
 import pytest
 
-from tests.unit.test_kernel_import_direction import BACKEND, _Visitor, canonical_module
+from tests.unit.test_kernel_import_direction import BACKEND, NOT_LAYERED, _python_files, _Visitor, canonical_module
 
 
 def test_registered_interfaces_and_phase_state_stay_bounded():
@@ -150,3 +150,39 @@ def reverse_imports():
 def test_internal_reverse_imports_stay_bounded():
     expected = set((BACKEND / "tests/unit/kernel_agent_directions.txt").read_text().splitlines())
     assert reverse_imports() == expected
+
+
+#: Event kinds whose fold step writes transcript rows: Message and Part events
+#: (``event_fold.surface_delta``), removals, provider replay and its imports.
+_TRANSCRIPT_KINDS = frozenset({
+    "message.created", "message.updated", "part.created", "part.updated",
+    "step.started", "step.finished", "tool.called", "tool.updated", "tool.result",
+    "surface.messages_removed", "provider.transcript", "surface.model_import",
+})
+
+
+def test_only_the_transcript_writer_writes_the_transcript():
+    """Message and Part rows and their events are written by session.transcript_writer alone.
+
+    Anything else constructs no ``db.models`` Message or Part row and appends
+    none of their event kinds; it hands the writer a change instead.
+    """
+    offenders = []
+    for path in _python_files(BACKEND):
+        relative = path.relative_to(BACKEND)
+        if relative.parts[0] in NOT_LAYERED or relative.as_posix() == "session/transcript_writer.py":
+            continue
+        tree = ast.parse(path.read_text(), filename=str(path))
+        rows = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+                and node.module in {"db.models.message", "db.models.part"}
+                for alias in node.names if alias.name in {"Message", "Part"}}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id in rows:
+                offenders.append(f"{relative}:{node.lineno} constructs a {node.func.id} row")
+            offenders.extend(
+                f"{relative}:{node.lineno} appends {keyword.value.value}" for keyword in node.keywords
+                if keyword.arg == "kind" and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value in _TRANSCRIPT_KINDS)
+    assert not offenders, "Write the transcript through session.transcript_writer.append:\n" + "\n".join(offenders)

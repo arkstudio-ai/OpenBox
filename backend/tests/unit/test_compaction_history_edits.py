@@ -11,10 +11,8 @@ from api import sessions as routes
 from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
-from session.event_append import (
-    append_surface_remove_locked,
-    prepare_agent_event_write,
-)
+from session.event_append import prepare_agent_event_write
+from session.transcript_writer import _append_removal
 from session.request_checkpoint import load_canonical_model_surface
 from session.event_range import finalize_compaction_replacement, freeze_compaction_event_range
 from session.session import (
@@ -106,7 +104,7 @@ async def _remove_like_old_regenerate(session_id: str, user_id: str, message_ids
     """What regenerate stored for a summary id before it refused one."""
     async with get_db_session() as db:
         row = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
-        await append_surface_remove_locked(db, row, message_ids=message_ids)
+        await _append_removal(db, row, message_ids=message_ids)
         await db.execute(Part.__table__.delete().where(Part.message_id.in_(message_ids)))
         await db.execute(Message.__table__.delete().where(Message.id.in_(message_ids)))
 

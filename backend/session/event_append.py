@@ -4,6 +4,8 @@
 (``session.event_fold`` folds it). Every mutation is appended in the same
 owner/fenced transaction as its read-model write: ``prepare_agent_event_write``
 takes that fence, ``append_agent_event_locked`` appends one event under it.
+A change to the transcript rows and its events is written by
+``session.transcript_writer`` alone; other events here are evidence.
 
 Legacy Sessions are upgraded lazily: their current relational Surface is
 captured once, followed by one private model seed.  After that boundary no
@@ -26,7 +28,7 @@ from typing import Any
 from sqlalchemy import JSON, event as sa_event, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.extensions import session_kind, transient_operation
+from agent.extensions import transient_operation
 from core.identifier import ascending
 from db.models.agent_event import AgentEvent
 from db.models.internal_part import InternalPart
@@ -339,7 +341,8 @@ async def prepare_agent_event_write(
 # - ``logged``: Sessions whose log it has seen non-empty (seeded, or found with
 #   an event); ``ensure_surface_seed_locked`` has nothing more to do for them.
 # - ``run_turns``: the logical turn of a (Session, run, generation), from its
-#   first ``turn.started``. A later event cannot precede that one.
+#   first ``turn.started`` (the transcript writer's). A later event cannot
+#   precede that one.
 #
 # Both are forgotten when the transaction (or a savepoint) ends. Forgetting is
 # always safe; it costs one more read.
@@ -665,252 +668,4 @@ async def ensure_model_seed_locked(
         kind="surface.model_seed",
         payload={"model": model},
         idempotency_key=f"surface-model-seed:{MODEL_SURFACE_SCHEMA_VERSION}",
-    )
-
-
-async def append_message_events_locked(
-    db: AsyncSession,
-    session_row: Session,
-    message: Message,
-    *,
-    operation: str,
-    run_fence: RunFence | None,
-    logical_turn_id: str | None = None,
-) -> tuple[AgentEvent, ...]:
-    if operation not in {"created", "updated"}:
-        raise ValueError("unsupported Message event operation")
-    safe_error = sanitize_message_error(message.error)
-    if message.error != safe_error:
-        message.error = safe_error
-        await db.flush()
-    state = public_message_state(message)
-    turn_id = await _logical_turn_id_locked(
-        db,
-        session_row,
-        message,
-        run_fence=run_fence,
-        explicit_turn_id=logical_turn_id,
-    )
-    events: list[AgentEvent] = []
-    # A server interruption note records the prior stop. It is context for the
-    # next prompt, not another accepted prompt requiring an Assistant answer.
-    assistant_stop_note = False
-    if (not session_kind(session_row).interruption_note_opens_turn and message.role == "user"
-            and str(message.client_message_id or "").startswith("tabort:")):
-        bodies = list((await db.scalars(select(Part.data).where(Part.message_id == message.id,
-            Part.session_id == session_row.id, Part.user_id == session_row.user_id, Part.type == "text"))).all())
-        assistant_stop_note = bool(bodies) and all(
-            body.get("synthetic") is True and body.get("origin") == "system_recovery" for body in bodies)
-    if operation == "created" and message.role == "user" and not assistant_stop_note:
-        existing_start = None
-        if run_fence is not None:
-            _, run_id, generation = run_fence
-            existing_start = (await db.execute(select(AgentEvent.id).where(
-                AgentEvent.session_id == session_row.id,
-                AgentEvent.run_id == run_id,
-                AgentEvent.generation == generation,
-                AgentEvent.kind == "turn.started",
-                AgentEvent.turn_id == turn_id,
-            ).limit(1))).scalar_one_or_none()
-        if existing_start is None:
-            events.append(await append_agent_event_locked(
-                db,
-                session_row,
-                kind="turn.started",
-                payload={"message_id": message.id},
-                run_fence=run_fence,
-                turn_id=turn_id,
-                message_id=message.id,
-            ))
-    events.append(await append_agent_event_locked(
-        db,
-        session_row,
-        kind=f"message.{operation}",
-        payload={"message": state},
-        run_fence=run_fence,
-        turn_id=turn_id,
-        message_id=message.id,
-    ))
-    terminal = message.role == "assistant" and (
-        bool(message.error)
-        or (
-            message.finish is not None
-            and message.finish not in {"tool_calls", "tool-calls", "compact"}
-        )
-    )
-    if operation == "updated" and terminal:
-        events.append(await append_agent_event_locked(
-            db,
-            session_row,
-            kind="turn.finished",
-            payload={
-                "message_id": message.id,
-                "finish": message.finish,
-                "error": deepcopy(message.error),
-            },
-            run_fence=run_fence,
-            turn_id=turn_id,
-            message_id=message.id,
-        ))
-    return tuple(events)
-
-
-async def _logical_turn_id_locked(
-    db: AsyncSession,
-    session_row: Session,
-    message: Message,
-    *,
-    run_fence: RunFence | None,
-    explicit_turn_id: str | None = None,
-) -> str:
-    """Resolve one stable logical Turn across Inbox step boundaries."""
-    if explicit_turn_id is not None:
-        if not explicit_turn_id or len(explicit_turn_id) > 256:
-            raise ValueError("logical turn id must be 1..256 characters")
-        return explicit_turn_id
-    if run_fence is not None:
-        _, run_id, generation = run_fence
-        run_turns = _log_memo(db).run_turns
-        if (session_row.id, run_id, generation) in run_turns:
-            return run_turns[session_row.id, run_id, generation]
-        started = (await db.execute(select(AgentEvent.turn_id).where(
-            AgentEvent.session_id == session_row.id,
-            AgentEvent.run_id == run_id,
-            AgentEvent.generation == generation,
-            AgentEvent.kind == "turn.started",
-            AgentEvent.turn_id.is_not(None),
-        ).order_by(AgentEvent.sequence).limit(1))).scalar_one_or_none()
-        if started:
-            run_turns[session_row.id, run_id, generation] = str(started)
-            return str(started)
-    # A question resume has a fresh run but still answers the same logical
-    # turn. Its parent can be a later Inbox steer inside that turn, so the
-    # parent Message id is not necessarily the turn id.
-    anchor_id = message.id if message.role == "user" else message.parent_id
-    if anchor_id:
-        inherited = (await db.execute(select(AgentEvent.turn_id).where(
-            AgentEvent.session_id == session_row.id,
-            AgentEvent.user_id == session_row.user_id,
-            AgentEvent.message_id == anchor_id,
-            AgentEvent.kind.in_(("turn.started", "message.created")),
-            AgentEvent.turn_id.is_not(None),
-        ).order_by(AgentEvent.sequence).limit(1))).scalar_one_or_none()
-        if inherited:
-            return str(inherited)
-    return message.id if message.role == "user" else (message.parent_id or message.id)
-
-
-async def append_part_event_locked(
-    db: AsyncSession,
-    session_row: Session,
-    part: Part,
-    message: Message,
-    *,
-    operation: str,
-    run_fence: RunFence | None,
-) -> AgentEvent:
-    if operation not in {"created", "updated"}:
-        raise ValueError("unsupported Part event operation")
-    if (
-        part.session_id != session_row.id
-        or part.user_id != session_row.user_id
-        or part.message_id != message.id
-    ):
-        raise AgentEventProjectionError("Part event crosses its Session owner")
-    safe_data = sanitize_public_part_data(
-        public_part_data(deepcopy(part.data or {}))
-    )
-    if part.data != safe_data:
-        part.data = safe_data
-        await db.flush()
-    state = public_part_state(part)
-    data = state["data"]
-    part_type = str(data.get("type") or part.type)
-    turn_id = await _logical_turn_id_locked(
-        db,
-        session_row,
-        message,
-        run_fence=run_fence,
-    )
-    step_id: str | None = message.id if message.role == "assistant" else None
-    tool_call_id: str | None = None
-    if part_type == "step-start":
-        kind = "step.started"
-    elif part_type == "step-finish":
-        kind = "step.finished"
-    elif part_type == "tool":
-        raw_call_id = str(data.get("call_id") or part.id)
-        tool_call_id = raw_call_id if len(raw_call_id) <= 256 else hashlib.sha256(
-            raw_call_id.encode("utf-8")
-        ).hexdigest()
-        status = getattr(data.get("status"), "value", data.get("status"))
-        if status in {"completed", "error"}:
-            kind = "tool.result"
-        elif operation == "created":
-            kind = "tool.called"
-        else:
-            kind = "tool.updated"
-    else:
-        kind = f"part.{operation}"
-    return await append_agent_event_locked(
-        db,
-        session_row,
-        kind=kind,
-        payload={
-            "part": state,
-            "model": {"tool_identity": private_part_state(part)},
-        },
-        run_fence=run_fence,
-        turn_id=turn_id,
-        step_id=step_id,
-        message_id=message.id,
-        part_id=part.id,
-        tool_call_id=tool_call_id,
-    )
-
-
-async def append_surface_remove_locked(
-    db: AsyncSession,
-    session_row: Session,
-    *,
-    message_ids: Sequence[str],
-    run_fence: RunFence | None = None,
-) -> AgentEvent:
-    ordered = list(message_ids)
-    if not ordered or len(set(ordered)) != len(ordered):
-        raise ValueError("Surface removal ids must be non-empty and unique")
-    return await append_agent_event_locked(
-        db,
-        session_row,
-        kind="surface.messages_removed",
-        payload={"message_ids": ordered},
-        run_fence=run_fence,
-        message_id=ordered[0],
-    )
-
-
-async def append_provider_replay_event_locked(
-    db: AsyncSession,
-    session_row: Session,
-    row: InternalPart,
-    *,
-    run_fence: RunFence | None,
-) -> AgentEvent:
-    """Append one private provider replay item in its SQL insert transaction."""
-    if (
-        row.session_id != session_row.id
-        or row.user_id != session_row.user_id
-        or row.kind == "tool_reveal"
-    ):
-        raise AgentEventProjectionError("provider replay crosses its Session owner")
-    replay = private_provider_state(row)
-    return await append_agent_event_locked(
-        db,
-        session_row,
-        kind="provider.transcript",
-        payload={"provider_replay": replay},
-        run_fence=run_fence,
-        message_id=row.message_id,
-        part_id=row.id,
-        idempotency_key=f"provider-replay:{row.id}",
     )

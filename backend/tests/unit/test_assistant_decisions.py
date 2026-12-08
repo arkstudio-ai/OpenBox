@@ -208,12 +208,12 @@ async def test_failure_or_missing_evidence_never_commits_a_decision(monkeypatch,
                 source.data = {**source.data, "text": "Replaced original"}
         if failure == "rollback":
             import session.transcript_writer as event_log
-            original = event_log.append_message_events_locked
+            original = event_log._append_message_events
             async def fail(*args, **kwargs):
                 if args[2].finish == "stop":
                     raise RuntimeError("fault before answer commit")
                 return await original(*args, **kwargs)
-            monkeypatch.setattr(event_log, "append_message_events_locked", fail)
+            monkeypatch.setattr(event_log, "_append_message_events", fail)
         if failure == "error":
             answer.finish, answer.error = "error", {"name": "TestFailure", "message": "Provider failed"}
             await update_message_info(answer, user_id=ctx.user_id, run_fence=ctx.run_fence)

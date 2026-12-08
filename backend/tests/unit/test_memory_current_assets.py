@@ -17,7 +17,8 @@ from memory.read_contract import (
     check_asset_read, current_input_assets, memory_turn, permits, set_memory_read_budget, set_memory_turn,
 )
 from models.message import FilePart
-from session.event_append import append_surface_remove_locked, prepare_agent_event_write
+from session.event_append import prepare_agent_event_write
+from session.transcript_writer import _append_removal
 from session.session import create_assistant_message, create_session, save_part
 from tests.unit.assistant_helpers import finish, projected_request
 from tests.unit.test_assistant_assets import asset_for
@@ -195,7 +196,7 @@ async def test_bound_capability_rechecks_revoked_asset_and_original_evidence(mon
             elif change == "session_deleted": (await db.get(Session, ctx.session_id)).is_deleted = True
             elif change == "message_removed":
                 session = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id, run_fence=ctx.run_fence)
-                await append_surface_remove_locked(db, session, message_ids=[value.turn.turn_id], run_fence=ctx.run_fence)
+                await _append_removal(db, session, message_ids=[value.turn.turn_id], run_fence=ctx.run_fence)
             elif change == "text_origin": text.data = {**text.data, "origin": "unknown"}
             elif change == "text_actor": text.data = {**text.data, "origin_ref": {"actor_user_id": value.other}}
             elif change == "text_synthetic": text.data = {**text.data, "synthetic": True}

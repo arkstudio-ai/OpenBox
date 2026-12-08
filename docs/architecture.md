@@ -41,7 +41,7 @@ Light 为海报、视频等制作会话选择工作流，将按钮动作、工�
 
 输入触发的任务关联、审核基线、审批和结果写入使用调用方已有的数据库事务。失败回滚后，重试沿用原输入和运行标识。恢复钩子分三个阶段，依次在回收过期 Driver 前、唤醒 Inbox 前、对账外部副作用前执行。[Inbox 事务事件](../backend/agent/extensions/inbox.py) · [Assistant 恢复](../backend/assistant/recovery_hooks.py) · [恢复服务](../backend/agent/recovery_service.py)
 
-Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：Fork 出的会话没有原会话的提问检查点，复制过去的等待卡片在子会话里标为已取消，原会话照旧等待回答。持有旧 generation 的执行者不能再写入结果。已发往远端的图片请求按稳定操作标识检查账本，结果未知进入人工核对。视频转存重试复用已支付任务的结果。[会话事件](../backend/session/agent_event_log.py) · [副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
+Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：Fork 出的会话没有原会话的提问检查点，复制过去的等待卡片在子会话里标为已取消，原会话照旧等待回答。持有旧 generation 的执行者不能再写入结果。已发往远端的图片请求按稳定操作标识检查账本，结果未知进入人工核对（[列出待核对的记录](DEPLOY.md#七列出待人工核对的外部副作用)）。视频转存重试复用已支付任务的结果。[会话事件](../backend/session/agent_event_log.py) · [副作用账本](../backend/agent/effect_ledger.py) · [媒体通道与恢复](media.md)
 
 ## 验证与迁移记录
 

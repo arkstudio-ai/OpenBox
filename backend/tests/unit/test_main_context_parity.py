@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import update
 
-from agent.compaction import create_compaction, process_compaction
+from agent.context.compaction import create_compaction, process_compaction
 from api import sessions as api
 from db.base import get_db_session
 from db.models.message import Message
@@ -42,7 +42,7 @@ async def test_long_history_compaction_preserves_counters_pages_and_trace(state,
         }}
 
     projection = AsyncMock()
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     monkeypatch.setattr("session.session.record_projection_in_tx", projection)
     assert await process_compaction(
         "s1", await get_messages("s1", user_id="u1"), "openai/test", auto=False, user_id="u1",
@@ -99,7 +99,7 @@ async def test_failed_compaction_preserves_history_and_records_failure(state, mo
     async def provider(**kwargs):
         yield {"type": "error", "error": "temporary failure"}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     monkeypatch.setattr("trajectory.record", record)
     assert await process_compaction("s1", before, "openai/test", auto=False, user_id="u1") == "stop"
     visible = await filter_compacted(await get_messages("s1", user_id="u1"))
@@ -139,7 +139,7 @@ async def test_first_long_turn_can_compact_before_a_final_answer(state, monkeypa
             yield {"type": "text_delta", "text": "Continue the original request using the findings."}
             yield {"type": "finish", "usage": {"input": 900, "output": 10}}
 
-        monkeypatch.setattr("agent.llm.stream_llm", provider)
+        monkeypatch.setattr("agent.model.llm.stream_llm", provider)
         assert await process_compaction(
             "s1", await get_messages("s1", user_id="u1"), "openai/test",
             auto=True, user_id="u1", run_fence=fence,

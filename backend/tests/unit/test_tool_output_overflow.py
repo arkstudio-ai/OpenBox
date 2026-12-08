@@ -197,14 +197,12 @@ async def test_outbox_projections_never_reach_a_sandbox(tuning, monkeypatch):
         return await real(text, ctx)
 
     monkeypatch.setattr(truncation, "bound_tool_output", spy)
-    from agent import subagent_runtime, task_handoff
+    from agent import subagent_runtime
 
-    handoff = await task_handoff._project_result({"output": LONG, "metadata": {}})
-    subagent = await subagent_runtime._project_result({"output": LONG, "metadata": {}})
-    assert seen == [None, None]
-    for projected in (handoff, subagent):
-        assert projected["output"] == (await truncate_output(LONG)).content
-        assert projected["metadata"]["truncated"] is True
+    projected = await subagent_runtime._project_result({"output": LONG, "metadata": {}})
+    assert seen == [None]
+    assert projected["output"] == (await truncate_output(LONG)).content
+    assert projected["metadata"]["truncated"] is True
 
 
 async def test_simple_namespace_contexts_fall_back(tuning):

@@ -16,7 +16,7 @@ def to_llm_messages(
     user_prefixes: Mapping[str, str] | None = None,
     user_positions: dict[str, int] | None = None,
 ) -> list[dict]:
-    """Convert internal messages to LLM API format (``agent.message_projection``).
+    """Convert internal messages to LLM API format (``agent.context.message_projection``).
 
     Every message's parts first pass the guards of the layers above the
     kernel: transient memory bodies and a session kind's reads (the

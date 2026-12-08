@@ -118,9 +118,10 @@ def _harness(monkeypatch, scenario: str):
     environment, so every checkout measures the same thing.
     """
     import litellm
-    from agent import llm, loop, processor
+    from agent import loop, processor
+    from agent.model import llm
     from agent.agent import AgentDef
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from core.config import MemoryConfig, OpenBoxConfig
 
     config = OpenBoxConfig()

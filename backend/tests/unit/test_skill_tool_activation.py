@@ -3,7 +3,7 @@
 import pytest
 
 from agent.agent import AGENTS
-from agent.tool_resolution import resolve_step_tools
+from agent.tools.resolution import resolve_step_tools
 from permission.permission import Rule
 from skill.skill import SkillInfo, _scan_directory
 from tool.registry import register_builtin_tools
@@ -183,7 +183,7 @@ async def test_explicit_scope_catalogue_uses_the_client_registry_getter_contract
                 {"name": "ordinary", "description": "unchanged ordinary fixture"}],
                 "mcp_tools": [], "mcp_resources": []})
 
-    monkeypatch.setattr("agent.tool_payload._proxy_encoding", lambda: None)
+    monkeypatch.setattr("agent.model.tool_payload._proxy_encoding", lambda: None)
     monkeypatch.setattr("skill.skill._skill_dirs", lambda: [])
     monkeypatch.setitem(registry._tools, "skill", skill_tool)
     monkeypatch.setitem(registry._tools, "skill_search", skill_search_tool)

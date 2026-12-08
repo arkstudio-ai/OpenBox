@@ -131,7 +131,7 @@ def _noop_definition(dialect: ToolDialect) -> dict:
 
 def _parameters_schema(tool: ToolInfo) -> dict:
     # Local import avoids making schema normalization depend on this module
-    # while agent.llm keeps the compatibility exports used by existing tests.
+    # while agent.model.llm keeps the compatibility exports used by existing tests.
     from agent.model.llm import _tool_parameters_schema
 
     return _tool_parameters_schema(tool)

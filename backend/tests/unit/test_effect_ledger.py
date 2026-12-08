@@ -1,6 +1,7 @@
 """Fault-injection coverage for the generic external-effect protocol."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import asyncio
 from types import SimpleNamespace
@@ -62,6 +63,20 @@ async def _seed(prefix: str = "effect"):
         generation=lease.generation,
     )
     return user_id, project_id, session_id, lease, fence
+
+
+@contextmanager
+def reconciling(adapter: str, reconciler):
+    """The production plugins plus ``reconciler`` as the adapter named ``adapter``, registered
+    the way a product registers its EffectAdapter at startup."""
+    from agent.extensions import use
+    from kernel_plugins import production_extensions
+    registry = production_extensions()
+    reconciler.name = adapter
+    reconciler.owner_acknowledgeable = getattr(reconciler, "owner_acknowledgeable", False)
+    registry.add_effect_adapter(reconciler)
+    with use(registry):
+        yield
 
 
 async def _prepare(fence, project_id, *, adapter: str, logical_key: str = "call"):
@@ -344,8 +359,6 @@ async def test_bounded_restart_scanner_reconciles_only_the_requested_batch():
                 projection={"effect_id": effect.effect_id},
             )
 
-    reconciler = Reconciler()
-    effects.register_effect_reconciler(adapter, reconciler)
     effect_ids = []
     for index in range(2):
         prepared = await _prepare(
@@ -372,18 +385,18 @@ async def test_bounded_restart_scanner_reconciles_only_the_requested_batch():
         await db.execute(update(ExternalEffect).where(ExternalEffect.id.in_(effect_ids))
                          .values(updated_at=datetime(2000, 1, 1, tzinfo=timezone.utc)))
 
-    first = await effects.recover_external_effects_once(limit=1)
-    assert first.scanned == 1
-    assert first.reconciled == 1
-    states = [(await effects.get_effect(effect_id)).state for effect_id in effect_ids]
-    assert states.count("succeeded") == 1
-    second = await effects.recover_external_effects_once(limit=1)
-    assert second.reconciled == 1
+    with reconciling(adapter, Reconciler()):
+        first = await effects.recover_external_effects_once(limit=1)
+        assert first.scanned == 1
+        assert first.reconciled == 1
+        states = [(await effects.get_effect(effect_id)).state for effect_id in effect_ids]
+        assert states.count("succeeded") == 1
+        second = await effects.recover_external_effects_once(limit=1)
+        assert second.reconciled == 1
     final_states = [
         (await effects.get_effect(effect_id)).state for effect_id in effect_ids
     ]
     assert final_states == ["succeeded", "succeeded"]
-    effects.unregister_effect_reconciler(adapter, reconciler)
 
 
 @pytest.mark.asyncio
@@ -407,9 +420,7 @@ async def test_rows_of_a_live_run_do_not_hold_up_the_recovery_scan():
         await _expire_claim(prepared.snapshot.effect_id)
         return prepared.snapshot.effect_id, lease
 
-    reconciler = Reconciler()
-    effects.register_effect_reconciler(adapter, reconciler)
-    try:
+    with reconciling(adapter, Reconciler()):
         live_id, live_lease = await accepted("live-run")
         ended_id, ended_lease = await accepted("ended-run")
         await ended_lease.release(session_status="idle")
@@ -424,8 +435,6 @@ async def test_rows_of_a_live_run_do_not_hold_up_the_recovery_scan():
         assert (await effects.get_effect(ended_id)).state == "succeeded"
         assert (await effects.get_effect(live_id)).state == "accepted"
         await live_lease.release(session_status="idle")
-    finally:
-        effects.unregister_effect_reconciler(adapter, reconciler)
 
 
 @pytest.mark.asyncio

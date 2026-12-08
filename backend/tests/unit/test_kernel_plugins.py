@@ -212,6 +212,19 @@ def test_an_extra_voice_verifier_refuses_production_startup():
         registry.add_inbox_handler(VoiceInput, InboxSubscription("custom.voice", verifier.apply_locked))
 
 
+def test_settlement_participants_have_one_registration_entry():
+    from agent.extensions import IncompleteRegistration, Settlement
+    from agent.extensions.contracts import InboxSubscription
+
+    async def settled(db, settlement):
+        return None
+
+    registry = KernelExtensions()
+    with pytest.raises(IncompleteRegistration, match="add_settlement_participant"):
+        registry.add_inbox_handler(Settlement, InboxSubscription("custom.settled", settled))
+    assert registry.settlement_participants == ()
+
+
 @pytest.mark.parametrize("name,method", [
     ("builtin", "patch_targets"),
     ("skill", "scope"), ("skill", "listing"), ("skill", "from_snapshot"), ("skill", "deferred_description"),

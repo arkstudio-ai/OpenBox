@@ -5,11 +5,7 @@ import asyncio
 
 import pytest
 
-from agent.tool_scheduler import (
-    ScheduledToolCall,
-    ToolCallPreparation,
-    run_ordered_tool_calls,
-)
+from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_ordered_tool_calls
 
 
 def scheduled(

@@ -709,7 +709,7 @@ async def test_explicit_batch_checks_the_bound_policy_once(state, reject):
 
 async def test_a_nested_durable_call_runs_each_stage_once(state, counted):
     import db.base as database
-    from agent.nested_tool_runtime import NestedToolRuntime
+    from agent.tools.nested_runtime import NestedToolRuntime
     from db.models.message import Message
     from question import runtime
     async with database.get_db_session() as db:

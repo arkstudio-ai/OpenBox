@@ -98,7 +98,7 @@ async def test_the_cron_summary_survives_a_stream_cut_short(monkeypatch):
     async def get_session(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr("agent.llm.stream_llm", lambda **_kwargs: open_stream())
+    monkeypatch.setattr("agent.model.llm.stream_llm", lambda **_kwargs: open_stream())
     monkeypatch.setattr("session.session.get_session", get_session)
     monkeypatch.setitem(stream_with_policy.__kwdefaults__, "policy", NO_WAIT)
     summary = await executor._generate_summary([], {"session_id": "s1", "user_id": "u1"})

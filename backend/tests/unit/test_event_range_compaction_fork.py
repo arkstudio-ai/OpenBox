@@ -602,7 +602,7 @@ async def test_interleaved_inbox_steps_share_one_strict_compaction_fork_turn():
 
 @pytest.mark.asyncio
 async def test_process_compaction_uses_frozen_event_input_end_to_end(monkeypatch):
-    from agent.compaction import process_compaction
+    from agent.context.compaction import process_compaction
 
     user_id, session_id = await _seed_session()
     await _closed_turn(session_id, user_id, prompt="long context " * 200)
@@ -628,7 +628,7 @@ async def test_process_compaction_uses_frozen_event_input_end_to_end(monkeypatch
             "usage": {"input": 700, "output": 4, "total": 704},
         }
 
-    monkeypatch.setattr("agent.llm.stream_llm", fake_stream)
+    monkeypatch.setattr("agent.model.llm.stream_llm", fake_stream)
     result = await process_compaction(
         session_id,
         await get_messages(session_id, user_id=user_id),
@@ -655,7 +655,7 @@ async def test_process_compaction_uses_frozen_event_input_end_to_end(monkeypatch
 async def test_provider_failure_keeps_original_tool_output_while_using_detached_prune(
     monkeypatch,
 ):
-    from agent.compaction import process_compaction
+    from agent.context.compaction import process_compaction
 
     user_id, session_id = await _seed_session()
     original = "x" * 41_000
@@ -688,7 +688,7 @@ async def test_provider_failure_keeps_original_tool_output_while_using_detached_
         provider_messages.extend(kwargs["messages"])
         yield {"type": "error", "error": "provider failed"}
 
-    monkeypatch.setattr("agent.llm.stream_llm", failed_stream)
+    monkeypatch.setattr("agent.model.llm.stream_llm", failed_stream)
     assert await process_compaction(
         session_id,
         await get_messages(session_id, user_id=user_id),
@@ -707,7 +707,7 @@ async def test_provider_failure_keeps_original_tool_output_while_using_detached_
 
 @pytest.mark.asyncio
 async def test_compaction_cas_drift_keeps_original_tool_output(monkeypatch):
-    from agent.compaction import process_compaction
+    from agent.context.compaction import process_compaction
 
     user_id, session_id = await _seed_session()
     original = "y" * 41_000
@@ -747,7 +747,7 @@ async def test_compaction_cas_drift_keeps_original_tool_output(monkeypatch):
         )
         yield {"type": "finish", "usage": {"input": 100, "output": 3}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", drifting_stream)
+    monkeypatch.setattr("agent.model.llm.stream_llm", drifting_stream)
     assert await process_compaction(
         session_id,
         await get_messages(session_id, user_id=user_id),

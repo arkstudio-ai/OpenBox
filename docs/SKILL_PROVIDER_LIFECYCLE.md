@@ -39,7 +39,7 @@ The standard registry (`create_default_skill_registry`) mounts five sources
 (corrected 2026-11-29; an earlier version of this table listed four, with the
 built-ins ranked last, which the code never did):
 
-| Provider | What | Candidate scope | Rank | Layer (unified rule) |
+| Provider | What | Candidate scope | Rank | Layer |
 |---|---|---|---:|---|
 | `host-project` | session workdir dirs on the backend host (`.openbox/skills`, ...) | exact workdir | 100 | `project` |
 | `host-builtin` | the backend checkout's built-ins (cwd `.openbox/skills`, ...) | project (user without a project) | 200 | `platform` |
@@ -47,19 +47,14 @@ built-ins ranked last, which the code never did):
 | `wuying-scoped` | tenant-scoped Action Server catalogue | user | 400 | `user` |
 | `host-global` | operator dirs (`~/.config/openbox/skills`, ...) | global | 600 | `global` |
 
-Legacy rule (default): nearest scope wins before rank. Within the same scope,
-lower rank wins, then provider id, then provider candidate stable id. The
-built-ins beat user copies only through their project scope and, without a
-project, through `host-builtin` sorting before `personal-user-library`.
-
-Unified rule (`agent_tuning.unified_skill_registry`, `skill/precedence.py`):
-built-in names are reserved (`platform` layer first), then `project` >
-`user` > `global`; inside a layer the legacy order decides. It differs from
-the legacy rule only when a project-directory Skill is named like a built-in.
-The agent's listing, `skill_search` and the loader read the same snapshot, so
-all three follow the rule; `skill.precedence.merge_listing` gives the app's
-Skill page the same rule. Every discarded duplicate is reported as a
-deterministic conflict diagnostic.
+Override rule (`skill/precedence.py`): built-in names are reserved
+(`platform` layer first), then `project` > `user` > `global`. Inside a layer
+the nearest scope wins, then the lower rank, the provider id and the provider
+candidate stable id. A project-directory Skill named like a built-in therefore
+does not replace the built-in. The agent's listing, `skill_search` and the
+loader read the same snapshot, so all three follow the rule;
+`skill.precedence.merge_listing` gives the app's Skill page the same rule.
+Every discarded duplicate is reported as a deterministic conflict diagnostic.
 
 ## Snapshot and loading invariant
 

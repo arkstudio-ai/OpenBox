@@ -105,7 +105,7 @@ async def test_a_kernel_without_plugins_runs_a_turn_records_nothing_and_adds_no_
         state, recording_spool, loop_harness, statements, monkeypatch):
     import litellm
     from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
-    from agent import llm
+    from agent.model import llm
     from session.session import create_user_message, update_session
 
     class EchoArgs(BaseModel):

@@ -3,7 +3,7 @@
 Applies ephemeral cache markers to system and conversation messages
 to reduce token costs and latency for providers that support it.
 Which routes take markers is the capability table's
-(``agent.model_capabilities.prompt_cache_markers``); OpenAI cache affinity is
+(``agent.model.capabilities.prompt_cache_markers``); OpenAI cache affinity is
 the request-level ``prompt_cache_key`` the adapters send instead.
 """
 import copy

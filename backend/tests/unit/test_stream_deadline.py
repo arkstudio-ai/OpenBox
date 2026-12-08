@@ -3,8 +3,8 @@ import asyncio
 
 import pytest
 
-from agent.retry import is_retryable
-from agent.stream_deadline import ModelResponseDeadline, StreamLimits, bounded_stream, limits_for
+from agent.model.retry import is_retryable
+from agent.model.stream_deadline import ModelResponseDeadline, StreamLimits, bounded_stream, limits_for
 from core.config import OpenBoxConfig
 
 

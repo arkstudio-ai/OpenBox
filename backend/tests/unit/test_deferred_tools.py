@@ -5,9 +5,9 @@ from dataclasses import replace
 import pytest
 
 from agent.agent import AgentDef
-from agent.tool_exposure import build_eligible_catalog
-from agent.tool_resolution import ResolvedStepTools, resolve_step_tools
-from agent.deferred_tools import deferred_tools
+from agent.tools.exposure import build_eligible_catalog
+from agent.tools.resolution import ResolvedStepTools, resolve_step_tools
+from agent.tools.deferred import deferred_tools
 from permission.permission import Rule
 from tool.capability_search import capability_search_tool
 from tool.skill_tool import skill_tool, skill_search_tool
@@ -21,7 +21,7 @@ def registered_tools():
 
 
 async def test_plain_resolution_does_not_read_remote_or_skill_directory(monkeypatch):
-    from agent import tool_resolution as mod
+    from agent.tools import resolution as mod
     async def forbidden(*args, **kwargs):
         raise AssertionError("Ordinary conversation must not fetch a directory")
     monkeypatch.setattr(mod, "_catalogue_view", forbidden)

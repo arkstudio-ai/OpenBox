@@ -6,7 +6,8 @@ import httpx
 import pytest
 from openai import AsyncOpenAI
 
-from agent import gateway, llm
+from agent.model import gateway
+from agent.model import llm
 
 
 def wire(content=None, finish=None):
@@ -62,7 +63,7 @@ async def test_stalled_stream_closes_without_retry_or_partial_success(monkeypatc
                     "openai/qwen3.8-flash", [], [], {}, purpose="asset_description")]
             assert events[-1]["type"] == "error"
             assert isinstance(events[-1]["error"], gateway.GatewayTimeout)
-            from agent.retry import is_retryable
+            from agent.model.retry import is_retryable
             assert is_retryable(events[-1]["error"]) is None
             assert events[-1]["error"].phase == ("stream_idle" if partial else "first_progress")
             assert not any(e["type"] in {"finish", "tool_call"} for e in events)
@@ -127,9 +128,9 @@ async def test_cancel_during_dispatch_is_not_converted_to_retry():
 
 
 async def test_real_tls_timeout_keeps_presend_evidence_through_sdk(monkeypatch):
-    from agent.retry import PROVIDER_RETRY_POLICY, is_retryable
+    from agent.model.retry import PROVIDER_RETRY_POLICY, is_retryable
     retry_delay = PROVIDER_RETRY_POLICY.delay
-    from agent.stream_deadline import StreamLimits
+    from agent.model.stream_deadline import StreamLimits
     connections = []
     async def serve(reader, writer):
         connections.append(writer)
@@ -143,7 +144,7 @@ async def test_real_tls_timeout_keeps_presend_evidence_through_sdk(monkeypatch):
     monkeypatch.setattr(llm, "provider_kwargs", lambda _: {
         "api_key": "local-test", "api_base": f"https://127.0.0.1:{port}/v1"})
     monkeypatch.setattr(llm, "request_timeout", lambda **kwargs: httpx.Timeout(.05))
-    monkeypatch.setattr("agent.stream_deadline.limits_for", lambda *args: StreamLimits(2, 2, 2))
+    monkeypatch.setattr("agent.model.stream_deadline.limits_for", lambda *args: StreamLimits(2, 2, 2))
     try:
         async with asyncio.timeout(3):
             events = [e async for e in llm._stream_litellm_direct("openai/test", [], [], {})]
@@ -165,7 +166,7 @@ async def test_real_tls_timeout_keeps_presend_evidence_through_sdk(monkeypatch):
     ("tls", True, None), ("connect", False, 429),
 ])
 async def test_short_retry_requires_proven_presend_failure(phase, sent, status):
-    from agent.retry import PROVIDER_RETRY_POLICY
+    from agent.model.retry import PROVIDER_RETRY_POLICY
     retry_delay = PROVIDER_RETRY_POLICY.delay
     observation = gateway.Observation("qwen", "chat")
     observation.failure_phase, observation.request_started, observation.status = phase, sent, status
@@ -176,7 +177,7 @@ async def test_short_retry_requires_proven_presend_failure(phase, sent, status):
 
 
 def test_presend_retry_does_not_override_retry_after():
-    from agent.retry import PROVIDER_RETRY_POLICY, RetryableError
+    from agent.model.retry import PROVIDER_RETRY_POLICY, RetryableError
     retry_delay = PROVIDER_RETRY_POLICY.delay
     error = RetryableError("unavailable", headers={"retry-after": "7"})
     error._openbox_pre_dispatch = gateway.PreDispatchFailure("tls")
@@ -184,10 +185,10 @@ def test_presend_retry_does_not_override_retry_after():
 
 
 async def test_model_progress_limits_reach_transport_and_observer(monkeypatch):
-    from agent.stream_deadline import StreamLimits
+    from agent.model.stream_deadline import StreamLimits
     import litellm
     captured = []
-    monkeypatch.setattr("agent.stream_deadline.limits_for", lambda *args: StreamLimits(.02, .03, .1))
+    monkeypatch.setattr("agent.model.stream_deadline.limits_for", lambda *args: StreamLimits(.02, .03, .1))
     async def completion(**kwargs):
         captured.append(kwargs["timeout"].read)
         await asyncio.Event().wait()

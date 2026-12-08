@@ -2,14 +2,14 @@
 
 A model call goes through three layers:
 
-- ``agent.llm`` (the facade) resolves the call once into a ``ModelRequest``:
-  credentials, the capability row (``agent.model_capabilities``), the
+- ``agent.model.llm`` (the facade) resolves the call once into a ``ModelRequest``:
+  credentials, the capability row (``agent.model.capabilities``), the
   reasoning parameters and the output allowance. Billing and the run checks
   stay there, outside the adapters.
 - an adapter (``ModelAdapter``) builds the exact provider request and turns
   the provider's stream into kernel events. There is one per wire:
-  ``agent.model_chat`` (Chat Completions through LiteLLM) and
-  ``agent.model_responses`` (the OpenAI Responses API over httpx).
+  ``agent.model.chat`` (Chat Completions through LiteLLM) and
+  ``agent.model.responses`` (the OpenAI Responses API over httpx).
 - ``ChannelRun``, defined here, is the lifecycle both adapters give a request:
   the call wrapper's capture, the dispatch check, usage, and finishing the
   capture exactly once.

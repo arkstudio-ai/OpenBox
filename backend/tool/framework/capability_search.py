@@ -92,7 +92,7 @@ def _rank(
     return [tool_id for _score, tool_id in ranked]
 
 
-# --- B4: fetch several tools by exact name (agent_tuning.batch_tool_fetch) ---
+# --- B4: fetch several tools by exact name ------------------------------------
 # Once names are visible (the A3 listing), the model names every tool it will
 # need in one call and each name is answered in one line, instead of five-line
 # search blocks that crowd the result budget. The rules of
@@ -102,20 +102,7 @@ def _rank(
 # same words, so the answer never confirms that a hidden tool exists; the
 # per-step reveal and result limits are unchanged.
 
-#: Description of the logical discovery slot while the switch is on.
-BATCH_FETCH_DESCRIPTION = (
-    "Fetch OpenBox capabilities whose definitions are not supplied yet. When you know the names "
-    "(for example from the built-in tool list), pass the tools the task will need in names, up to 5 "
-    "in one call; each name is answered in one line and fetched definitions are supplied on the next "
-    "step. Otherwise describe the capability in query."
-)
 _BATCH_HINT_CHARS = 100
-
-
-def batch_fetch_enabled(workspace_id: str | None) -> bool:
-    from core.config import agent_tuning_enabled
-
-    return agent_tuning_enabled("batch_tool_fetch", workspace_id or None)
 
 
 def _clip_hint(text: str) -> str:
@@ -271,13 +258,13 @@ async def execute_capability_search(
             metadata={"blocked": True},
         )
 
-    if args.names and batch_fetch_enabled(ctx.workspace_id):
+    if args.names:
         return await _execute_batch_fetch(args, ctx, catalogue, remaining_ids, remaining_chars)
 
     ranked = _rank(
         catalogue,
         args.query,
-        args.names,
+        [],
         ctx._capability_discovery_ids,
     )
     selected: list[str] = []
@@ -339,8 +326,10 @@ async def execute_capability_search(
 capability_search_tool = define_tool(
     "capability_search",
     description=(
-        "Find eligible OpenBox capabilities whose full schemas are not visible yet. "
-        "Search once with a concise task phrase or exact names; returned typed tools appear next step."
+        "Fetch OpenBox capabilities whose definitions are not supplied yet. When you know the names "
+        "(for example from the built-in tool list), pass the tools the task will need in names, up to 5 "
+        "in one call; each name is answered in one line and fetched definitions are supplied on the next "
+        "step. Otherwise describe the capability in query."
     ),
     parameters=CapabilitySearchArgs,
     execute=execute_capability_search,

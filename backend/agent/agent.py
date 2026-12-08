@@ -64,10 +64,8 @@ class AgentDef:
         self.tools = _with_skill_search_companion(self.tools)
 
 
-# Note: Build/plan agents use model-specific prompts from agent.prompts.system,
-# dynamically selected based on model_id in loop.py's _build_system_prompt().
-# PROMPT_BUILD was removed — its output guidelines are now included in all
-# model-specific prompts.
+# Note: Build/plan agents use the base prompt from agent.prompts.system,
+# composed for the model and eligible tools in loop.py's _build_system_prompt().
 
 PROMPT_EXPLORE = """\
 You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
@@ -211,8 +209,8 @@ AGENTS: dict[str, AgentDef] = {
             "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state", "memory_forget",
         ],
         max_steps=200,
-        # prompt is None — dynamically selected based on model_id
-        # via agent.prompts.system.get_system_prompt() in loop.py
+        # prompt is None — composed for the model and eligible tools
+        # by agent.prompts.system.get_system_prompt() in loop.py
         permission=[
             # Override defaults: build agent can ask questions and enter plan mode
             {"permission": "question", "pattern": "*", "action": "allow"},

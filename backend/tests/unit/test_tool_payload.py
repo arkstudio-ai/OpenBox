@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import agent.tool_payload as payload
-from agent.tool_payload import build_tool_definitions, measure_tool_definitions
+import agent.model.tool_payload as payload
+from agent.model.tool_payload import build_tool_definitions, measure_tool_definitions
 
 
 class ParametersThatMustNotBeRead:

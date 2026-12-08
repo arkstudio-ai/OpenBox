@@ -289,7 +289,7 @@ async def test_a_status_after_only_failed_handovers_gets_one_corrective_step(mon
 
 async def test_the_rolling_summary_waits_after_being_cut_short_and_yields_to_input():
     from agent import inbox
-    from agent.compaction import ROLLING_RETRY_MINUTES, rolling_summary_due
+    from agent.context.compaction import ROLLING_RETRY_MINUTES, rolling_summary_due
     from db.models.message import Message
     from session.session import create_assistant_message
     owner, _, workspace, main = await assistant()

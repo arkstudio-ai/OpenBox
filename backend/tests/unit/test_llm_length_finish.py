@@ -7,7 +7,7 @@ same limit must still never be dispatched.
 import pytest
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
-from agent import llm
+from agent.model import llm
 
 
 def _install(monkeypatch, rows):

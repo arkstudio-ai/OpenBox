@@ -14,10 +14,11 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import func, select
 
-from agent import context_pressure, inbox, loop, processor
-from agent.compaction import ROLLING_RETRY_MINUTES
+from agent import inbox, loop, processor
+from agent.context import pressure as context_pressure
+from agent.context.compaction import ROLLING_RETRY_MINUTES
 from agent.driver import reserve_run
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from assistant.service import ensure_main_session
 from core.config import get_config
 from db.base import get_db_session
@@ -68,7 +69,7 @@ def runtime(monkeypatch):
         yield {"type": "finish", "reason": "stop", "usage": {}}
 
     monkeypatch.setattr(processor, "stream_llm", answer)
-    monkeypatch.setattr("agent.llm.stream_llm", summarize)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summarize)
     return SimpleNamespace(config=config, payloads=payloads, summaries=summaries, state=state)
 
 
@@ -199,7 +200,7 @@ async def test_stopping_or_breaking_the_summary_never_changes_the_answered_turn(
 async def test_rolling_failure_releases_monitors_and_restores_the_callers_budget(monkeypatch, fault):
     from contextvars import ContextVar
     from unittest.mock import AsyncMock
-    from agent import compaction
+    from agent.context import compaction
     from agent.context.budget import RequestPrefix
     from models.message import SessionStatus
 

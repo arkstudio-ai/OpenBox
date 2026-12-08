@@ -56,7 +56,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 <!-- generated:required-registrations 由 backend/scripts/kernel_docs.py 生成，不要手改 -->
 | 插件 | 登记（槽位：名字及实现的可选方法） |
 |---|---|
-| `tool.builtin` | `tool_catalogs`：`builtin`（`patch_targets`）、`skill`（`scope` `listing` `from_snapshot` `deferred_description` `resident_prompt_for_scope`）、`mcp`（`discover` `resource_tool` `resource_subject`）<br>`question_continuations`：`cron_create`<br>`history_projections`：`skill.selected`（`request_needs_refresh`） |
+| `tool.builtin` | `tool_catalogs`：`builtin`（`patch_targets`）、`skill`（`scope` `listing` `from_snapshot` `deferred_description`）、`mcp`（`discover` `resource_tool` `resource_subject`）<br>`question_continuations`：`cron_create`<br>`history_projections`：`skill.selected`（`request_needs_refresh`） |
 | `trajectory` | `recorder`：`TrajectoryRecorder`<br>`call_wrapper`：`TrajectoryCalls`<br>`timing`：`TrajectoryTiming` |
 | `memory.cleanup` | `question_continuations`：`memory_forget`（`asked`）<br>`context_isolations`：`memory.isolation`<br>`transient_outputs`：`memory.transient_reads`<br>`settlement_participants`：`memory.extraction_receipt` |
 | `sandbox` | `tool_wrappers`：`sandbox.resource_scope`<br>`execution_space`：`sandbox`<br>`evidence_kinds`：`resource.runtime_requested`<br>`effect_adapters`：`sandbox_tool`（`validate_locked`）、`sandbox_preparation`（`validate_locked`）、`sandbox_runtime`（`validate_locked`）、`computer`（`validate_locked`） |
@@ -267,7 +267,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | 方法 | 返回 | 谁读、什么时候读 | 失败策略 |
 |---|---|---|---|
 | `intent_packs()` | `IntentPack` 序列：成员（最重要的在前）、显式触发 `when_requested(IntentRequest)`、产品状态触发 `when_active(ExposureSignals)`、表内位置 `order`、预算优先级 `precedence` | 所有工作区均从已安装的注册表读取声明，本步预算沿用规划时的同一份声明 | 抛异常或返回别的类型：这个包不贡献意图包，记日志；单个触发抛异常按"未触发"处理 |
-| `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | `agent_tuning.resident_tool_promotion` 打开时，规划器每步读 | 同上，不贡献候选 |
+| `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | 规划器每步读（问候步除外） | 同上，不贡献候选 |
 
 两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；通用工具包和视频工具包由生产入口装配。[通用工具声明](../../backend/tool/catalogs/domain_packs.py) · [视频工具声明](../../backend/video/tool_pack.py) · [生产装配](../../backend/kernel_plugins.py)说明和数字见 `4bb0d546:docs/kernel-refactor/tool-exposure-round2.md`。
 

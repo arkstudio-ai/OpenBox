@@ -217,8 +217,6 @@ class EffectRecoveryResult:
 
 ProjectionCallback = Callable[[Any, ExternalEffect, dict[str, Any]], Any]
 
-_reconcilers: dict[str, EffectReconciler] = {}
-
 
 def _effect_adapter(adapter: str) -> EffectAdapter | None:
     """The registered adapter its product binds to ``adapter`` (agent.extensions EffectAdapter)."""
@@ -226,11 +224,10 @@ def _effect_adapter(adapter: str) -> EffectAdapter | None:
     return effect_adapters().get(adapter)
 
 
-def _effect_reconciler(adapter: str) -> EffectReconciler | None:
+def _effect_reconciler(adapter: str) -> EffectAdapter | None:
+    """The registered adapter for ``adapter`` when it can query the provider; recovery never redispatches."""
     registered = _effect_adapter(adapter)
-    if registered is not None and getattr(registered, "reconcile", None) is not None:
-        return registered
-    return _reconcilers.get(adapter)
+    return registered if getattr(registered, "reconcile", None) is not None else None
 
 
 async def _validate_resource_locked(db, adapter: str, fence: ResourceFence, *, tenant_id: str,
@@ -240,20 +237,6 @@ async def _validate_resource_locked(db, adapter: str, fence: ResourceFence, *, t
     if validate is None:
         raise EffectNotDispatchableError(f"effect adapter {adapter!r} cannot admit a physical resource")
     await validate(db, fence, tenant_id=tenant_id, session_id=session_id, **check)
-
-
-def register_effect_reconciler(adapter: str, reconciler: EffectReconciler) -> None:
-    """Register one process-local query adapter before recovery starts."""
-    name = _bounded_identity(adapter, "adapter", 64)
-    existing = _effect_reconciler(name)
-    if existing is not None and existing is not reconciler:
-        raise ValueError(f"external-effect reconciler already registered: {name}")
-    _reconcilers[name] = reconciler
-
-
-def unregister_effect_reconciler(adapter: str, reconciler: EffectReconciler) -> None:
-    if _reconcilers.get(adapter) is reconciler:
-        _reconcilers.pop(adapter, None)
 
 
 def _aware(value: datetime) -> datetime:

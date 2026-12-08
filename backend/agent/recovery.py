@@ -322,15 +322,6 @@ async def _complete_recovered_child_outputs(lease):
     # A recovered Task child no longer has its original parent coroutine.
     # Materialize its transcript into the durable outbox, then let a
     # maintenance generation rejoin/close the parent without replaying it.
-    from agent.task_handoff import complete_task_handoff_for_child
-
-    handoff_id = await complete_task_handoff_for_child(
-        lease.session_id,
-        child_run_id=lease.run_id,
-        child_generation=lease.generation,
-    )
-    if handoff_id is not None:
-        await reconcile_completed_task_handoffs()
     from agent.subagent_runtime import complete_activation_for_child
 
     activation_id = await complete_activation_for_child(
@@ -339,7 +330,7 @@ async def _complete_recovered_child_outputs(lease):
         child_generation=lease.generation,
     )
     if activation_id is not None:
-        await reconcile_completed_task_handoffs()
+        await rejoin_ready_subagent_outboxes()
 
 
 async def _run_recovered_prompt(lease, asset_ids: list[str]) -> None:
@@ -462,9 +453,6 @@ async def resume_reserved_prompts(
             from agent.inbox import rebind_recovered_claims
 
             await rebind_recovered_claims(record, lease)
-            from agent.task_handoff import bind_task_handoff_for_recovered_child
-
-            handoff_id = await bind_task_handoff_for_recovered_child(lease, record)
             from agent.subagent_runtime import bind_recovered_activation
 
             activation_binding = await bind_recovered_activation(lease, record)
@@ -507,15 +495,6 @@ async def resume_reserved_prompts(
                 answer = await db.get(MessageRow, answer_id)
                 terminal_status = "error" if answer is not None and answer.error else "idle"
             await _release_recovery_status(lease, terminal_status)
-            if handoff_id is not None:
-                from agent.task_handoff import complete_task_handoff_for_child
-
-                await complete_task_handoff_for_child(
-                    lease.session_id,
-                    child_run_id=lease.run_id,
-                    child_generation=lease.generation,
-                )
-                await reconcile_completed_task_handoffs()
             if activation_id is not None:
                 from agent.subagent_runtime import complete_activation_for_child
 
@@ -524,7 +503,7 @@ async def resume_reserved_prompts(
                     child_run_id=lease.run_id,
                     child_generation=lease.generation,
                 )
-                await reconcile_completed_task_handoffs()
+                await rejoin_ready_subagent_outboxes()
             continue
 
         task = asyncio.create_task(
@@ -636,15 +615,6 @@ async def repair_interrupted_session(
             # Apply a child result before generic tool repair sees the Task
             # card. The maintenance generation plus exact descriptor/tenant
             # identity fences the write; later messages make it fail closed.
-            from agent.task_handoff import apply_completed_task_handoffs_locked
-
-            applied_handoffs = await apply_completed_task_handoffs_locked(
-                db,
-                parent_session_id=session_id,
-                user_id=user_id,
-                maintenance_run_id=lease.run_id,
-                maintenance_generation=lease.generation,
-            )
             from agent.subagent_runtime import apply_ready_subagent_outboxes_locked
 
             applied_subagents = await apply_ready_subagent_outboxes_locked(
@@ -654,16 +624,13 @@ async def repair_interrupted_session(
                 maintenance_run_id=lease.run_id,
                 maintenance_generation=lease.generation,
             )
-            rejoined_tasks = applied_handoffs.rejoined + applied_subagents.rejoined
+            rejoined_tasks = applied_subagents.rejoined
             updated_message_ids = {
                 str(data.get("message_id"))
-                for data in (*applied_handoffs.updates, *applied_subagents.updates)
+                for data in applied_subagents.updates
                 if data.get("message_id")
             }
-            delivery_message_ids = {
-                *applied_handoffs.message_ids,
-                *applied_subagents.message_ids,
-            }
+            delivery_message_ids = set(applied_subagents.message_ids)
             if rejoin_only and rejoined_tasks == 0:
                 # The tail fence was lost after candidate selection. Do not
                 # scan historical tools or poison a healthy Session merely
@@ -759,7 +726,7 @@ async def repair_interrupted_session(
 
             from session.agent_event_log import append_message_events_locked, close_open_parts_locked
 
-            transcript_mutated = bool(applied_handoffs.updates or applied_subagents.updates)
+            transcript_mutated = bool(applied_subagents.updates)
             for message in messages:
                 touched = (
                     message.id in updated_message_ids
@@ -953,18 +920,15 @@ async def repair_expired_sessions(
     return results
 
 
-async def reconcile_completed_task_handoffs(
+async def rejoin_ready_subagent_outboxes(
     recovered_records: list[RecoveredDriver] | None = None,
-    *,
-    include_subagents: bool = True,
 ) -> list[str]:
-    """Rejoin all ready outboxes through fenced transcript repair.
+    """Rejoin all ready subagent outboxes through fenced transcript repair.
 
     A live parent generation makes ``repair_interrupted_session`` skip, so the
     original coroutine keeps priority. The completed outbox remains durable
     for a later recovery pass.
     """
-    from agent.task_handoff import completed_task_parent_sessions
     from agent.subagent_runtime import ready_subagent_parent_sessions
 
     recovered_by_session = {
@@ -973,15 +937,8 @@ async def reconcile_completed_task_handoffs(
     repaired: list[str] = []
     candidates: dict[tuple[str, str], str] = {
         (session_id, user_id): status
-        for session_id, user_id, status in await completed_task_parent_sessions()
+        for session_id, user_id, status in await ready_subagent_parent_sessions()
     }
-    if include_subagents:
-        candidates.update(
-            {
-                (session_id, user_id): status
-                for session_id, user_id, status in await ready_subagent_parent_sessions()
-            }
-        )
     for (session_id, user_id), previous_status in candidates.items():
         result = await repair_interrupted_session(
             session_id,
@@ -1044,43 +1001,4 @@ async def resume_claimable_subagent_activations() -> list[str]:
         )
         _track_resume_task(task, lease)
         resumed.append(activation_id)
-    return resumed
-
-
-async def resume_unbound_task_children() -> list[str]:
-    """Wake descriptors persisted before a process died ahead of reserve."""
-    from agent.task_handoff import (
-        bind_task_handoff_child,
-        unbound_task_handoffs,
-    )
-
-    resumed: list[str] = []
-    for handoff in await unbound_task_handoffs():
-        try:
-            lease = await reserve_run(
-                handoff.child_session_id,
-                handoff.user_id,
-                trigger_message_id=handoff.child_trigger_message_id,
-            )
-        except Exception as exc:
-            if not isinstance(exc, (DriverBusyError, LookupError)) and outcome_of(exc) is not Outcome.ABORT:
-                raise
-            continue
-        try:
-            bound = await bind_task_handoff_child(
-                handoff.id,
-                lease,
-                mode="unbound_recovery",
-            )
-            if not bound:
-                raise RuntimeError("Task handoff stopped before recovery bind")
-        except Exception:
-            await _release_recovery_status(lease, "error")
-            continue
-        task = asyncio.create_task(
-            _run_recovered_prompt(lease, []),
-            name=f"task-orphan-resume:{lease.session_id}:{lease.generation}",
-        )
-        _track_resume_task(task, lease)
-        resumed.append(lease.session_id)
     return resumed

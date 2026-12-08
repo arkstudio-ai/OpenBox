@@ -345,7 +345,7 @@ def test_the_real_schedule_tool_accepts_the_arguments_that_failed_six_times():
 
 def test_a_union_of_objects_is_advertised_as_an_object():
     """The root cause: schedules.create's ``schedule`` was a bare oneOf, and qwen3.8-flash filled it with text."""
-    from agent.llm import _simplify_schema, _tool_parameters_schema
+    from agent.model.llm import _simplify_schema, _tool_parameters_schema
     from tool.assistant_tools import assistant_tools
     tools = {tool.id: tool for tool in assistant_tools}
     create = _tool_parameters_schema(tools["schedules.create"])["properties"]["schedule"]

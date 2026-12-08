@@ -4,8 +4,15 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from agent import compaction, llm
-from agent.context_budget import RequestPrefix, count_payload, measure_request, request_payload, stage_summary_threshold
+from agent.context import compaction
+from agent.model import llm
+from agent.context.budget import (
+    RequestPrefix,
+    count_payload,
+    measure_request,
+    request_payload,
+    stage_summary_threshold,
+)
 from core.config import PRODUCT_CHAT_MODEL, CompactionConfig, ModelConfig, OpenBoxConfig
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 from tests.unit.test_durable_questions import state  # noqa: F401
@@ -62,7 +69,7 @@ async def test_cost_stage_summary_preserves_reported_source_and_keeps_work_runni
     from session.session import create_assistant_message, create_user_message, save_part, update_message_info
 
     _small_window(monkeypatch, prune=True)
-    monkeypatch.setattr("agent.context_budget.stage_summary_threshold", lambda model: 9_000)
+    monkeypatch.setattr("agent.context.budget.stage_summary_threshold", lambda model: 9_000)
     monkeypatch.setattr(compaction, "STAGE_SUMMARY_TAIL_TOKENS", 128)
     # Two reads of about 4,400 tokens each put the request over the 9,000
     # stage threshold and under the 16,000 compaction threshold.
@@ -93,7 +100,7 @@ async def test_cost_stage_summary_preserves_reported_source_and_keeps_work_runni
         yield {"type": "text_delta", "text": "Done."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 400, "output": 10}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
     monkeypatch.setattr(long_chat.loop, "collect_exposure_signals", collect_signals)
     await _send(long_chat, "Continue using the original material.")
@@ -204,7 +211,7 @@ async def test_only_an_append_to_the_measured_request_can_reuse_provider_input(l
     unversioned = usage.model_copy(update={"input_anchor": old_anchor})
     assert measure_request(model, appended, prefix, previous_usage=unversioned) == raw
     # A worker restart can produce identical wire bytes with a different local tokenizer.
-    monkeypatch.setattr("agent.tool_payload._proxy_encoding", lambda: None)
+    monkeypatch.setattr("agent.model.tool_payload._proxy_encoding", lambda: None)
     fallback = measure_request(model, appended, prefix)
     assert fallback.estimator != original.estimator
     assert measure_request(model, appended, prefix, previous_usage=usage) == fallback
@@ -295,7 +302,7 @@ def test_attempt_measurement_tracks_actual_wire_and_budget_settings(monkeypatch)
 
 
 def test_unicode_count_remains_conservative_without_a_local_tokenizer(monkeypatch):
-    monkeypatch.setattr("agent.tool_payload._proxy_encoding", lambda: None)
+    monkeypatch.setattr("agent.model.tool_payload._proxy_encoding", lambda: None)
     value = "中文用户约束" * 1000
     assert count_payload(value) >= len(value)
 
@@ -393,7 +400,7 @@ async def test_new_input_triggers_compaction_before_provider_without_previous_us
         yield {"type": "text_delta", "text": "Done."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 10}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
     await _submit_compaction_task(long_chat, "新增必要条件。" * 2500, direct=direct)
     kinds = [kind for kind, _ in calls]
@@ -421,7 +428,7 @@ async def test_pruning_remeasures_and_avoids_a_summary_call(state, long_chat, mo
         yield {"type": "text_delta", "text": "Done after pruning."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 10}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", no_summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", no_summary)
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
     await _send(long_chat, "Continue after pruning old tool results")
     assert len(calls) == 1
@@ -471,7 +478,7 @@ async def test_tool_output_crosses_the_budget_inside_the_same_run(
             yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 20}}
 
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     await _submit_compaction_task(long_chat, "Read once, then finish this task.", direct=direct)
     assert calls[:2] == ["model", "tool"]
     assert calls[-2:] == ["summary", "model"]
@@ -522,7 +529,7 @@ async def test_remeasure_after_summary_retries_with_a_bound(state, long_chat, mo
         yield {"type": "text_delta", "text": "Done after measured compaction."}
         yield {"type": "finish", "reason": "stop", "usage": {"input": 1000, "output": 20}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", summary)
+    monkeypatch.setattr("agent.model.llm.stream_llm", summary)
     monkeypatch.setattr(long_chat.processor, "stream_llm", provider)
     await _send(long_chat, "current constraint " * 600)
     assert len(finals) == 2

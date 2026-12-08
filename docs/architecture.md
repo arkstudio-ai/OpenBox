@@ -47,6 +47,6 @@ Fork 和压缩保留相关事件范围与未完成交互。只有提问例外：
 
 ## 验证与迁移记录
 
-仓库根目录的 `make check-kernel` 检查导入方向、接口与状态规模、执行空间调用及每轮 SQL 预算，并用默认与内部部署两种开关组合回放相同场景。各包属于哪一层、每层可以导入什么、内核以外可以导入的内核接口，见生成的[后端分层](kernel-refactor/layers.md)。新增产品行为另运行对应的定向测试或行为评测。[后端开发约定](../backend/AGENTS.md) · [回放用例](../backend/tests/replay/test_replay.py) · [行为评测](kernel-refactor/eval-set.md)
+仓库根目录的 `make check-kernel` 检查导入方向、接口与状态规模、执行空间调用及每轮 SQL 预算，并以默认配置回放固定场景。各包属于哪一层、每层可以导入什么、内核以外可以导入的内核接口，见生成的[后端分层](kernel-refactor/layers.md)。新增产品行为另运行对应的定向测试或行为评测。[后端开发约定](../backend/AGENTS.md) · [回放用例](../backend/tests/replay/test_replay.py) · [行为评测](kernel-refactor/eval-set.md)
 
 上层依赖的分类见[计划 2](plans/agent-kernel-refactor.md)。工具执行、媒体插件和回合状态的验收，以及所有工作区共用的插件预加载规则，见[计划 3](plans/agent-media-refactor.md#实施与验收记录)。第一轮迁移及两次审查见 [DSH 对照记录](KERNEL_DSH_COMPARISON_20261128.md)第 26 至 29 节。

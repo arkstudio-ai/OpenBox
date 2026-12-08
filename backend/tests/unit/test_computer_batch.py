@@ -38,7 +38,7 @@ class _Ctx:
 
 
 def test_batch_is_in_the_tool_schema_and_guidance():
-    from agent.llm import _inline_refs
+    from agent.model.llm import _inline_refs
 
     schema = _inline_refs(ComputerArgs.model_json_schema())
     assert schema["type"] == "object"

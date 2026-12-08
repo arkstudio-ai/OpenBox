@@ -1,4 +1,5 @@
 """Prompt composition, browser instructions and stable provider layout."""
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,21 +9,60 @@ import pytest
 import core.config as config_mod
 from agent import extensions as ext
 from agent.agent import AGENTS, AgentDef, get_agent
-from agent.llm import build_litellm_messages
-from agent.prompt_visibility import build_tool_visibility_fragment
+from agent.model.llm import build_litellm_messages
+from agent.tools.prompt_visibility import build_tool_visibility_fragment
 from agent.prompts import base as B
 from agent.prompts import layout as L
 from agent.prompts import sections as SEC
 from agent.prompts import system as S
-from agent.tool_resolution import strip_denied
+from agent.tools.resolution import strip_denied
 from core.config import AgentTuningConfig, OpenBoxConfig
 from light import persona
 from light.plugin import LightPromptPlugin
 from tests.unit.test_durable_questions import state  # noqa: F401
-from tests.unit.test_agent_tuning_prompts import FAMILY_MODEL, MODELS, referenced_tools
 from tool import registry
 
 MODEL = "openai/qwen3.8-max"
+#: One or more model ids per former prompt family; production's default chat model was qwen's.
+MODELS = {
+    "openai/qwen3.8-max": "qwen",
+    "openai/qwen3.8-flash": "qwen",
+    "openai/MiniMax-M3.1-Flash": "qwen",
+    "deepseek/deepseek-chat": "qwen",
+    "moonshot/kimi-k2": "qwen",
+    "zhipu/glm-5": "qwen",
+    "openai/gemini-3.8-flash": "gemini",
+    "anthropic/claude-x": "anthropic",
+    "openai/gpt-4o": "openai",
+    "openai/gpt-5.6-luna": "codex",
+    "openai/trinity-large": "trinity",
+}
+FAMILY_MODEL = {"qwen": "openai/qwen3.8-max", "gemini": "openai/gemini-3.8-flash", "anthropic": "anthropic/claude-x",
+                "openai": "openai/gpt-4o", "codex": "openai/gpt-5.6-luna", "trinity": "openai/trinity-large"}
+#: The file and shell tools every agent using the base prompt has.
+BASELINE_TOOLS = frozenset({"bash", "read", "write", "edit", "glob", "grep"})
+
+_ALIASES = {"Read": "read", "Edit": "edit", "Write": "write", "Glob": "glob", "Grep": "grep", "Bash": "bash",
+            "Task": "task", "TodoWrite": "todo_write", "TodoRead": "todo_read", "WebFetch": "web_fetch",
+            "WebSearch": "web_search", "MultiEdit": "multiedit"}
+
+
+def referenced_tools(text: str, known: set[str]) -> set[str]:
+    """Every registered tool the text names, by id, call syntax or alias."""
+    found = set()
+    for tool_id in known:
+        name = re.escape(tool_id)
+        patterns = [rf"`{name}`", rf"`{name}\(", rf"\b{name} tool\b"]
+        if "_" in tool_id:
+            patterns.append(rf"(?<![\w.]){name}(?!\w)")
+        if any(re.search(pattern, text) for pattern in patterns):
+            found.add(tool_id)
+    for alias, tool_id in _ALIASES.items():
+        if re.search(rf"\b{alias}\b", text):
+            found.add(tool_id)
+    if "dev-browser" in text:
+        found.add("skill")
+    return found
 
 
 @pytest.fixture
@@ -77,16 +117,15 @@ async def _system(agent: str, *, tools=None, kind="normal", user_id="user_1", wo
 
 # --- B1: one base prompt -----------------------------------------------------
 
-def test_unified_prompt_is_the_same_for_every_model_family(tuning, eligible):
-    tuning(unified_base_prompt=True)
+def test_base_prompt_is_the_same_for_every_model_family(tuning, eligible):
     for tools in (eligible["build"], eligible["plan"], None):
         texts = {S.get_system_prompt(model, workspace_id="ws", tool_ids=tools) for model in MODELS}
         assert len(texts) == 1
         assert next(iter(texts)).startswith(B.BASE_PROMPT)
 
 
-def test_unified_prompt_drops_the_coding_persona_and_the_command_line_rules(tuning, eligible):
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
+def test_base_prompt_drops_the_coding_persona_and_the_command_line_rules(tuning, eligible):
+    tuning(browser_prompt_on_demand=True)
     text = S.get_system_prompt(MODEL, tool_ids=eligible["build"])
     for gone in ("AI coding agent", "best coding agent", "software engineering tasks", "fewer than 4 lines",
                  "Minimize output tokens", "Use exactly one tool per assistant message", "Never use relative paths",
@@ -97,7 +136,7 @@ def test_unified_prompt_drops_the_coding_persona_and_the_command_line_rules(tuni
         assert kept in text, kept
 
 
-#: Rules each family variant had in some form and the unified prompt must keep for every
+#: Rules each family variant had in some form and the base prompt must keep for every
 #: persona (the 2026-11-29 review rendered the six families, switch off vs on): narration
 #: before tool calls and commands, scope, asking only without a safe default, asking before
 #: destructive, production, billing or security changes, security practice and review,
@@ -116,17 +155,15 @@ SHARED_RULES = (
 
 @pytest.mark.parametrize("family", sorted(FAMILY_MODEL))
 @pytest.mark.parametrize("on_demand", [False, True])
-def test_unified_prompt_keeps_the_rules_every_family_shared(eligible, family, on_demand):
+def test_base_prompt_keeps_the_rules_every_family_shared(eligible, family, on_demand):
     for agent in ("build", "plan"):
-        text = S.compose_system_prompt(FAMILY_MODEL[family], unified=True, browser_on_demand=on_demand,
-                                       tool_ids=eligible[agent])
+        text = S.compose_system_prompt(FAMILY_MODEL[family], browser_on_demand=on_demand, tool_ids=eligible[agent])
         for rule in SHARED_RULES:
             assert rule in text, (family, agent, rule)
 
 
 async def test_every_persona_gets_the_shared_rules(tuning, offline_prompt, eligible):
     """The commit and revert rules were only in the professional persona: Light accounts had none."""
-    tuning(unified_base_prompt=True)
     for mode, wanted in (("light", persona.CREATION), ("pro", persona.PRO)):
         offline_prompt(mode)
         parts = await _system("build", tools=eligible["build"])
@@ -139,7 +176,6 @@ async def test_every_persona_gets_the_shared_rules(tuning, offline_prompt, eligi
 
 async def test_persona_falls_back_to_the_professional_one_when_the_mode_cannot_be_read(
         tuning, offline_prompt, eligible, monkeypatch):
-    tuning(unified_base_prompt=True)
     offline_prompt("light")
     monkeypatch.setattr("light.mode.ui_mode", AsyncMock(side_effect=RuntimeError("preference row unreadable")))
     parts = await _system("build", tools=eligible["build"])
@@ -149,26 +185,31 @@ async def test_persona_falls_back_to_the_professional_one_when_the_mode_cannot_b
     assert await section.render(request) == persona.PRO
 
 
-def test_unified_prompt_keeps_the_validated_one_tool_patch(tuning, monkeypatch):
-    tuning(unified_base_prompt=True)
+def test_base_prompt_keeps_the_validated_one_tool_patch(tuning, monkeypatch):
     monkeypatch.setattr(S, "ONE_TOOL_PER_MESSAGE_MODELS", ("kimi",))
     kept = S.get_system_prompt("moonshot/kimi-k2")
     assert B.ONE_TOOL_LINE in kept and B.PARALLEL_LINE not in kept
     assert B.PARALLEL_LINE in S.get_system_prompt(MODEL)
 
 
-def test_unified_prompt_ignores_the_family_switches(tuning, eligible):
-    tuning(unified_base_prompt=True)
-    plain = S.get_system_prompt(MODEL, tool_ids=eligible["build"])
-    tuning(unified_base_prompt=True, relaxed_prompt=True, consistent_prompt_rules=True)
-    assert S.get_system_prompt(MODEL, tool_ids=eligible["build"]) == plain
-
-
 @pytest.mark.parametrize("agent", ["build", "plan"])
 @pytest.mark.parametrize("on_demand", [False, True])
-def test_every_tool_the_unified_prompt_names_is_eligible(builtins, eligible, agent, on_demand):
-    text = S.compose_system_prompt(MODEL, unified=True, browser_on_demand=on_demand, tool_ids=eligible[agent])
+def test_every_tool_the_base_prompt_names_is_eligible(builtins, eligible, agent, on_demand):
+    text = S.compose_system_prompt(MODEL, browser_on_demand=on_demand, tool_ids=eligible[agent])
     assert referenced_tools(text, set(builtins._tools)) <= eligible[agent]
+
+
+def test_only_baseline_tools_leaves_only_baseline_mentions(builtins):
+    text = S.compose_system_prompt(MODEL, tool_ids=BASELINE_TOOLS)
+    assert referenced_tools(text, set(builtins._tools)) <= BASELINE_TOOLS
+
+
+def test_partial_browser_tools_keep_the_takeover_route(builtins):
+    tools = BASELINE_TOOLS | {"desktop_takeover", "web_search", "web_fetch"}
+    text = S.compose_system_prompt(MODEL, tool_ids=tools)
+    assert "then call `desktop_takeover`. It suspends the run" in text
+    assert "`computer`" not in text and "capability_search" not in text and "dev-browser" not in text
+    assert referenced_tools(text, set(builtins._tools)) <= tools
 
 
 SECTION_MARKERS = {
@@ -184,9 +225,8 @@ SECTION_MARKERS = {
 @pytest.mark.parametrize("section", sorted(SECTION_MARKERS))
 def test_a_tool_section_appears_only_when_its_tool_is_eligible(builtins, eligible, section):
     tool_id, marker = SECTION_MARKERS[section]
-    with_tool = S.compose_system_prompt(MODEL, unified=True, browser_on_demand=True, tool_ids=eligible["build"])
-    without = S.compose_system_prompt(MODEL, unified=True, browser_on_demand=True,
-                                      tool_ids=eligible["build"] - {tool_id})
+    with_tool = S.compose_system_prompt(MODEL, browser_on_demand=True, tool_ids=eligible["build"])
+    without = S.compose_system_prompt(MODEL, browser_on_demand=True, tool_ids=eligible["build"] - {tool_id})
     assert marker in with_tool
     assert marker not in without
     assert referenced_tools(without, set(builtins._tools)) <= eligible["build"] - {tool_id}
@@ -197,11 +237,11 @@ def test_file_tool_section_names_only_the_eligible_file_tools():
                                     legacy_browser=S._internet_and_browser)
     assert "`read` instead of cat" in text and "`grep` to search" in text
     assert "`edit`" not in text and "`bash`" not in text and "`write`" not in text
-    assert S.compose_system_prompt(MODEL, unified=True, browser_on_demand=True, tool_ids=frozenset()) == B.BASE_PROMPT
+    assert S.compose_system_prompt(MODEL, browser_on_demand=True, tool_ids=frozenset()) == B.BASE_PROMPT
 
 
 async def test_persona_follows_the_product_form(tuning, offline_prompt, eligible):
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
+    tuning(browser_prompt_on_demand=True)
     offline_prompt("light")
     creation = await _system("build", tools=eligible["build"])
     offline_prompt("pro")
@@ -218,7 +258,7 @@ async def test_persona_follows_the_product_form(tuning, offline_prompt, eligible
 
 async def test_personal_assistant_keeps_its_own_prompt(tuning, offline_prompt):
     from assistant.runtime import ASSISTANT_PROMPT
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
+    tuning(browser_prompt_on_demand=True)
     offline_prompt("light")
     parts = await _system("assistant", kind="assistant")
     text = "\n\n".join(parts)
@@ -226,18 +266,13 @@ async def test_personal_assistant_keeps_its_own_prompt(tuning, offline_prompt):
     assert B.BASE_PROMPT not in text and persona.CREATION not in text and persona.PRO not in text
 
 
-async def test_no_persona_while_the_switch_is_off_or_for_other_agents(tuning, offline_prompt, eligible):
+async def test_no_persona_for_other_agents(tuning, offline_prompt):
     offline_prompt("light")
-    tuning(browser_prompt_on_demand=True)
-    off = "\n\n".join(await _system("build", tools=eligible["build"]))
-    assert persona.CREATION not in off and persona.PRO not in off
-    tuning(unified_base_prompt=True)
     explore = "\n\n".join(await _system("explore"))
     assert persona.CREATION not in explore and persona.PRO not in explore
 
 
 async def test_a_task_preset_keeps_its_own_persona(tuning, offline_prompt, monkeypatch):
-    tuning(unified_base_prompt=True)
     offline_prompt("pro")
     monkeypatch.setattr("agent.subagent_authority.current_frozen_subagent_agent",
                         lambda name: SimpleNamespace(prompt="Preset prompt."))
@@ -246,15 +281,16 @@ async def test_a_task_preset_keeps_its_own_persona(tuning, offline_prompt, monke
     assert await section.render(request) is None
 
 
-async def test_switches_off_the_persona_plugin_changes_nothing(tuning, offline_prompt, eligible):
+async def test_the_persona_is_the_only_part_the_light_plugin_adds(tuning, offline_prompt, eligible):
     from agent.loop import _build_system_prompt
     offline_prompt("light")
     with_plugin = await _system("build", tools=eligible["build"])
     with ext.use(ext.KernelExtensions()):
         without = await _build_system_prompt(get_agent("build"), MODEL, user_id="user_1", workspace_id="ws_1",
                                              session_kind="normal", prompt_tool_ids=eligible["build"])
-    assert with_plugin == without
-    assert with_plugin[0] == S.PROMPT_QWEN
+    assert persona.CREATION in with_plugin and persona.CREATION not in without
+    assert [part for part in with_plugin if part != persona.CREATION] == without
+    assert without[0].startswith(B.BASE_PROMPT)
 
 
 def test_the_entry_point_registers_the_persona_section():
@@ -271,37 +307,22 @@ BROWSER_WORDS = ("dev-browser", "# Browser", "browser_action", "desktop_takeover
                  "verify you are human", "Captcha", "captcha", "Which browser you are driving")
 
 
-@pytest.mark.parametrize("unified", [False, True])
-@pytest.mark.parametrize("family", sorted(FAMILY_MODEL))
-def test_browser_manual_leaves_the_prompt(eligible, unified, family):
-    text = S.compose_system_prompt(FAMILY_MODEL[family], unified=unified, browser_on_demand=True,
-                                   tool_ids=eligible["build"])
+def test_browser_manual_leaves_the_prompt(eligible):
+    text = S.compose_system_prompt(MODEL, browser_on_demand=True, tool_ids=eligible["build"])
     assert S._INTERNET_AND_BROWSER not in text
     assert "## Which browser you are driving" not in text and "remote-debugging port" not in text
-    if family != "trinity" or unified:  # trinity never had the manual
-        assert "# Browser" in text
-        assert "call `desktop_takeover`" in text and "is the user's to pass" in text
+    assert "# Browser" in text
+    assert "call `desktop_takeover`" in text and "is the user's to pass" in text
 
 
-@pytest.mark.parametrize("unified", [False, True])
 @pytest.mark.parametrize("tools", ["plan", "web_only", "baseline", "none"])
-def test_no_browser_text_without_a_browser_tool(eligible, unified, tools):
-    tool_ids = {"plan": eligible["plan"], "web_only": S.PROMPT_BASELINE_TOOLS | {"web_search", "web_fetch"},
-                "baseline": S.PROMPT_BASELINE_TOOLS, "none": frozenset()}[tools]
+def test_no_browser_text_without_a_browser_tool(eligible, tools):
+    tool_ids = {"plan": eligible["plan"], "web_only": BASELINE_TOOLS | {"web_search", "web_fetch"},
+                "baseline": BASELINE_TOOLS, "none": frozenset()}[tools]
     assert not SEC.has_browser_tools(tool_ids)
-    for family_model in FAMILY_MODEL.values():
-        text = S.compose_system_prompt(family_model, unified=unified, browser_on_demand=True, tool_ids=tool_ids)
-        for word in BROWSER_WORDS:
-            assert word not in text, (family_model, word)
-
-
-@pytest.mark.parametrize("family", sorted(FAMILY_MODEL))
-@pytest.mark.parametrize("agent", ["build", "plan"])
-def test_browser_on_demand_with_consistent_rules_names_only_eligible_tools(builtins, eligible, family, agent):
-    text = S.compose_system_prompt(FAMILY_MODEL[family], relaxed=True, consistent=True, browser_on_demand=True,
-                                   tool_ids=eligible[agent])
-    assert referenced_tools(text, set(builtins._tools)) <= eligible[agent]
-    assert S._INTERNET_AND_BROWSER not in text
+    text = S.compose_system_prompt(MODEL, browser_on_demand=True, tool_ids=tool_ids)
+    for word in BROWSER_WORDS:
+        assert word not in text, word
 
 
 def test_browser_section_routes_follow_the_eligible_tools():
@@ -324,14 +345,15 @@ def test_browser_section_routes_follow_the_eligible_tools():
 
 
 def test_browser_on_demand_saves_the_manual(eligible):
-    for agent, saved in (("build", 2_500), ("plan", 3_500)):
+    # The base prompt already drops the browser text a plan agent's tools cannot use.
+    for agent, saved in (("build", 2_500), ("plan", 800)):
         before = S.compose_system_prompt(MODEL, tool_ids=eligible[agent])
         after = S.compose_system_prompt(MODEL, browser_on_demand=True, tool_ids=eligible[agent])
         assert len(before) - len(after) >= saved, agent
 
 
-def test_browser_switch_off_keeps_the_manual_in_the_unified_prompt(eligible):
-    text = S.compose_system_prompt(MODEL, unified=True, tool_ids=eligible["build"])
+def test_browser_switch_off_keeps_the_manual_in_the_base_prompt(eligible):
+    text = S.compose_system_prompt(MODEL, tool_ids=eligible["build"])
     assert S._INTERNET_AND_BROWSER in text
 
 
@@ -385,7 +407,7 @@ async def _requests(state, *, eligible):
 
 @pytest.mark.parametrize("state", sorted(_states()))
 async def test_platform_instructions_use_the_system_role(tuning, offline_prompt, eligible, state):
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
+    tuning(browser_prompt_on_demand=True)
     offline_prompt("light")
     for fragments, sent in await _requests(state, eligible=eligible):
         assert sent[0]["role"] == "system"
@@ -484,17 +506,15 @@ async def test_light_form_stays_on_its_request_after_an_image_tool_result(state,
     assert any(m["role"] == "user" and "[view_image]" in str(m["content"]) for m in second)
 
 
-async def test_unified_system_prompt_is_identical_between_steps(tuning, offline_prompt, eligible):
-    tuning(unified_base_prompt=True, browser_prompt_on_demand=True)
+async def test_system_prompt_is_identical_between_steps(tuning, offline_prompt, eligible):
+    tuning(browser_prompt_on_demand=True)
     offline_prompt("light")
     assert await _system("build", tools=eligible["build"]) == await _system("build", tools=eligible["build"])
 
 
-@pytest.mark.parametrize("consistent", [False, True])
-@pytest.mark.parametrize("unified", [False, True])
 @pytest.mark.parametrize("on_demand", [False, True])
-def test_browser_guidance_tracks_the_scoped_skill_across_model_families(consistent, unified, on_demand):
-    options = dict(tool_ids=S.SECTION_TOOLS, consistent=consistent, unified=unified, browser_on_demand=on_demand)
+def test_browser_guidance_tracks_the_scoped_skill_across_model_families(on_demand):
+    options = dict(tool_ids=S.SECTION_TOOLS, browser_on_demand=on_demand)
     for model in MODELS:
         available = S.compose_system_prompt(model, browser_skill_available=True, **options)
         absent = S.compose_system_prompt(model, browser_skill_available=False, **options)
@@ -504,12 +524,9 @@ def test_browser_guidance_tracks_the_scoped_skill_across_model_families(consiste
         else:
             assert 'skill("dev-browser")' in available
         assert "dev-browser" not in absent
-        # Trinity's family prompt has a single tool-first line and no browser manual.
-        if unified or MODELS[model] != "trinity":
-            assert "browser_action" in absent and "open_browser" in absent
-            assert "desktop_takeover" in absent
-        if unified:
-            assert "When a task matches a skill" in absent
+        assert "browser_action" in absent and "open_browser" in absent
+        assert "desktop_takeover" in absent
+        assert "When a task matches a skill" in absent
 
 
 @pytest.mark.parametrize("state_of_skill", ["missing", "denied", "explicit_only", "installed"])

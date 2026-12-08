@@ -10,7 +10,7 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import select
 
-from agent.compaction import create_compaction, process_compaction
+from agent.context.compaction import create_compaction, process_compaction
 from assistant.projection import project_main_messages
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
@@ -82,7 +82,7 @@ async def test_repeated_compactions_keep_latest_summary_current_input_and_effect
         yield {'type': 'text_delta', 'text': f'SUMMARY_SENTINEL_{len(calls)}: use the original history and current constraints.'}
         yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
 
-    monkeypatch.setattr('agent.llm.stream_llm', provider)
+    monkeypatch.setattr('agent.model.llm.stream_llm', provider)
     try:
         assert await compact(ctx) == 'stop'
         assert len(await events(ctx, REPLACED)) == 1 and await no_assistant_compaction_events(ctx)
@@ -125,7 +125,7 @@ async def test_compacted_business_observation_stays_historical_while_the_watch_l
         calls.append(json.dumps(kwargs['messages'], ensure_ascii=False))
         yield {'type': 'text_delta', 'text': 'HISTORICAL_INVENTORY_SUMMARY: the earlier SQL observation contained one task.'}
         yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
-    monkeypatch.setattr('agent.llm.stream_llm', provider)
+    monkeypatch.setattr('agent.model.llm.stream_llm', provider)
     try:
         listed, ctx, _ = await call_tool(ctx, 'tasks.list', {})
         assert accepted['task_id'] in listed.output
@@ -152,7 +152,7 @@ async def test_committed_summary_is_not_revalidated_when_its_original_changes(mo
     async def provider(**kwargs):
         yield {'type': 'text_delta', 'text': 'COMMITTED_SUMMARY_SENTINEL'}
         yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
-    monkeypatch.setattr('agent.llm.stream_llm', provider)
+    monkeypatch.setattr('agent.model.llm.stream_llm', provider)
     try:
         assert await compact(ctx) == 'stop'
         await consume_context(ctx)
@@ -172,7 +172,7 @@ async def test_failed_summary_or_transaction_never_applies_a_summary(monkeypatch
     async def provider(**kwargs):
         yield {'type': 'text_delta', 'text': 'DIAGNOSTIC_ONLY_SUMMARY'}
         yield {'type': 'finish', 'reason': 'length' if failure == 'incomplete' else 'stop', 'usage': {}}
-    monkeypatch.setattr('agent.llm.stream_llm', provider)
+    monkeypatch.setattr('agent.model.llm.stream_llm', provider)
     from session import event_range
     if failure == 'drift':
         async def drift(**kwargs):
@@ -209,7 +209,7 @@ async def test_a_refused_replacement_keeps_history_and_anything_else_reaches_the
         yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
     async def refuse(**kwargs):
         raise error
-    monkeypatch.setattr('agent.llm.stream_llm', provider)
+    monkeypatch.setattr('agent.model.llm.stream_llm', provider)
     from session import event_range
     monkeypatch.setattr(event_range, 'finalize_compaction_replacement', refuse)
     try:
@@ -231,7 +231,7 @@ async def test_failed_summary_attempt_is_never_replayed_as_history(monkeypatch):
     async def provider(**kwargs):
         yield {'type': 'text_delta', 'text': 'DIAGNOSTIC_ONLY_SUMMARY'}
         yield {'type': 'finish', 'reason': 'length', 'usage': {}}
-    monkeypatch.setattr('agent.llm.stream_llm', provider)
+    monkeypatch.setattr('agent.model.llm.stream_llm', provider)
     try:
         assert await compact(ctx) == 'stop'
         assert not await events(ctx, REPLACED)
@@ -259,7 +259,7 @@ async def test_real_loop_continues_after_compaction_with_summary_decision_and_cu
         assert kwargs['ctx'].sandbox is None
         yield {'type': 'text_delta', 'text': 'The active preference is blue; no actions were performed.'}
         yield {'type': 'finish', 'reason': 'stop', 'usage': {}}
-    monkeypatch.setattr('agent.llm.stream_llm', summary)
+    monkeypatch.setattr('agent.model.llm.stream_llm', summary)
     monkeypatch.setattr(processor, 'stream_llm', provider)
     try:
         from agent.inbox import claim_inbox_boundary

@@ -1,11 +1,11 @@
-"""Tool and feature sections of the unified base prompt (B1) and the on-demand browser section (B2).
+"""Tool and feature sections of the base prompt (B1) and the on-demand browser section (B2).
 
 docs/KERNEL_DSH_COMPARISON_20261128.md sections 20 and 21, B1 and B2. Each
 built-in tool carries its own few lines here, and they appear only when the
 tool is eligible: in the agent's static whitelist after permission
 filtering, never one step's narrowing, so the text is stable across steps.
 A section names only tools in its own requirement, so every tool the prompt
-mentions is one the model can see or fetch (the A2 rule).
+mentions is one the model can see or fetch (A2).
 
 Product tools (light_*, video_*, memory_*) are not described here; their
 packages register prompt sections (agent/extensions.py).
@@ -138,7 +138,7 @@ def browser_challenge(tools: ToolSet) -> str:
 
 
 def on_demand_internet_and_browser(tools: ToolSet) -> str:
-    """B2 for the per-family prompts: the replacement of their ``# Internet Research & Browser Use`` block."""
+    """B2: the short web and browser sections that replace the ``# Internet Research & Browser Use`` manual."""
     blocks = []
     if {"web_search", "web_fetch"} & tools:
         blocks.append("# Internet research\n" + _web(tools))
@@ -183,12 +183,12 @@ def render_tool_sections(
     tools: ToolSet, *, browser_on_demand: bool, legacy_browser: Callable[[ToolSet], str],
     browser_tools: ToolSet | None = None,
 ) -> str:
-    """The tool part of the unified base prompt for the eligible ``tools``.
+    """The tool part of the base prompt for the eligible ``tools``.
 
     With ``browser_on_demand`` (B2) the web bullet and the short browser
     section are used; without it the original browser manual, gated on the
-    eligible tools by ``legacy_browser`` (A2's ``_internet_and_browser``),
-    takes the place of both, as in the per-family prompts.
+    eligible tools by ``legacy_browser`` (``system._internet_and_browser``),
+    takes the place of both.
     """
     bullets = []
     for section in BUILTIN_TOOL_SECTIONS:

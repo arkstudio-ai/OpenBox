@@ -92,12 +92,6 @@ _RESIDENT_NOTICE = (
 )
 
 
-def _tuning(name: str, workspace_id: str | None) -> bool:
-    from core.config import agent_tuning_enabled
-
-    return agent_tuning_enabled(name, workspace_id or None)
-
-
 # Never worth naming: the model cannot act on them and they crowd out the files
 # that matter. A single skill with a node_modules tree contributed 890 entries,
 # which is what a 50-line listing gets spent on if nothing filters it.
@@ -240,18 +234,17 @@ def _skill_block_or_unchanged(
 ) -> tuple[list[str], dict]:
     """A5: keep the body, or replace it with a short pointer when unchanged.
 
-    The digest is always reported. Only with agent_tuning.skill_reload_dedupe
-    on, and only when the newest visible copy has the same digest, does the
-    reply drop the body. The title keeps its "Loaded skill" prefix, which the
-    Light skill gate reads.
+    The digest is always reported. Only when the newest visible copy has the
+    same digest does the reply drop the body. The title keeps its "Loaded
+    skill" prefix, which the Light skill gate reads.
     """
     digest = _skill_digest("\n".join(output_parts))
     metadata: dict = {"skill_sha256": digest}
     from agent.extensions import plugin_state
     selected = plugin_state(ctx, "skill.selected", {})
-    if not require_full_body and (selected.get(name) == digest or (
-        _tuning("skill_reload_dedupe", getattr(ctx, "workspace_id", None)) and visible_copy_digest(ctx._history_view, name) == digest
-    )):
+    if not require_full_body and (
+        selected.get(name) == digest or visible_copy_digest(ctx._history_view, name) == digest
+    ):
         metadata["skill_unchanged"] = True
         escaped = html.escape(name, quote=True)
         output_parts = [
@@ -1005,15 +998,9 @@ def _skill_search_for(skills: list[dict]) -> ToolInfo:
 skill_search_tool = _skill_search_for([])
 
 
-async def workspace_snapshot(registry, scope, workspace_id):
+async def invocation_snapshot(registry, scope):
     """Return the confirmed invocation directory shared by explicit selection, discovery and load."""
-    from skill.precedence import precedence_for
-    precedence = precedence_for(workspace_id)
-    if precedence == "legacy":
-        snapshot = await registry.snapshot(scope)
-    else:
-        snapshot = await registry.snapshot(scope, precedence=precedence)
-    return snapshot.for_invocation()
+    return (await registry.snapshot(scope)).for_invocation()
 
 
 async def build_skill_tools_with_listing(
@@ -1024,12 +1011,10 @@ async def build_skill_tools_with_listing(
     scope_key=None,
     registry=None,
     compact: bool = False,
-    workspace_id: str | None = None,
 ) -> tuple[ToolInfo, ToolInfo | None]:
     """Build the Skill loader and its conditional, same-step search companion.
 
-    The workspace selects the Skill precedence rule within this scope. Agent
-    resolution always supplies ``scope_key``; without one there is no
+    Agent resolution always supplies ``scope_key``; without one there is no
     trustworthy catalogue, so the capability is unavailable.
     """
     from skill.provider import SkillCatalogueUnavailable, skill_registry_for
@@ -1039,7 +1024,7 @@ async def build_skill_tools_with_listing(
     active_registry = registry or skill_registry_for(sandbox)
     # The loader below loads from this snapshot's selections, so listing,
     # search and load all follow the same override rule.
-    snapshot = await workspace_snapshot(active_registry, scope_key, workspace_id)
+    snapshot = await invocation_snapshot(active_registry, scope_key)
     if not snapshot.available:
         raise SkillCatalogueUnavailable(
             "; ".join(item.message for item in snapshot.diagnostics)

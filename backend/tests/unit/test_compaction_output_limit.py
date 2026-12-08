@@ -7,8 +7,8 @@ never committed.
 """
 import pytest
 
-from agent import compaction
-from agent.llm import OutputLimitReached
+from agent.context import compaction
+from agent.model.llm import OutputLimitReached
 from session.agent_event_log import load_canonical_model_surface
 from session.session import get_messages
 from tests.unit.test_durable_questions import state  # noqa: F401
@@ -129,7 +129,7 @@ async def test_final_output_limit_retry_obeys_compaction_request_budget(state, m
         calls.append(kwargs["billing_kind"])
         yield {"type": "finish", "reason": "length", "usage": {"input": 20, "output": 10, "total": 30}}
 
-    monkeypatch.setattr("agent.llm.stream_llm", provider)
+    monkeypatch.setattr("agent.model.llm.stream_llm", provider)
     await compaction.process_compaction("s1", await get_messages("s1", user_id="u1"), "test/main",
                                         auto=False, user_id="u1")
     attempt = next(m for m in await get_messages("s1", user_id="u1") if m.summary)

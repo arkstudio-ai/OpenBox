@@ -12,7 +12,7 @@ from sqlalchemy import func, select, text
 from agent import inbox, loop, processor
 from agent.driver import reserve_run
 from agent.recovery_service import AgentRecoveryService
-from agent.tool_resolution import ResolvedStepTools
+from agent.tools.resolution import ResolvedStepTools
 from api import assistant as api, sessions as session_api
 from assistant.reporting import REPORT_TOOLS
 from assistant.results import deliver_task_result

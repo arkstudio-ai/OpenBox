@@ -420,7 +420,7 @@ async def test_picture_description_reads_owned_pixels_and_refuses_foreign_assets
             yield {"type": "finish", "reason": finish}
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(get_object_chunks=chunks))
     monkeypatch.setattr("agent.vision.supports_vision", lambda _: True)
-    monkeypatch.setattr("agent.llm.stream_llm", llm)
+    monkeypatch.setattr("agent.model.llm.stream_llm", llm)
     if finish == "stop":
         assert "白色咖啡杯" in (await describe(ctx, asset_id=image, question="是什么样的图片？"))["description"]
     else:
@@ -462,7 +462,7 @@ async def test_frame_comparison_uses_one_request_and_fixed_low_effort(monkeypatc
             closed.append(True)
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(get_object_chunks=chunks))
     monkeypatch.setattr("agent.vision.supports_vision", lambda _: True)
-    monkeypatch.setattr("agent.llm.stream_llm", llm)
+    monkeypatch.setattr("agent.model.llm.stream_llm", llm)
     ctx = SimpleNamespace(user_id=owner, workspace_id=workspace, session_id=main.id, message_id=message_id)
     result = await describe(ctx, asset_ids=[first, last], question="两张有什么区别？")
     assert len(calls) == 1 and len(calls[0][2][0]["_images"]) == 2
@@ -487,7 +487,7 @@ async def test_image_timeout_is_reported_as_read_failure_without_partial_descrip
             closed.append(True)
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(get_object_chunks=chunks))
     monkeypatch.setattr("agent.vision.supports_vision", lambda _: True)
-    monkeypatch.setattr("agent.llm.stream_llm", llm)
+    monkeypatch.setattr("agent.model.llm.stream_llm", llm)
     ctx = SimpleNamespace(user_id=owner, workspace_id=workspace, session_id=main.id)
     with pytest.raises(AssistantError) as error:
         await describe(ctx, asset_id=image, question="图片是什么？")

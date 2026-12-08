@@ -84,7 +84,7 @@ async def test_a_picture_is_read_with_the_recipe_beside_it(monkeypatch):
     async def picture(key):
         return "data:image/jpeg;base64,AAAA"
     monkeypatch.setattr("light.example_look._picture", picture)
-    monkeypatch.setattr("agent.llm.stream_llm", _stream(REPLY, seen))
+    monkeypatch.setattr("agent.model.llm.stream_llm", _stream(REPLY, seen))
     monkeypatch.setattr(example_card, "card_model", lambda: "openai/gpt-6.2-sol")
     row = await _example(entry_id="menu", notes="版式干净", recipe="Style: 暖色手绘\nLayout: 三栏",
                          outputs=[{"asset_id": "a1", "oss_key": "k/menu.png", "name": "menu.png", "mime": "image/png"}])
@@ -104,7 +104,7 @@ async def test_a_clip_is_read_from_its_frames_and_speech(monkeypatch):
         return {"duration": 18.0, "orientation": "portrait", "transcript": "今天带你吃一家老店",
                 "frames": [(0.75, "data:f1"), (2.25, "data:f2"), (3.75, "data:f3")]}
     monkeypatch.setattr(example_card, "_clip", clip)
-    monkeypatch.setattr("agent.llm.stream_llm", _stream(REPLY, seen))
+    monkeypatch.setattr("agent.model.llm.stream_llm", _stream(REPLY, seen))
     monkeypatch.setattr(example_card, "card_model", lambda: "openai/gpt-6.2-sol")
     row = await _example(entry_id="video", recipe="镜头一：门头",
                          outputs=[{"asset_id": "a1", "oss_key": "k/final.mp4", "name": "final.mp4", "mime": "video/mp4"}])
@@ -122,7 +122,7 @@ async def test_a_clip_is_read_from_its_frames_and_speech(monkeypatch):
                         created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
                         request_data=REQUEST))
         await db.commit()
-    monkeypatch.setattr("agent.llm.stream_llm", _stream(REPLY, seen))
+    monkeypatch.setattr("agent.model.llm.stream_llm", _stream(REPLY, seen))
     result = await example_card.read(row, SimpleNamespace(user_id="u"))
     content = seen["message"]["content"]
     assert seen["marks"] == [1.5, 4.25]
@@ -145,7 +145,7 @@ async def test_a_clip_is_read_from_its_frames_and_speech(monkeypatch):
     async def cut_short(agent_def, system, messages, tools, model_id, ctx, **kwargs):
         yield {"type": "text_delta", "text": REPLY}
         yield {"type": "finish", "reason": "length"}
-    monkeypatch.setattr("agent.llm.stream_llm", cut_short)
+    monkeypatch.setattr("agent.model.llm.stream_llm", cut_short)
     with pytest.raises(ValueError):
         await example_card.read(row, SimpleNamespace(user_id="u"))
     with pytest.raises(ValueError):  # nothing to look at

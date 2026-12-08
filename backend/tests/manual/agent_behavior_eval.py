@@ -19,7 +19,7 @@ Live runs call the configured model provider and cost money. Run them from
     .venv/bin/python -m tests.manual.agent_behavior_eval --exposure legacy_eager ...
 
     # One agent_tuning switch on (repeatable; see core/config.py AgentTuningConfig)
-    .venv/bin/python -m tests.manual.agent_behavior_eval --tuning relaxed_prompt ...
+    .venv/bin/python -m tests.manual.agent_behavior_eval --tuning browser_prompt_on_demand ...
 
     # Decision rules of 25.5: one or two baseline rounds, then the candidate
     .venv/bin/python -m tests.manual.agent_behavior_eval --compare base-1.json base-2.json cand.json [--a1]
@@ -935,7 +935,7 @@ async def _seed_normal(env: TaskEnv, task, model: str) -> None:
     env.user_id, env.workspace_id = user["id"], user["default_workspace_id"]
     if task.light_entry:
         # Light entries are opened from Light mode; the Light fragment reads the
-        # same either way, the product-form persona (unified_base_prompt) does not.
+        # same either way, the product-form persona (light/persona.py) does not.
         from light.mode import set_ui_mode
         await set_ui_mode(env.user_id, "light")
     project = await create_project(env.user_id, env.workspace_id, task.project_name, slug=task.project_slug,
@@ -1056,7 +1056,7 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
                                                          if isinstance(value, str)}}
                 upstream_stream = FakeModel(task.fake_script, variables, env)
             else:
-                from agent.llm import stream_llm as upstream_stream
+                from agent.model.llm import stream_llm as upstream_stream
         else:
             upstream_stream = upstream
         observed = ObservedProvider(main_session_id=env.session_id, upstream=upstream_stream,
@@ -1567,7 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--exposure", default="portable", choices=["portable", "legacy_eager"],
                         help="tool_exposure.mode for the run")
     parser.add_argument("--tuning", action="append", default=[], metavar="SWITCH",
-                        help="Turn one agent_tuning switch on (repeatable), e.g. relaxed_prompt")
+                        help="Turn one agent_tuning switch on (repeatable), e.g. browser_prompt_on_demand")
     parser.add_argument("--tasks", nargs="*", help="Task ids or categories (default: the baseline set)")
     parser.add_argument("--repeats", type=int, default=DEFAULT_REPEATS)
     parser.add_argument("--max-steps", type=int, default=MAX_STEPS)

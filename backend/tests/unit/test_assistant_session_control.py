@@ -278,7 +278,7 @@ async def test_legacy_mutations_stop_before_rewriting_managed_task_evidence(oper
     actor = {'user_id': lease.user_id, 'workspace_id': args['workspace_id']}
     async def no_side_effect(*args, **kwargs): raise AssertionError('Legacy side effect must not run')
     for path in ['command.command.get_command', 'sandbox.sandbox_manager.get_client',
-                 'session.todo.add_todo_item', 'session.todo.remove_todo_item', 'agent.compaction.create_compaction']:
+                 'session.todo.add_todo_item', 'session.todo.remove_todo_item', 'agent.context.compaction.create_compaction']:
         monkeypatch.setattr(path, no_side_effect)
     actions = {
         'command': lambda: sessions.execute_command(lease.session_id, sessions.CommandBody(command='old'), actor),

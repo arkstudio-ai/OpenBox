@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from project.workspace import user_scope_for_identity
-from agent.tool_resolution import attach_skill_listing
+from agent.tools.resolution import attach_skill_listing
 from skill.provider import (
     HostFilesystemSkillProvider,
     PersonalLibrarySkillProvider,

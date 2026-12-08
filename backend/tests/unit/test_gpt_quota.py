@@ -180,7 +180,7 @@ async def test_crossing_quota_finishes_the_turn_and_its_durable_child(loop_harne
     from datetime import datetime, timezone
     from unittest.mock import AsyncMock
 
-    from agent import llm
+    from agent.model import llm
     from agent.agent import AgentDef
     from core.config import ModelConfig, PRODUCT_CHAT_MODEL, ProviderConfig, get_config
     from db.models.billing import BillingSubscription

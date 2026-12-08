@@ -282,7 +282,7 @@ async def test_revision_draft_cannot_overwrite_the_previous_review_snapshot():
 
 @pytest.mark.parametrize("changed_after_step", [False, True])
 async def test_plan_entry_review_and_execution_complete_one_task_after_restarts(monkeypatch, changed_after_step):
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.tools.resolution import ResolvedStepTools
     from tool.tool import ToolResult, define_tool
     config = _loop_config()
     config.permission = {"*": "allow"}

@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import provider_retry, run_boundaries
+from agent import run_boundaries
+from agent.model import provider_retry
 from agent.loop import (
     _acknowledge_dispatched_todo_notices,
     _close_failed_provider_step,
@@ -439,8 +440,8 @@ async def test_dispatch_matches_its_durable_checkpoint_after_prefix_drift_and_tr
     from sqlalchemy import select
 
     from agent import loop
-    from agent.tool_payload import build_tool_definitions
-    from agent.tool_resolution import ResolvedStepTools
+    from agent.model.tool_payload import build_tool_definitions
+    from agent.tools.resolution import ResolvedStepTools
     from db.base import get_db_session
     from db.models.agent_event import AgentEvent
     from models.message import TextPart

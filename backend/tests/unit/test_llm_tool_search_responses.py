@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel, Field
 
 from core.config import OpenBoxConfig, ProviderConfig
-from agent.native_tool_search import (
+from agent.model.native_tool_search import (
     NativeCapabilityCache,
     NativeCapabilityKey,
     NativeFeatureUnsupported,
@@ -19,8 +19,8 @@ from agent.native_tool_search import (
     decide_native_adapter,
     is_explicit_native_unsupported,
 )
-from agent import llm as LLM
-from agent.tool_exposure import ExposurePlan, build_eligible_catalog
+from agent.model import llm as LLM
+from agent.tools.exposure import ExposurePlan, build_eligible_catalog
 from session.internal_parts import ProviderCapabilityBinding
 from tool.tool import ToolInfo, ToolResult
 

@@ -1,4 +1,4 @@
-"""The product form's persona for the unified base prompt (B1, switch ``unified_base_prompt``).
+"""The product form's persona for the base prompt (B1).
 
 docs/KERNEL_DSH_COMPARISON_20261128.md sections 20 and 21, B1: the base
 prompt (agent/prompts/base.py) says only who OpenBox is and how it works;
@@ -16,18 +16,16 @@ configured here, per form, not per model family:
   reaches plugin sections, so nothing is added for it here.
 
 The section is registered by ``LightPromptPlugin`` (main.py). It renders for
-the build and plan agents only while the switch is on, so with the switch
-off the prompt is unchanged; the guided steps, entry and form text keep
-coming from ``light.prompt.light_mode_fragment``.
+the build and plan agents; the guided steps, entry and form text keep coming
+from ``light.prompt.light_mode_fragment``.
 """
 from __future__ import annotations
 
-from core.config import agent_tuning_enabled
 from core.log import create_logger
 
 log = create_logger("light.persona")
 
-#: Agents whose prompt is the unified base prompt.
+#: Agents whose prompt is the base prompt.
 PROMPT_AGENTS = frozenset({"build", "plan"})
 #: Session kinds a person (or their schedule) works in; the assistant's own
 #: session never renders plugin sections.
@@ -77,12 +75,6 @@ class ProductPersona:
 
     async def render(self, request) -> str | None:
         if request.agent_name not in PROMPT_AGENTS or request.session_kind not in SESSION_KINDS:
-            return None
-        try:
-            enabled = agent_tuning_enabled("unified_base_prompt", request.workspace_id or None)
-        except AttributeError:  # a stand-in config without agent_tuning keeps the switch off
-            enabled = False
-        if not enabled:
             return None
         from agent.subagent_authority import current_frozen_subagent_agent
         frozen = current_frozen_subagent_agent(request.agent_name)

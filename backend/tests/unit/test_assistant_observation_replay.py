@@ -51,9 +51,9 @@ def vision(monkeypatch):
 
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(get_object_chunks=chunks))
     monkeypatch.setattr("agent.vision.supports_vision", lambda _: True)
-    monkeypatch.setattr("agent.model_resolve.resolve", lambda model, *_args, **_kwargs: (model or "test/vision", None))
-    monkeypatch.setattr("agent.llm.reasoning_profile", lambda _: SimpleNamespace(variants=[]))
-    monkeypatch.setattr("agent.llm.stream_llm", llm)
+    monkeypatch.setattr("agent.model.resolve.resolve", lambda model, *_args, **_kwargs: (model or "test/vision", None))
+    monkeypatch.setattr("agent.model.llm.reasoning_profile", lambda _: SimpleNamespace(variants=[]))
+    monkeypatch.setattr("agent.model.llm.stream_llm", llm)
     return state
 
 

@@ -11,7 +11,7 @@ from agent.loop import (
     resolve_agent_name,
     scan_messages,
 )
-from agent.tool_resolution import agent_ruleset, strip_denied
+from agent.tools.resolution import agent_ruleset, strip_denied
 
 
 class Msg:

@@ -991,7 +991,6 @@ async def regenerate_message(
             user_id=user_id,
             replacement_run_id=lease.run_id,
             replacement_generation=lease.generation,
-            retry_model=PRODUCT_CHAT_MODEL,
         )
         if not last_user:
             raise HTTPException(404, "Nothing to regenerate: no prompt precedes that message")

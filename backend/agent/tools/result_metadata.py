@@ -24,8 +24,11 @@ PERSISTED_TOOL_METADATA_KEYS = frozenset({
     "guided_action_finished",
     "exit_code", "blocked", "truncated", "count", "duration", "tool_output_archive",
     "batch_size", "timings", "lease",
-    "child_session_id", "subagent_type", "task_handoff_id",
-    "task_outbox_completed", "questions", "answers", "takeover",
+    "child_session_id", "subagent_type", "questions", "answers", "takeover",
+    # The exact activation a Task result belongs to: recovery reads these to
+    # tell that the live parent already delivered the outbox (agent/subagent_runtime.py).
+    "subagent_id", "subagent_activation_id", "subagent_generation",
+    "subagent_outcome", "subagent_outbox_completed",
     # SQL version references survive replay; temporary memory bodies are
     # rematerialized from current authority before a model receives them.
     "transient_memory_refs",

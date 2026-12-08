@@ -30,7 +30,7 @@ import re
 
 import pytest
 
-from agent.llm import _FC_ID_OK, build_responses_input, ensure_fc_id, responses_event_error
+from agent.model.llm import _FC_ID_OK, build_responses_input, ensure_fc_id, responses_event_error
 from agent.processor import MAX_CALL_ID, prepare_tool_call_batch, sanitize_call_id
 
 SAFE = re.compile(r"[A-Za-z0-9_-]+")

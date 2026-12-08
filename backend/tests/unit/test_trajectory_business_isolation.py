@@ -60,7 +60,7 @@ def _chunk(*, content=None, name=None, arguments=None, finish=None):
 def scripted_provider(loop_harness, monkeypatch):  # noqa: F811
     """The real stream_llm, adapter and RequestCapture over a scripted LiteLLM completion."""
     import litellm
-    from agent import llm
+    from agent.model import llm
     from billing.service import UsageMeter
     calls = []
 

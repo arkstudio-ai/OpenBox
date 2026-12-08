@@ -5,7 +5,9 @@ import json
 import httpx
 import pytest
 
-from agent import gateway, llm, sse_transport
+from agent.model import gateway
+from agent.model import llm
+from agent.model import sse_transport
 
 
 async def test_completed_sdk_streams_reuse_tcp_connection(monkeypatch):

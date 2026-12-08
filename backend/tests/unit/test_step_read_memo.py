@@ -46,7 +46,7 @@ async def test_request_preparation_shares_reads_and_tools_do_not(state, no_netwo
 
 async def test_a_request_never_says_an_item_was_dropped_and_asks_to_start_it(state, no_network, monkeypatch):
     """The user cancels a task on the card after the step first read the list (choosing its tools)."""
-    from agent import exposure_signals
+    from agent.tools import exposure_signals
     from db.read_memo import reading
     from models.message import TodoItem, TodoList
     from session import todo

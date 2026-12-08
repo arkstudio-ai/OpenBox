@@ -137,8 +137,8 @@ async def test_current_task_state_uses_business_sql_and_filters_foreign_session(
 
 async def test_memory_tools_are_resident_and_respect_explicit_allowlists(monkeypatch):
     from agent.agent import AgentDef, get_agent
-    from agent.tool_exposure import build_eligible_catalog, portable_plan
-    from agent.tool_resolution import resolve_step_tools
+    from agent.tools.exposure import build_eligible_catalog, portable_plan
+    from agent.tools.resolution import resolve_step_tools
     from tool import registry
 
     seed = await seed_tools(monkeypatch)

@@ -23,11 +23,18 @@ export interface RestoredDraft {
 /** One draft from every returned message, in the order they were sent. */
 export function mergeReturnedInputs(inputs: ReturnedInput[] | undefined): RestoredDraft | null {
   if (!inputs?.length) return null
-  const attachments = new Map<string, AttachableResource>()
-  for (const input of inputs) for (const file of input.attachments) if (!attachments.has(file.id)) attachments.set(file.id, file)
+  return inputs
+    .map(({ text, selectedSkills, attachments }): RestoredDraft => ({ text: text.trim(), selectedSkills, attachments }))
+    .reduce(combineDrafts)
+}
+
+/** `first` then `second`: texts on their own lines, Skills and files once each. */
+export function combineDrafts(first: RestoredDraft, second: RestoredDraft): RestoredDraft {
+  const attachments = new Map(first.attachments.map((file) => [file.id, file]))
+  for (const file of second.attachments) if (!attachments.has(file.id)) attachments.set(file.id, file)
   return {
-    text: inputs.map((input) => input.text.trim()).filter(Boolean).join("\n"),
-    selectedSkills: [...new Set(inputs.flatMap((input) => input.selectedSkills))],
+    text: [first.text, second.text].filter(Boolean).join("\n"),
+    selectedSkills: [...new Set([...first.selectedSkills, ...second.selectedSkills])],
     attachments: [...attachments.values()],
   }
 }

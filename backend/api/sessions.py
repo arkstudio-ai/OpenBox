@@ -1136,15 +1136,13 @@ async def abort_session(session_id: str, current_user: dict = Depends(get_curren
     # Stop cancels input no generation has claimed yet and hands back what the
     # person typed, so nothing queued before Stop runs after it. Claimed input
     # stays with the generation aborted below and settles through its abort.
-    from agent.inbox import cancel_inbox_items, returned_human_inputs
-    from api.assets import asset_items
+    from agent.inbox import stop_unclaimed_inputs
+    from assistant.request_reply import HUMAN_ENTRYPOINTS
     from assistant.scheduling import require_runnable
     await require_runnable(session_id, user_id)
 
-    canceled = await cancel_inbox_items(
-        session_id=session_id,
-        user_id=user_id,
-        reason="user_stop",
+    canceled, typed = await stop_unclaimed_inputs(
+        session_id, user_id, typed_entrypoints={"session_prompt", *HUMAN_ENTRYPOINTS},
     )
     # Cancellation and a local wake race through the same durable Session row.
     # Snapshot the Driver only *after* cancellation commits, then CAS-abort that
@@ -1169,10 +1167,19 @@ async def abort_session(session_id: str, current_user: dict = Depends(get_curren
         )
     # Assembled only once the run is stopped: file lookups must not delay it.
     returned = [{"id": item["id"], "clientMessageId": item["client_message_id"], "text": item["text"],
-                 "selectedSkills": item["selected_skills"],
-                 "attachments": await asset_items(user_id, item["attachments"])}
-                for item in await returned_human_inputs(session_id, user_id, canceled)]
+                 "selectedSkills": item["selected_skills"], "attachments": await _returned_files(user_id, item)}
+                for item in typed]
     return {"ok": True, "marked": marked, "canceledInbox": len(canceled), "returnedInputs": returned}
+
+
+async def _returned_files(user_id: str, item: dict) -> list[dict]:
+    """The input is already canceled: a failed file lookup must not lose its words too."""
+    from api.assets import asset_items
+    try:
+        return await asset_items(user_id, item["attachments"])
+    except Exception:
+        logging.getLogger(__name__).exception("Stop could not hand back files of inbox item %s", item["id"])
+        return []
 
 
 # ─── Compaction ───

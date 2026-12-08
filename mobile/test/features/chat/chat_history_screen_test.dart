@@ -4,6 +4,7 @@ import 'package:bossip_mobile/features/chat/chat_screen.dart';
 import 'package:bossip_mobile/features/chat/state/chat_session_controller.dart';
 import 'package:bossip_mobile/features/chat/state/stream_store.dart';
 import 'package:bossip_mobile/features/chat/widgets/chat_flow.dart';
+import 'package:bossip_mobile/features/chat/widgets/composer/composer.dart';
 import 'package:bossip_mobile/shared/models/message.dart';
 import 'package:bossip_mobile/shared/models/message_part.dart';
 import 'package:flutter/material.dart';
@@ -117,6 +118,43 @@ void main() {
           .map((m) => m.clientMessageId),
       isNot(contains('queued-1')),
     );
+  });
+
+  testWidgets('what a Stop put back goes into the input once', (tester) async {
+    final controller = fixture.container.read(
+      chatSessionProvider('s1').notifier,
+    );
+    String typed() =>
+        tester.widget<TextField>(find.byType(TextField).last).controller!.text;
+    final useRed = {
+      'id': 'input-1',
+      'clientMessageId': 'queued-1',
+      'text': 'Use red',
+      'selectedSkills': <String>[],
+      'attachments': <Map<String, Object?>>[],
+    };
+    // Stop answered while the conversation was closed: shown on opening it.
+    fixture.api.returned = [useRed];
+    await tester.runAsync(controller.stop);
+    await tester.pumpWidget(fixture.app(const ChatScreen(sessionId: 's1')));
+    await tester.pumpAndSettle();
+    expect(typed(), 'Use red');
+    expect(fixture.container.read(chatSessionProvider('s1')).returned, isEmpty);
+
+    // A template opened afterwards still fills the input.
+    await tester.pumpWidget(
+      fixture.app(
+        ChatScreen(sessionId: 's1', draft: ComposerDraft('Use template', 7)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(typed(), 'Use template');
+
+    // Reopened later: the old words do not come back.
+    await tester.pumpWidget(fixture.app(const SizedBox()));
+    await tester.pumpWidget(fixture.app(const ChatScreen(sessionId: 's1')));
+    await tester.pumpAndSettle();
+    expect(typed(), isEmpty);
   });
 
   testWidgets('reaching the top loads the turns before, in place', (

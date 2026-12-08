@@ -9,6 +9,7 @@ import '../../shared/i18n/i18n.dart';
 import '../../shared/models/session.dart';
 import '../../shared/router/paths.dart';
 import '../../shared/widgets/toast.dart';
+import 'api/chat_api.dart';
 import 'state/chat_session_controller.dart';
 import 'state/pending_store.dart';
 import 'state/stream_store.dart';
@@ -111,6 +112,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   // task's room is felt, not just seen.
   bool _roomAnnounced = false;
 
+  /// What the composer was last given from outside: the route's draft or
+  /// what a Stop handed back, whichever came later.
+  ComposerDraft? _draft;
+
+  /// The latest Stop hand-back, for a replacement input bar.
+  ComposerDraft? _returned;
+
+  @override
+  void initState() {
+    super.initState();
+    _draft = widget.draft;
+    // A Stop that answered while this screen was closed.
+    final held = ref.read(chatSessionProvider(sessionId));
+    if (held.returned.isNotEmpty) _place(held.returned, held.returnedStops);
+  }
+
+  @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.draft?.nonce != oldWidget.draft?.nonce) _draft = widget.draft;
+  }
+
+  /// Puts a Stop hand-back into the input once: it is taken from the session
+  /// state, so reopening the conversation does not put it back again.
+  void _place(List<ReturnedInput> inputs, int stops) {
+    _draft = _returned = ComposerDraft.returned(
+      inputs,
+      Object.hash('returned', stops),
+    );
+    final controller = ref.read(chatSessionProvider(sessionId).notifier);
+    // Not during build: the session state is the one this screen watches.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => controller.takeReturned(inputs),
+    );
+  }
+
   void _requestStop(Session? session) {
     if (session?.assistantManaged == true) {
       setState(() => _confirmStop = true);
@@ -189,12 +226,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final readOnly =
         ownerId != null && currentUserId != null && ownerId != currentUserId;
 
-    final returned = sessionState.returned.isEmpty
-        ? null
-        : ComposerDraft.returned(
-            sessionState.returned,
-            Object.hash('returned', sessionState.returnedStops),
-          );
+    ref.listen(chatSessionProvider(sessionId), (previous, next) {
+      if (next.returned.isEmpty ||
+          identical(previous?.returned, next.returned)) {
+        return;
+      }
+      setState(() => _place(next.returned, next.returnedStops));
+    });
     final rows = buildChatRows(messages);
     final olderCount = _olderCount(rows, canLoadOlder: sessionState.hasMore);
     final permissions = pending.permissionsOf(sessionId);
@@ -399,7 +437,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 ChatInputState(
                   busy: busy,
                   status: status,
-                  returned: returned,
+                  returned: _returned,
                   userTurns: rows.whereType<UserRowData>().length,
                   hasPendingInput:
                       permissions.isNotEmpty || questions.isNotEmpty,
@@ -430,7 +468,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 busy: busy,
                 resources: resources,
                 historyController: _historyController,
-                draft: returned ?? widget.draft,
+                draft: _draft,
                 suggestions: latestSuggestions(
                   rows,
                   status,

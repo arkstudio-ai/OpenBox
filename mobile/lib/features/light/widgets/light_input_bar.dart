@@ -120,6 +120,7 @@ class _LightInputBarState extends ConsumerState<LightInputBar> {
   void initState() {
     super.initState();
     _controller.addListener(() => setState(() {}));
+    _applyReturned();
   }
 
   @override
@@ -134,6 +135,10 @@ class _LightInputBarState extends ConsumerState<LightInputBar> {
   @override
   void didUpdateWidget(LightInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _applyReturned();
+  }
+
+  void _applyReturned() {
     final returned = widget.state.returned;
     if (returned == null || returned.nonce == _appliedReturn) return;
     _appliedReturn = returned.nonce;

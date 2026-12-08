@@ -8,7 +8,9 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import type { Session } from "@/shared/types/api"
 import { optimisticUserMessage } from "../lib/message"
+import { pendingSendIdentity } from "../lib/pending-send"
 import { usePendingStore } from "../stores/pending"
+import { useReturnedDrafts } from "../stores/returned-drafts"
 import { useStreamStore } from "../stores/stream"
 import { stopSession, useAbortSession } from "./messages"
 
@@ -82,6 +84,28 @@ it("takes down the echoes of queued messages an ordinary stop handed back", asyn
   const receipt = await act(async () => hook.result.current.mutateAsync())
   expect(receipt.returnedInputs?.map((input) => input.text)).toEqual(["Use red"])
   expect(useStreamStore.getState().messages.get(value.id)?.map((m) => m.client_message_id)).toEqual(["other"])
+})
+
+it("keeps what Stop handed back for the conversation after its page is gone", async () => {
+  const value = { ...session(), assistant_managed: false }
+  // An uncertain send keeps its identity, so the same words would reuse it.
+  const body = { text: "Use red", attachments: [] }
+  const sent = await pendingSendIdentity("stop-scope", body)
+  let answer!: (receipt: unknown) => void
+  vi.mocked(http.post).mockReturnValue(new Promise((resolve) => { answer = resolve }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const hook = renderHook(() => useAbortSession(value.id, value), { wrapper })
+  act(() => hook.result.current.mutate())
+  hook.unmount()
+  await act(async () => answer({ ok: true, returnedInputs: [
+    { id: "input-1", clientMessageId: sent.id, text: "Use red", selectedSkills: ["brand"], attachments: [] }] }))
+
+  expect(useReturnedDrafts.getState().drafts.get(value.id)).toEqual(
+    { text: "Use red", selectedSkills: ["brand"], attachments: [] })
+  expect((await pendingSendIdentity("stop-scope", body)).id).not.toBe(sent.id)
+  useReturnedDrafts.getState().take(value.id)
+  client.clear()
 })
 
 it("does not hide a pending question merely because cancellation was accepted", async () => {

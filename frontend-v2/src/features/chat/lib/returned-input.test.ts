@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { mergeReturnedInputs, type ReturnedInput } from "./returned-input"
+import { combineDrafts, mergeReturnedInputs, type ReturnedInput } from "./returned-input"
 
 const file = (id: string) => ({ id, name: `${id}.png`, mime: "image/png", size: 1, kind: "image",
   sandboxPath: `/workspace/uploads/${id}.png`, url: `https://oss.test/${id}` })
@@ -24,5 +24,14 @@ describe("mergeReturnedInputs", () => {
       selectedSkills: ["poster-kit", "brand"],
       attachments: [file("a"), file("b")],
     })
+  })
+})
+
+describe("combineDrafts", () => {
+  it("puts a later Stop's words after ones not yet taken", () => {
+    expect(combineDrafts(
+      { text: "Make a poster", selectedSkills: ["poster-kit"], attachments: [file("a")] },
+      { text: "Use red", selectedSkills: ["poster-kit", "brand"], attachments: [file("a"), file("b")] },
+    )).toEqual({ text: "Make a poster\nUse red", selectedSkills: ["poster-kit", "brand"], attachments: [file("a"), file("b")] })
   })
 })

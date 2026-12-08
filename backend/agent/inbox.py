@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from types import SimpleNamespace
-from typing import Any, Callable, Literal, Sequence
+from typing import Any, Callable, Collection, Literal, Sequence
 import uuid
 import weakref
 
@@ -615,30 +615,45 @@ async def get_inbox_item(
         return _receipt(row) if row is not None else None
 
 
-async def returned_human_inputs(session_id: str, user_id: str, item_ids: Sequence[str]) -> list[dict]:
-    """What a person typed into the given canceled inputs, in send order, for their composer.
+_ATTACHMENT_LIST = "\n\n[attachments]\n"
 
-    Both clients send selected Skills twice: as ``selected_skills`` and as a
-    leading ``@skill:name`` per Skill in the text. The prefix is removed here so
-    a resend does not repeat it.
+
+def _typed_input(row: AgentInboxItem) -> dict:
+    """What the person typed into one input, for their composer.
+
+    Clients repeat in the text what they also send as fields: a leading
+    ``@skill:name`` per selected Skill (both clients) and an ``[attachments]``
+    list of sandbox paths (Web). Both are removed so a resend does not repeat them.
     """
-    if not item_ids:
-        return []
+    reference = row.origin_ref or {}
+    skills = [name for name in reference.get("selected_skills") or [] if isinstance(name, str)]
+    text = (row.prompt or "").split(_ATTACHMENT_LIST, 1)[0]
+    prefix = " ".join(f"@skill:{name}" for name in skills)
+    if prefix and text.startswith(prefix):
+        text = text[len(prefix):].lstrip()
+    return {"id": row.id, "client_message_id": reference.get("client_message_id") or row.client_id,
+            "text": text, "selected_skills": skills, "attachments": list(row.attachments or [])}
+
+
+async def stop_unclaimed_inputs(
+    session_id: str, user_id: str, *, typed_entrypoints: Collection[str],
+) -> tuple[tuple[str, ...], list[dict]]:
+    """Cancel all unclaimed input for Stop and hand back what the person typed, in send order.
+
+    One transaction, so no input is canceled without its words coming back.
+    Only input from ``typed_entrypoints`` comes back; platform input and text a
+    product wrote for the person (a Light production request) are only canceled.
+    """
+    from session.agent_event_log import prepare_agent_event_write
+
     async with get_db_session() as db:
-        rows = (await db.scalars(select(AgentInboxItem).where(
-            AgentInboxItem.session_id == session_id, AgentInboxItem.user_id == user_id,
-            AgentInboxItem.id.in_(item_ids), AgentInboxItem.state == "canceled", human_input(),
-        ).order_by(AgentInboxItem.created_at, AgentInboxItem.id))).all()
-    returned = []
-    for row in rows:
-        reference = row.origin_ref or {}
-        skills = [name for name in reference.get("selected_skills") or [] if isinstance(name, str)]
-        text, prefix = row.prompt, " ".join(f"@skill:{name}" for name in skills)
-        if prefix and text.startswith(prefix):
-            text = text[len(prefix):].lstrip()
-        returned.append({"id": row.id, "client_message_id": reference.get("client_message_id") or row.client_id,
-                         "text": text, "selected_skills": skills, "attachments": list(row.attachments or [])})
-    return returned
+        owner = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
+        canceled = await _cancel_accepted_locked(db, owner, reason="user_stop")
+        # The rows are already in this session's identity map; get() reads no SQL.
+        rows = [await db.get(AgentInboxItem, item_id) for item_id in canceled]
+        typed = [_typed_input(row) for row in rows if row.origin not in NON_HUMAN_ORIGINS
+                 and (row.origin_ref or {}).get("entrypoint") in typed_entrypoints]
+    return canceled, typed
 
 
 async def wait_for_inbox_terminal(

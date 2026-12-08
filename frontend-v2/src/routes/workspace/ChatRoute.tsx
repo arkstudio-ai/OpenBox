@@ -30,7 +30,7 @@ import {
 } from "@/features/chat"
 import { useSessionQuery } from "@/features/chat/api/message-actions"
 import { useChatHistory } from "@/features/chat/hooks/useChatHistory"
-import { mergeReturnedInputs } from "@/features/chat/lib/returned-input"
+import { useHandedBackDraft } from "@/features/chat/hooks/useHandedBackDraft"
 import { useStopWithConfirm } from "@/features/chat/hooks/useStopWithConfirm"
 import { useVoiceInputEcho } from "@/features/chat/hooks/useVoiceInputEcho"
 import { useChatAgents, type ChatAgent } from "@/features/chat/api/agents"
@@ -262,16 +262,11 @@ export function ChatSessionView({ sessionId, assistant = false, sendRequest, wel
   const fill = useCallback((prompt: string) => {
     setDraft((previous) => ({ text: prompt, nonce: (previous?.nonce ?? 0) + 1 }))
   }, [])
+  useHandedBackDraft(sessionId, setDraft)
   const send = useSendChat(sessionId, sendRequest)
   const abort = useAbortSession(sessionId, session.data)
   const stopping = useStopWithConfirm(session.data, busy, () => {
-    if (!abort.isPending) abort.mutate(undefined, {
-      onSuccess: (receipt) => {
-        const restored = mergeReturnedInputs(receipt.returnedInputs)
-        if (restored) setDraft((previous) => ({ text: restored.text, nonce: (previous?.nonce ?? 0) + 1, restored }))
-      },
-      onError: (error) => toast("error", errorMessage(error)),
-    })
+    if (!abort.isPending) abort.mutate(undefined, { onError: (error) => toast("error", errorMessage(error)) })
   })
   const stop = stopping.stop
 

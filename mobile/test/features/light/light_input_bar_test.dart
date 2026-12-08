@@ -77,6 +77,18 @@ void main() {
     expect(field.controller!.text, 'Use red\nThen check');
   });
 
+  testWidgets('words handed back before the bar appears are put in', (
+    tester,
+  ) async {
+    await _mount(
+      tester,
+      userTurns: 2,
+      returned: const ComposerDraft('Use red', 1, restored: true),
+    );
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, 'Use red');
+  });
+
   testWidgets('the opening chips are the first reply', (tester) async {
     final sent = await _mount(tester, userTurns: 1);
     expect(find.byKey(const Key('light-chip-0')), findsOneWidget);

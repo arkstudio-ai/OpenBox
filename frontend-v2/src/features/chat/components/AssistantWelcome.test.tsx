@@ -11,6 +11,11 @@ vi.mock("react-i18next", async (original) => ({
     t: (key: string, options?: { name?: string }) => (options?.name ? `${key}:${options.name}` : key),
   }),
 }))
+// The avatar reads the companion appearance through React Query; these tests render no QueryClient.
+vi.mock("@/shared/appearance/companion", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/appearance/companion")>()),
+  useCompanionAppearance: () => ({ data: undefined }),
+}))
 afterEach(() => {
   cleanup()
   useAppearanceStore.setState({ assistant: DEFAULT_ASSISTANT_PROFILE, assistantMeta: null })

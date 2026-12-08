@@ -6,6 +6,7 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import { toast } from "@/shared/ui/Toast"
 import { assistantKeys, type AssistantTaskView } from "../api/assistant"
+import { useTaskCardFold } from "../stores/task-card-fold"
 import { AssistantTaskCard } from "./AssistantTaskCard"
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en-US" } }) }))
@@ -42,6 +43,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock)
   useAuthStore.setState({ user: { id: "report-owner" } as never, accessToken: null })
   useWorkspaceStore.setState({ currentId: "report-workspace" })
+  // The fixture finished long ago, so the card would fold to one line; these tests read the full card.
+  useTaskCardFold.setState({ overrides: { "report-task": "open" }, finishedGroupOpen: false })
   vi.mocked(toast).mockClear()
 })
 afterEach(() => { cleanup(); clients.splice(0).forEach((client) => client.clear()); vi.unstubAllGlobals() })

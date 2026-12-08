@@ -1,7 +1,9 @@
 """Session revert: undo file changes by restoring snapshots.
 
 Uses the snapshot system to find step-start snapshots in the message
-history and restore the sandbox to that state.
+history and restore the sandbox to that state. The pre-revert snapshot is
+kept in the project's snapshot store (``snapshot.save_revert_point``), so an
+undo works after a restart and from any backend worker.
 """
 from session.session import get_messages, save_part
 from snapshot import snapshot
@@ -10,8 +12,23 @@ import time
 
 log = create_logger("session.revert")
 
-# Store the pre-revert snapshot so unrevert can restore it
-_revert_snapshots: dict[str, str] = {}  # session_id -> pre-revert snapshot
+
+class RevertBusyError(RuntimeError):
+    """A run of this session is live or awaits recovery; its files must not move under it."""
+
+
+async def _require_no_run(session_id: str) -> None:
+    # A non-idle driver whose lease expired is an interrupted run that recovery
+    # may still resume, so it blocks a restore as much as a live one does.
+    from agent.driver import get_driver_state
+    state = await get_driver_state(session_id)
+    if state is not None and state.phase != "idle":
+        raise RevertBusyError("Wait for the current conversation turn to finish")
+
+
+async def _sandbox(session_id: str, user_id: str):
+    from sandbox import sandbox_manager
+    return await sandbox_manager.get_client(session_id, user_id=user_id)
 
 
 async def _begin_restore(session_id: str, user_id: str, *, operation: str,
@@ -58,7 +75,9 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
 
     Finds the step-start snapshot for the target message and restores
     the sandbox to that state. Saves the current state for unrevert.
+    Raises ``RevertBusyError`` while a run of the session is live.
     """
+    await _require_no_run(session_id)
     try:
         msgs = await get_messages(session_id, user_id=user_id)
         if not msgs:
@@ -102,12 +121,13 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
             log.warning(f"No snapshot found for message {message_id}")
             return False
 
-        # Save current state for unrevert
-        from sandbox import sandbox_manager
-        sandbox = await sandbox_manager.get_client(session_id, user_id=user_id)
+        # Save current state for unrevert. The restore removes only what this
+        # snapshot holds, so without one there is nothing safe to revert to.
+        sandbox = await _sandbox(session_id, user_id)
         current_snapshot = await snapshot.track(session_id, sandbox)
-        if current_snapshot:
-            _revert_snapshots[session_id] = current_snapshot
+        if not current_snapshot or not await snapshot.save_revert_point(session_id, current_snapshot, sandbox):
+            log.warning(f"Not reverting {session_id}: the current files cannot be saved for undo")
+            return False
 
         # Restore to target snapshot
         context, data = await _begin_restore(session_id, user_id, operation="restore",
@@ -115,7 +135,8 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
                                              to_snapshot=target_snapshot, message_id=message_id)
         started = time.monotonic()
         try:
-            success = await snapshot.restore(target_snapshot, session_id, sandbox)
+            success = await snapshot.restore(target_snapshot, session_id, sandbox,
+                                             newer=current_snapshot)
         except Exception:
             await _finish_restore(context, data, False, started)
             raise
@@ -130,9 +151,14 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
 
 
 async def unrevert(session_id: str, *, user_id: str) -> bool:
-    """Undo a revert by restoring the pre-revert snapshot."""
+    """Undo a revert by restoring the pre-revert snapshot.
+
+    Raises ``RevertBusyError`` while a run of the session is live.
+    """
+    await _require_no_run(session_id)
     try:
-        pre_revert = _revert_snapshots.get(session_id)
+        sandbox = await _sandbox(session_id, user_id)
+        pre_revert = await snapshot.revert_point(session_id, sandbox)
         if not pre_revert:
             log.warning(f"No revert to undo for session {session_id}")
             return False
@@ -141,13 +167,13 @@ async def unrevert(session_id: str, *, user_id: str) -> bool:
                                              from_snapshot=None, to_snapshot=pre_revert)
         started = time.monotonic()
         try:
-            success = await snapshot.restore(pre_revert, session_id, user_id=user_id)
+            success = await snapshot.restore(pre_revert, session_id, sandbox)
         except Exception:
             await _finish_restore(context, data, False, started)
             raise
         await _finish_restore(context, data, success, started)
         if success:
-            _revert_snapshots.pop(session_id, None)
+            await snapshot.clear_revert_point(session_id, pre_revert, sandbox)
             log.info(f"Unreverted session {session_id} to snapshot {pre_revert[:12]}")
         return success
 

@@ -368,26 +368,43 @@ async def execute_memory_forget(args: MemoryForgetArgs, ctx: ToolContext) -> Too
 memory_prepare_tool = define_tool(
     "memory_prepare", description=PREPARE_DESCRIPTION,
     parameters=MemoryPrepareArgs, execute=execute_memory_prepare, sandbox_required=False, parallel_safe=False,
-    discovery_hint="Prepare bounded evidence only when current advice or work needs memory.")
+    discovery_hint="Prepare bounded evidence only when current advice or work needs memory.",
+    exposure="resident",
+    persisted_metadata=frozenset({"transient_memory_refs", "count"}),
+)
 memory_search_tool = define_tool(
     "memory_search", description="Search currently authorized, confirmed memories and evidence in this Session's project. Use when recall is needed or a fast router skipped memory. SQL keyword search remains available during index/provider failures. No writes or confirmation.",
     parameters=MemorySearchArgs, execute=execute_memory_search, sandbox_required=False, parallel_safe=True,
-    discovery_hint="Read confirmed personal/project memory with source references.")
+    discovery_hint="Read confirmed personal/project memory with source references.",
+    exposure="resident",
+    persisted_metadata=frozenset({"transient_memory_refs", "count"}),
+)
 memory_read_more_tool = define_tool(
     "memory_read_more", description="Fill specific evidence gaps in one batch of up to two reads. Search confirmed facts, read exact sources/Wiki/history, list full document names or assets with pagination, or find validated personal experience. For history pass session IDs from the catalogue. One further narrower batch is allowed only when continuation_available is true; both share one token budget. Obey the user's restrictions. Partial/unavailable never proves absence. No writes or execution permission.",
     parameters=MemorySupplementArgs, execute=execute_memory_read_more, sandbox_required=False, parallel_safe=False,
-    discovery_hint="Batch precise memory, knowledge, history, asset and experience reads.")
+    discovery_hint="Batch precise memory, knowledge, history, asset and experience reads.",
+    exposure="resident",
+    persisted_metadata=frozenset({"transient_memory_refs", "count"}),
+)
 memory_read_sources_tool = define_tool(
     "memory_read_sources", description="Read bounded original evidence by exact source IDs and revisions. Use references returned by memory_search. Current permissions, source hashes, tombstones, and confirmed-memory admission apply. Unavailable or redacted text cannot support invented quotes.",
     parameters=MemoryReadSourcesArgs, execute=execute_memory_read_sources, sandbox_required=False, parallel_safe=True,
-    discovery_hint="Read original source excerpts behind an authorized memory.")
+    discovery_hint="Read original source excerpts behind an authorized memory.",
+    exposure="resident",
+    persisted_metadata=frozenset({"transient_memory_refs", "count"}),
+)
 current_task_state_tool = define_tool(
     "current_task_state", description="Read current Session and todo status from the authoritative business SQL service in this Session's project. Use for task progress even when old memory says completed. This is read-only.",
     parameters=CurrentTaskStateArgs, execute=execute_current_task_state, sandbox_required=False, parallel_safe=True,
-    discovery_hint="Read authoritative current project task state.")
+    discovery_hint="Read authoritative current project task state.",
+    exposure="resident",
+    persisted_metadata=frozenset({"transient_memory_refs", "count"}),
+)
 memory_forget_tool = define_tool(
     "memory_forget", description="Forget one memory when the user asks you to. Pass its id from <memory_context> or "
     "memory_search (search first if it is not in view). The user confirms on a card; it is forgotten only if they "
     "choose 忘记. Never say something is forgotten unless this tool's result says so. One memory per call.",
     parameters=MemoryForgetArgs, execute=execute_memory_forget, sandbox_required=False, parallel_safe=False,
-    discovery_hint="Forget one of the user's memories after they confirm.")
+    discovery_hint="Forget one of the user's memories after they confirm.",
+    persisted_metadata=frozenset({"transient_memory_refs", "count"}),
+)

@@ -48,6 +48,7 @@ from video.analysis import (
     parse_screen_text,
 )
 from video.vision_contract import selected_model
+from video.tools import VIDEO_RESULT_METADATA
 
 log = create_logger("tool.video_analyze")
 
@@ -901,4 +902,5 @@ video_analyze_tool = define_tool(
     execute=execute,
     sandbox_required=_needs_sandbox,
     parallel_safe=True,
+    persisted_metadata=VIDEO_RESULT_METADATA,
 )

@@ -9,6 +9,7 @@ from light import production
 from light.mode import LightError
 from light.production_form import FormFields
 from tool.framework.tool import ToolContext, ToolResult, define_tool
+from light.tools import LIGHT_RESULT_METADATA
 
 
 class SpokenWindow(BaseModel):
@@ -66,4 +67,5 @@ light_production_form_tool = define_tool(
         "with a user-facing summary for an unapproved proposal. Provide the exact current form revision. "
         "Only include changed fields. This tool changes the draft, and never generates or publishes media."
     ), parameters=Args, execute=execute, sandbox_required=False, parallel_safe=False,
+    persisted_metadata=LIGHT_RESULT_METADATA,
 )

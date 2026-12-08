@@ -15,6 +15,8 @@ from agent.extensions import (
 )
 from core.log import create_logger
 
+from tool.framework.permission_subjects import PermissionSubjects, require_declared
+
 if TYPE_CHECKING:
     from permission.permission import CataloguePermissions
 
@@ -295,6 +297,10 @@ del _name, _key, _default
 
 SandboxRequirement = bool | Callable[[dict], bool]
 BatchCheck = Callable[[tuple[tuple[str, Any], ...]], ToolResult | None]
+#: Result metadata a ``BatchCheck`` refusal carries (the image batch limit).
+BATCH_CHECK_METADATA = frozenset({"max_batch_calls", "requested_calls"})
+Interaction = Literal["none", "question", "approval"]
+Exposure = Literal["default", "resident", "discovery", "loader"]
 
 
 def needs_sandbox(requirement: SandboxRequirement, arguments) -> bool:
@@ -377,6 +383,43 @@ class ToolInfo:
     model_invocable_names: frozenset[str] = frozenset()
     # A directly bound tool keeps its whole-response admission policy outside production assembly.
     check_batch: BatchCheck | None = None
+    # What the tool declares to the kernel, which never branches on its id.
+    # The subjects its permission rules match (tool/framework/permission_subjects.py);
+    # None matches every rule for the tool against "*". Required when the
+    # parameters name a path (PATH_ARGUMENTS).
+    permission_subjects: PermissionSubjects | None = None
+    # A call that asks the person something on its own card ("question") or
+    # for an approval ("approval") may run while another question waits. A
+    # callable decides from the call's arguments.
+    interaction: Interaction | Callable[[dict], Interaction] = "none"
+    # The tool's own keys of result metadata its persisted part keeps, beside
+    # the keys every part keeps (agent/tools/result_metadata.py).
+    persisted_metadata: frozenset[str] = frozenset()
+    # Dispatches child calls: each call gets a NestedToolRuntime, so every
+    # child is a durable call authorized like a direct one.
+    needs_nested_runtime: bool = False
+    # Drives a desktop's input: a physical desktop prepares the input
+    # (resource controls, an observation) before the call is approved.
+    desktop_input: bool = False
+    # How the exposure planner treats it (agent/tools/exposure.py). "resident":
+    # materialized for every agent allowed to call it. "discovery": resident,
+    # and it reads the step's directory, so a deferred step activates the
+    # directory when it is called. "loader": reads the directory, not resident.
+    exposure: Exposure = "default"
+    # May be named in the prompt's listing of tools to load: not the
+    # discovery tools, whose descriptions can carry sandbox Skill names.
+    listed: bool = True
+    # Tools whose definitions a call needs in the same request.
+    companions: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        require_declared(self.id, self.parameters, self.permission_subjects)
+
+
+def call_interaction(tool: ToolInfo | None, args: dict) -> Interaction:
+    """What a call of ``tool`` asks the person (``ToolInfo.interaction``); "none" for an unknown tool."""
+    interaction = getattr(tool, "interaction", "none")
+    return interaction(args) if callable(interaction) else interaction
 
 
 def validate_tool_arguments(tool_id, schema, args):
@@ -446,6 +489,14 @@ def define_tool(
     same_response_safe: bool = False,
     narrowable_output: bool = False,
     check_batch: BatchCheck | None = None,
+    permission_subjects: PermissionSubjects | None = None,
+    interaction: Interaction | Callable[[dict], Interaction] = "none",
+    persisted_metadata: frozenset[str] = frozenset(),
+    needs_nested_runtime: bool = False,
+    desktop_input: bool = False,
+    exposure: Exposure = "default",
+    listed: bool = True,
+    companions: frozenset[str] = frozenset(),
 ) -> ToolInfo:
     """A tool whose body receives its validated arguments.
 
@@ -535,6 +586,14 @@ def define_tool(
         same_response_safe=same_response_safe,
         narrowable_output=narrowable_output,
         check_batch=check_batch,
+        permission_subjects=permission_subjects,
+        interaction=interaction,
+        persisted_metadata=frozenset(persisted_metadata),
+        needs_nested_runtime=needs_nested_runtime,
+        desktop_input=desktop_input,
+        exposure=exposure,
+        listed=listed,
+        companions=frozenset(companions),
     )
 
 

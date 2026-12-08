@@ -18,6 +18,7 @@ from video.tools import compose as video_compose, production as video_production
 from video import storyboard_template as video_template
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video.providers.router import VideoRequestError
+from light.tools import LIGHT_RESULT_METADATA
 
 TOOL_ID = "light_gallery"
 PRODUCT = "form_product"
@@ -270,4 +271,5 @@ gallery_tool = define_tool(
     sandbox_required=False,
     parallel_safe=False,
     body_timeout=lambda _args, _ctx: 75 * 60,
+    persisted_metadata=LIGHT_RESULT_METADATA,
 )

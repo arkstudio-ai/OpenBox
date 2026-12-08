@@ -10,6 +10,7 @@ import time
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.log import create_logger
+from tool.framework.permission_subjects import PermissionSubjects
 from tool.framework.tool import DelegatedToolArguments, ToolInfo, ToolResult, ToolContext, define_tool
 
 from mcp.catalogue import (
@@ -914,4 +915,8 @@ def create_mcp_resource_tool() -> ToolInfo:
         provider_name="mcp_read_resource",
         pack=None,
         same_response_safe=False,
+        # Resource bodies are not catalogue data: the exact raw server/URI pair is
+        # authorized through a fixed-size, unambiguous subject before any body is read.
+        permission_subjects=PermissionSubjects(
+            targets=lambda args, workdir: [_canonical_resource_id(args.get("server"), args.get("uri"))]),
     )

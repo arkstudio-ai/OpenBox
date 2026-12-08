@@ -336,4 +336,7 @@ capability_search_tool = define_tool(
     sandbox_required=False,
     parallel_safe=False,
     discovery_hint="Find a registered capability not currently shown.",
+    exposure="discovery",
+    listed=False,
+    persisted_metadata=frozenset({"count"}),
 )

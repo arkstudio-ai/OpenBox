@@ -367,7 +367,9 @@ def _tool(operation: str, parameters, description: str) -> ToolInfo:
                 "message": str(exc), **({"details": exc.details} if exc.details is not None else {})},
                 ensure_ascii=False), metadata={"error": True, "failure_code": exc.code})
     return define_tool(operation, parameters=parameters, description=description, execute=execute,
-                       sandbox_required=False, parallel_safe=operation in READ_TOOLS)
+                       sandbox_required=False, parallel_safe=operation in READ_TOOLS,
+                       # The memory receipt, rendered as "已记住 · 撤销".
+                       persisted_metadata=frozenset({"assistant_memory"}))
 
 
 assistant_tools = (

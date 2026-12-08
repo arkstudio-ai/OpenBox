@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from core.log import create_logger
 from agent.execution_space import IdleNotification
 from tool.framework.tool import ToolResult, ToolContext, define_tool
+from tool.framework.permission_subjects import PermissionSubjects
 
 log = create_logger("tool.bash")
 
@@ -476,4 +477,6 @@ bash_tool = define_tool(
     description=BASH_DESCRIPTION,
     parameters=BashArgs,
     execute=execute,
+    permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("command", "")]),
+    persisted_metadata=frozenset({"exit_code"}),
 )

@@ -13,6 +13,7 @@ from core.markdown import canonical_skill_name, skill_call_name
 
 from core.log import create_logger
 from skill.invocation import catalogue_policy
+from tool.framework.permission_subjects import PermissionSubjects
 from tool.framework.tool import Supersedes, ToolResult, ToolContext, ToolInfo, define_tool
 
 log = create_logger("tool.skill")
@@ -528,6 +529,11 @@ def _skill_tool_for_catalogue(
         never_prune=True,
         supersedes=SKILL_BODIES,
         resident_prompt=resident,
+        # A rule names the Skill (skill/secret-* deny); "*" would never match it.
+        permission_subjects=PermissionSubjects(targets=lambda args, workdir: [skill_call_name(args) or ""]),
+        persisted_metadata=frozenset({"skill_sha256", "skill_unchanged"}),
+        exposure="loader",
+        listed=False,
     )
 
 
@@ -1017,6 +1023,9 @@ def _skill_search_for(skills: list[dict]) -> ToolInfo:
         sandbox_required=False,
         parallel_safe=False,
         discovery_hint="Find a permitted Skill whose name is not in the bounded listing.",
+        persisted_metadata=frozenset({"count"}),
+        exposure="discovery",
+        listed=False,
     )
 
 

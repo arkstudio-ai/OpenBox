@@ -221,6 +221,8 @@ desktop_takeover_tool = define_tool(
     execute=execute,
     sandbox_required=False,
     parallel_safe=False,
+    interaction="approval",
+    persisted_metadata=frozenset({"questions", "answers", "takeover"}),
 )
 
 

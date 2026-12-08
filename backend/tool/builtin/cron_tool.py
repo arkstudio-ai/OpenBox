@@ -203,4 +203,5 @@ runs that produce nothing noteworthy stay silent.""",
     parameters=CronToolArgs,
     execute=execute,
     sandbox_required=False,
+    persisted_metadata=frozenset({"job_id"}),
 )

@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from agent.model import llm
 from agent.extensions import KernelExtensions, _NullCallWrapper, use
+from tool.framework.permission_subjects import PermissionSubjects
 from tool.tool import ToolInfo, ToolResult
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "model_adapter_wire.json"
@@ -118,6 +119,9 @@ def _events(events: list[dict]) -> list:
 
 # -- Tools and messages -------------------------------------------------------
 
+_PATH_SUBJECTS = PermissionSubjects(targets=lambda args, workdir: [args.get("path", "")])
+
+
 class _ReadArgs(BaseModel):
     path: str = Field(description="file to read")
     limit: int | None = Field(default=None, description="line cap")
@@ -138,7 +142,8 @@ async def _run(_args, _ctx):
 
 def _tools() -> dict[str, ToolInfo]:
     return {
-        "read": ToolInfo(id="read", description="Read a file", parameters=_ReadArgs, execute=_run),
+        "read": ToolInfo(id="read", description="Read a file", parameters=_ReadArgs, execute=_run,
+                         permission_subjects=_PATH_SUBJECTS),
         "write": ToolInfo(id="write", description="Write a file", parameters=_WriteArgs, execute=_run,
                           source="custom"),
     }
@@ -489,7 +494,7 @@ def _native():
 
     def tool(tool_id):
         return ToolInfo(id=tool_id, description=f"describe {tool_id}", parameters=_ReadArgs, execute=_run,
-                        canonical_id=tool_id, provider_name=tool_id)
+                        canonical_id=tool_id, provider_name=tool_id, permission_subjects=_PATH_SUBJECTS)
 
     tools = {"capability_search": tool("capability_search"), "bash": tool("bash"), "read": tool("read")}
     plan = ExposurePlan(direct_ids=("bash", "capability_search"), deferred_ids=("read",),

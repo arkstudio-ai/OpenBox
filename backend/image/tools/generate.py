@@ -39,6 +39,7 @@ from image.providers.adapters import SubmittedImages, UnsupportedRequest, adapte
 from core.log import create_logger
 from image.batch_policy import MAX_CONCURRENT_IMAGES, check_image_batch, image_batch_limit
 from tool.framework.tool import ToolContext, ToolResult, define_tool
+from image.tools import IMAGE_RESULT_METADATA
 
 log = create_logger("tool.image_gen")
 
@@ -1763,6 +1764,7 @@ image_gen_tool = define_tool(
     body_timeout=_image_body_timeout,
     interrupted_receipt=interrupted_image_receipt,
     check_batch=check_image_batch,
+    persisted_metadata=IMAGE_RESULT_METADATA,
 )
 
 @lru_cache(maxsize=MAX_CONCURRENT_IMAGES)

@@ -544,4 +544,5 @@ Usage tips:
     execute=execute,
     sandbox_required=False,
     parallel_safe=True,
+    persisted_metadata=frozenset({"tool_output_archive", "http_status", "count"}),
 )

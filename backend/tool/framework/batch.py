@@ -209,6 +209,9 @@ batch_tool = define_tool(
     execute=execute,
     sandbox_required=False,
     body_timeout=_batch_body_timeout,
+    needs_nested_runtime=True,
+    persisted_metadata=frozenset({"returned_count", "completed_count", "failed_count", "pending_count",
+                                  "unknown_count", "remaining_count"}),
 )
 
 

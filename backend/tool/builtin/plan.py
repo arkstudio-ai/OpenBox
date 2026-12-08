@@ -124,6 +124,8 @@ plan_enter_tool = define_tool(
     execute=execute_enter,
     sandbox_required=False,
     parallel_safe=False,
+    interaction="question",
+    persisted_metadata=frozenset({"questions", "answers"}),
 )
 
 
@@ -244,4 +246,6 @@ plan_exit_tool = define_tool(
     execute=execute_exit,
     sandbox_required=False,
     parallel_safe=False,
+    interaction="approval",
+    persisted_metadata=frozenset({"questions", "answers"}),
 )

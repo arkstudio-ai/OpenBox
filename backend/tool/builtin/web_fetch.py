@@ -15,6 +15,7 @@ from core.document_parser import DocumentError, parse_isolated
 from core.public_address import PrivateAddressError, is_public_address, require_public_url
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.truncation import MAX_BYTES, MAX_LINES, head_within
+from tool.framework.permission_subjects import PermissionSubjects
 
 MAX_RESPONSE_SIZE = 5 * 1024 * 1024  # 5MB
 #: Redirects are followed one hop at a time so that every target is checked.
@@ -478,4 +479,6 @@ web_fetch_tool = define_tool(
     execute=execute,
     sandbox_required=False,
     parallel_safe=True,
+    permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("url", "")]),
+    persisted_metadata=frozenset({"http_status", "final_url", "static_body_empty"}),
 )

@@ -327,4 +327,7 @@ creator_context_tool = define_tool(
     execute=execute_creator_context,
     sandbox_required=False,
     parallel_safe=False,
+    # A memory proposal is a question card the person answers.
+    interaction=lambda args: "question" if args.get("action") == "propose_memory" else "none",
+    persisted_metadata=frozenset({"count", "transient_memory_refs", "questions", "answers"}),
 )

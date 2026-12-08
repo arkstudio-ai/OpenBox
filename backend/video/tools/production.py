@@ -397,6 +397,7 @@ def _validate_generation(
 #: Refusals this backend decides for itself. Their text names only the
 #: caller's own request, so it is safe to show and useless to withhold.
 from video.providers.router import VideoRequestError as _RequestError
+from video.tools import VIDEO_RESULT_METADATA
 
 
 def _stale_finalization_needs_provider(job) -> bool:
@@ -3005,6 +3006,7 @@ video_generate_tool = define_tool(
     parallel_safe=True,
     body_timeout=video_ready.body_timeout,
     interrupted_receipt=_interrupted_generation_receipt,
+    persisted_metadata=VIDEO_RESULT_METADATA,
 )
 
 
@@ -3017,4 +3019,5 @@ video_transcribe_tool = define_tool(
     # project path needs the desktop, and it checks for itself.
     sandbox_required=False,
     parallel_safe=True,
+    persisted_metadata=VIDEO_RESULT_METADATA,
 )

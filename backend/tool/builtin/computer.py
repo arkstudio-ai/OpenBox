@@ -790,4 +790,6 @@ computer_tool = define_tool(
     parameters=ComputerArgs,
     execute=execute,
     parallel_safe=False,
+    desktop_input=True,
+    persisted_metadata=frozenset({"batch_size", "timings", "lease"}),
 )

@@ -10,6 +10,7 @@ from core.log import create_logger
 from tool.builtin.edit import join_newlines, read_editable_text, recorded_text, replace, split_newlines
 from tool.framework.filetime import modified_since_read, record_modification_time
 from tool.framework.tool import ToolResult, ToolContext, define_tool
+from tool.framework.permission_subjects import file_path_subjects
 
 log = create_logger("tool.multiedit")
 
@@ -139,4 +140,5 @@ multiedit_tool = define_tool(
     description=MULTIEDIT_DESCRIPTION,
     parameters=MultiEditArgs,
     execute=execute,
+    permission_subjects=file_path_subjects(permission="edit"),
 )

@@ -46,12 +46,29 @@ CATEGORIES = {
 LOCAL_ZONE = ZoneInfo("Asia/Shanghai")
 
 
+@dataclass(frozen=True)
+class Turn:
+    """A later input to the same conversation, sent once the previous turn has ended.
+
+    ``prompt`` may use ``{workdir}`` and the task's string ``extra`` values
+    (the setup may add some). ``synthetic`` sends it the way the platform
+    writes one, such as the plan acceptance. ``judge`` sees this turn alone:
+    its tool parts, provider calls, final text and changed files.
+    """
+    prompt: str
+    judge: Callable
+    agent: str = "build"
+    synthetic: bool = False
+    entrypoint: str = "session_prompt"
+
+
 @dataclass
 class Task:
     id: str
     category: str
     prompt: str
     #: ``judge(view) -> Verdict`` (sync or async), or ``"human"`` with a rubric.
+    #: With later ``turns`` it judges the first turn alone.
     judge: Callable | str
     setup: Callable | None = None
     rubric: str = ""
@@ -63,6 +80,9 @@ class Task:
     project_name: str = "老街面馆"
     project_slug: str = "laojie"
     project_description: str = ""
+    #: The agent the first input names (the composer's mode).
+    agent: str = "build"
+    turns: tuple[Turn, ...] = ()
 
 
 def dynamic(function: Callable) -> dict:

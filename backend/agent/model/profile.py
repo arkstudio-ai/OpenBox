@@ -4,7 +4,8 @@
 ask about a model: which adapter sends the request (``channel``), the context
 window and output allowance, the reasoning tiers and how each reaches the
 wire, image input, prompt caching, the tool dialect, the preferred editor,
-the response deadlines and the image token rule.
+the response deadlines, the image token rule and whether the base prompt asks
+for one tool call per message.
 
 A field comes from configuration when configuration declares it: the
 deployment's ``models[]`` entry first, then the product chat tier
@@ -63,6 +64,8 @@ class ModelProfile:
     #: Chat Completions sends the reasoning parameters through ``extra_body``
     #: verbatim instead of LiteLLM's per-provider translation.
     reasoning_in_extra_body: bool
+    #: The base prompt asks for one tool call per assistant message, not independent calls together.
+    one_tool_per_message: bool
     #: The fields configuration declared; the others were seeded from the id.
     declared: frozenset[str] = frozenset()
 
@@ -91,7 +94,8 @@ def declared_fields(model_id: str) -> dict[str, Any]:
     if entry is None:
         return declared
     for name, config_name in (("channel", "channel"), ("context_limit", "context_limit"),
-                              ("max_output", "max_tokens"), ("vision", "vision")):
+                              ("max_output", "max_tokens"), ("vision", "vision"),
+                              ("one_tool_per_message", "one_tool_per_message")):
         value = _set(entry, config_name)
         if value is not None:
             declared[name] = value
@@ -117,7 +121,7 @@ def _set(entry: Any, name: str) -> Any:
     given = getattr(entry, "model_fields_set", None)
     if value is None or (given is not None and name not in given):
         return None
-    if name == "vision":
+    if isinstance(value, bool):
         return value
     if name == "channel":
         return value or None

@@ -16,7 +16,7 @@ from agent.prompts import layout as L
 from agent.prompts import sections as SEC
 from agent.prompts import system as S
 from agent.tools.resolution import strip_denied
-from core.config import AgentTuningConfig, OpenBoxConfig
+from core.config import AgentTuningConfig, ModelConfig, OpenBoxConfig
 from light import persona
 from light.plugin import LightPromptPlugin
 from tests.unit.test_durable_questions import state  # noqa: F401
@@ -186,10 +186,21 @@ async def test_persona_falls_back_to_the_professional_one_when_the_mode_cannot_b
 
 
 def test_base_prompt_keeps_the_validated_one_tool_patch(tuning, monkeypatch):
-    monkeypatch.setattr(S, "ONE_TOOL_PER_MESSAGE_MODELS", ("kimi",))
+    """The rule is a profile field: a models[] entry declares it, and a seed rule on the id can give it."""
+    config = tuning()
+    config.models = [ModelConfig(id="moonshot/kimi-k2", one_tool_per_message=True),
+                     ModelConfig(id="moonshot/kimi-k3", one_tool_per_message=False)]
     kept = S.get_system_prompt("moonshot/kimi-k2")
     assert B.ONE_TOOL_LINE in kept and B.PARALLEL_LINE not in kept
     assert B.PARALLEL_LINE in S.get_system_prompt(MODEL)
+    from agent.model import capabilities
+    monkeypatch.setattr(capabilities, "ONE_TOOL_PER_MESSAGE_MODELS", ("kimi",))
+    capabilities._rules.cache_clear()
+    try:
+        assert B.ONE_TOOL_LINE in S.get_system_prompt("moonshot/kimi-k4")  # seeded from the id
+        assert B.PARALLEL_LINE in S.get_system_prompt("moonshot/kimi-k3")  # declared wins
+    finally:
+        capabilities._rules.cache_clear()
 
 
 @pytest.mark.parametrize("agent", ["build", "plan"])

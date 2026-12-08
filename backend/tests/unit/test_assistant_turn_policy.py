@@ -28,7 +28,10 @@ def _agent_run(*, kind="normal", agent="build"):
     r.main_budget = None
     r.last_user = SimpleNamespace(id="message-1", agent=agent, model=None)
     r.config = _loop_config()
-    r.session_model_id = r.config.model
+    # Set in _start_run: no chat router keeps the conversation on the product route.
+    r.chat_route = None
+    r.context_runs = ()
+    r.model_id = r.config.model
     r.step_request.compaction_pending = None
     r.step = 0
     r.step_trace_scope = None

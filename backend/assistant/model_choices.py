@@ -24,7 +24,7 @@ CHOICE_FIELDS = frozenset({"model", "model_confirmed", "work_type", "video_model
 def catalogue():
     from core.config import get_config
     from api.metadata import _chat_models
-    from agent.model.capabilities import get_model_context_limit
+    from agent.model.profile import get_model_context_limit
     from agent.vision import supports_vision
     config = get_config()
     videos = model_options(config)

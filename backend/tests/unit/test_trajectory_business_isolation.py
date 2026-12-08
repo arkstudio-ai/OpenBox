@@ -6,6 +6,7 @@ through the real loop, adapter and request capture, a durable question and its
 resumed run, a cron run with its injection, fork, revert, asset upload and
 delete, and session deletion. Their facts reach the spool instead.
 """
+from dataclasses import replace
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -77,10 +78,9 @@ def scripted_provider(loop_harness, monkeypatch):  # noqa: F811
                 yield _chunk(finish="stop")
         return stream()
     monkeypatch.setattr(litellm, "acompletion", completion)
-    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {})
-    monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 100)
+    monkeypatch.setattr(llm, "model_profile", lambda model, real=llm.model_profile: replace(real(model), max_output=100))
     monkeypatch.setattr(UsageMeter, "start", AsyncMock(return_value=None))
     return calls
 

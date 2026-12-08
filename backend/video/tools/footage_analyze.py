@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
-from video.vision_contract import request_options, selected_model
+from video.vision_contract import selected_model
 
 log = create_logger("tool.footage_analyze")
 
@@ -121,14 +121,11 @@ def snapshot_url(oss, key: str, at_sec: float, *, width: int = FRAME_WIDTH, exac
     return oss._presign("GET", key, expires_sec, subresource={"x-oss-process": process})
 
 
-async def _vision(frames: list[tuple[float, str]], *, duration: float, orientation: str, speech: str, model: str) -> dict:
-    """One vision call over the timed frames; its tokens are inside the per-minute price."""
-    import litellm
+async def _vision(frames: list[tuple[float, str]], *, duration: float, orientation: str, speech: str, model: str,
+                  ctx: ToolContext) -> dict:
+    """One vision call over the timed frames; its tokens are inside the per-minute price (unmetered)."""
+    from video.vision_contract import report
 
-    from agent.model.llm import provider_kwargs
-    from question.runtime import assert_current
-
-    await assert_current("request")
     content: list[dict[str, Any]] = [{"type": "text", "text": PROMPT.format(
         duration=round(duration, 1), orientation=orientation, speech=speech)}]
     for at_sec, url in frames:
@@ -137,11 +134,10 @@ async def _vision(frames: list[tuple[float, str]], *, duration: float, orientati
 
     async def attempt() -> dict:
         # A thinking model spends part of the budget before it writes; 4000 keeps the JSON whole.
-        response = await asyncio.wait_for(litellm.acompletion(
-            model=model, messages=[{"role": "user", "content": content}], temperature=0.2,
-            max_tokens=4000, timeout=ATTEMPT_SECONDS,
-            **request_options(model, None, provider_kwargs(model))), ATTEMPT_SECONDS)
-        return parse_picture(response.choices[0].message.content or "")
+        async with asyncio.timeout(ATTEMPT_SECONDS):
+            text, _reply = await report(ctx, model, content, None, billing_kind="footage_analyze",
+                                        max_tokens=4000)
+        return parse_picture(text)
 
     return await first_answer(attempt, hedge_after=HEDGE_SECONDS)
 
@@ -186,7 +182,7 @@ def parse_picture(text: str) -> dict:
     raise ValueError("the JSON object in the reply does not parse")
 
 
-async def read_clip(row, meta: dict, oss, *, transcribe: bool, model: str) -> dict:
+async def read_clip(row, meta: dict, oss, *, transcribe: bool, model: str, ctx: ToolContext) -> dict:
     """Speech and picture of one clip, read at the same time; cached on its meta."""
     from video import transcription
 
@@ -207,7 +203,7 @@ async def read_clip(row, meta: dict, oss, *, transcribe: bool, model: str) -> di
     async def picture() -> dict[str, Any]:
         frames = [(at, snapshot_url(oss, row.oss_key, at)) for at in _frame_times(duration)]
         try:
-            return await _vision(frames, duration=duration, orientation=orientation, model=model,
+            return await _vision(frames, duration=duration, orientation=orientation, model=model, ctx=ctx,
                                  speech="有声音" if meta.get("has_audio") else "没有声音")
         except Exception as exc:
             log.warning("footage %s: picture reading failed: %s", row.id, type(exc).__name__)
@@ -248,7 +244,8 @@ async def _prepare(asset_id: str, user_id: str, model: str) -> dict | None:
         row = await db.get(FileAsset, asset_id)
     if row is None:
         return None
-    return await read_clip(row, meta, get_oss(), transcribe=True, model=model)
+    # An upload hook has no turn: the owner's context admits the call, unmetered.
+    return await read_clip(row, meta, get_oss(), transcribe=True, model=model, ctx=ToolContext(user_id=user_id))
 
 
 def prepare_in_background(asset_id: str, user_id: str, model_id: str | None = None) -> None:
@@ -297,7 +294,7 @@ async def _one(index: int, asset_id: str, ctx: ToolContext, oss, transcribe: boo
     reading = (row.meta or {}).get("reading") if isinstance(row.meta, dict) else None
     if (not matches_reading(reading, model)
             or (transcribe and meta.get("has_audio") and not reading.get("speech_checked"))):
-        reading = await read_clip(row, meta, oss, transcribe=transcribe, model=model)
+        reading = await read_clip(row, meta, oss, transcribe=transcribe, model=model, ctx=ctx)
     return {
         "clip": index + 1, "asset_id": asset_id, "name": row.name,
         "duration_sec": round(duration, 3 if precise_duration else 2), "orientation": meta.get("orientation"),

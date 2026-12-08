@@ -195,6 +195,7 @@ async def test_compaction_without_a_selected_workflow_checkpoints_the_resumed_re
 async def test_compaction_resumes_only_its_original_selected_workflow(state, monkeypatch, tmp_path):
     monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
     case = {
+        "config": {"models": [{"id": "openai/gpt-6.2-sol", "context_limit": 200_000}]},
         "skills": {"guide": "---\nname: guide\ndescription: Guide\n---\nRESUMED_WORKFLOW_BODY"},
         "turns": [
             {"user": "Process the records in this workspace. " * 20, "selected_skills": ["guide"],

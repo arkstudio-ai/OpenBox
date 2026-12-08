@@ -19,8 +19,10 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # 36 / 174: the tool guard, admission, wrapper and restriction became ToolHook (重构 15 step 2).
     # 33 / 173: the context provider, isolation, transient output and history projection
     # became ContextSource (step 3).
-    assert len(interfaces) <= 33
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 173
+    # 31 / 171: the agent choice, outcome classifier and follow-through became TurnHook, which
+    # also observes the run end and the approval wait that were run and approval members (step 4).
+    assert len(interfaces) <= 31
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 171
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

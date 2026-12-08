@@ -149,17 +149,16 @@ def test_a_required_plugin_that_registers_nothing_refuses_startup():
 @pytest.mark.parametrize("slot, name", [
     ("run_participants", "assistant.control"),
     ("run_participants", "assistant.report_stop"),
-    ("run_participants", "notifications.runs"),
+    ("turn_hooks", "notifications.turns"),
     ("question_interactions", "assistant.requests"),
     ("question_interactions", "video.review_quote"),
     ("question_interactions", "notifications.questions"),
     ("approval_interactions", "assistant.permission_requests"),
-    ("approval_interactions", "notifications.approvals"),
     ("answer_interpreters", "assistant.placement"),
     ("recovery_hooks", "billing.image_settlements"),
     ("tool_hooks", "assistant.budget"),
-    ("agent_choices", "assistant.plans"),
-    ("follow_throughs", "assistant.follow_through"),
+    ("turn_hooks", "assistant.plans"),
+    ("turn_hooks", "assistant.follow_through"),
     ("tool_hooks", "assistant.task_recovery"),
 ])
 def test_a_registration_a_plugin_stopped_making_is_caught(slot, name):

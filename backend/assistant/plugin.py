@@ -184,7 +184,7 @@ SPENT_TITLE = "Assistant budget exhausted"
 
 
 class AssistantOutcomes:
-    """What the assistant's exceptions mean to the kernel."""
+    """What the assistant's exceptions mean to the kernel (``request.error``)."""
 
     name = "assistant"
 
@@ -282,7 +282,8 @@ class TaskRunParticipant:
 
 
 class PlanAgentChoice:
-    """An applied plan decision switches the turn's mode without inventing a human turn."""
+    """An applied plan decision switches the turn's mode without inventing a human turn (``step.pre``);
+    each request rechecks the plan and carries its review guidance (``request``)."""
 
     name = "assistant.plans"
 
@@ -300,7 +301,7 @@ class PlanAgentChoice:
 
 
 class FollowThroughReminders:
-    """A reply that promised later work nothing will do gets one corrective step."""
+    """A reply that promised later work nothing will do gets one corrective step (``turn.stopping``)."""
 
     name = "assistant.follow_through"
 
@@ -381,12 +382,13 @@ class AssistantPlugin:
         for interpreter in (TaskSetupAnswer(), PlacementAnswer(), ConfirmationAnswer()):
             registry.add_answer_interpreter(interpreter)
         # --- Outcomes: exception outcomes, the Task hold check, the run reservation
-        # participant and the two turn policies (docs/kernel-refactor/plugin-interfaces.md).
-        registry.add_outcome_classifier(AssistantOutcomes())
+        # participant and the plan and follow-through turn hooks
+        # (docs/kernel-refactor/plugin-interfaces.md).
+        registry.add_turn_hook(AssistantOutcomes())
         registry.add_hold_check(TaskHoldCheck())
         registry.add_run_participant(TaskRunParticipant())
-        registry.add_agent_choice(PlanAgentChoice())
-        registry.add_follow_through(FollowThroughReminders())
+        registry.add_turn_hook(PlanAgentChoice())
+        registry.add_turn_hook(FollowThroughReminders())
         # --- Interaction: question and approval hooks, the answer-time Task hold and the
         # main session's resume through its Inbox (assistant/interaction.py,
         # docs/kernel-refactor/plugin-interfaces.md). Keep this block separate.

@@ -163,7 +163,7 @@ class _SpentClassifier:
 def _classifiers(*classifiers):
     def register(registry):
         for classifier in classifiers:
-            registry.add_outcome_classifier(classifier)
+            registry.add_turn_hook(classifier)
     return ext.KernelExtensions().add(_Plugin("probe.outcomes", register))
 
 
@@ -424,7 +424,7 @@ class _InboxHold:
 def _holding(check):
     def register(registry):
         registry.add_hold_check(check)
-        registry.add_outcome_classifier(_HoldClassifier())
+        registry.add_turn_hook(_HoldClassifier())
     return ext.KernelExtensions().add(_Plugin("probe.holds", register))
 
 

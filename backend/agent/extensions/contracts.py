@@ -590,19 +590,14 @@ class ApprovalInteraction(Protocol):
     Every method is optional (registration order). None runs in a kernel
     transaction; each opens its own. A request a product bound carries the
     binding in ``request.assistant`` and waits on ``consume`` instead of a reply
-    in this process.
+    in this process. That the person is being asked, and that the wait ended,
+    is told to ``TurnHook.observe`` (``ApprovalWaiting``, ``ApprovalResolved``).
     """
 
     name: str
 
     async def register(self, request) -> Any:
         """Before the request is published: the request to wait on, or None to keep it."""
-
-    async def waiting(self, request, ticket) -> None:
-        """The person is being asked. A failure is logged; the wait goes on."""
-
-    async def resolved(self, request_id: str, user_id: str) -> None:
-        """The wait ended, decided or not. A failure is logged."""
 
     async def take_reply(self, request_id: str, action: str, message: str | None, user_id: str,
                          **binding) -> dict | None:
@@ -863,18 +858,6 @@ class StepRefused(Exception):
         self.code = code
 
 
-class OutcomeClassifier(Protocol):
-    """Reads a plugin's exception; None means "not mine". Registration order, first answer wins.
-
-    Never raises and does no I/O: it runs in exception handlers. One that raises
-    anyway is logged and counts as "not mine" (``refusal_of``).
-    """
-
-    name: str
-
-    def classify(self, error: BaseException) -> Refusal | None: ...
-
-
 class HoldPoint(StrEnum):
     """Where the kernel asks whether a Session's automatic work is held."""
 
@@ -999,13 +982,8 @@ class RunParticipant(Protocol):
       None; the driver then invalidates that run's questions, revokes it and
       sets the Session idle in the same transaction.
 
-    The question runtime's run end (``question/runtime.py``), after its
-    transaction committed:
-
-    - ``finished``: a run ended in error or completed idle (``finish_run``), or
-      a lost lease ended it in error. It opens its own transaction; its
-      exception is logged and never raised, since the run's outcome is
-      already durable (a notice is not part of the turn).
+    The question runtime's run end, after its transaction committed, is told
+    to ``TurnHook.observe`` (``RunFinished``).
 
     Optional ``claim_kinds``: the ``(plugin, kind)`` of each ``Claim`` this
     participant carries out (``reserved_locked`` consumes it).
@@ -1028,20 +1006,6 @@ class RunParticipant(Protocol):
     async def released_locked(self, db, session, ending_run: Mapping[str, Any]) -> None: ...
 
     async def cancel_requested_locked(self, db, session, *, expected_run_id: str | None) -> str | None: ...
-
-    async def finished(self, ticket, *, failed: bool) -> None: ...
-
-
-class AgentChoice(Protocol):
-    """Chooses a turn's agent. Returning None preserves the user's selection.
-
-    A choice can implement validate_request(messages, ctx) to check the frozen
-    prefix, and revision_fragment(last_user, ctx) to contribute review guidance.
-    """
-
-    name: str
-
-    async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
 
 
 @dataclass(frozen=True)
@@ -1118,7 +1082,7 @@ class ChatRouter(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StoppedReply:
-    """A step whose reply stopped with text, as a follow-through policy sees it."""
+    """A step whose reply stopped with text, as ``TurnHook.reminder`` sees it."""
 
     ctx: Any
     session_kind: str | None
@@ -1131,17 +1095,72 @@ class StoppedReply:
     view: Mapping[str, Any] | None = None
 
 
-class FollowThrough(Protocol):
-    """May give a stopped reply one corrective step: the reminder the next request carries.
+@dataclass(frozen=True, slots=True)
+class RunFinished:
+    """A run of the question runtime ended in error or completed idle (``finish_run``),
+    or a lost lease ended it in error; told once, after the transaction that ended it committed."""
 
-    Asked only when the loop would take another step (the reply stopped with
-    text, nothing aborted, steps and model requests remain, no reminder yet
-    this run). Registration order, first reminder wins; an exception reaches the run.
+    ticket: Any
+    failed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalWaiting:
+    """A permission request is asking the person (``permission/permission.py``), ``ticket`` its run."""
+
+    request: Any
+    ticket: Any
+
+
+@dataclass(frozen=True, slots=True)
+class ApprovalResolved:
+    """A permission request's wait ended, decided or not."""
+
+    request_id: str
+    user_id: str
+
+
+class TurnHook(Protocol):
+    """The ordered hooks of a turn's life. Every method is optional.
+
+    The kernel calls, in registration order, every hook that defines the method:
+
+    - ``step.pre``: ``agent_for_turn(session, user_message_id)`` when a step
+      resolves its agent (and when a routed conversation asks before its run).
+      The first agent wins; None keeps the user's selection.
+    - ``request``: ``validate_request(messages, ctx)`` checks the frozen prefix
+      of every provider request (True asks for a recheck), and
+      ``revision_fragment(last_user, ctx)`` contributes review guidance.
+    - ``request.error``: ``classify(error)`` reads a plugin's exception, None
+      meaning "not mine"; the first answer wins. It never raises and does no
+      I/O, since it runs in exception handlers; one that raises anyway is
+      logged and counts as "not mine" (``refusal_of``).
+    - ``turn.stopping``: ``reminder(reply)`` may give a stopped reply one
+      corrective step, the reminder the next request carries. Asked only when
+      the loop would take another step (the reply stopped with text, nothing
+      aborted, steps and model requests remain, no reminder yet this run).
+      The first reminder wins.
+    - ``observe``: ``observe(fact)`` is told ``RunFinished``, ``ApprovalWaiting``
+      and ``ApprovalResolved`` after the change they report is durable. It opens
+      its own transaction; its exception is logged and never raised (a notice
+      is not part of the turn). It ignores facts it does not know.
+
+    Exceptions of the other hooks reach the caller.
     """
 
     name: str
 
+    async def agent_for_turn(self, session, user_message_id: str) -> str | None: ...
+
+    async def validate_request(self, messages, ctx) -> bool: ...
+
+    async def revision_fragment(self, last_user, ctx) -> str | None: ...
+
+    def classify(self, error: BaseException) -> Refusal | None: ...
+
     async def reminder(self, reply: StoppedReply) -> str | None: ...
+
+    async def observe(self, fact: RunFinished | ApprovalWaiting | ApprovalResolved) -> None: ...
 
 
 # Session kinds (docs/kernel-refactor/assistant-session-kind.md). What the kernel

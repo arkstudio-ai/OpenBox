@@ -7,12 +7,12 @@ from typing import Any, Callable, Iterator, Mapping
 
 from core.log import create_logger
 from .contracts import (
-    AgentChoice, AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
+    AnswerExtra, AnswerGate, AnswerInterpreter, ApprovalInteraction, AuxiliaryContext, ChatRouter,
     CONTEXT_FAILURES, CallWrapper, ContextSource, ContinuationHandler, EffectAdapter, FileDelivery,
-    FollowThrough, HoldCheck, ModelMeter, OutcomeClassifier, PlainSessionKind,
+    HoldCheck, ModelMeter, PlainSessionKind,
     InboxSubscription, Plugin, PromptSection, QuestionInteraction, Recorder, RecoveryHook, RecoveryPhase, RunParticipant,
     SessionCreation, SessionKindPolicy, Settlement, SettlementParticipant, TimingPort,
-    ToolCatalog, ToolHook, ToolPack,
+    ToolCatalog, ToolHook, ToolPack, TurnHook,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER
 from .validation import (
@@ -99,7 +99,7 @@ _EMPTY_SLOTS = {"recorder": NULL_RECORDER, "call_wrapper": NULL_CALL_WRAPPER, "t
                 "execution_space": None, "model_meter": None, "file_delivery": None,
                 "chat_router": None}
 #: Slots whose interface (validation._INTERFACES) is not named by the slot in the singular.
-_SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port", "follow_throughs": "follow-through",
+_SLOT_INTERFACES = {"recorder": "turn observer", "timing": "timing port",
                     "recovery_groups": "recovery hook", "reaction_reasons": None, "evidence_kinds": None,
                     "question_tools": None, "spending_tools": None}
 #: Slots that hold names (a frozenset of strings), each name one registration.
@@ -151,14 +151,13 @@ class KernelExtensions:
     model_meter: ModelMeter | None = None
     file_delivery: FileDelivery | None = None
     answer_gates: tuple[AnswerGate, ...] = ()
-    outcome_classifiers: tuple[OutcomeClassifier, ...] = ()
     hold_checks: tuple[HoldCheck, ...] = ()
-    #: The driver's reservation hooks and the question runtime's run ends (one interface).
+    #: The driver's reservation hooks, the run read and the stop of a run (one interface).
     run_participants: tuple[RunParticipant, ...] = ()
-    agent_choices: tuple[AgentChoice, ...] = ()
+    #: Registration order: step.pre, request, request.error, turn.stopping and observe.
+    turn_hooks: tuple[TurnHook, ...] = ()
     #: None: every conversation stays on the product chat route.
     chat_router: ChatRouter | None = None
-    follow_throughs: tuple[FollowThrough, ...] = ()
     question_interactions: tuple[QuestionInteraction, ...] = ()
     answer_extras: tuple[AnswerExtra, ...] = ()
     approval_interactions: tuple[ApprovalInteraction, ...] = ()
@@ -452,11 +451,6 @@ class KernelExtensions:
         self._open()
         self.answer_gates = (*self.answer_gates, _unique(self.answer_gates, gate, "answer gate"))
 
-    def add_outcome_classifier(self, classifier: OutcomeClassifier) -> None:
-        self._open()
-        self.outcome_classifiers = (*self.outcome_classifiers,
-                                    _unique(self.outcome_classifiers, classifier, "outcome classifier"))
-
     def add_hold_check(self, check: HoldCheck) -> None:
         self._open()
         self.hold_checks = (*self.hold_checks, _unique(self.hold_checks, check, "hold check"))
@@ -469,19 +463,15 @@ class KernelExtensions:
     def continuation_readers(self) -> list[tuple[RunParticipant, Callable]]:
         return _defining(self.run_participants, "read_continuation")
 
-    def add_agent_choice(self, choice: AgentChoice) -> None:
+    def add_turn_hook(self, hook: TurnHook) -> None:
         self._open()
-        self.agent_choices = (*self.agent_choices, _unique(self.agent_choices, choice, "agent choice"))
+        self.turn_hooks = (*self.turn_hooks, _unique(self.turn_hooks, hook, "turn hook"))
 
     def set_chat_router(self, router: ChatRouter) -> None:
         self._open()
         if self.chat_router is not None:
             raise ValueError("one chat router is supported")
         self.chat_router = _checked(router, "chat router")
-
-    def add_follow_through(self, policy: FollowThrough) -> None:
-        self._open()
-        self.follow_throughs = (*self.follow_throughs, _unique(self.follow_throughs, policy, "follow-through"))
 
     def add_question_interaction(self, interaction: QuestionInteraction) -> None:
         self._open()

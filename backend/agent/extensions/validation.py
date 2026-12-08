@@ -110,16 +110,14 @@ _INTERFACES: dict[str, _Interface] = {
     "inbox handler": _Interface("InboxSubscription", ("name",), ("apply_locked",)),
     "model meter": _Interface("ModelMeter", ("name",), ("start", "long_context_cutoff")),
     "answer gate": _Interface("AnswerGate", ("name",), ("check", "accepted_locked")),
-    "outcome classifier": _Interface("OutcomeClassifier", ("name",), ("classify",)),
     "hold check": _Interface("HoldCheck", ("name",), ("held_locked", "require_locked", "held", "require"),
                              optional=("claim_kinds",)),
     "run participant": _Interface("RunParticipant", ("name",), optional=(
-        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked", "finished",
+        "reserved_locked", "recovered_locked", "released_locked", "cancel_requested_locked",
         "read_continuation", "claim_kinds")),
-    "agent choice": _Interface("AgentChoice", ("name",), ("agent_for_turn",),
-                               optional=("validate_request", "revision_fragment")),
+    "turn hook": _Interface("TurnHook", ("name",), optional=(
+        "agent_for_turn", "validate_request", "revision_fragment", "classify", "reminder", "observe")),
     "chat router": _Interface("ChatRouter", ("name",), ("route",)),
-    "follow-through": _Interface("FollowThrough", ("name",), ("reminder",)),
     "question interaction": _Interface("QuestionInteraction", ("name",), optional=(
         "bind_locked", "waiting_locked", "deadline_changed", "changed_locked", "check_read", "visible", "take_reply",
         "owns_reply_locked", "resolved_locked", "detachable", "finish_detached_locked", "superseded_locked",
@@ -132,7 +130,7 @@ _INTERFACES: dict[str, _Interface] = {
     )),
     "answer extra": _Interface("AnswerExtra", ("name",), ("check", "prepare", "same", "continuation")),
     "approval interaction": _Interface("ApprovalInteraction", ("name",), optional=(
-        "register", "waiting", "resolved", "take_reply", "refuse_reply", "consume", "application_failed", "close"),
+        "register", "take_reply", "refuse_reply", "consume", "application_failed", "close"),
         pairs=(("register", ("consume",), "a request it binds waits on consume for its decision"),)),
     "session kind": _Interface("SessionKindPolicy", (
         "kind", "bound_agent", "owner_only", "defaults", "deletable", "forkable", "fixed_project", "uses_sandbox",

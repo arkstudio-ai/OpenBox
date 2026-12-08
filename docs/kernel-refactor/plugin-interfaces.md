@@ -217,7 +217,7 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | `message.committed`、`part.committed`、`plan.changed` | 有：`message.*`、`part.created/updated`，同一事务追加 | 顺序和投递档（提交之后）能保持；id 和时间戳不能（见上）。若接受“id 改为由 `agent_events.id` 推导、时间戳取 `created_at`”，这是最先能搬的一组，顺带去掉为补角色读 `messages.role` 的查询 |
 | `turn.started`、`turn.finished` | 有 | `turn.finished` 的 id 可以重算，时间戳不能；`turn.started` 两者都不能；它和 `input.accepted` 的相对顺序要靠同一事务里的追加顺序，`input.accepted` 本身没有对应 |
 | `step.started/finished`、`tool.requested/started/finished` | 部分有（`step.*`、`tool.called/result`），但载荷缺 schema、`arguments_raw`、`provider_call_id`、单调时钟耗时、状态映射 | 不能：id 是现取的；`tool.requested` 在提交前发出，派生后顺序会变；载荷要给事件补字段才够 |
-| `request.*`、`tool.output`、`skill.loaded`、`compaction.*` | `model.requested` 只是请求凭证，没有逐字请求、流和用量 | 不能，留在调用包装（本轮已经在） |
+| `request.*`、`tool.output`、`skill.loaded`、`compaction.*` | `model.requested` 只是请求凭证，没有流和用量。2026-12-08 起它按摘要引用系统提示、工具集和请求时才加的内容，正文存在 `model_request_contents`，可用 `reconstruct_model_request` 重建逐字请求（召回的记忆正文不入库，见[记忆第二、三段](memory-stage2-3.md#本轮读取范围)） | 不能，留在调用包装（本轮已经在） |
 | `run.*`、`permission.*`、`question.*`、`input.injected`（提问）、`agent.message/finished`、`history.reverted/forked`、`job.progress`、`artifact.recorded`、`session.settings_changed` | 没有：它们在 `session_executions`、提问检查点、权限、子任务、作业等各自的表里 | 不能；要派生就得新增事件行，违反“业务路径不增加写入” |
 | `baseline.captured`、`recording.state`、`session.deleted`、`gap` 等控制记录 | 没有 | 不能，也不该：它们是录制标记本身，录制关闭时也要写（SPEC §3.4、§5.6） |
 

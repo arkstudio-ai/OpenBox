@@ -315,6 +315,10 @@ async def _one(index: int, asset_id: str, ctx: ToolContext, oss, transcribe: boo
 async def execute(args: FootageAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     if args.frames is not None:
         return await _capture_frames(args.frames, ctx)
+    # Reading clips sends their pictures to the chat model.
+    from video.tools.analyze import vision_unavailable
+    if (refusal := vision_unavailable(selected_model(ctx.model_id))) is not None:
+        return refusal
     # A guided Light page shows its example card before the clips are read and charged (light/example_gate.py).
     from light import example_gate
     held = await example_gate.before(ctx, tool="footage_analyze")

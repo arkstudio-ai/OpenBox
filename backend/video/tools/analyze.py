@@ -512,8 +512,18 @@ async def _admit_analysis(ctx: ToolContext):
     return await admit_gpt_operation(ctx.session_id, ctx.user_id)
 
 
-async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
+def vision_unavailable(model: str):
+    """The result a tool that reads pictures returns when ``model`` takes no image input, else None."""
     from agent.vision import supports_vision
+
+    if supports_vision(model):
+        return None
+    return ToolResult(title="Vision unavailable",
+                      output="当前聊天模型不支持读图，请切换支持图片输入的聊天模型后再试。",
+                      metadata={"status": "failed", "error": "CHAT_MODEL_VISION_REQUIRED"})
+
+
+async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     from core.config import get_config
     from question.runtime import RunRevoked
 
@@ -563,10 +573,8 @@ async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
                               metadata={**metadata, "analysis": analysis})
 
     model = model or selected_model(ctx.model_id)
-    if not supports_vision(model):
-        return ToolResult(title="Vision unavailable",
-                          output="当前聊天模型不支持读图，请切换支持图片输入的聊天模型后再试。",
-                          metadata={"status": "failed", "error": "CHAT_MODEL_VISION_REQUIRED"})
+    if (refusal := vision_unavailable(model)) is not None:
+        return refusal
     if args.action == "screen_text":
         return await _execute_screen_text(args, ctx, cfg, model=model, retry_job=retry_job)
     cloud_asset = retry_job is not None or not _needs_sandbox(args.model_dump())

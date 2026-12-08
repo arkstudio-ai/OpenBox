@@ -215,26 +215,9 @@ class EffectRecoveryResult:
 
 ProjectionCallback = Callable[[Any, ExternalEffect, dict[str, Any]], Any]
 
-_reconcilers: dict[str, EffectReconciler] = {}
-
-
 def _effect_reconciler(adapter: str) -> EffectReconciler | None:
     from agent.extensions import extensions
-    return extensions().effect_reconcilers.get(adapter) or _reconcilers.get(adapter)
-
-
-def register_effect_reconciler(adapter: str, reconciler: EffectReconciler) -> None:
-    """Register one process-local query adapter before recovery starts."""
-    name = _bounded_identity(adapter, "adapter", 64)
-    existing = _effect_reconciler(name)
-    if existing is not None and existing is not reconciler:
-        raise ValueError(f"external-effect reconciler already registered: {name}")
-    _reconcilers[name] = reconciler
-
-
-def unregister_effect_reconciler(adapter: str, reconciler: EffectReconciler) -> None:
-    if _reconcilers.get(adapter) is reconciler:
-        _reconcilers.pop(adapter, None)
+    return extensions().effect_reconcilers.get(adapter)
 
 
 def _aware(value: datetime) -> datetime:

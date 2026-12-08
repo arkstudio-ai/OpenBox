@@ -18,7 +18,7 @@ from db.models.agent_event import AgentEvent
 from db.models.external_effect import ExternalEffect
 from db.models.message import Message
 from db.models.part import Part
-from tests.unit.test_effect_ledger import _expire_claim, _prepare, _seed
+from tests.unit.test_effect_ledger import _expire_claim, _prepare, _seed, reconciling
 
 
 pytestmark = pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="requires POSIX process death")
@@ -208,13 +208,9 @@ async def test_external_send_survives_process_death(killed_worker, boundary):
             queries.append(effect.provider_handle)
             return effects.ReconcileDecision(state="succeeded", projection={"asset": effect.provider_handle})
 
-    provider = Provider()
-    effects.register_effect_reconciler(before.adapter, provider)
-    try:
+    with reconciling(before.adapter, Provider()):
         await effects.recover_effect_once(effect_id)
         assert await effects.recover_effect_once(effect_id) == "stale"
-    finally:
-        effects.unregister_effect_reconciler(before.adapter, provider)
     after = await effects.get_effect(effect_id)
     assert after.attempt_count == 1
     if boundary == "sent":

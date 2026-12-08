@@ -12,7 +12,3 @@ class MCPToolCatalog:
     def resource_tool(self):
         from mcp.mcp_tool import create_mcp_resource_tool
         return create_mcp_resource_tool()
-
-    def resource_subject(self, args):
-        from mcp.mcp_tool import _canonical_resource_id
-        return _canonical_resource_id(args.get("server"), args.get("uri"))

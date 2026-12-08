@@ -82,12 +82,12 @@ _INTERFACES: dict[str, _Interface] = {
     # A catalog's optional members are looked up on the catalog that has them: the
     # position before another catalog's tool (agent.extensions.catalog_tools), the
     # turn's workflow and title (agent/tools/catalogue_sources.py), and the members
-    # the kernel reads from the catalog registered under a known name ("builtin",
-    # "skill", "mcp", "video": agent/hooks.py, agent/tools/).
+    # the kernel reads from the catalog registered under a known name ("skill",
+    # "mcp", "video": agent/hooks.py, agent/tools/).
     "tool catalog": _Interface("ToolCatalog", ("name",), ("tools",), optional=(
         "check_batch", "batch_guidance", "insert_before", "turn_workflow", "fallback_workflow", "session_title",
-        "use_asset_references", "patch_targets", "scope", "listing", "from_snapshot", "deferred_description",
-        "discover", "resource_tool", "resource_subject", "activity_reader")),
+        "use_asset_references", "scope", "listing", "from_snapshot", "deferred_description",
+        "discover", "resource_tool", "activity_reader")),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
                             optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
     "tool guard": _Interface("ToolGuard", ("name",), ("check",), optional=_STAGE_OPTIONAL),

@@ -350,14 +350,15 @@ class PermissionPlanes:
 CataloguePermissions = PermissionPlanes | Ruleset | None
 
 
-EDIT_TOOLS = ["edit", "write", "patch", "multiedit", "apply_patch"]
+def disabled_tools(tools: list[str], ruleset: Ruleset, permissions: dict[str, str] | None = None) -> set[str]:
+    """Find tools that are denied by rules.
 
-
-def disabled_tools(tools: list[str], ruleset: Ruleset) -> set[str]:
-    """Find tools that are denied by rules."""
+    ``permissions`` names the permission a tool's rules use when it is not the
+    tool's id (the editing tools share ``edit``: ``PermissionSubjects.whole_tool``).
+    """
     result = set()
     for tool in tools:
-        permission = "edit" if tool in EDIT_TOOLS else tool
+        permission = (permissions or {}).get(tool, tool)
         for rule in reversed(ruleset):
             if wildcard_match(permission, rule.permission):
                 if rule.pattern == "*" and rule.action == "deny":

@@ -7,10 +7,11 @@ packs' own checks, then each permission plane and target against the
 deployment guard (never loosened), the trusted rules and the inherited
 authority planes, the doom-loop block, and last the interactive approval.
 
-Which targets a call names, and how they resolve in the sandbox, depends on
-the tool's argument format and on the sandbox. ``ToolHooks`` (agent/hooks.py)
-supplies those (``_extract_patterns``, ``_canonical_permission_patterns``) and
-the product admission check, so this module imports nothing above the kernel.
+Which targets a call names is declared by the called tool
+(``ToolInfo.permission_subjects``, tool/framework/permission_subjects.py); how
+its paths resolve is the execution space's. ``ToolHooks`` (agent/hooks.py)
+supplies the product admission check, so this module imports nothing above the
+kernel.
 Moved out of ``agent/hooks.py`` and ``agent/loop.py`` (the default rule sets)
 unchanged otherwise; see 4bb0d546:docs/kernel-refactor/core-split.md.
 """
@@ -19,7 +20,7 @@ import json
 from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeatable_poll
 from core.log import create_logger
 from permission import permission as perm_mod
-from tool.framework.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 
 # The moved code keeps the logger it had in agent/hooks.py.
 log = create_logger("agent.hooks")
@@ -96,19 +97,6 @@ class ToolPermissionPolicy:
         """A product's refusal before any permission rule; none by default."""
         return None
 
-    def _extract_patterns(self, tool_id: str, args: dict) -> list[str]:
-        """The subjects a permission rule matches against (``ToolHooks``)."""
-        raise NotImplementedError
-
-    async def _canonical_permission_patterns(
-        self,
-        tool_id: str,
-        args: dict,
-        ctx: ToolContext,
-    ) -> list[str]:
-        """Sandbox-resolved canonical targets of a file call (``ToolHooks``)."""
-        raise NotImplementedError
-
     async def authorize_tool(
         self,
         tool_id: str,
@@ -118,11 +106,15 @@ class ToolPermissionPolicy:
         check_only: bool = False,
         input_reference: bool = False,
         aliases: tuple[tuple[str, bool], ...] = (),
+        tool: ToolInfo | None = None,
     ) -> ToolResult | None:
         """Apply doom-loop and permission policy to direct and nested calls.
 
         ``aliases`` are other names a rule may use for ``tool_id`` (an MCP
         tool's legacy name, ``DelegatedToolArguments.permission_aliases``).
+        ``tool`` is the called definition, whose declared subjects the rules
+        match; without it the step's or the registered one is used
+        (``declared_tool``).
         """
         if input_reference:
             if not check_only:
@@ -138,49 +130,30 @@ class ToolPermissionPolicy:
         if refusal is not None:
             return refusal
         try:
-            checks = self._permission_checks(tool_id, args)
+            checks = await self.permission_checks(tool_id, args, ctx=ctx, tool=tool)
         except ValueError as exc:
             return ToolResult(
                 title="Invalid tool input",
                 output=f"The {tool_id} call was blocked because its targets could not be validated: {exc}",
                 metadata={"blocked": True, "invalid_input": True},
             )
-
-        if ctx is not None and (ctx.sandbox is not None or ctx.files is not None) and tool_id in {
-            "read", "write", "edit", "multiedit", "apply_patch", "grep", "glob"
-        }:
-            try:
-                canonical_patterns = await self._canonical_permission_patterns(
-                    tool_id, args, ctx
-                )
-                checks = self._permission_checks(
-                    tool_id,
-                    args,
-                    additional_targets=canonical_patterns,
-                )
-            except ValueError as exc:
-                return ToolResult(
-                    title="Invalid tool input",
-                    output=f"The {tool_id} call was blocked because its targets could not be validated: {exc}",
-                    metadata={"blocked": True, "invalid_input": True},
-                )
-            except Exception as exc:
-                log.warning(
-                    "Canonical permission target resolution failed tool=%s error_type=%s",
-                    tool_id,
-                    type(exc).__name__,
-                )
-                return ToolResult(
-                    title="Permission validation unavailable",
-                    output=(
-                        f"The {tool_id} call was blocked because its canonical "
-                        "filesystem targets could not be resolved safely."
-                    ),
-                    metadata={
-                        "blocked": True,
-                        "canonical_validation": True,
-                    },
-                )
+        except CanonicalResolutionError as exc:
+            log.warning(
+                "Canonical permission target resolution failed tool=%s error_type=%s",
+                tool_id,
+                type(exc.__cause__).__name__,
+            )
+            return ToolResult(
+                title="Permission validation unavailable",
+                output=(
+                    f"The {tool_id} call was blocked because its canonical "
+                    "filesystem targets could not be resolved safely."
+                ),
+                metadata={
+                    "blocked": True,
+                    "canonical_validation": True,
+                },
+            )
 
         planes = self.permission_planes
         if aliases:
@@ -283,33 +256,55 @@ class ToolPermissionPolicy:
             self.call_history.append((tool_id, json.dumps(args, sort_keys=True)))
         return None
 
-    def _permission_checks(
+    async def permission_checks(
         self,
         tool_id: str,
         args: dict,
         *,
-        additional_targets: list[str] | None = None,
+        ctx: ToolContext | None = None,
+        tool: ToolInfo | None = None,
     ) -> list[tuple[str, list[str]]]:
-        """Return every permission plane that must approve this invocation."""
-        targets = self._with_sensitive_casefold(
-            [
-                *self._extract_patterns(tool_id, args),
-                *(additional_targets or []),
-            ]
-        )
-        if tool_id in perm_mod.EDIT_TOOLS:
-            return [("edit", targets)]
-        if tool_id == "grep":
-            return [
-                ("grep", [str(args.get("pattern") or "")]),
-                ("read", targets),
-            ]
-        if tool_id == "glob":
-            return [
-                ("glob", [str(args.get("pattern") or "")]),
-                ("read", targets),
-            ]
-        return [(tool_id, targets)]
+        """Every permission plane that must approve this call, with the subjects its rules match.
+
+        A tool that declares no subjects is matched as a whole ("*"). When
+        the call has an execution space, the paths the tool declares are
+        resolved there and their canonical forms join the subjects. This is
+        an execution-plane snapshot, not a path lock: the Action Server still
+        owns confinement at execution time, while this preflight makes a
+        pre-existing symlink unable to hide a target from permission rules.
+        Raises ValueError for targets that cannot be named, and
+        ``CanonicalResolutionError`` when the space cannot resolve them.
+        """
+        subjects = getattr(tool if tool is not None else declared_tool(tool_id, ctx), "permission_subjects", None)
+        if subjects is None:
+            return [(tool_id, ["*"])]
+        targets = list(subjects.targets(args, self.workdir))
+        if subjects.paths is not None and ctx is not None and (ctx.sandbox is not None or ctx.files is not None):
+            from agent.execution_space import resolve_permission_paths
+            try:
+                resolved = await resolve_permission_paths(ctx, tool_id, args, subjects.paths(args, ctx))
+            except ValueError:
+                raise
+            except Exception as exc:
+                raise CanonicalResolutionError() from exc
+            targets += subjects.resolved([self._path_forms(item) for item in resolved], args)
+        return subjects.checks(tool_id, args, self._with_sensitive_casefold(targets))
+
+    def _path_forms(self, resolved) -> list[str]:
+        """A resolved path's canonical absolute, workspace-relative and workdir-relative forms."""
+        canonical = str(getattr(resolved, "canonical_path", "") or "")
+        workspace_relative = getattr(resolved, "workspace_relative", None)
+        variants = [canonical]
+        if isinstance(workspace_relative, str) and workspace_relative:
+            variants.append(workspace_relative)
+
+        workdir = str(self.workdir or "/workspace").rstrip("/") or "/"
+        if canonical == workdir:
+            variants.append(".")
+        elif canonical.startswith(f"{workdir.rstrip('/')}/"):
+            variants.append(canonical[len(workdir.rstrip("/")) + 1:])
+
+        return list(dict.fromkeys(value for value in variants if value))
 
     @staticmethod
     def _always_patterns(patterns: list[str]) -> list[str]:
@@ -354,6 +349,30 @@ class ToolPermissionPolicy:
             name == tool_id and sig == call_sig
             for name, sig in recent
         )
+
+
+class CanonicalResolutionError(Exception):
+    """The execution space could not resolve a call's paths; the cause is chained."""
+
+
+def declared_tool(tool_id: str, ctx: ToolContext | None) -> ToolInfo | None:
+    """The definition a call of ``tool_id`` runs: the step's, else the registered or an installed catalogue's.
+
+    A check made without the definition at hand (an instruction file's read,
+    a Skill's input reference, a bare executor) still needs the tool's
+    declarations: without them its rules would only ever see "*".
+    """
+    binding = getattr(ctx, "_step_tool_binding", None)
+    lookup = getattr(binding, "execution_lookup", None) or getattr(ctx, "_tool_execution_lookup", None)
+    if lookup and (tool := lookup.get(tool_id)) is not None:
+        return tool
+    from tool.framework.registry import get_tool
+    if (tool := get_tool(tool_id)) is not None:
+        return tool
+    from agent.extensions import catalog_tools, extensions, pack_tools
+    resource_tools = (catalog.resource_tool() for catalog in extensions().tool_catalogs
+                      if hasattr(catalog, "resource_tool"))
+    return next((tool for tool in (*catalog_tools(), *pack_tools(), *resource_tools) if tool.id == tool_id), None)
 
 
 def aliased_rules(rules, permission: str, aliases) -> list:

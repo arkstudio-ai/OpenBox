@@ -46,7 +46,7 @@ async def test_behavior_eval_installs_the_production_tool_and_permission_surface
             monkeypatch.setattr(tools, "_tools", {})
             tools.register_builtin_tools(load_custom=False)
             registered = [(tool.id, tool.description, _parameters_schema(tool), tool.source,
-                           tool.plane, tool.sandbox_required, tool.parallel_safe, tool.batch_serial_safe)
+                           tool.plane, tool.sandbox_required, tool.parallel_safe)
                           for tool in tools.list_tools()]
             profiles = {}
             for agent in ("build", "plan", "assistant"):
@@ -111,7 +111,7 @@ def _rendered_without(monkeypatch, dropped):
     ("memory.cleanup", "`transient_outputs`：`memory.transient_reads`"),
     ("sandbox", "`tool_wrappers`：`sandbox.resource_scope`"),
     ("trajectory", "`recorder`：`TrajectoryRecorder`"),
-    ("tool.builtin", "`builtin`（`patch_targets`）"),
+    ("tool.builtin", "`mcp`（`discover` `resource_tool`）"),
     ("notifications", "`notifications.questions`"),
     ("tool.products", "`desktop_takeover`"),
     ("light.prompt", "`light.persona`"),
@@ -226,9 +226,8 @@ def test_settlement_participants_have_one_registration_entry():
 
 
 @pytest.mark.parametrize("name,method", [
-    ("builtin", "patch_targets"),
     ("skill", "scope"), ("skill", "listing"), ("skill", "from_snapshot"), ("skill", "deferred_description"),
-    ("mcp", "discover"), ("mcp", "resource_tool"), ("mcp", "resource_subject"),
+    ("mcp", "discover"), ("mcp", "resource_tool"),
     ("light", "turn_workflow"), ("light", "fallback_workflow"), ("light", "session_title"),
     ("light", "use_asset_references"), ("video", "activity_reader"),
     ("image", "check_batch"), ("image", "batch_guidance"),
@@ -244,9 +243,9 @@ def test_production_catalogues_keep_the_optional_methods_the_kernel_calls(monkey
 
 def test_production_catalogue_methods_must_be_callable(monkeypatch):
     registry = kernel_plugins.production_extensions()
-    builtin = next(item for item in registry.tool_catalogs if item.name == "builtin")
-    monkeypatch.setattr(builtin, "patch_targets", "unsupported")
-    with pytest.raises(RuntimeError, match=r"tool_catalogs 'builtin' with patch_targets"):
+    mcp = next(item for item in registry.tool_catalogs if item.name == "mcp")
+    monkeypatch.setattr(mcp, "resource_tool", "unsupported")
+    with pytest.raises(RuntimeError, match=r"tool_catalogs 'mcp' with [^(]*\bresource_tool\b"):
         kernel_plugins.verify(registry)
 
 

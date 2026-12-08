@@ -12,10 +12,11 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     from agent.processor import _Step
 
     interfaces = validation._INTERFACES
-    # 39 / 181: v2's surface with the chat router (PR #325), plus the model adapter (plan 重构 19)
-    # and the optional ExecutionSpace.kind (缺陷 28).
+    # 39 / 179: v2's surface with the chat router (PR #325), plus the model adapter (plan 重构 19)
+    # and the optional ExecutionSpace.kind (缺陷 28); the catalogues' patch_targets and
+    # resource_subject went when tools declared their permission subjects (重构 12).
     assert len(interfaces) <= 39
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 181
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 179
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

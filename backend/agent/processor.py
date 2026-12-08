@@ -44,7 +44,7 @@ from agent.tools.runtime import StepToolBinding
 from agent.model.stream import iter_until_abort as _iter_until_abort
 from agent.model.provider_retry import InterruptedStream, provider_events
 from agent.model.retry import ContextOverflowError, is_context_overflow, is_retryable
-from agent.tools.result_metadata import PERSISTED_TOOL_METADATA_KEYS, ToolDispatchOutcome, persisted_tool_metadata
+from agent.tools.result_metadata import ToolDispatchOutcome, persisted_tool_metadata
 from agent.step_result import StepOutcome, StepResult  # noqa: F401 - re-exported for the loop and tests
 from agent.tools.scheduler import (
     DEFAULT_TOOL_BODY_TIMEOUT_SECONDS,
@@ -62,7 +62,7 @@ from models.message import (
     ReasoningPart, TextPart, ToolPartData, ToolStatus,
 )
 from session.session import save_part, update_message_info, update_session
-from tool.framework.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult, call_interaction
 
 log = create_logger("agent.processor")
 
@@ -1255,10 +1255,8 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
         tool_part.title, tool_part.error = failure.title, failure.output
         tool_part.metadata = {**failure.metadata, "execution_outcome": "not_started"}
         return ToolCallPreparation.ready(_ToolCallOutcome(tool_part, is_new=is_new))
-    is_question = canonical_tool_id in {"question", "plan_enter", "plan_exit", "desktop_takeover"} or (
-        canonical_tool_id == "creator_context" and tool_args.get("action") == "propose_memory"
-    )
-    if s.questions_waiting and not is_question:
+    # A call that asks the person on its own card may run while another question waits.
+    if s.questions_waiting and call_interaction(tool_info, tool_args) == "none":
         tool_part.status = ToolStatus.ERROR
         tool_part.title = "Waiting for user input"
         tool_part.error = "Not executed: answer the pending questions first, then re-evaluate this operation. No approval was granted."
@@ -1548,7 +1546,7 @@ async def _commit_tool_call(s: _Step, state: _ToolCallSlot, outcome: _ToolCallOu
         outcome.tool_part.output = result.output
         outcome.tool_part.title = result.title
         outcome.tool_part.error = result.output if failed else None
-        outcome.tool_part.metadata = persisted_tool_metadata(result.metadata)
+        outcome.tool_part.metadata = persisted_tool_metadata(result.metadata, state.tool)
         if outcome.track_completed:
             s.completed_tool_parts.append(outcome.tool_part)
         if result.metadata.get("plan_ready"):

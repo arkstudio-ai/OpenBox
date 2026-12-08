@@ -1406,6 +1406,7 @@ async def test_live_parent_delivery_is_acknowledged_after_terminal_message(persi
     ``task_handoff_id`` pointer and still counts as delivered.
     """
     from agent.tools.result_metadata import persisted_tool_metadata
+    from tool.builtin.task import task_tool
 
     parent = await _parent_tool(user_prefix="subagent-live-ack")
     child_lease = None
@@ -1426,7 +1427,7 @@ async def test_live_parent_delivery_is_acknowledged_after_terminal_message(persi
             child_run_id=child_lease.run_id,
             child_generation=child_lease.generation,
         )
-        metadata = persisted_tool_metadata(projected["metadata"])
+        metadata = persisted_tool_metadata(projected["metadata"], task_tool)
         if persisted == "before_subagent_keys":
             metadata = {"task_handoff_id": ref.id, "task_outbox_completed": True}
         now = datetime.now(timezone.utc)

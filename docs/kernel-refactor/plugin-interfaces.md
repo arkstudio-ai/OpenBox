@@ -51,7 +51,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 <!-- generated:required-registrations 由 backend/scripts/kernel_docs.py 生成，不要手改 -->
 | 插件 | 登记（槽位：名字及实现的可选方法） |
 |---|---|
-| `tool.builtin` | `tool_catalogs`：`builtin`（`patch_targets`）、`skill`（`scope` `listing` `from_snapshot` `deferred_description`）、`mcp`（`discover` `resource_tool` `resource_subject`）<br>`question_continuations`：`cron_create`<br>`history_projections`：`skill.selected`（`request_needs_refresh`） |
+| `tool.builtin` | `tool_catalogs`：`builtin`、`skill`（`scope` `listing` `from_snapshot` `deferred_description`）、`mcp`（`discover` `resource_tool`）<br>`question_continuations`：`cron_create`<br>`history_projections`：`skill.selected`（`request_needs_refresh`） |
 | `trajectory` | `recorder`：`TrajectoryRecorder`<br>`call_wrapper`：`TrajectoryCalls`<br>`timing`：`TrajectoryTiming` |
 | `memory.cleanup` | `question_continuations`：`memory_forget`（`asked`）<br>`context_isolations`：`memory.isolation`<br>`transient_outputs`：`memory.transient_reads`<br>`settlement_participants`：`memory.extraction_receipt` |
 | `sandbox` | `prompt_sections`：`sandbox.environment`、`sandbox.local_files`、`sandbox.workspace`<br>`tool_wrappers`：`sandbox.resource_scope`<br>`execution_space`：`sandbox`（`kind`） |

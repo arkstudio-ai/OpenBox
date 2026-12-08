@@ -126,7 +126,9 @@ def agent_ruleset(agent_def) -> list[Rule]:
 def strip_denied(tools: dict, config_rules: list, agent_def) -> dict:
     """Drop tools denied by config or agent rules. Pure; returns a new dict."""
     merged = list(config_rules) + agent_ruleset(agent_def)
-    denied = set(disabled_tools(list(tools.keys()), merged))
+    permissions = {name: subjects.whole_tool(name) for name, tool in tools.items()
+                   if (subjects := getattr(tool, "permission_subjects", None)) is not None}
+    denied = set(disabled_tools(list(tools.keys()), merged, permissions))
     return {name: t for name, t in tools.items() if name not in denied}
 
 

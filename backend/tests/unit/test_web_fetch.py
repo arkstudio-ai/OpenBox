@@ -308,7 +308,7 @@ async def test_empty_shell_uses_persisted_receipt_once_then_allows_fresh_read(mo
     async def fetch(url):
         result = await web_fetch_tool.execute({"url": url}, ctx)
         part = ToolPartData(tool="web_fetch", status="completed", input={"url": url},
-                            output=result.output, metadata=persisted_tool_metadata(result.metadata))
+                            output=result.output, metadata=persisted_tool_metadata(result.metadata, web_fetch_tool))
         history.append(MessageWithParts(id=str(len(history)), session_id="test", role="assistant", parts=[part]))
         return result
 

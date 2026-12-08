@@ -1,7 +1,7 @@
 """Results shared between direct and nested tool dispatch."""
 from dataclasses import dataclass
 
-from tool.framework.tool import ToolResult
+from tool.framework.tool import BATCH_CHECK_METADATA, ToolInfo, ToolResult
 
 
 @dataclass(frozen=True)
@@ -20,39 +20,22 @@ class ToolDispatchOutcome:
         return cls(result, terminal_event="completed")
 
 
-PERSISTED_TOOL_METADATA_KEYS = frozenset({
-    "guided_action_finished",
-    "exit_code", "blocked", "truncated", "count", "duration", "tool_output_archive",
-    "batch_size", "timings", "lease",
-    "child_session_id", "subagent_type", "questions", "answers", "takeover",
-    # The exact activation a Task result belongs to: recovery reads these to
-    # tell that the live parent already delivered the outbox (agent/subagent_runtime.py).
-    "subagent_id", "subagent_activation_id", "subagent_generation",
-    "subagent_outcome", "subagent_outbox_completed",
-    # SQL version references survive replay; temporary memory bodies are
-    # rematerialized from current authority before a model receives them.
-    "transient_memory_refs",
-    # The assistant's memory write receipt, rendered as "已记住 · 撤销".
-    "assistant_memory",
+#: Result metadata every tool's part keeps: the call's outcome and retry
+#: state, which the dispatcher, recovery and replay read whatever the tool.
+KERNEL_RESULT_METADATA = frozenset({
+    "blocked", "truncated", "duration", "failure_code", "error_code", "pending", "outcome_unknown",
+    "do_not_retry", "interrupted_batch", "resource_outcome",
     # Validation tools use these to stop an unchanged retry immediately while
     # still replaying the original, structured result in full to the model.
     # ``preserve_output`` replays any other error result in full the same way.
-    "validation_failed", "preserve_output", "retry_requires_changed_args", "failure_code", "error_code",
-    "action_completed", "execution_complete", "observation_complete", "resource_outcome", "http_status", "final_url", "static_body_empty",
-    "do_not_retry", "outcome_unknown", "manual_review", "operation_key", "interrupted_batch",
-    "job_id", "provider_task_id", "pending",
-    "asset_id", "asset_ids", "requested_count", "received_count", "missing_count",
-    "completed_count", "failed_count", "remaining_count", "pending_count", "unknown_count", "returned_count",
-    "max_batch_calls", "requested_calls",
-    # Skill body digest and the unchanged-reload marker: later steps decide
-    # from these whether a body is still in context (tool/skill_tool.py, A5/A6).
-    "skill_sha256", "skill_unchanged",
-})
+    "validation_failed", "preserve_output", "retry_requires_changed_args",
+}) | BATCH_CHECK_METADATA
 
 
-def persisted_tool_metadata(metadata: dict | None) -> dict:
-    """Keep UI/diagnostic tool metadata while dropping internal payloads."""
-    return {
-        key: value for key, value in (metadata or {}).items()
-        if key in PERSISTED_TOOL_METADATA_KEYS
-    }
+def persisted_tool_metadata(metadata: dict | None, tool: ToolInfo | None = None) -> dict:
+    """Keep UI/diagnostic tool metadata while dropping internal payloads.
+
+    A tool's own keys are the ones it declares (``ToolInfo.persisted_metadata``).
+    """
+    keys = KERNEL_RESULT_METADATA | getattr(tool, "persisted_metadata", frozenset())
+    return {key: value for key, value in (metadata or {}).items() if key in keys}

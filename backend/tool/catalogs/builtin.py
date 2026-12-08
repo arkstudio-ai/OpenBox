@@ -1,15 +1,9 @@
-"""Platform tools and their trusted permission targets, installed at application startup."""
+"""Platform tools, installed at application startup."""
 from __future__ import annotations
 
 
 class BuiltinTools:
     name = "builtin"
-
-    def patch_targets(self, args):
-        from agent.execution_space import PathTarget
-        from tool.builtin.apply_patch import parse_patch
-        return [PathTarget(path=op["path"], allow_missing=op["type"] in {"add", "delete"})
-                for op in parse_patch(args.get("patch", ""))]
 
     def tools(self) -> list:
         from tool.builtin.bash import bash_tool

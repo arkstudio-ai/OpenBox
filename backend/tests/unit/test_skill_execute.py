@@ -115,7 +115,7 @@ async def test_loader_schema_permissions_and_body_share_one_target(arguments):
 
     schema = SkillArgs.model_json_schema()
     assert schema["required"] == ["name"] and set(schema["properties"]) == {"name", "args"}
-    assert ToolHooks._extract_patterns(None, "skill", arguments) == ["demo"]
+    assert await ToolHooks(session_id="s", user_id="u").permission_checks("skill", arguments) == [("skill", ["demo"])]
     scope, registry = _bound_loader()
     loader, _ = await build_skill_tools_with_listing(None, [], scope_key=scope, registry=registry)
     result = await loader.execute(arguments, ToolContext(user_id="u", project_id="p", workdir="/workspace/u/p"))

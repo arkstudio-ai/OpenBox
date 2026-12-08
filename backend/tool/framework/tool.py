@@ -350,9 +350,6 @@ class ToolInfo:
     # None preserves legacy Batch availability, but runs the tool serially.
     # Only an explicit True enables the new scheduler's parallel execution.
     parallel_safe: bool | None = None
-    # Explicit permission for independent, serial children in a composite.
-    # This does not grant permission to overlap their paid side effects.
-    batch_serial_safe: bool = False
     body_timeout: Callable[[dict, ToolContext], float] | None = None
     # A JSON Schema to advertise verbatim instead of deriving one from
     # `parameters`. Needed for tools whose shape is only known at runtime —
@@ -476,7 +473,6 @@ def define_tool(
     deferred_description: Callable[[CataloguePermissions, str | None], Awaitable[str | None]] | None = None,
     resident_prompt: Callable[[CataloguePermissions, str | None], Awaitable[str]] | None = None,
     parallel_safe: bool | None = None,
-    batch_serial_safe: bool = False,
     body_timeout: Callable[[dict, ToolContext], float] | None = None,
     interrupted_receipt: Callable[[dict, ToolContext, str], Awaitable[ToolResult | None]] | None = None,
     raw_schema: dict | None = None,
@@ -573,7 +569,6 @@ def define_tool(
         deferred_description=deferred_description,
         resident_prompt=resident_prompt,
         parallel_safe=parallel_safe,
-        batch_serial_safe=batch_serial_safe,
         body_timeout=body_timeout,
         interrupted_receipt=interrupted_receipt,
         raw_schema=raw_schema,

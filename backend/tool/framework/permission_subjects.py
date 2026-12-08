@@ -45,6 +45,10 @@ class PermissionSubjects:
     paths: Callable[[dict, Any], list[PathTarget]] | None = None
     resolved: Callable[[list[list[str]], dict], list[str]] = _flatten
 
+    def whole_tool(self, tool_id: str) -> str:
+        """The permission whose rule for "*" allows or denies the tool as a whole: the first one checked."""
+        return tool_id if self.selector is not None else self.permission or tool_id
+
     def checks(self, tool_id: str, args: dict, targets: list[str]) -> list[tuple[str, list[str]]]:
         """Each permission plane that must approve the call, with its subjects."""
         checks = [(self.permission or tool_id, targets)]

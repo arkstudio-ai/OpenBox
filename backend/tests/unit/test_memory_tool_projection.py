@@ -24,7 +24,7 @@ from tests.unit.test_memory_pipeline import _finish_turn, pipeline_database  # n
 from tests.unit.test_memory_tools import manual_memory, seed_tools, tool_context
 from memory import tools
 from tool import batch
-from tool.creator_context import CreatorContextArgs, execute_creator_context
+from tool.creator_context import CreatorContextArgs, creator_context_tool, execute_creator_context
 
 BODY = "temporary-only-memory-content-4823"
 
@@ -105,8 +105,11 @@ async def tool_history(seed, operation, args):
                  "memory_read_sources": tools.execute_memory_read_sources,
                  "current_task_state": tools.execute_current_task_state,
                  "creator_context": execute_creator_context, "batch": batch.execute}
+    definitions = {"memory_search": tools.memory_search_tool, "memory_read_sources": tools.memory_read_sources_tool,
+                   "current_task_state": tools.current_task_state_tool, "creator_context": creator_context_tool,
+                   "batch": batch.batch_tool}
     result = await executors[operation](args, ctx)
-    metadata = persisted_tool_metadata(result.metadata)
+    metadata = persisted_tool_metadata(result.metadata, definitions[operation])
     if operation != "batch":
         assert metadata["transient_memory_refs"]["logical_turn_id"] == trigger
     part = ToolPartData(tool=operation, canonical_tool_id=operation, wire_tool_name=operation,
@@ -278,7 +281,8 @@ async def test_real_compaction_fallback_never_sends_temporary_memory_body(monkey
 
 
 def test_ephemeral_projection_approval_is_never_persisted():
-    assert persisted_tool_metadata({"transient_memory_refs": {"version": 1}, "_memory_projection_verified": True}) == {
+    assert persisted_tool_metadata({"transient_memory_refs": {"version": 1}, "_memory_projection_verified": True},
+                                   tools.memory_search_tool) == {
         "transient_memory_refs": {"version": 1}}
 
 

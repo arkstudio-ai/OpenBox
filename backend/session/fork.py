@@ -19,6 +19,7 @@ from db.models.part import Part as PartORM
 from db.models.project import Project
 from session.agent_event_log import (
     append_agent_event_locked,
+    close_open_parts_locked,
     ensure_surface_seed_locked,
     model_excluded_message_ids,
     prepare_agent_event_write,
@@ -406,6 +407,27 @@ async def clone_stable_event_prefix_locked(
     }
 
 
+async def _close_copied_questions_locked(db, destination_row, *, now: datetime) -> None:
+    """Close the copied cards that wait for an answer: the child has no checkpoint to answer them.
+
+    The source keeps its waiting question; the child would otherwise show a
+    card nobody can answer, while its model sees the call as unfinished.
+    """
+    waiting: dict[str, list] = {}
+    for part in (await db.execute(select(PartORM).where(
+        PartORM.session_id == destination_row.id,
+        PartORM.user_id == destination_row.user_id,
+        PartORM.type == "tool",
+    ).order_by(PartORM.created_at, PartORM.id))).scalars().all():
+        status = (part.data or {}).get("status")
+        if getattr(status, "value", status) == "waiting_input":
+            waiting.setdefault(part.message_id, []).append(part)
+    for message_id, parts in waiting.items():
+        message = await db.get(MessageORM, message_id)
+        await close_open_parts_locked(db, destination_row, message, parts, run_fence=None, now=now,
+                                      close_questions=True)
+
+
 async def fork_session(
     source_session_id: str,
     up_to_message_id: str | None = None,
@@ -484,6 +506,7 @@ async def fork_session(
             frozen=frozen,
             now=now,
         )
+        await _close_copied_questions_locked(db, destination_row, now=now)
         from agent.recording import baseline_candidate_in_tx, enabled, new_identity, record
         from agent.recording import session_identity as session_context
 

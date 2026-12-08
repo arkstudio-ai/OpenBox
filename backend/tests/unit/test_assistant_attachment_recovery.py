@@ -19,7 +19,7 @@ from db.models.message import Message
 from db.models.session import Session
 from models.message import FilePart, MessageInfo, ToolPartData, ToolStatus
 from sandbox.assets import AssetDeliveryError
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_session, create_user_message, save_part, update_message_info
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_runtime_resource import attachment, runtime, rows  # noqa: F401
@@ -250,7 +250,7 @@ async def resumed(runtime, attachment, resource, monkeypatch):
 @pytest.mark.parametrize("trigger_override", [None, "another-input"])
 async def test_resumed_attachment_rejects_missing_or_changed_original_trigger(direct, trigger_override):
     from agent.attachment_delivery import deliver_unclaimed_attachments
-    from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+    from session.event_append import append_agent_event_locked, prepare_agent_event_write
 
     lease, assets, original = direct
     fence = (lease.session_id, lease.run_id, lease.generation)

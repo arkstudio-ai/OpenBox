@@ -16,7 +16,7 @@ from db.models.resource_control import ResourceControlLease
 from models.message import ToolPartData, ToolStatus
 from sandbox.client import SandboxClient
 from sandbox.resource_operation import prepare_desktop_tool
-from session.agent_event_log import checkpoint_model_request, load_canonical_model_surface
+from session.request_checkpoint import checkpoint_model_request, load_canonical_model_surface
 from session.session import create_assistant_message, save_part
 from tool import computer
 from tool.tool import ToolContext, ToolResult

@@ -15,7 +15,7 @@ from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import TaskResult
 from db.models.message import Message
 from question import runtime
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_reporting import answer, prepare_report, seen_read
 

@@ -22,7 +22,7 @@ from db.models.assistant import TaskResult
 from db.models.part import Part
 from db.models.workspace import WorkspaceMember
 from models.message import TextPart, ToolPartData, ToolStatus
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message, create_session, save_part, update_message_info
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.assistant_helpers import prepare_report

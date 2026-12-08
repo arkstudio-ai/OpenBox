@@ -8,7 +8,7 @@ from memory import service
 from memory.extraction import MemoryExtractionWorker
 from memory.policy import resolve_access_scope
 from memory.retrieval import authorized_documents
-from session.agent_event_log import (
+from session.event_append import (
     append_surface_remove_locked,
     prepare_agent_event_write,
 )

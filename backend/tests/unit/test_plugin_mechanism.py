@@ -550,7 +550,7 @@ def _reads(*declarations):
 
 
 def test_a_failing_declaration_redacts_only_the_tools_it_covers():
-    from session.agent_event_log import strip_memory_text
+    from session.event_append import strip_memory_text
     shell = {"type": "tool", "tool": "bash", "output": "ls output", "metadata": {}}
     probe = {"type": "tool", "tool": "probe_read", "output": "private text", "metadata": {}}
     with ext.use(_reads(_FailingReads())):

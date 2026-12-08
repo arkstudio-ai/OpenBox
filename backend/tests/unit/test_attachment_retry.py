@@ -20,7 +20,9 @@ from db.models.file_asset import FileAsset
 from db.models.message import Message
 from db.models.session import Session
 from sandbox.assets import AssetDeliveryError
-from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+from session.request_checkpoint import load_canonical_model_surface
+from session.tail_repair import repair_canonical_tail
+from tests.unit.event_log_parity import verify_agent_event_parity
 from models.message import MessageInfo
 from session.session import create_assistant_message, create_session, create_user_message, update_message_info
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
@@ -94,7 +96,7 @@ async def test_retry_reuses_task_exact_assets_and_one_new_submission(monkeypatch
         monkeypatch.setattr("sandbox.assets.deliver_asset_ids", success)
         assert (await inbox._deliver_claimed_batch(lease, batch)).should_run_provider
         surface = await load_canonical_model_surface(value.session.id, user_id=value.owner,
-            run_fence=(value.session.id, lease.run_id, lease.generation), repair_tail=False)
+            run_fence=(value.session.id, lease.run_id, lease.generation))
         replayed = next(message for message in surface.messages if message.id == batch.messages[0].id)
         human_text = next(part for part in replayed.parts if part.type == "text" and part.origin == "human")
         assert human_text.origin_ref["selected_skills"] == ["poster-maker"]
@@ -142,7 +144,9 @@ async def test_old_regenerate_of_excluded_input_cannot_poison_next_recovery(monk
     monkeypatch.undo()
     from session.session import delete_messages_from
     await delete_messages_from(value.session.id, value.error, user_id=value.owner)
+    await repair_canonical_tail(value.session.id, user_id=value.owner)
     first = await load_canonical_model_surface(value.session.id, user_id=value.owner)
+    await repair_canonical_tail(value.session.id, user_id=value.owner)
     second = await load_canonical_model_surface(value.session.id, user_id=value.owner)
     assert not first.messages and not second.messages
     assert (await verify_agent_event_parity(value.session.id, user_id=value.owner)).ok

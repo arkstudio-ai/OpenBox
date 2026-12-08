@@ -11,7 +11,7 @@ from db.models.assistant import TaskResult
 from db.models.message import Message
 from db.models.part import Part
 from question import runtime
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import update_message_info
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_reporting import prepare_report

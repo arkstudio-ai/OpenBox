@@ -391,7 +391,7 @@ async def accept_inbox_item(
     prefix); it is materialised as a synthetic user message and, unless the
     caller named a more specific origin, recorded as ``system_recovery``.
     """
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     async with get_db_session() as db:
         owner = await prepare_agent_event_write(
@@ -431,7 +431,7 @@ async def accept_inbox_item_locked(
     Used by question continuations so their answer and attached input commit
     together. The caller schedules the run only after that transaction commits.
     """
-    from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+    from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
 
     session_id, user_id = owner.id, owner.user_id
     if system and origin == "unknown":
@@ -644,7 +644,7 @@ async def stop_unclaimed_inputs(
     Only input from ``typed_entrypoints`` comes back; platform input and text a
     product wrote for the person (a Light production request) are only canceled.
     """
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     async with get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=None)
@@ -789,7 +789,7 @@ async def _claim_inbox_boundary_once(
         from agent.driver import WORKER_ID, bind_trigger_message_locked
         from models.message import FilePart, FileRelation
         from project.workspace import asset_sandbox_path
-        from session.agent_event_log import (
+        from session.event_append import (
             append_agent_event_locked,
             prepare_agent_event_write,
         )
@@ -1145,7 +1145,7 @@ async def settle_claimed_inbox_items(
     run_fence = (lease.session_id, lease.run_id, lease.generation)
     settled: list[str] = []
     async with get_db_session() as db:
-        from session.agent_event_log import (
+        from session.event_append import (
             append_agent_event_locked,
             prepare_agent_event_write,
         )
@@ -1242,7 +1242,7 @@ async def cancel_inbox_items(
     error_code: str | None = None,
 ) -> tuple[str, ...]:
     """Cancel accepted input only; a claimed item belongs to its exact run."""
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     if item_ids is not None and not item_ids:
         return ()
@@ -1254,7 +1254,7 @@ async def cancel_inbox_items(
 
 async def _cancel_accepted_locked(db, owner, *filters, reason: str, error_code: str | None = None) -> tuple[str, ...]:
     from question.runtime import after_commit
-    from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+    from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
 
     rows = (await db.scalars(select(AgentInboxItem).where(
         AgentInboxItem.session_id == owner.id, AgentInboxItem.user_id == owner.user_id,
@@ -1506,7 +1506,7 @@ async def _record_delivery_failure(
     """Increment one exact claim's durable attempt counter under its fence."""
     run_fence = (lease.session_id, lease.run_id, lease.generation)
     async with get_db_session() as db:
-        from session.agent_event_log import (
+        from session.event_append import (
             append_agent_event_locked,
             prepare_agent_event_write,
         )
@@ -1569,7 +1569,7 @@ async def _record_delivery_success(lease, *, item_id: str) -> None:
     """Clear a resolved last error while retaining the cumulative attempt count."""
     run_fence = (lease.session_id, lease.run_id, lease.generation)
     async with get_db_session() as db:
-        from session.agent_event_log import (
+        from session.event_append import (
             append_agent_event_locked,
             prepare_agent_event_write,
         )
@@ -1658,7 +1658,7 @@ async def create_delivery_error_locked(db, owner, *, lease, parent_id, turn_id, 
 
     ``lease`` only names the fence (session_id, user_id, run_id, generation).
     """
-    from session.agent_event_log import append_message_events_locked, ensure_surface_seed_locked
+    from session.event_append import append_message_events_locked, ensure_surface_seed_locked
     parent = await db.scalar(select(MessageRow).where(MessageRow.id == parent_id,
         MessageRow.session_id == lease.session_id, MessageRow.user_id == lease.user_id,
         MessageRow.role == "user")) if parent_id else None
@@ -1722,7 +1722,7 @@ async def close_never_ran_locked(db, owner, rows: Sequence[AgentInboxItem], *, f
     transcript but leave the model's context. No task result is recorded here.
     Returns (settled ids, closing Assistant or None, settlement time).
     """
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
 
     _session_id, run_id, generation = fence
     closing = None
@@ -1797,7 +1797,7 @@ async def _settle_delivery_failures(
     run_fence = (lease.session_id, lease.run_id, lease.generation)
     result = None
     async with get_db_session() as db:
-        from session.agent_event_log import prepare_agent_event_write
+        from session.event_append import prepare_agent_event_write
 
         owner = await prepare_agent_event_write(
             db,
@@ -1854,7 +1854,7 @@ async def settle_refused_claims(lease) -> tuple[str, ...]:
     """
     run_fence = (lease.session_id, lease.run_id, lease.generation)
     async with get_db_session() as db:
-        from session.agent_event_log import prepare_agent_event_write
+        from session.event_append import prepare_agent_event_write
 
         owner = await prepare_agent_event_write(
             db, session_id=lease.session_id, user_id=lease.user_id, run_fence=run_fence,
@@ -2196,7 +2196,7 @@ async def rebind_recovered_claims(record, lease) -> int:
     rebound: list[str] = []
     async with get_db_session() as db:
         from agent.driver import WORKER_ID
-        from session.agent_event_log import (
+        from session.event_append import (
             append_agent_event_locked,
             prepare_agent_event_write,
         )
@@ -2271,7 +2271,7 @@ async def _settle_unstarted_claims(item) -> int:
     repeat finds nothing; it also repairs claims stranded before this existed.
     """
     from db.models.question import SessionExecution
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     fence = (item.session_id, item.run_id, item.generation)
     async with get_db_session() as db:

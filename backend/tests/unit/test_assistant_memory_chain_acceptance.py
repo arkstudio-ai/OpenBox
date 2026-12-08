@@ -36,7 +36,7 @@ from memory.extraction import MemoryExtractionWorker
 from memory.session_policy import MEMORY_CAPABILITIES
 from question import question as questions
 from question.continuation import apply_answers
-from session.agent_event_log import verify_agent_event_parity
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_session
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401

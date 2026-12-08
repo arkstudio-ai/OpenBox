@@ -17,7 +17,7 @@ from db.base import get_db_session
 from db.models.assistant import AssistantTask, TaskResult
 from db.models.project import Project
 from db.models.session import Session
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from tests.unit.assistant_source_fixtures import consume_context
 from tests.unit.assistant_helpers import finish, next_turn
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401

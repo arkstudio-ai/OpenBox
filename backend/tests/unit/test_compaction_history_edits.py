@@ -11,11 +11,11 @@ from api import sessions as routes
 from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
-from session.agent_event_log import (
+from session.event_append import (
     append_surface_remove_locked,
-    load_canonical_model_surface,
     prepare_agent_event_write,
 )
+from session.request_checkpoint import load_canonical_model_surface
 from session.event_range import finalize_compaction_replacement, freeze_compaction_event_range
 from session.session import (
     create_assistant_message,
@@ -74,7 +74,7 @@ async def _compact(
 
 
 async def _model_ids(session_id: str, user_id: str) -> list[str]:
-    surface = await load_canonical_model_surface(session_id, user_id=user_id, repair_tail=False)
+    surface = await load_canonical_model_surface(session_id, user_id=user_id)
     return [message.id for message in surface.messages]
 
 

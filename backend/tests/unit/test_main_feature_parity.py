@@ -380,7 +380,8 @@ async def test_batch_keeps_legacy_tools_and_runs_unknown_mutations_in_order(stat
 
 async def test_cron_result_survives_model_context_fork_and_read_model_rebuild(state):
     from cron.injector import _commit_injection
-    from session.agent_event_log import load_canonical_model_surface, rebuild_sql_read_model_from_events
+    from session.request_checkpoint import load_canonical_model_surface
+    from tests.unit.event_log_parity import rebuild_sql_read_model_from_events
 
     # Seed canonical history first, as every previously used conversation has.
     prompt = await create_user_message("s1", "Remember this", user_id="u1")

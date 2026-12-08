@@ -28,7 +28,7 @@ async def _upsert_plan_part(
     that wrote to the plan file. Updates existing PlanParts with fresh content.
     """
     from session.session import plan_path_for as _plan_path
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
 
     plan_file = await _plan_path(session)
     content = None
@@ -37,7 +37,6 @@ async def _upsert_plan_part(
         session_id,
         user_id=user_id,
         run_fence=run_fence,
-        repair_tail=False,
     )
     messages = list(surface.messages)
     current = next((message for message in messages if message.id == message_id), None)

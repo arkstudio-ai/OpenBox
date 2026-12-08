@@ -503,7 +503,8 @@ async def save_internal_part(
     # Provider-owned opaque blocks may contain transport metadata. Sanitize at
     # the persistence boundary, then round-trip through JSON before acquiring
     # a row lock. Ordinary user/public Part content never passes this path.
-    from session.agent_event_log import json_safe_copy, sanitize_provider_private
+    from session.event_append import sanitize_provider_private
+    from session.event_fold import json_safe_copy
 
     clean_data = json_safe_copy(sanitize_provider_private(dict(data)))
     binding_digest = binding.digest()
@@ -538,7 +539,7 @@ async def save_internal_part(
                 user_id=user_id,
             )
             session_row = await lock_fenced(db, session_id, user_id)
-            from session.agent_event_log import ensure_model_seed_locked
+            from session.event_append import ensure_model_seed_locked
 
             await ensure_model_seed_locked(db, session_row)
             await _require_owned_message(
@@ -585,7 +586,7 @@ async def save_internal_part(
             )
             db.add(row)
             await db.flush()
-            from session.agent_event_log import append_provider_replay_event_locked
+            from session.event_append import append_provider_replay_event_locked
 
             await append_provider_replay_event_locked(
                 db,

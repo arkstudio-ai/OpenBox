@@ -16,7 +16,7 @@ from sqlalchemy import event
 import db.base as database
 from api import sessions as api
 from core.config import CompactionConfig
-from session.agent_event_log import load_canonical_model_surface
+from session.request_checkpoint import load_canonical_model_surface
 from session.session import get_messages, get_session
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed
@@ -141,7 +141,7 @@ async def test_legacy_bootstrap_does_not_exhaust_the_database_bind_limit(state):
         # refactor's first canonical read of an existing chat must do so too.
         public = await get_messages("s1", user_id="u1")
         assert [message.id for message in public] == ids
-        surface = await load_canonical_model_surface("s1", user_id="u1", repair_tail=False)
+        surface = await load_canonical_model_surface("s1", user_id="u1")
         assert [message.id for message in surface.messages] == ids
         assert all(len(message.parts) == 1 for message in surface.messages)
     finally:

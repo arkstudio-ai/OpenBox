@@ -20,7 +20,8 @@ from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask, TaskResult, TaskSubmission
 from db.models.session import Session
-from session.agent_event_log import load_canonical_model_surface, verify_agent_event_parity
+from session.request_checkpoint import load_canonical_model_surface
+from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_session
 from tests.unit.test_assistant_commands import setup_task
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
@@ -186,7 +187,7 @@ async def test_completed_tool_can_publish_its_receipt_after_hold():
 async def test_held_provider_checkpoint_and_stream_start_no_request_or_billing(monkeypatch):
     monkeypatch.setenv('LITELLM_LOCAL_MODEL_COST_MAP', 'true')
     from agent.model.llm import complete, stream_llm
-    from session.agent_event_log import checkpoint_model_request
+    from session.request_checkpoint import checkpoint_model_request
     args, _, lease, _ = await running()
     fence = (lease.session_id, lease.run_id, lease.generation)
     async def unexpected(*a, **kw):
@@ -362,12 +363,12 @@ async def test_real_loop_hold_closes_claim_without_reissuing_work(monkeypatch, b
     if boundary == 'before_loop':
         await hold(args['task_id'])
     elif boundary == 'before_provider':
-        from session import agent_event_log
-        original = agent_event_log.checkpoint_model_request
+        from session import request_checkpoint
+        original = request_checkpoint.checkpoint_model_request
         async def checkpoint(*a, **kw):
             await hold(args['task_id'])
             return await original(*a, **kw)
-        monkeypatch.setattr(agent_event_log, 'checkpoint_model_request', checkpoint)
+        monkeypatch.setattr(request_checkpoint, 'checkpoint_model_request', checkpoint)
     try:
         await loop.run_loop(lease.session_id, lease.user_id, lease=lease)
         assert len(calls) == (1 if boundary == 'after_provider' else 0)

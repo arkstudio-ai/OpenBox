@@ -9,7 +9,7 @@ from db.base import get_db_session, get_engine
 from db.models.agent_event import AgentEvent
 from db.models.session import Session
 from db.models.workspace import Workspace, WorkspaceMember
-from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+from session.event_append import append_agent_event_locked, prepare_agent_event_write
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
 

@@ -250,7 +250,7 @@ class MemoryIsolation:
 class MemoryTransientReads:
     """Memory reads keep only references in shared history; their text is read fresh (9.1 rule 6).
 
-    ``operation`` decides what ``session.agent_event_log.strip_memory_text``
+    ``operation`` decides what ``session.event_append.strip_memory_text``
     strips and what Batch and nested calls refuse to run; ``guard`` is the
     request serializer's fail-closed check (memory/tool_projection.py). Both
     apply to records saved before the rule, with or without ``MemoryPlugin``.

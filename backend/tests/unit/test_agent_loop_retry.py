@@ -299,8 +299,8 @@ async def test_event_and_image_drift_rebuilds_before_one_provider_dispatch():
             "_images": [f"data:image/png;base64,image-{surface.event_sequence}"],
         }]
 
-    async def checkpoint(surface, tool_digest, prompt_digest):
-        checkpoints.append((surface.event_sequence, tool_digest, prompt_digest))
+    async def checkpoint(surface, prepared):
+        checkpoints.append((surface.event_sequence, prepared.tool_schema_digest, prepared.prompt_shape_digest))
         if surface.event_sequence == 3:
             raise AgentEventPrefixDriftError("test drift")
 

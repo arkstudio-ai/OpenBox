@@ -1,0 +1,248 @@
+"""What the model saw is recorded: every checkpointed request rebuilds from storage (重构 6).
+
+The replay cases drive the real loop. Each frozen request the loop dispatches
+is captured as it leaves ``_prepare_checkpointed_provider_attempt``, then
+rebuilt from the Event log and ``model_request_contents`` alone
+(``reconstruct_model_request``) and compared byte for byte.
+"""
+import json
+
+import pytest
+from sqlalchemy import select
+
+from agent.context.request_messages import reconstruct_model_request
+from agent.extensions import TransientText
+from db.base import get_db_session
+from db.models.agent_event import AgentEvent
+from db.models.model_request_content import ModelRequestContent
+from session.request_checkpoint import (
+    ModelRequestRecord, RequestAddition, RequestMessages, checkpoint_model_request, content_digest,
+    load_canonical_model_surface, model_tool_definitions,
+)
+from tests.replay import harness
+from tests.unit.test_durable_questions import state  # noqa: F401  (migration-backed database)
+
+
+@pytest.fixture(autouse=True)
+def sqlite_only(monkeypatch):
+    monkeypatch.delenv("OBX_QUESTION_TEST_DATABASE_URL", raising=False)
+
+
+def _capture_dispatched(monkeypatch) -> list[dict]:
+    """Every request the loop checkpointed, exactly as it was frozen for the provider."""
+    from agent import loop
+
+    prepare = loop._prepare_checkpointed_provider_attempt
+    frozen = []
+
+    async def capturing(**kwargs):
+        attempt = await prepare(**kwargs)
+        frozen.append({"system": list(attempt.system), "messages": json.dumps(attempt.llm_messages, ensure_ascii=False),
+                       "tools": attempt.tool_definitions, "digest": attempt.prompt_shape_digest})
+        return attempt
+
+    monkeypatch.setattr(loop, "_prepare_checkpointed_provider_attempt", capturing)
+    return frozen
+
+
+async def _checkpoints() -> list[dict]:
+    async with get_db_session() as db:
+        rows = await db.scalars(select(AgentEvent).where(
+            AgentEvent.session_id == harness.SESSION, AgentEvent.kind == "model.requested").order_by(AgentEvent.sequence))
+        return [row.payload for row in rows]
+
+
+async def _stored_bodies() -> list[str]:
+    async with get_db_session() as db:
+        return list(await db.scalars(select(ModelRequestContent.body).where(ModelRequestContent.user_id == harness.USER)))
+
+
+#: What each case must exercise, so a rebuild that passes is not a trivial one.
+EXERCISES = {
+    "structured_output": {"step_instructions"},
+    "capability_search": {"todo_pacing"},
+    "multi_step_tools": {"reminders"},
+    "multi_turn": {"time_zone"},
+}
+
+
+@pytest.mark.parametrize("name", harness.case_names())
+async def test_every_checkpointed_request_rebuilds_byte_for_byte_from_storage(name, state, monkeypatch, tmp_path):
+    case = harness.load_case(name)
+    if name == "multi_turn":
+        # A device zone puts each input's accepted time (today) in front of it;
+        # the rebuild must render it in the zone the request recorded.
+        case["turns"][-1]["origin_ref"] = {"device_locale": {"timezone": "Asia/Shanghai"}}
+        monkeypatch.setattr(harness, "_guard_wall_clock", lambda observed: None)
+    dispatched = _capture_dispatched(monkeypatch)
+    await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+
+    checkpoints = await _checkpoints()
+    assert len(checkpoints) == len(dispatched) > 0
+    exercised = set()
+    for payload, sent in zip(checkpoints, dispatched):
+        assert payload["prompt_shape_digest"] == sent["digest"]
+        rebuilt = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER)
+        assert rebuilt.missing == ()
+        assert rebuilt.system == sent["system"]
+        assert rebuilt.tool_definitions == sent["tools"]
+        assert json.dumps(rebuilt.messages, ensure_ascii=False) == sent["messages"]
+        assert rebuilt.exact
+        exercised |= {entry["name"] for entry in payload["additions"]}
+        exercised |= {"reminders"} if payload["rendering"]["reminders"] else set()
+        exercised |= {"time_zone"} if payload["rendering"]["time_zone"] else set()
+    assert EXERCISES.get(name, set()) <= exercised
+    # One row per distinct body: the system and tool set are shared by every request of the case.
+    cited = {entry["digest"] for payload in checkpoints for entry in (*payload["system"], *payload["additions"])}
+    cited |= {payload["tool_schema_digest"] for payload in checkpoints}
+    assert sorted(content_digest(json.loads(body)) for body in await _stored_bodies()) == sorted(cited)
+
+
+RECALL = "<memory_context>\n回忆标记：用户喜欢乌龙茶\n</memory_context>"
+
+
+async def test_recalled_memory_is_cited_by_digest_and_sources_and_never_stored(state, monkeypatch, tmp_path):
+    from memory import turn_context
+
+    monkeypatch.setattr(turn_context, "_recall_block",
+                        lambda bundle: turn_context.recalled(RECALL, [{"kind": "memory", "id": "m1", "revision": 3}]))
+    monkeypatch.setattr("memory.orchestrator.render_memory_context", lambda bundle: RECALL)
+    dispatched = _capture_dispatched(monkeypatch)
+    await harness.run_case(harness.load_case("memory_recall"), monkeypatch, tmp_path / "workdir")
+
+    checkpoints = await _checkpoints()
+    assert len(checkpoints) == len(dispatched) == 2
+    for payload, sent in zip(checkpoints, dispatched):
+        assert json.dumps(RECALL, ensure_ascii=False)[1:-1] in sent["messages"]
+        [recall] = [entry for entry in payload["additions"] if entry["name"] == "memory.recall"]
+        assert recall == {"name": "memory.recall", "at": "prepend", "anchor": recall["anchor"],
+                          "digest": content_digest(RECALL), "transient": True, "sources": ["memory:m1@3"]}
+        assert "回忆标记" not in json.dumps(payload, ensure_ascii=False)
+
+        hidden = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER)
+        assert hidden.missing == (content_digest(RECALL),) and not hidden.exact
+        supplied = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER,
+                                                   transient=[RECALL])
+        assert supplied.exact and json.dumps(supplied.messages, ensure_ascii=False) == sent["messages"]
+    assert all("回忆标记" not in json.loads(body) for body in await _stored_bodies())
+
+
+GUIDE = "---\nname: guide\ndescription: A guide.\n---\n# Guide\n\nSELECTED_GUIDE_BODY\n"
+
+
+async def test_a_selected_skill_projection_is_stored_once_and_rebuilds(state, monkeypatch, tmp_path):
+    dispatched = _capture_dispatched(monkeypatch)
+    await harness.run_case({"skills": {"guide": GUIDE}, "turns": [{
+        "user": "Use the guide", "selected_skills": ["guide"],
+        "replies": [{"tool_calls": [{"id": "call_1", "name": "skill", "arguments": {"skill": "guide"}}]},
+                    {"text": "Done."}]}]}, monkeypatch, tmp_path / "workdir")
+
+    checkpoints = await _checkpoints()
+    # Selected input is re-read close to dispatch, so each of the two steps checkpoints twice.
+    assert len(checkpoints) == len(dispatched) == 4
+    projections = set()
+    for payload, sent in zip(checkpoints, dispatched):
+        assert "SELECTED_GUIDE_BODY" in sent["messages"]
+        projected = [entry for entry in payload["additions"] if entry["at"] == "project"]
+        assert len(projected) == 1, payload["additions"]
+        [entry] = projected
+        assert entry["name"] == "skill.selected" and "transient" not in entry
+        projections.add(entry["digest"])
+        rebuilt = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER)
+        assert rebuilt.exact and json.dumps(rebuilt.messages, ensure_ascii=False) == sent["messages"]
+    # The instructions part gets a new id on every step; the stored body does not.
+    [digest] = projections
+    [body] = [json.loads(body) for body in await _stored_bodies() if content_digest(json.loads(body)) == digest]
+    added = [part for part in json.loads(body)["parts"] if "kept" not in part]
+    assert len(added) == 1 and "id" not in added[0] and "SELECTED_GUIDE_BODY" in added[0]["text"]
+
+
+def test_a_projection_that_replaced_a_transient_read_keeps_only_its_digest_and_part_ids(monkeypatch):
+    from agent.context.request_messages import RequestAdditions
+    from models.message import MessageWithParts, TextPart, ToolPartData, ToolStateCompleted
+
+    monkeypatch.setattr("agent.extensions.transient_operation",
+                        lambda tool, part: "memory_search" if tool == "memory_search" else None)
+    read = ToolPartData(id="part_read", call_id="call_1", tool="memory_search", wire_tool_name="memory_search",
+                        state=ToolStateCompleted(output="a citation"))
+    stored = MessageWithParts(id="m1", session_id="s1", role="assistant", parts=[TextPart(id="part_text", text="hi"), read])
+    reread = stored.model_copy(update={"parts": [stored.parts[0], read.model_copy(update={
+        "state": read.state.model_copy(update={"output": "re-read memory text"})})]})
+    annotated = reread.model_copy(update={"parts": [*reread.parts, TextPart(text="note")]})
+
+    additions = RequestAdditions()
+    additions.history("memory.tool_projection", stored, reread)
+    additions.history("other.projection", reread, annotated)
+    first, second = additions.entries
+    assert (first.at, first.anchor, first.transient, first.sources) == ("project", "m1", True, ("part:part_read",))
+    kept, replaced = json.loads(first.text)["parts"]
+    assert kept == {"kept": "part_text"}
+    # Fields API dumps leave out still shape the request.
+    assert replaced["id"] == "part_read" and replaced["wire_tool_name"] == "memory_search"
+    # A later projection of the same message carries the re-read text, so it is transient too.
+    assert second.transient and second.sources == ("part:part_read",)
+    assert "id" not in json.loads(second.text)["parts"][-1]
+
+
+async def test_transient_system_text_is_cited_and_a_wrong_tool_set_is_refused(state):
+    from agent.driver import reserve_run
+    from session.session import create_assistant_message, create_user_message
+
+    lease = await reserve_run(harness.SESSION, harness.USER, run_id="run-record")
+    fence = (harness.SESSION, lease.run_id, lease.generation)
+    user = await create_user_message(harness.SESSION, "hello", user_id=harness.USER, run_fence=fence)
+    await lease.bind_trigger_message(user.id)
+    assistant = await create_assistant_message(harness.SESSION, user.id, model_id="openai/test",
+                                               user_id=harness.USER, run_fence=fence)
+    surface = await load_canonical_model_surface(harness.SESSION, user_id=harness.USER, run_fence=fence)
+    memory = TransientText("<user_memory>\n旧记忆标记\n</user_memory>", sources=["memory:m7@1"])
+    tools = model_tool_definitions([{"type": "function", "function": {"name": "read", "parameters": {}}}])
+    record = ModelRequestRecord(
+        system=["base prompt", memory], tool_definitions=tools, tool_choice=None, variant=None, prompt_cache_key="",
+        messages=RequestMessages(first_message_id=user.id, additions=(
+            RequestAddition("step_instructions", "append", "<system-reminder>\nstep\n</system-reminder>", user.id),)))
+    arguments = dict(user_id=harness.USER, run_fence=fence, model_id="openai/test",
+                     provider_binding_digest="a" * 64, prompt_shape_digest="c" * 64,
+                     expected_event_sequence=surface.event_sequence, expected_event_digest=surface.event_digest,
+                     turn_id=user.id, message_id=assistant.id, record=record)
+
+    with pytest.raises(ValueError, match="tool_definitions"):
+        await checkpoint_model_request(harness.SESSION, request_id="wrong-tools", tool_schema_digest="b" * 64, **arguments)
+    await checkpoint_model_request(harness.SESSION, request_id="request-1", tool_schema_digest=content_digest(tools),
+                                   **arguments)
+
+    [payload] = await _checkpoints()
+    assert payload["system"] == [{"digest": content_digest("base prompt")},
+                                 {"digest": content_digest(str(memory)), "transient": True, "sources": ["memory:m7@1"]}]
+    bodies = [json.loads(body) for body in await _stored_bodies()]
+    assert sorted(map(content_digest, bodies)) == sorted([
+        content_digest("base prompt"), content_digest(tools), content_digest("<system-reminder>\nstep\n</system-reminder>")])
+    assert all("旧记忆标记" not in json.dumps(body, ensure_ascii=False) for body in bodies)
+    await lease.release(session_status="idle")
+
+
+def test_migration_creates_the_content_table_on_the_permission_head_and_drops_it(tmp_path):
+    import importlib
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, inspect, text
+
+    migration = importlib.import_module("db.migrations.versions.mr6d2b9e4a17_model_request_contents")
+    assert migration.down_revision == "pg5e2c8a1f93"
+    engine = create_engine(f"sqlite:///{tmp_path / 'model-request-contents.db'}")
+    with engine.begin() as db, Operations.context(MigrationContext.configure(db)):
+        db.exec_driver_sql("CREATE TABLE users (id VARCHAR(64) PRIMARY KEY)")
+        migration.upgrade()
+        assert {column["name"] for column in inspect(db).get_columns("model_request_contents")} == {
+            "user_id", "digest", "kind", "body", "created_at"}
+        assert inspect(db).get_pk_constraint("model_request_contents")["constrained_columns"] == ["user_id", "digest"]
+        db.exec_driver_sql("INSERT INTO users VALUES ('u1')")
+        db.exec_driver_sql("INSERT INTO model_request_contents VALUES ('u1', 'd', 'system', '\"x\"', '2026-12-08')")
+        with pytest.raises(Exception, match="CHECK constraint"):
+            db.exec_driver_sql("INSERT INTO model_request_contents VALUES ('u1', 'e', 'memory', '\"x\"', '2026-12-08')")
+        assert db.scalar(text("SELECT count(*) FROM model_request_contents")) == 1
+
+        migration.downgrade()
+        assert "model_request_contents" not in inspect(db).get_table_names()
+    engine.dispose()

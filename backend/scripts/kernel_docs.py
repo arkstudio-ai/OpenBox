@@ -6,7 +6,8 @@
 docs/kernel-refactor/layers.md is generated whole from backend/layers.toml
 (standard library only). The marked tables in docs/kernel-refactor/plugin-interfaces.md
 come from the code: each dispatcher's declared failure policy
-(agent.extensions.DISPATCHERS); rendering them imports the backend, so they need
+(agent.extensions.DISPATCHERS) and what the required production plugins register
+(backend/kernel_plugins.py); rendering them imports the backend, so they need
 the project environment. tests/unit/test_kernel_import_direction.py and
 tests/unit/test_kernel_structure.py fail while a committed page differs from
 what this script renders.
@@ -142,6 +143,27 @@ def render_failure_policies() -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_required_registrations() -> str:
+    """What each required production plugin registers, by slot, with the optional methods each implements."""
+    from kernel_plugins import production_extensions
+
+    registry = production_extensions()
+    lines = ["| 插件 | 登记（槽位：名字及实现的可选方法） |", "|---|---|"]
+    for plugin in registry.plugins:
+        if plugin.name not in registry.required_plugins:
+            continue
+        by_slot: dict[str, list[str]] = {}
+        for item in registry.required_registrations():
+            if item.plugin == plugin.name:
+                members = f"（{_code(item.members)}）" if item.members else ""
+                by_slot.setdefault(item.slot, []).append(f"`{item.name}`{members}")
+        cells = "<br>".join(f"`{slot}`：{'、'.join(names)}" for slot, names in by_slot.items())
+        lines.append(f"| `{plugin.name}` | {cells} |")
+    optional = [plugin.name for plugin in registry.plugins if plugin.name not in registry.required_plugins]
+    lines += ["", f"可选插件：{_code(optional) or '无'}。"]
+    return "\n".join(lines) + "\n"
+
+
 def _section(key: str) -> re.Pattern:
     """A generated section: from its opening marker comment to ``<!-- /generated:key -->``."""
     return re.compile(rf"(<!-- generated:{key} .*?-->\n)(.*?)(<!-- /generated:{key} -->)", re.S)
@@ -151,6 +173,7 @@ def _section(key: str) -> re.Pattern:
 GENERATED = (
     (LAYER_PAGE, None, render_layer_page),
     (PLUGIN_PAGE, "failure-policies", render_failure_policies),
+    (PLUGIN_PAGE, "required-registrations", render_required_registrations),
 )
 
 

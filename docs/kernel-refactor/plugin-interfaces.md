@@ -4,7 +4,7 @@
 
 生产与行为评测都通过 `production_extensions()` 构建注册表，启动校验使用 `verify`。评测替换模型调用观测器并额外注册外部动作准入检查，单步定义和实际调度仍经产品目录。新增产品时，在生产入口声明一次即可参加同配置的装配对照。[装配实现](../../backend/kernel_plugins.py) · [行为评测入口](../../backend/tests/manual/agent_behavior_eval.py)
 
-[公开协议和值类型](../../backend/agent/extensions/contracts.py)、[唯一注册表](../../backend/agent/extensions/registry.py)和[注册校验](../../backend/agent/extensions/validation.py)分别维护。`from agent.extensions import …` 仍导出同一类型与同一注册状态。工具、上下文、运行、输入等分发函数按调用点放在[扩展包](../../backend/agent/extensions/)。应用与独立 worker 先安装生产注册表，缺少必需能力时在启动阶段报错。生产装配按方法检查内置目录的补丁授权对象、MCP 的发现与资源授权、Skill 的作用域与目录说明，以及 Light 的专属和默认工作流、旧标题投影。只提供工具的第三方目录实现 `name` 和 `tools()` 即可。[生产装配](../../backend/kernel_plugins.py)
+[公开协议和值类型](../../backend/agent/extensions/contracts.py)、[唯一注册表](../../backend/agent/extensions/registry.py)和[注册校验](../../backend/agent/extensions/validation.py)分别维护。`from agent.extensions import …` 仍导出同一类型与同一注册状态。工具、上下文、运行、输入等分发函数按调用点放在[扩展包](../../backend/agent/extensions/)。应用与独立 worker 先安装生产注册表，缺少[必需登记](#必需登记)时在启动阶段报错。各槽位内名字唯一，提示段和恢复钩子也一样，重名在注册时报错。只提供工具的第三方目录实现 `name` 和 `tools()` 即可。[生产装配](../../backend/kernel_plugins.py)
 
 | 场景 | 注册与调用契约 |
 |---|---|
@@ -31,18 +31,45 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 | `propagate` | 异常原样到调用方，不吞、不换类型；`_locked` 的随调用方事务回滚 |
 | `open` | 记日志，跳过出错的这一个，其余照常，当作它没有意见 |
 | `closed` | 记日志，按拒绝或收窄处理（失败即关闭） |
-| `declared` | 每个注册自己声明（上下文提供者的 `failure`、提示段的 `required`） |
+| `declared` | 每个注册自己声明（上下文提供者的 `failure`、提示段的 `required`、插件加入时的 `required`） |
 
 | 模块 | `propagate` | `open` | `closed` | `declared` |
 |---|---|---|---|---|
 | [`context`](../../backend/agent/extensions/context.py) | `open_context_runs`、`context_read_scope`、`context_isolated`、`withheld_tools`、`guard_transient_part`、`project_history`、`history_needs_refresh`、`settle_participants_locked`、`start_model_meter`、`long_context_cutoff` | `claim_context`、`close_context_runs` | `transient_operation` | `render_prompt_sections`、`prefetch_context`、`gather_context` |
 | [`inbox`](../../backend/agent/extensions/inbox.py) | `apply_inbox_locked`、`bind_voice_locked` |  |  |  |
 | [`interactions`](../../backend/agent/extensions/interactions.py) | `question_continuation`、`continuation_asked_from`、`answer_interpreters`、`card_kinds`、`check_answer_gates`、`accept_answer_locked`、`bind_question_locked`、`question_waiting_locked`、`question_deadline_changed`、`question_changed_locked`、`check_question_read`、`question_visible`、`take_question_reply`、`question_reply_owned_locked`、`question_resolved_locked`、`detached_keeper`、`question_superseded_locked`、`question_invalidated_locked`、`verify_decisions_locked`、`decision_failed_locked`、`decisions_applied_locked`、`inbox_resumer`、`answer_extras`、`read_run_continuation`、`run_reserved_locked`、`run_recovered_locked`、`run_released_locked`、`run_cancel_requested_locked`、`register_approval`、`approval_waiting`、`approval_resolved`、`take_approval_reply`、`refuse_approval_reply`、`consume_approval`、`approval_application_failed`、`close_approval` | `run_finished` |  |  |
-| [`registry`](../../backend/agent/extensions/registry.py) | `KernelExtensions.mount` | `KernelExtensions.startup`、`KernelExtensions.start_background`、`KernelExtensions.stop_background`、`KernelExtensions.shutdown` |  |  |
+| [`registry`](../../backend/agent/extensions/registry.py) | `KernelExtensions.mount` | `KernelExtensions.start_background`、`KernelExtensions.stop_background`、`KernelExtensions.shutdown` |  | `KernelExtensions.startup` |
 | [`runs`](../../backend/agent/extensions/runs.py) | `handled_claim_kinds`、`require_handled_claims`、`hold_locked`、`require_unheld_locked`、`hold_of`、`require_unheld`、`choose_agent`、`follow_through_reminder`、`validate_request_context`、`revision_fragments` | `run_recovery_phase`、`run_recovery_hooks`、`refusal_of`、`outcome_of`、`refused` |  |  |
 | [`sessions`](../../backend/agent/extensions/sessions.py) | `session_kind`、`agent_session_kind`、`reserved_agents`、`owner_only_kinds`、`reserved_tools`、`guard_history_part`、`session_created_locked`、`tool_restrictions`、`suggestion_context`、`reaction_reasons` |  |  |  |
 | [`tools`](../../backend/agent/extensions/tools.py) | `catalog_tools`、`pack_tools`、`check_before_call`、`check_tool_guards`、`admit_tool_call`、`run_tool_call`、`tool_control_exceptions` | `stops_tool_call` | `admit_pack_tools` |  |
 <!-- /generated:failure-policies -->
+
+## 必需登记
+
+插件加入 `production_extensions()` 时标 `required=True`，就是产品离不开的插件：它在 `register` 里登记的每一项，连同这一项实现的可选方法，都是必需登记，它的 `startup` 抛错会停止启动（其余插件的只记日志）。`KernelExtensions.add` 对比插件注册前后的各个槽位得出登记清单，`verify` 在启动时检查清单里的登记仍在。下表由 `cd backend && uv run python scripts/kernel_docs.py --write` 生成；本表过期时[结构检查](../../backend/tests/unit/test_kernel_structure.py)失败，所以去掉必需插件、去掉它的某项登记或某个可选方法，都会在评审里显示为删掉的内容。`MemoryPlugin` 是可选插件，必须持续运行的删除和保留义务由 `MemoryCleanup` 承担（[记忆插件](../../backend/memory/plugin.py)）。
+
+<!-- generated:required-registrations 由 backend/scripts/kernel_docs.py 生成，不要手改 -->
+| 插件 | 登记（槽位：名字及实现的可选方法） |
+|---|---|
+| `tool.builtin` | `tool_catalogs`：`builtin`（`patch_targets`）、`skill`（`scope` `listing` `from_snapshot` `deferred_description` `resident_prompt_for_scope`）、`mcp`（`discover` `resource_tool` `resource_subject`）<br>`question_continuations`：`cron_create`<br>`history_projections`：`skill.selected`（`request_needs_refresh`） |
+| `trajectory` | `recorder`：`TrajectoryRecorder`<br>`call_wrapper`：`TrajectoryCalls`<br>`timing`：`TrajectoryTiming` |
+| `memory.cleanup` | `question_continuations`：`memory_forget`（`asked`）<br>`context_isolations`：`memory.isolation`<br>`transient_outputs`：`memory.transient_reads`<br>`settlement_participants`：`memory.extraction_receipt` |
+| `sandbox` | `tool_wrappers`：`sandbox.resource_scope`<br>`execution_space`：`sandbox` |
+| `assistant` | `prompt_sections`：`assistant.account_settings`<br>`tool_catalogs`：`assistant`<br>`tool_guards`：`assistant.scheduling`、`assistant.budget`<br>`tool_admissions`：`assistant.budget`<br>`tool_wrappers`：`assistant.budget.deadline`<br>`question_continuations`：`plan_exit`<br>`answer_interpreters`：`assistant.task_setup`、`assistant.placement`、`assistant.confirmation`<br>`outcome_classifiers`：`assistant`<br>`hold_checks`：`assistant.scheduling`<br>`run_participants`：`assistant.control`（`reserved_locked` `recovered_locked` `released_locked` `read_continuation`）、`assistant.report_stop`（`cancel_requested_locked`）<br>`agent_choices`：`assistant.plans`（`validate_request` `revision_fragment`）<br>`follow_throughs`：`assistant.follow_through`<br>`question_interactions`：`assistant.requests`（`bind_locked` `deadline_changed` `changed_locked` `check_read` `visible` `take_reply` `owns_reply_locked` `detachable` `finish_detached_locked` `superseded_locked` `verify_locked` `apply_failed_locked` `applied_locked` `resumes_through_inbox` `queue_resume_locked`）<br>`answer_extras`：`placement_project_name`<br>`approval_interactions`：`assistant.permission_requests`（`register` `take_reply` `refuse_reply` `consume` `application_failed` `close`）<br>`session_kinds`：`assistant`（`authorize_tool` `authorize_input_reference`）<br>`session_creations`：`assistant.isolation_birth`<br>`tool_restrictions`：`assistant.review_repair`、`assistant.task_recovery`<br>`auxiliary_contexts`：`assistant.identity`<br>`reaction_reasons`：`off_topic`、`tone`、`too_long`、`too_short`、`wrong`<br>`recovery_groups`：`BEFORE_DRIVER: resource_leases_held`、`BEFORE_INBOX_WAKE: assistant_results_recovered`、`BEFORE_INBOX_WAKE: assistant_controls_recovered`、`BEFORE_INBOX_WAKE: resource_commands_recovered`、`BEFORE_INBOX_WAKE: assistant_permissions_recovered`、`BEFORE_INBOX_WAKE: assistant_events_projected`<br>`inbox_handlers`：`VoiceInput: assistant.voice`、`NewInput: assistant.link`、`BindInput: assistant.review_baseline`、`ClaimBoundary: assistant.steering`、`SubmissionChanged: assistant.task_submission`、`TurnResult: assistant.task_result` |
+| `tool.products` | `answer_interpreters`：`desktop_takeover` |
+| `image` | `tool_catalogs`：`image`（`check_batch` `batch_guidance`）<br>`effect_reconcilers`：`image_gen` |
+| `light.prompt` | `prompt_sections`：`light.persona`<br>`tool_catalogs`：`light`（`turn_workflow` `fallback_workflow` `session_title` `use_asset_references`）<br>`card_kinds`：`light_example_pick`、`media_template_save` |
+| `platform.tool_packs` | `tool_packs`：`platform.planning`（`intent_packs` `resident_candidates`）、`platform.editing`（`intent_packs` `resident_candidates`）、`platform.web`（`intent_packs` `resident_candidates`）、`platform.browser`（`intent_packs` `resident_candidates`）、`platform.vision`（`intent_packs` `resident_candidates`）、`platform.delivery`（`intent_packs` `resident_candidates` `deliverable_asset_ids`）、`platform.automation`（`intent_packs` `resident_candidates`）、`platform.image`（`intent_packs` `resident_candidates`）、`platform.skill_admin`（`intent_packs` `resident_candidates`） |
+| `video` | `tool_catalogs`：`video`（`activity_reader`）<br>`tool_packs`：`video`（`intent_packs` `resident_candidates`）<br>`card_kinds`：`video_model_switch`<br>`question_interactions`：`video.review_quote`（`bind_locked` `resolved_locked`） |
+| `trends` | `tool_catalogs`：`trends` |
+| `publish` | `tool_catalogs`：`publish`、`publish.douyin` |
+| `autopilot` | `tool_catalogs`：`autopilot` |
+| `billing` | `recovery_hooks`：`billing.image_settlements`<br>`model_meter`：`billing.usage_meter`<br>`file_delivery`：`CompletionReward`<br>`answer_gates`：`billing.plan_quote` |
+| `project` | `prompt_sections`：`project.brief` |
+| `notifications` | `run_participants`：`notifications.runs`（`finished`）<br>`question_interactions`：`notifications.questions`（`waiting_locked` `resolved_locked` `invalidated_locked`）<br>`approval_interactions`：`notifications.approvals`（`waiting` `resolved`） |
+
+可选插件：`memory`。
+<!-- /generated:required-registrations -->
 
 ## 回合预算与请求复用
 
@@ -65,7 +92,7 @@ Assistant 的计划选择器可在请求构造时通过 `validate_request` 复�
 | `trajectory/plugin.py` | 平台服务 | `TrajectoryPlugin`：录制端口、调用包装、计时端口的实现，启动和关闭钩子，管理路由挂载 |
 | `memory/plugin.py` | 记忆 | `MemoryCleanup` 和 `MemoryPlugin`，见文末“记忆第一段” |
 
-生产的插件名单只有一份，在 `kernel_plugins.py`（`production_extensions()`）。`main.py` 在 `create_app()` 里用它构造注册表，先经 `verify()` 检查产品离不开的几项（模型计量、文件交付凭证、计划报价关卡、任务挂起检查、工具阶段、结局分类、助理会话类型、记忆的临时输出和隔离、结算回执、轨迹观察者、内置工具目录），缺一项启动就失败；再放在 `app.state.kernel_extensions`，lifespan 开始时 `install()`，结束时换回原来的。测试的默认注册表（`tests/conftest.py`）用的是同一份名单。进程里只有一个“当前注册表”的槽位，没有模块往里面追加东西；测试和基准用 `with use(KernelExtensions()):` 换成空的或只带一个插件的，`install(None)` 是有意装一个空内核。进程从没安装过时，访问器返回一个空注册表，只做观察的端口（录制、计时）照旧是空实现；但一轮对话（`run_loop`）、一次模型调用（`start_model_meter`）和注册内置工具（`register_builtin_tools`）会抛 `KernelExtensionsNotInstalled`，免得在没有计量、没有任务挂起检查、会话规则全按普通会话的情况下悄悄跑完（2026-11-29 审查）。插件只在启动时注册，`install()` 之后注册表封口，不支持运行中替换（9.1 设计原则 4）。
+生产的插件名单只有一份，在 `kernel_plugins.py`（`production_extensions()`）。`main.py` 在 `create_app()` 里用它构造注册表，先经 `verify()` 检查产品离不开的几项（模型计量、文件交付凭证、计划报价关卡、任务挂起检查、工具阶段、结局分类、助理会话类型、记忆的临时输出和隔离、结算回执、轨迹观察者、内置工具目录），缺一项启动就失败（这份手写清单后来改为由插件加入时的 `required` 标记推导，见[必需登记](#必需登记)）；再放在 `app.state.kernel_extensions`，lifespan 开始时 `install()`，结束时换回原来的。测试的默认注册表（`tests/conftest.py`）用的是同一份名单。进程里只有一个“当前注册表”的槽位，没有模块往里面追加东西；测试和基准用 `with use(KernelExtensions()):` 换成空的或只带一个插件的，`install(None)` 是有意装一个空内核。进程从没安装过时，访问器返回一个空注册表，只做观察的端口（录制、计时）照旧是空实现；但一轮对话（`run_loop`）、一次模型调用（`start_model_meter`）和注册内置工具（`register_builtin_tools`）会抛 `KernelExtensionsNotInstalled`，免得在没有计量、没有任务挂起检查、会话规则全按普通会话的情况下悄悄跑完（2026-11-29 审查）。插件只在启动时注册，`install()` 之后注册表封口，不支持运行中替换（9.1 设计原则 4）。
 
 ## 接口
 

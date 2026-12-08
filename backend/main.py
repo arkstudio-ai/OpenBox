@@ -92,9 +92,10 @@ def _build_kernel_extensions(config):
 
     The list is backend/kernel_plugins.py (docs/kernel-refactor/plugin-interfaces.md).
     Built once per app and installed by the lifespan; the kernel reaches it
-    through ``agent.extensions.extensions()``. A required role that is missing,
-    or a plugin background service named like one of the lifespan's own, stops
-    startup here.
+    through ``agent.extensions.extensions()``. A required registration that is
+    missing, or a plugin background service named like one of the lifespan's own,
+    stops startup here; a required plugin's ``startup`` failing stops it in the
+    lifespan.
     """
     from kernel_plugins import production_extensions, verify
     registry = verify(production_extensions())

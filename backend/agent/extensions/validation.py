@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import MemberDescriptorType
 from typing import Any, Callable
 
 from . import contracts
@@ -152,6 +153,8 @@ _INTERFACES: dict[str, _Interface] = {
 def _label(item) -> str:
     for attribute in ("name", "kind"):
         value = _member(item, attribute)
+        if isinstance(value, MemberDescriptorType):  # a slotted dataclass field
+            value = getattr(item, attribute, None)
         if isinstance(value, str):
             return value
     return type(item).__name__

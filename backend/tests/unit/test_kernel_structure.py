@@ -62,7 +62,7 @@ def test_every_dispatcher_declares_its_failure_policy():
         "then run `cd backend && uv run python scripts/kernel_docs.py --write`.")
 
 
-def test_the_failure_policy_table_is_current():
+def test_the_failure_policy_and_required_registration_tables_are_current():
     from scripts import kernel_docs
 
     assert kernel_docs.is_current(kernel_docs.PLUGIN_PAGE), (

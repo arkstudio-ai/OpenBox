@@ -74,9 +74,9 @@ CHECKS = ("unfinished_revision", "unfinished_batch", "unverified_publication", "
 
 def _reply_run(*, mode):
     r = loop._Run("session", "user", SimpleNamespace(), None)
-    r.step_reply = loop._StepReply("stop")
+    reply = loop._StepReply("stop")
     r.follow_through_nudge = None
-    r.provider_step.result = loop.StepResult(loop.StepOutcome.CONTINUE, text="I will retry it later.")
+    provider_step = loop._ProviderStep(result=loop.StepResult(loop.StepOutcome.CONTINUE, text="I will retry it later."))
     r.step = 1
     r.main_budget = None
     r.abort = SimpleNamespace(is_set=lambda: False)
@@ -84,15 +84,15 @@ def _reply_run(*, mode):
     r.run_message_ids = {"assistant-1"}
     r.session = SimpleNamespace(kind="assistant" if mode else "normal")
     r.session_id, r.user_id = "session", "user"
-    r.assistant_info = SimpleNamespace(finish=None, tokens=None)
-    r.provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
+    provider_step.assistant_info = SimpleNamespace(finish=None, tokens=None)
+    provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
     r.run_fence = None
     from agent.context.stall import ContextStallDetector
     r.context_stall = ContextStallDetector()
     request = loop._StepRequest()
     request.agent.definition = SimpleNamespace(max_steps=10)
     request.tools.assistant_view = None if mode is None else {"mode": mode}
-    return r, request
+    return r, request, provider_step, reply
 
 
 @pytest.mark.parametrize("mode", [None, "ordinary", "report_only"])
@@ -114,24 +114,24 @@ async def test_a_reply_gets_one_corrective_step_from_the_first_check_that_asks_f
     for name in CHECKS:
         monkeypatch.setattr(follow_through, name, check(name))
     monkeypatch.setattr(loop, "update_message_info", saved)
-    r, request = _reply_run(mode=mode)
-    await loop._record_step_reply(r, request)
+    r, request, provider_step, reply = _reply_run(mode=mode)
+    await loop._record_step_reply(r, request, provider_step, reply)
     order = [name for name in CHECKS if mode == "ordinary" or name not in {"unfinished_revision", "unfinished_batch"}]
     stop = order.index(answer) + 1 if answer in order else len(order)
     assert [name for name, _, _ in asked] == order[:stop]
     for name, args, kwargs in asked:
         if name in {"handover_failed", "needs_another_step"}:
-            assert args == () and kwargs == {"session_kind": r.session.kind, "text": r.provider_step.result.text,
+            assert args == () and kwargs == {"session_kind": r.session.kind, "text": provider_step.result.text,
                                              "session_id": "session", "user_id": "user",
                                              "message_ids": {"assistant-1"}}
         else:
             assert args == (r.ctx, {"assistant-1"}) and kwargs == {}
     if answer not in order:
-        assert r.follow_through_nudge is None and r.step_reply.continue_reply is False
+        assert r.follow_through_nudge is None and reply.continue_reply is False
         return
     reminder = {"handover_failed": follow_through.HANDOVER_REMINDER,
                 "needs_another_step": follow_through.REMINDER}.get(answer, f"reminder from {answer}")
-    assert r.follow_through_nudge == (1, reminder) and r.step_reply.continue_reply is True
+    assert r.follow_through_nudge == (1, reminder) and reply.continue_reply is True
 
 
 @pytest.mark.parametrize("blocked", ["nudged", "aborted", "no_text", "last_step", "request_limit", "not_stop"])
@@ -148,13 +148,13 @@ async def test_no_corrective_step_is_considered_when_the_loop_would_not_take_one
     for name in CHECKS:
         monkeypatch.setattr(follow_through, name, check)
     monkeypatch.setattr(loop, "update_message_info", saved)
-    r, request = _reply_run(mode="ordinary")
+    r, request, provider_step, reply = _reply_run(mode="ordinary")
     if blocked == "nudged":
         r.follow_through_nudge = (0, "earlier")
     elif blocked == "aborted":
         r.abort = SimpleNamespace(is_set=lambda: True)
     elif blocked == "no_text":
-        r.provider_step.result.text = "  "
+        provider_step.result.text = "  "
     elif blocked == "last_step":
         r.step = 10
     elif blocked == "request_limit":
@@ -169,6 +169,6 @@ async def test_no_corrective_step_is_considered_when_the_loop_would_not_take_one
                 return None
         r.main_budget = _Budget()
     else:
-        r.step_reply.finish_reason = "tool_calls"
-    await loop._record_step_reply(r, request)
-    assert asked == [] and r.step_reply.continue_reply is False
+        reply.finish_reason = "tool_calls"
+    await loop._record_step_reply(r, request, provider_step, reply)
+    assert asked == [] and reply.continue_reply is False

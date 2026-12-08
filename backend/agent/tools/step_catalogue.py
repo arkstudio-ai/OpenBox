@@ -22,11 +22,23 @@ log = create_logger("agent.step_catalogue")
 
 @dataclass(slots=True)
 class TurnToolState:
-    """Reusable tool material for a run; owner input or model changes invalidate the respective scope."""
+    """Tool material a run carries from step to step; owner input or model changes invalidate the respective scope.
+
+    The loop's settlement (``agent.loop._apply_step_result``) records each
+    step's tool use here and the next step's catalogue reads it:
+    ``doom_loop_history`` (the completed tool parts, for doom-loop detection),
+    ``fresh_reveals`` (this step's searches, ranked first), ``continued`` (the
+    tools a step's results continue) and ``remote_requested`` (a step activated
+    the deferred remote catalogue).
+    """
     workflows: dict = field(default_factory=dict)
     reuse_scope: tuple[str, str] | None = None
     used_ids: set[str] = field(default_factory=set)
     prompt_skills: frozenset[str] | None = None
+    doom_loop_history: list = field(default_factory=list)
+    fresh_reveals: frozenset[str] = frozenset()
+    continued: frozenset[str] = frozenset()
+    remote_requested: bool = False
 
     def reuse_for(self, scope):
         if scope != self.reuse_scope:

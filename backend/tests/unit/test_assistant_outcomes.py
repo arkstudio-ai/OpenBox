@@ -390,21 +390,21 @@ async def test_a_budget_spent_while_the_reply_is_recorded_does_not_raise(kind, m
     monkeypatch.setattr(loop, "update_message_info", update)
     r = loop._Run("session", "user", SimpleNamespace(), None)
     r.run_fence = None
-    r.step_reply = loop._StepReply("stop")
+    reply = loop._StepReply("stop")
     r.follow_through_nudge = (0, "already nudged")
-    r.provider_step.result = StepResult(StepOutcome.CONTINUE, text="done")
+    provider_step = loop._ProviderStep(result=StepResult(StepOutcome.CONTINUE, text="done"))
     r.abort = asyncio.Event()
     r.main_budget = _Budget()
-    r.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
-    r.provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
+    provider_step.assistant_info = SimpleNamespace(finish=None, tokens=None, error=None)
+    provider_step.result.usage = {"input": 1, "output": 1, "total": 2}
     r.context_stall = ContextStallDetector()
     request = loop._StepRequest()
     if kind == "budget":
-        assert await loop._record_step_reply(r, request) is None
+        assert await loop._record_step_reply(r, request, provider_step, reply) is None
         assert saved == ["stop"]
         return
     with pytest.raises(type(error)) as caught:
-        await loop._record_step_reply(r, request)
+        await loop._record_step_reply(r, request, provider_step, reply)
     assert caught.value is error and not saved
 
 

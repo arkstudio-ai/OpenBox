@@ -2,10 +2,12 @@
 
 ``run_loop`` is a small driver over named phases that share one ``_Run``
 state object: ``_open_run`` and ``_start_run`` take ownership of the run and
-set it up; ``_run_steps`` takes one provider step at a time through
-``_STEP_PHASES`` (claim input, resolve agent and tools, build context and
-system prompt, size and freeze the request, call the provider, settle and
-persist the step); ``_close_turn_budget`` and ``_finalize_run`` settle the
+set it up; ``_run_steps`` takes one step at a time: ``_claim_step_inputs``
+returns its inputs, ``_REQUEST_PHASES`` plan its ``_StepRequest`` (resolve
+agent and tools, build context and system prompt, size the request),
+``_dispatch_step`` returns its ``_ProviderStep`` (freeze the request, call the
+provider) and ``_settle_step`` settles and persists it and returns how the
+turn goes on; ``_close_turn_budget`` and ``_finalize_run`` settle the
 turn; ``_close_run`` releases what the run holds whichever way it ended.
 
 The mechanisms the phases use live in their own kernel modules: the history
@@ -230,8 +232,11 @@ class _StepFlow(Enum):
 
 @dataclass(slots=True)
 class _ProviderStep:
-    """Request attempts and result belonging to one logical step."""
+    """One dispatched step: its Assistant message and step start, request attempts and result."""
 
+    step_start: StepStartPart | None = None
+    assistant_info: object = None  # the step's Assistant MessageInfo
+    runtime_prepared: bool = False  # the session directory and snapshot, before the first tool
     attempts: int = 0
     budget_attempts: int = 0
     retries: int = 0
@@ -326,14 +331,16 @@ class _StepReply:
 class _Run:
     """The state of one ``run_loop`` call, shared by its phases.
 
-    The lease, budget and cancellation signal span the run. Each pass through
-    the loop starts a fresh provider step for its tool binding, attempts and
-    result. The last reply's truncation status survives an early exit from
-    the following step so final settlement can use it.
+    The lease, budget and cancellation signal span the run. A step's state
+    is passed from phase to phase instead: its inputs and request
+    (``_StepInputs``, ``_StepRequest``), the dispatched provider step
+    (``_ProviderStep``) and the reply being settled (``_StepReply``). The last
+    reply's truncation status survives an early exit from the following step
+    so final settlement can use it.
     """
 
     __slots__ = (
-        "provider_step", "step_reply", "last_reply_truncated",
+        "last_reply_truncated",
         # run_loop's arguments
         "session_id", "user_id", "lease", "expected_generation",
         # first set in _open_run
@@ -344,19 +351,17 @@ class _Run:
         "budget_context", "context_runs", "run_finished",
         # first set in _start_run
         "session", "kind_policy", "inherited_authority", "run_fence",
-        "sandbox_error", "sandbox", "sandbox_directory_prepared", "remote_catalogue_requested",
+        "sandbox_error", "sandbox", "sandbox_directory_prepared",
         "step", "follow_through_nudge", "last_assistant_msg",
         "config", "device_locales",
         "inbox_accepted_at", "chat_route", "model_id",
-        "doom_loop_history", "fresh_reveals", "continued_tools", "turn_tools",
+        "turn_tools",  # agent.tools.step_catalogue.TurnToolState: tool material carried across steps
         "turn_input",  # the input the turn answers (agent.turn_state.turn_input); kept across compactions
         "context_stall", "run_id",
         "pressure",  # agent.context.pressure.ContextPressure: compaction counters and band
         "last_step_info", "inbox_turn_boundary_closed", "undelivered_inputs", "continuation",
         # first set in _claim_step_inputs: the newest user message, for termination and parent links
         "last_user",
-        # first set in _open_assistant_step
-        "step_start", "assistant_info", "runtime_prepared",
         # first set in _on_run_error
         "preserved",
     )
@@ -366,7 +371,6 @@ class _Run:
         self.user_id = user_id
         self.lease = lease
         self.expected_generation = expected_generation
-        self.provider_step = _ProviderStep()
         self.last_reply_truncated = False
 
 
@@ -430,8 +434,9 @@ async def _run_steps(r: _Run) -> "_StepRequest | None":
     """Take steps until one ends the turn; return the last step's request (None if it ended at its claim).
 
     A step claims its inputs (``_claim_step_inputs``), plans one
-    ``_StepRequest`` (``_REQUEST_PHASES``), then dispatches and settles it
-    (``_STEP_PHASES``). Planning reads the todo list and the user's
+    ``_StepRequest`` (``_REQUEST_PHASES``), dispatches it into one
+    ``_ProviderStep`` (``_dispatch_step``) and settles the reply
+    (``_settle_step``). Planning reads the todo list and the user's
     preferences more than once; until the first provider attempt each is read
     once (``db.read_memo``). The memo is closed when the first attempt starts,
     before any tool runs, so tool bodies, retries and later steps read afresh.
@@ -446,25 +451,45 @@ async def _take_step(r: _Run) -> "tuple[_StepFlow | None, _StepRequest | None]":
     """One step through its phases, each of which may end it early."""
     reads = ReadMemo()
     request = None
-    r.provider_step = _ProviderStep()
     try:
         with reading_memo(reads):
             inputs = await _claim_step_inputs(r)
             if isinstance(inputs, _StepFlow):
                 return inputs, None
             request = _StepRequest(inputs, reads)
-            for phase in (*_REQUEST_PHASES, _open_assistant_step):
+            for phase in _REQUEST_PHASES:
                 if (flow := await phase(r, request)) is not None:
                     return flow, request
-        for phase in _STEP_PHASES:
-            if (flow := await phase(r, request)) is not None:
-                return flow, request
-        return None, request
+        provider_step = await _dispatch_step(r, request)
+        if isinstance(provider_step, _StepFlow):
+            return provider_step, request
+        return await _settle_step(r, request, provider_step), request
     finally:
         catalogue = request.tools.catalogue if request is not None else None
         if catalogue is not None and catalogue.activated:
-            r.remote_catalogue_requested = True
+            r.turn_tools.remote_requested = True
         reads.close()
+
+
+async def _dispatch_step(r: _Run, request: _StepRequest) -> "_ProviderStep | _StepFlow":
+    """Open the step's Assistant message (still under the planning's read memo), then run its provider attempts."""
+    with reading_memo(request.reads):
+        provider_step = await _open_assistant_step(r, request)
+    if isinstance(provider_step, _StepFlow):
+        return provider_step
+    await _run_provider_step(r, request, provider_step)
+    return provider_step
+
+
+async def _settle_step(r: _Run, request: _StepRequest, provider_step: _ProviderStep) -> "_StepFlow | None":
+    """Close a failed step, or settle the reply, persist the step and decide whether the turn goes on."""
+    if (flow := await _close_failed_step(r, provider_step)) is not None:
+        return flow
+    reply = await _apply_step_result(r, request, provider_step)
+    await _finish_step(r, request, provider_step)
+    if (flow := await _record_step_reply(r, request, provider_step, reply)) is not None:
+        return flow
+    return await _next_step(r, request, provider_step, reply)
 
 
 async def _open_run(r: _Run) -> bool:
@@ -640,7 +665,6 @@ async def _start_run(r: _Run) -> bool:
 
     latency_phase("history")
     r.sandbox_directory_prepared = False
-    r.remote_catalogue_requested = False
     r.step = 0
     # (step, reminder): a reply that promised later work nothing will do gets one more step
     # (assistant/follow_through.py); the reminder follows that reply in the next request only.
@@ -657,10 +681,7 @@ async def _start_run(r: _Run) -> bool:
     # (agent.extensions.ChatRouter); each step resolves its model through it.
     r.chat_route = await chat_route(r.session)
     r.model_id = PRODUCT_CHAT_MODEL if r.chat_route is None else r.chat_route.model_id
-    r.doom_loop_history = []  # Track tool parts across steps for doom loop detection
-    r.fresh_reveals = frozenset()
     r.turn_tools = TurnToolState()
-    r.continued_tools = frozenset()
     r.turn_input = None
     r.context_stall = ContextStallDetector()
     r.run_id = r.lease.run_id
@@ -1038,7 +1059,7 @@ async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | N
             in {"shadow", "portable", "native_auto"},
             return_catalogue_state=True,
             defer_remote=(request.tools.exposure_mode == "portable" and r.session.kind == "normal"
-                          and r.inherited_authority is None and not r.remote_catalogue_requested
+                          and r.inherited_authority is None and not r.turn_tools.remote_requested
                           and not live_reveals),
             compact_skills=request.tools.exposure_mode in {"portable", "native_auto"},
             catalogue_permissions=request.tools.hooks.permission_planes,
@@ -1051,7 +1072,7 @@ async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | N
         session=r.session, session_id=r.session_id, user_id=r.user_id,
         run_id=r.lease.run_id, generation=r.lease.generation))
     allowed = r.kind_policy.view_tools(request.tools.assistant_view) if request.tools.assistant_view is not None else None
-    scope = StepToolScope.for_step(r.session, r.turn_input, r.inherited_authority, allowed, r.doom_loop_history)
+    scope = StepToolScope.for_step(r.session, r.turn_input, r.inherited_authority, allowed, r.turn_tools.doom_loop_history)
     scope = await scope.prepare_turn(r.turn_input.id, r.turn_tools.workflows, request.inputs.msgs, run_fence=r.run_fence)
     eligible_tools = scope.tools(resolved.tools)
     portable = request.tools.exposure_mode in {"portable", "native_auto"}
@@ -1100,7 +1121,7 @@ async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | N
     )
     catalogue = await StepCatalogue.prepare(
         eligible_tools, resolved, scope, prompt, plan, portable=portable, session_id=r.session_id, user_id=r.user_id,
-        agent_id=request.agent.name, fresh=r.fresh_reveals, continued=r.continued_tools,
+        agent_id=request.agent.name, fresh=r.turn_tools.fresh_reveals, continued=r.turn_tools.continued,
     )
     request.tools.catalogue = catalogue
     request.tools.provider_tools = catalogue.runtime.provider_tools
@@ -1655,7 +1676,7 @@ async def _compaction_messages(r: _Run, request: "_StepRequest | None", source):
     )
 
 
-async def _open_assistant_step(r: _Run, request: _StepRequest) -> "_StepFlow | None":
+async def _open_assistant_step(r: _Run, request: _StepRequest) -> "_ProviderStep | _StepFlow":
     """Create this step's Assistant message and its snapshot-on-first-tool hook."""
     from question import runtime as question_runtime
     # Create assistant message with agent tracking. The step's lease
@@ -1663,31 +1684,33 @@ async def _open_assistant_step(r: _Run, request: _StepRequest) -> "_StepFlow | N
     if question_runtime.is_revoked(r.ticket.run_id):
         r.abort.set()
         return _StepFlow.BREAK
-    r.step_start = StepStartPart(id=ascending("part"), step=r.step,
+    provider_step = _ProviderStep()
+    provider_step.step_start = StepStartPart(id=ascending("part"), step=r.step,
         session_id=r.session_id, message_id="", snapshot=None)
-    r.assistant_info = await create_assistant_message(
+    provider_step.assistant_info = await create_assistant_message(
         session_id=r.session_id,
         parent_id=r.last_user.id,
         model_id=r.model_id,
         agent=request.agent.name,
         user_id=r.user_id,
         run_fence=r.run_fence,
-        step_start=r.step_start,
+        step_start=provider_step.step_start,
     )
-    r.run_message_ids.add(r.assistant_info.id)
-    r.last_step_info = r.assistant_info
+    r.run_message_ids.add(provider_step.assistant_info.id)
+    r.last_step_info = provider_step.assistant_info
     r.ctx.exposure.commit_reveal = functools.partial(
-        _commit_reveals, request.tools.catalogue, r.ctx, r.config.tool_exposure, r.assistant_info.id,
+        _commit_reveals, request.tools.catalogue, r.ctx, r.config.tool_exposure, provider_step.assistant_info.id,
     )
 
     # Snapshot immediately before tool execution, not every text reply.
-    r.runtime_prepared = False
+    provider_step.runtime_prepared = False
     latency_phase("request_prepare")
+    return provider_step
 
 
-async def _prepare_step_runtime(r: _Run):
+async def _prepare_step_runtime(r: _Run, provider_step: _ProviderStep):
     """Before the first tool that needs it: prepare the session directory and snapshot."""
-    if r.sandbox is None or r.runtime_prepared:
+    if r.sandbox is None or provider_step.runtime_prepared:
         return
     latency_phase("snapshot_before")
     # Keep the exact client used to freeze this step's catalogue.
@@ -1697,15 +1720,14 @@ async def _prepare_step_runtime(r: _Run):
         from agent.extensions import prepare_execution_space
         await prepare_execution_space(r.sandbox, r.session_id)
         r.sandbox_directory_prepared = True
-    r.step_start.snapshot = await snapshot.track(r.session_id, r.sandbox)
-    await save_part(r.step_start, user_id=r.user_id, run_fence=r.run_fence)
-    r.runtime_prepared = True
+    provider_step.step_start.snapshot = await snapshot.track(r.session_id, r.sandbox)
+    await save_part(provider_step.step_start, user_id=r.user_id, run_fence=r.run_fence)
+    provider_step.runtime_prepared = True
     latency_phase("model_and_tools")
 
 
-async def _run_provider_step(r: _Run, request: _StepRequest) -> "_StepFlow | None":
+async def _run_provider_step(r: _Run, request: _StepRequest, provider_step: _ProviderStep) -> None:
     """Checkpoint and dispatch the provider request, retrying within this one step."""
-    provider_step = r.provider_step
     from agent import recording
     from agent.recording import record as record_trace
 
@@ -1714,18 +1736,18 @@ async def _run_provider_step(r: _Run, request: _StepRequest) -> "_StepFlow | Non
                      run_id=r.lease.run_id, generation=r.lease.generation)
     if r.main_budget is not None:
         admit = functools.partial(
-            _admit_assistant_request, provider_step, budget=r.main_budget, message_id=r.assistant_info.id,
+            _admit_assistant_request, provider_step, budget=r.main_budget, message_id=provider_step.assistant_info.id,
             current_view=functools.partial(r.kind_policy.step_view, scope),
             expected_view=request.tools.assistant_view, single_candidate=request.single_candidate,
         )
     prepare = functools.partial(
         _prepare_provider_attempt, request, provider_step, r.ctx, scope=scope,
         model_id=r.model_id, assert_current=r.lease.assert_current,
-        message_id=r.assistant_info.id, turn_id=r.turn_input.id, step=r.step, prefix=request.prefix,
+        message_id=provider_step.assistant_info.id, turn_id=r.turn_input.id, step=r.step, prefix=request.prefix,
         portable_base=tuple(r.ctx.exposure.native_portable_system) if request.tools.native_plan is not None else None,
         budget=r.main_budget, pressure=r.pressure, view=request.tools.assistant_view, admit=admit,
         project=functools.partial(_build_projected_llm_messages, r, request, todo_notices=request.todo_notice_snapshot,
-                                  pending_message_id=r.assistant_info.id),
+                                  pending_message_id=provider_step.assistant_info.id),
         request_context=(functools.partial(r.kind_policy.request_context, request.tools.assistant_view, r.ctx)
                          if request.tools.assistant_view is not None else None),
     )
@@ -1733,8 +1755,8 @@ async def _run_provider_step(r: _Run, request: _StepRequest) -> "_StepFlow | Non
     attempt_parts = StreamAttemptParts()
     try:
         provider_step.result, provider_step.retries = await _run_provider_attempts(
-            functools.partial(_attempt_provider_step, r, request, prepare, attempt_parts),
-            functools.partial(_checkpoint_provider_retry, r),
+            functools.partial(_attempt_provider_step, r, request, provider_step, prepare, attempt_parts),
+            functools.partial(_checkpoint_provider_retry, r, provider_step),
             abort=r.abort,
             before_attempt=functools.partial(
                 _before_provider_attempt, provider_step, prepare=prepare,
@@ -1931,9 +1953,9 @@ async def _before_provider_attempt(provider_step: _ProviderStep, *, prepare, adm
         await prepare(refresh_memory=False)
 
 
-async def _attempt_provider_step(r: _Run, request: _StepRequest, prepare, attempt_parts: StreamAttemptParts):
+async def _attempt_provider_step(r: _Run, request: _StepRequest, provider_step: _ProviderStep, prepare,
+                                 attempt_parts: StreamAttemptParts):
     """One provider attempt: final checks, then process_step on the frozen request."""
-    provider_step = r.provider_step
     from session.todo import acknowledge_notices
     # Tools may run from here on: nothing below reads through the step's memo.
     request.reads.close()
@@ -1978,10 +2000,10 @@ async def _attempt_provider_step(r: _Run, request: _StepRequest, prepare, attemp
         model_id=frozen.model_id,
         ctx=r.ctx,
         hooks=request.tools.hooks,
-        assistant_info=r.assistant_info,
-        before_tools=functools.partial(_prepare_step_runtime, r),
+        assistant_info=provider_step.assistant_info,
+        before_tools=functools.partial(_prepare_step_runtime, r, provider_step),
         abort=r.abort,
-        doom_loop_history=r.doom_loop_history,
+        doom_loop_history=r.turn_tools.doom_loop_history,
         user_variant=frozen.user_variant,
         prompt_tokens=final_budget.input_tokens,
         binding=request.tools.binding,
@@ -2028,6 +2050,7 @@ async def _attempt_provider_step(r: _Run, request: _StepRequest, prepare, attemp
 
 async def _checkpoint_provider_retry(
     r: _Run,
+    provider_step: _ProviderStep,
     attempt_number: int,
     max_attempts: int,
     delay: float,
@@ -2055,7 +2078,7 @@ async def _checkpoint_provider_retry(
             reason=retry_result.retry_reason,
             usage=step_token_usage(retry_result.usage) if retry_result.usage else None,
             session_id=r.session_id,
-            message_id=r.assistant_info.id,
+            message_id=provider_step.assistant_info.id,
         ),
         is_new=True,
         user_id=r.user_id,
@@ -2075,22 +2098,21 @@ async def _checkpoint_provider_retry(
     }, context=recording.context_of(r.ctx))
 
 
-async def _close_failed_step(r: _Run, request: _StepRequest) -> "_StepFlow | None":
+async def _close_failed_step(r: _Run, provider_step: _ProviderStep) -> "_StepFlow | None":
     """Close a step whose provider attempts failed; the run ends."""
     # The retry budget is exhausted. Close the one logical Assistant
     # step before settling the Session so reconnect/recovery never sees
     # idle paired with an open tail.
-    provider_step = r.provider_step
     if provider_step.result.outcome in (StepOutcome.RETRY, StepOutcome.ERROR):
         r.failed = True
         exhausted = provider_step.result.outcome is StepOutcome.RETRY
         public_error = await _close_failed_provider_step(
-            r.assistant_info,
+            provider_step.assistant_info,
             session_id=r.session_id,
             user_id=r.user_id,
             run_fence=r.run_fence,
             step=r.step,
-            start_snapshot=r.step_start.snapshot,
+            start_snapshot=provider_step.step_start.snapshot,
             duration=time.monotonic() - provider_step.started_at,
             usage=provider_step.result.usage,
             error_details=provider_step.result.error_details,
@@ -2138,19 +2160,17 @@ async def _settle_step_result(result: StepResult, *, structured: bool, workflow,
     return reply, error
 
 
-async def _apply_step_result(r: _Run, request: _StepRequest) -> None:
-    provider_step = r.provider_step
+async def _apply_step_result(r: _Run, request: _StepRequest, provider_step: _ProviderStep) -> _StepReply:
     reply, error = await _settle_step_result(
         provider_step.result, structured=request.tools.structured is not None and "value" in request.tools.structured,
         workflow=request.tools.catalogue.scope.workflow, abort=r.abort,
         ends_turn=(functools.partial(r.kind_policy.ends_turn, request.tools.assistant_view, r.ctx)
                    if request.tools.assistant_view is not None else None),
     )
-    r.step_reply = reply
     if reply.structured_complete:
-        r.assistant_info.structured = request.tools.structured["value"]
+        provider_step.assistant_info.structured = request.tools.structured["value"]
     if error is not None:
-        r.failed, r.assistant_info.error = True, error
+        r.failed, provider_step.assistant_info.error = True, error
     if r.pressure.count_provider_compaction(reply.finish_reason, candidate_compaction=provider_step.compact):
         public_error = {
             "code": "COMPACTION_FAILED",
@@ -2159,7 +2179,7 @@ async def _apply_step_result(r: _Run, request: _StepRequest) -> None:
                 "Please start a new session."
             ),
         }
-        r.assistant_info.error = public_error
+        provider_step.assistant_info.error = public_error
         reply.finish_reason = "error"
         log.error(
             "Session %s: compaction failed %s times, aborting to "
@@ -2174,9 +2194,9 @@ async def _apply_step_result(r: _Run, request: _StepRequest) -> None:
             "error": public_error,
         })
     latency_phase("postprocess")
-    r.doom_loop_history.extend(provider_step.result.completed_tool_parts)
-    r.continued_tools = continuation_ids(
-        provider_step.result.completed_tool_parts, (tool.id for tool in request.tools.provider_tools.values()), r.continued_tools,
+    r.turn_tools.doom_loop_history.extend(provider_step.result.completed_tool_parts)
+    r.turn_tools.continued = continuation_ids(
+        provider_step.result.completed_tool_parts, (tool.id for tool in request.tools.provider_tools.values()), r.turn_tools.continued,
     )
     if r.turn_tools.reuse_scope is not None:
         for part in provider_step.result.completed_tool_parts:
@@ -2184,57 +2204,58 @@ async def _apply_step_result(r: _Run, request: _StepRequest) -> None:
             if tool_id in request.tools.catalogue.runtime.step_executable_ids:
                 r.turn_tools.used_ids.add(tool_id)
     # Older searches are still in the persisted reveal set, at ordinary priority.
-    r.fresh_reveals = frozenset(r.ctx.exposure.revealed_ids).difference(
+    r.turn_tools.fresh_reveals = frozenset(r.ctx.exposure.revealed_ids).difference(
         part.tool for part in provider_step.result.completed_tool_parts if getattr(part, "tool", None)
     )
+    return reply
 
 
-async def _finish_step(r: _Run, request: _StepRequest) -> "_StepFlow | None":
+async def _finish_step(r: _Run, request: _StepRequest, provider_step: _ProviderStep) -> None:
     """Persist the step's finish and its file changes, then let context providers record the step."""
     # Step finish with snapshot
     latency_phase("snapshot_after")
-    end_snapshot = await snapshot.track(r.session_id, r.sandbox) if r.runtime_prepared else None
+    end_snapshot = await snapshot.track(r.session_id, r.sandbox) if provider_step.runtime_prepared else None
     latency_phase("finalize_step")
     await _finish_step_gateway(
         session_id=r.session_id,
-        message_id=r.assistant_info.id,
+        message_id=provider_step.assistant_info.id,
         user_id=r.user_id,
         run_fence=r.run_fence,
         step=r.step,
         snapshot_id=end_snapshot,
-        usage=r.provider_step.result.usage,
-        duration=r.provider_step.result.duration,
+        usage=provider_step.result.usage,
+        duration=provider_step.result.duration,
     )
 
     # Notify frontend of file changes if snapshots differ, and record
     # which files this step touched (agent.run_boundaries).
-    if r.step_start.snapshot and end_snapshot and r.step_start.snapshot != end_snapshot:
+    if provider_step.step_start.snapshot and end_snapshot and provider_step.step_start.snapshot != end_snapshot:
         await record_step_changes(
             r.session_id, user_id=r.user_id, run_fence=r.run_fence, generation=r.lease.generation,
-            message_id=r.assistant_info.id, sandbox=r.sandbox,
-            start_snapshot=r.step_start.snapshot, end_snapshot=end_snapshot,
+            message_id=provider_step.assistant_info.id, sandbox=r.sandbox,
+            start_snapshot=provider_step.step_start.snapshot, end_snapshot=end_snapshot,
         )
 
     if r.context_runs:
         # A provider's own record of the step (plan mode: the plan card).
         from agent.extensions import ContextStep, context_step_finished
         await context_step_finished(r.context_runs, ContextStep(
-            turn=_context_turn(r, r.turn_input, request.inputs.msgs), ctx=r.ctx, step=r.step), r.assistant_info.id)
+            turn=_context_turn(r, r.turn_input, request.inputs.msgs), ctx=r.ctx, step=r.step), provider_step.assistant_info.id)
 
 
-async def _record_step_reply(r: _Run, request: _StepRequest) -> "_StepFlow | None":
+async def _record_step_reply(r: _Run, request: _StepRequest, provider_step: _ProviderStep,
+                             reply: _StepReply) -> "_StepFlow | None":
     """Decide a follow-through step, close the budget, persist finish and usage."""
-    reply = r.step_reply
     # Decide a bounded follow-through before closing the deadline
     # watcher. A corrective step is still part of the same turn.
     reply.continue_reply = False
     if (reply.finish_reason == "stop" and not reply.structured_complete and not reply.guided_complete and not r.abort.is_set()
-            and r.follow_through_nudge is None and r.provider_step.result.text.strip()
+            and r.follow_through_nudge is None and provider_step.result.text.strip()
             and r.step < request.agent.definition.max_steps
             and (r.main_budget is None or r.step + 1 < r.main_budget.limits["model_requests"])):
         reminder = await follow_through_reminder(StoppedReply(
             ctx=r.ctx, session_kind=r.session.kind, session_id=r.session_id, user_id=r.user_id,
-            text=r.provider_step.result.text, message_ids=r.run_message_ids, view=request.tools.assistant_view))
+            text=provider_step.result.text, message_ids=r.run_message_ids, view=request.tools.assistant_view))
         if reminder is not None:
             r.follow_through_nudge = (r.step, reminder)
             reply.continue_reply = True
@@ -2254,64 +2275,64 @@ async def _record_step_reply(r: _Run, request: _StepRequest) -> "_StepFlow | Non
         await r.main_budget.close()
         if r.main_budget.error:
             await r.main_budget.reconcile_error()
-            r.assistant_info.error = r.main_budget.error
+            provider_step.assistant_info.error = r.main_budget.error
             reply.finish_reason, r.failed = "error", True
-    r.assistant_info.finish = reply.finish_reason
-    last_finished_tokens = step_token_usage(r.provider_step.result.usage, input_anchor=r.provider_step.result.input_anchor)
+    provider_step.assistant_info.finish = reply.finish_reason
+    last_finished_tokens = step_token_usage(provider_step.result.usage, input_anchor=provider_step.result.input_anchor)
     last_finished_tokens.context_progress = r.context_stall.dispatched_progress(
         continuing=reply.finish_reason in {"tool_calls", "tool-calls", "waiting_input"},
-        portable=r.provider_step.result.portable_fallback,
+        portable=provider_step.result.portable_fallback,
     )
-    r.assistant_info.tokens = last_finished_tokens
+    provider_step.assistant_info.tokens = last_finished_tokens
     stalled = (r.context_stall.observe(last_finished_tokens.input, last_finished_tokens.context_progress)
                and reply.finish_reason not in {"stop", "aborted", "waiting_input", "compact", "error"})
     if stalled:
         log.error("Session %s stalled for %s steps", r.session_id, r.context_stall.repeats)
         r.failed = True
-        r.assistant_info.finish = reply.finish_reason = "error"
-        r.assistant_info.error = {"code": "CONTEXT_STALLED", "message": CONTEXT_STALLED_MESSAGE}
+        provider_step.assistant_info.finish = reply.finish_reason = "error"
+        provider_step.assistant_info.error = {"code": "CONTEXT_STALLED", "message": CONTEXT_STALLED_MESSAGE}
     # The step's finish and its addition to the session-level token_usage (for
     # ContextPanel) commit in one fenced transaction: they were adjacent writes
     # at the step's end, and recovery reads neither counter.
     await update_message_info(
-        r.assistant_info,
+        provider_step.assistant_info,
         user_id=r.user_id,
         run_fence=r.run_fence,
-        session_tokens=last_finished_tokens if r.provider_step.result.usage else None,
+        session_tokens=last_finished_tokens if provider_step.result.usage else None,
     )
 
     if stalled:
         bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
-                                    "generation": r.lease.generation, "error": r.assistant_info.error})
+                                    "generation": r.lease.generation, "error": provider_step.assistant_info.error})
         return _StepFlow.BREAK
 
 
 
-async def _next_step(r: _Run, request: _StepRequest) -> "_StepFlow | None":
+async def _next_step(r: _Run, request: _StepRequest, provider_step: _ProviderStep,
+                     reply: _StepReply) -> "_StepFlow | None":
     """Decide whether the run takes another step."""
-    reply = r.step_reply
     # Check result
-    log.info(f"Step {r.step} finished: reason={reply.finish_reason}, tool_calls={len(r.provider_step.result.completed_tool_parts)}, text={len(r.provider_step.result.text)} chars")
+    log.info(f"Step {r.step} finished: reason={reply.finish_reason}, tool_calls={len(provider_step.result.completed_tool_parts)}, text={len(provider_step.result.text)} chars")
     if reply.structured_complete:
-        r.last_assistant_msg = r.assistant_info
+        r.last_assistant_msg = provider_step.assistant_info
         from agent.inbox import has_pending_next_step
 
         if await has_pending_next_step(r.session_id, user_id=r.user_id):
             return _StepFlow.CONTINUE
         return _StepFlow.BREAK
     if reply.finish_reason == "stop":
-        r.completed = (bool(r.provider_step.result.text.strip()) or reply.coordinated or reply.guided_complete) and not r.abort.is_set()
+        r.completed = (bool(provider_step.result.text.strip()) or reply.coordinated or reply.guided_complete) and not r.abort.is_set()
         if len(request.inputs.msgs) == 1 and is_plain_greeting(r.last_user):
             r.suggestion_target = None
         else:
-            r.suggestion_target = (r.assistant_info.id, r.model_id)
+            r.suggestion_target = (provider_step.assistant_info.id, r.model_id)
         from models.message import id_to_iso
         r.last_assistant_msg = MessageWithParts(
-            id=r.assistant_info.id,
+            id=provider_step.assistant_info.id,
             session_id=r.session_id,
             role="assistant",
             parts=[],
-            created_at=id_to_iso(r.assistant_info.id),
+            created_at=id_to_iso(provider_step.assistant_info.id),
         )
         from agent.inbox import has_pending_next_step
         if reply.continue_reply and r.completed:
@@ -2719,15 +2740,6 @@ _REQUEST_PHASES = (
     _record_input_calls,
     _measure_tool_payload,
     _size_step_request,
-)
-#: Dispatch and settlement of the planned request, after ``_open_assistant_step``.
-_STEP_PHASES = (
-    _run_provider_step,
-    _close_failed_step,
-    _apply_step_result,
-    _finish_step,
-    _record_step_reply,
-    _next_step,
 )
 
 

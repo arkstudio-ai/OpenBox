@@ -245,6 +245,8 @@ async def test_order_idempotency_and_workspace_api_isolation(account, payment_ad
 
 async def test_stream_cancellation_and_error_after_usage_are_metered(account, monkeypatch):
     from agent.model import llm
+    from tests.support.model_routes import route_to_responses
+    route_to_responses(monkeypatch)
     user, session = account
 
     async def fake(*args, **kwargs):
@@ -265,6 +267,8 @@ async def test_stream_cancellation_and_error_after_usage_are_metered(account, mo
 
 async def test_stream_deadline_settles_observed_usage_once(account, monkeypatch):
     import asyncio
+    from tests.support.model_routes import route_to_responses
+    route_to_responses(monkeypatch)
     from agent.model import llm
     from agent.model.stream_deadline import StreamLimits, ModelResponseDeadline
     user, session = account

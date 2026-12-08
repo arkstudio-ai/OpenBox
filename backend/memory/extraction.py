@@ -310,7 +310,8 @@ class ConfiguredMemoryExtractor:
 
     async def __call__(self, frozen: ExtractionInput) -> ExtractionResult:
         from core.config import get_config
-        from agent.model.llm import provider_kwargs, _needs_responses_api, _model_family
+        from agent.model.llm import provider_kwargs, _model_family
+        from agent.model.profile import model_profile
         config = get_config()
         memory = getattr(config, "memory", None)
         model = self.model or getattr(memory, "extract_model", "") or config.model
@@ -330,7 +331,7 @@ class ConfiguredMemoryExtractor:
                          "text": source["body"]} for index, source in enumerate(frozen.sources)],
         }, ensure_ascii=False)
         bare_model = model.split("/", 1)[-1]
-        is_responses = _needs_responses_api(model)
+        is_responses = model_profile(model).channel == "responses"
         if is_responses:
             root = base_url if base_url.endswith("/v1") else f"{base_url}/v1"
             url = f"{root}/responses"

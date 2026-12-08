@@ -79,9 +79,9 @@ def count_payload(value: Any, *, model_id: str = "") -> int:
 
 
 def _wire_messages(model_id: str, messages: list[dict], prefix: RequestPrefix) -> tuple[ToolDialect, dict]:
-    from agent.model.llm import _needs_responses_api, build_litellm_messages, build_responses_input
+    from agent.model.llm import build_litellm_messages, build_responses_input, model_profile
 
-    if _needs_responses_api(model_id):
+    if model_profile(model_id).tool_dialect == "responses":
         return "responses", {"input": build_responses_input(messages, prefix.system)}
     return "litellm", {"messages": build_litellm_messages(prefix.system, messages, model_id)}
 

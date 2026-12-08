@@ -5,7 +5,7 @@ it; a failed or superseded generation falls back to the message's first
 line, or is skipped. Moved out of ``agent/loop.py`` unchanged; the loop
 re-exports these names (4bb0d546:docs/kernel-refactor/core-split.md).
 """
-from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+from core.config import PRODUCT_CHAT_MODEL
 from core.log import create_logger
 from models.message import MessageWithParts
 from session.session import set_session_title
@@ -36,13 +36,9 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         # Try LLM-based title generation
         try:
-            model_id, effort = PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
-            if route is not None:
-                # A routed model keeps its own reasoning default.
-                model_id, effort = route.step(user_msg).model_id, None
-            title = await _generate_title_with_llm(
-                text, model_id=model_id, session_id=session_id, user_id=user_id, reasoning_effort=effort,
-            )
+            # A routed conversation titles on its route's model, at that model's own reasoning default.
+            model_id = PRODUCT_CHAT_MODEL if route is None else route.step(user_msg).model_id
+            title = await _generate_title_with_llm(text, model_id=model_id, session_id=session_id, user_id=user_id)
         except Exception as e:
             from question.runtime import RunRevoked
             if isinstance(e, RunRevoked):
@@ -68,36 +64,28 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
 async def _generate_title_with_llm(
     user_text: str, *, model_id: str, session_id: str = "", user_id: str = "",
-    reasoning_effort: str | None = PRODUCT_CHAT_VARIANT,
 ) -> str | None:
-    """Generate a session title with ``model_id``.
+    """Generate a session title with ``model_id``, at its profile's default reasoning.
 
-    No max_tokens limit — thinking models need space for reasoning before content.
+    The model's own output allowance: a thinking model needs room to reason before it writes.
     """
     try:
-        import litellm
-        litellm.drop_params = True
-        from agent.model.llm import provider_kwargs, metered_completion
+        from agent.model.llm import complete
         from tool.framework.tool import ToolContext
 
-        provider = provider_kwargs(model_id)
-
-        response = await metered_completion(
-            ctx=ToolContext(session_id=session_id, user_id=user_id), billing_kind="title",
-            model=model_id,
-            messages=[
+        reply = await complete(
+            model_id, ToolContext(session_id=session_id, user_id=user_id),
+            [
                 {"role": "user", "content": (
                     "Generate a short title (max 10 words) for this conversation based on the user's message below. "
                     "Reply with ONLY the title text, nothing else. No quotes, no explanation.\n\n"
                     f"User message: {user_text[:500]}"
                 )},
             ],
-            temperature=0.6,
-            **({"extra_body": {"reasoning_effort": reasoning_effort}} if reasoning_effort else {}),
-            **provider,
+            billing_kind="title",
         )
 
-        title = (response.choices[0].message.content or "").strip()
+        title = reply.text.strip()
         # Clean up: remove thinking tags, quotes, get first non-empty line
         import re
         title = re.sub(r"<think>[\s\S]*?</think>\s*", "", title)

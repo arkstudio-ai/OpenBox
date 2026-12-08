@@ -371,7 +371,7 @@ async def test_judge_preserves_run_fences_instead_of_turning_them_into_kill(monk
     }[failure]()
     monkeypatch.setattr(config, "get_config", lambda: SimpleNamespace(model="fixture"))
     monkeypatch.setattr(llm, "provider_kwargs", lambda model: {})
-    monkeypatch.setattr(llm, "metered_completion", AsyncMock(side_effect=error))
+    monkeypatch.setattr(llm, "complete", AsyncMock(side_effect=error))
 
     if failure == "provider_error":
         # A failed call is no evidence the command hangs; MAX_IDLE_JUDGES bounds the wait.
@@ -388,11 +388,9 @@ def _judge_answers(monkeypatch, content, model="openai/gpt-6.2-sol"):
 
     settings = config.OpenBoxConfig()
     settings.model = model
-    completion = AsyncMock(return_value=SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=content))]))
+    completion = AsyncMock(return_value=llm.Completion(content or "", (), "stop", {}))
     monkeypatch.setattr(config, "get_config", lambda: settings)
-    monkeypatch.setattr(llm, "provider_kwargs", lambda model: {})
-    monkeypatch.setattr(llm, "metered_completion", completion)
+    monkeypatch.setattr(llm, "complete", completion)
     return completion
 
 
@@ -413,19 +411,22 @@ async def test_a_clear_judgment_is_followed(monkeypatch, content, decision):
 
 
 async def test_the_pinned_reasoning_model_is_asked_like_its_other_calls(monkeypatch):
+    from agent.model import llm
     from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
     completion = _judge_answers(monkeypatch, "wait", PRODUCT_CHAT_MODEL)
     await bash._judge_idle_command("fixture", "", 60, 60)
     kwargs = completion.await_args.kwargs
     # Its profile offers one effort, sent as session titles send it, and the
     # reasoning gets room before the one-word answer.
-    assert kwargs["extra_body"] == {"reasoning_effort": PRODUCT_CHAT_VARIANT}
-    assert kwargs["max_tokens"] >= bash.JUDGE_OUTPUT_TOKENS
-    assert "temperature" not in kwargs
+    assert llm._get_variant_kwargs(PRODUCT_CHAT_MODEL, kwargs["variant"]) == {"reasoning_effort": PRODUCT_CHAT_VARIANT}
+    assert llm.request_output_tokens(PRODUCT_CHAT_MODEL, kwargs["variant"], kwargs["max_output_tokens"]) \
+        >= bash.JUDGE_OUTPUT_TOKENS
+    assert kwargs["billing_kind"] == "bash_judge"
 
 
 async def test_a_model_with_a_lighter_effort_is_asked_for_it(monkeypatch):
+    from agent.model import llm
     completion = _judge_answers(monkeypatch, "wait", "deepseek/deepseek-v4-flash")
     await bash._judge_idle_command("fixture", "", 60, 60)
     kwargs = completion.await_args.kwargs
-    assert kwargs["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert llm._get_variant_kwargs("deepseek/deepseek-v4-flash", kwargs["variant"]) == {"thinking": {"type": "disabled"}}

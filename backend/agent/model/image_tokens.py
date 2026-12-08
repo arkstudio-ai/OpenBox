@@ -28,21 +28,13 @@ class TileProfile:
         return self.base + self.tile * ((short + 511) // 512) * ((long + 511) // 512)
 
 
-# OpenAI Images and vision, "Tile-based image tokenization"
-# https://developers.openai.com/api/docs/guides/images-vision#tile-based-image-tokenization
-_OPENAI_TILES = {
-    "openai/gpt-4o": TileProfile(85, 170),
-    "openai/gpt-4.1": TileProfile(85, 170),
-    "openai/gpt-4o-mini": TileProfile(2833, 5667),
-    "openai/gpt-5.1": TileProfile(70, 140),
-}
-
-
 def route_image_profile(model_id: str, *, provider_kwargs: Mapping | None = None) -> TileProfile | None:
-    profile = _OPENAI_TILES.get(model_id)
+    """The model's tile rule (``ModelProfile.image_token_rule``), on the plain official route only."""
+    from agent.model import llm
+
+    profile = llm.model_profile(model_id).image_token_rule
     if profile is None:
         return None
-    from agent.model import llm
 
     options = llm.provider_kwargs(model_id) if provider_kwargs is None else provider_kwargs
     # LiteLLM provider options can override the model, client, body or endpoint.

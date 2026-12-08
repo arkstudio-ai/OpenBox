@@ -208,15 +208,14 @@ def resolve_partner_turn(
 def route_reasoning(model_id: str):
     """The reasoning an API-key conversation chooses on ``model_id``; None keeps the model's own.
 
-    The product chat model is pinned to one effort for consumer chat; the
-    partner contract offers low to xhigh on it, xhigh by default.
+    A product tier pins its model to one effort for consumer chat; the
+    partner contract lifts the pin, offering every effort the model's profile
+    lists (low to xhigh on the product chat model), xhigh by default.
     """
-    from agent.extensions import ReasoningProfile
-    from core.config import PRODUCT_CHAT_MODEL
+    from agent.model.profile import model_profile
 
-    if model_id.split("/", 1)[-1].lower() != PRODUCT_CHAT_MODEL.split("/", 1)[-1].lower():
-        return None
-    return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
+    reasoning = model_profile(model_id).reasoning
+    return reasoning.unpinned("xhigh") if reasoning.pinned else None
 
 
 @dataclass(frozen=True)

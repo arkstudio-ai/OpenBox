@@ -1,7 +1,7 @@
-"""The model adapter interface, the capability table and the logic both channels share.
+"""The model adapter interface, the model profile and the logic both channels share.
 
 The wire itself is pinned by test_model_adapter_wire.py; these check the
-pieces: what the table says about a model, the shared end-of-stream and
+pieces: what the profile says about a model, the shared end-of-stream and
 tool-call rules, error codes, and that closing the facade stream closes the
 adapter's at once.
 """
@@ -23,7 +23,8 @@ from agent.model.adapter import (
     settle_finish,
     tool_call_event,
 )
-from agent.model.capabilities import model_capabilities, prompt_cache_markers
+from agent.model.capabilities import prompt_cache_markers
+from agent.model.profile import model_profile
 from agent.model.chat import CHAT_COMPLETIONS
 from agent.model.responses import RESPONSES
 
@@ -36,41 +37,48 @@ def _default_config(monkeypatch):
     return config
 
 
-# -- The capability table --------------------------------------------------------
+# -- The profile ------------------------------------------------------------------
 
 @pytest.mark.parametrize("model_id,row", [
-    ("openai/gpt-5.4", dict(provider="openai", family="gpt5", channel="responses", max_output_tokens=128_000,
-                            openai_compatible=True, reasoning_in_extra_body=True, native_tool_search=True,
-                            cache_markers=False, cache_key_param=True)),
-    ("openai/gpt-5-mini", dict(channel="responses", max_output_tokens=64_000)),
-    ("azure/gpt-5.2-pro", dict(provider="openai", channel="responses", max_output_tokens=128_000)),
-    ("openai/qwen3.8-flash", dict(provider="openai", family="qwen", channel="litellm",
-                                  max_output_tokens=32_000, reasoning_in_extra_body=True,
-                                  native_tool_search=False, cache_key_param=True, cache_markers=False)),
-    ("deepseek/deepseek-v4-flash", dict(provider="deepseek", family="deepseek", channel="litellm",
-                                        openai_compatible=False, reasoning_in_extra_body=True,
-                                        cache_key_param=False, image_input=False)),
-    ("anthropic/claude-opus-5", dict(provider="anthropic", family="claude", channel="litellm",
-                                     reasoning_in_extra_body=False, cache_markers=True, cache_key_param=False,
-                                     context_window=1_000_000)),
-    ("openai/claude-opus-5", dict(provider="openai", family="claude", cache_markers=False, cache_key_param=True)),
-    ("bedrock/anthropic.claude-3-5-sonnet", dict(provider="anthropic", cache_markers=True)),
-    ("gemini/gemini-3.1-pro", dict(provider="gemini", family="gemini", reasoning_in_extra_body=False)),
-    ("openrouter/meta-llama-4", dict(provider="unknown", family="", channel="litellm", cache_markers=False,
-                                     cache_key_param=False, max_output_tokens=32_000)),
+    ("openai/gpt-5.4", dict(channel="litellm", tool_dialect="litellm", max_output=128_000,
+                            openai_compatible=True, reasoning_in_extra_body=True, cache_mode="key",
+                            prefers_patch=True)),
+    ("openai/gpt-5-mini", dict(channel="litellm", max_output=64_000)),
+    ("azure/gpt-5.2-pro", dict(channel="litellm", max_output=128_000, openai_compatible=True)),
+    ("openai/qwen3.8-flash", dict(channel="litellm", max_output=32_000, reasoning_in_extra_body=True,
+                                  cache_mode="key", slow=True)),
+    ("deepseek/deepseek-v4-flash", dict(channel="litellm", openai_compatible=False, reasoning_in_extra_body=True,
+                                        cache_mode="none", vision=False)),
+    ("anthropic/claude-opus-5", dict(channel="litellm", reasoning_in_extra_body=False, cache_mode="markers",
+                                     context_limit=1_000_000)),
+    ("openai/claude-opus-5", dict(cache_mode="key")),
+    ("bedrock/anthropic.claude-3-5-sonnet", dict(cache_mode="markers")),
+    ("gemini/gemini-3.1-pro", dict(reasoning_in_extra_body=False, cache_mode="none")),
+    ("openrouter/meta-llama-4", dict(channel="litellm", cache_mode="none", max_output=32_000, slow=False)),
 ])
-def test_capability_rows(model_id, row):
-    capabilities = model_capabilities(model_id)
-    assert capabilities.tool_calling is True
-    assert {field: getattr(capabilities, field) for field in row} == row
+def test_seeded_profile_rows(model_id, row):
+    profile = model_profile(model_id)
+    assert {field: getattr(profile, field) for field in row} == row
+    assert profile.declared == frozenset()
 
 
-def test_reasoning_and_output_rows_are_the_facade_values():
-    for model_id in ("openai/gpt-5.4", "openai/qwen3.8-flash", "anthropic/claude-sonnet-4-20250514"):
-        capabilities = model_capabilities(model_id)
-        assert capabilities.reasoning == llm.reasoning_profile(model_id)
-        assert capabilities.max_output_tokens == llm._get_max_output_tokens(model_id)
-        assert capabilities.channel == llm.tool_dialect_for_model(model_id)
+def test_the_channel_is_declared_and_never_read_from_the_id(_default_config):
+    """No GPT-5 name sends a request through the Responses API; a declared channel does (待拍板 6)."""
+    from core.config import ModelConfig
+    _default_config.models = [ModelConfig(id="openai/gpt-5.4", channel="responses"),
+                              ModelConfig(id="openai/qwen3.8-flash", channel="responses")]
+    for model_id in ("openai/gpt-5.4", "openai/qwen3.8-flash"):
+        profile = model_profile(model_id)
+        assert (profile.channel, profile.tool_dialect, profile.cache_mode) == ("responses", "responses", "key")
+        assert "channel" in profile.declared
+    assert model_profile("openai/gpt-5.6-luna").channel == "litellm"
+
+
+def test_the_pinned_route_states_chat_completions():
+    from core.config import PRODUCT_CHAT_MODEL
+    profile = model_profile(PRODUCT_CHAT_MODEL)
+    assert (profile.channel, profile.max_output, profile.context_limit) == ("litellm", 128_000, 1_050_000)
+    assert {"channel", "max_output", "context_limit", "reasoning"} <= profile.declared
 
 
 def test_configuration_wins_where_it_exists(_default_config):
@@ -78,10 +86,20 @@ def test_configuration_wins_where_it_exists(_default_config):
     _default_config.models = [ModelConfig(id="deepseek/deepseek-v4-flash", max_tokens=4000,
                                           context_limit=64_000, vision=True),
                               ModelConfig(id="openai/gpt-5.4", max_tokens=500_000)]
-    lowered = model_capabilities("deepseek/deepseek-v4-flash")
-    assert (lowered.max_output_tokens, lowered.context_window, lowered.image_input) == (4000, 64_000, True)
-    # max_tokens only lowers the built-in allowance.
-    assert model_capabilities("openai/gpt-5.4").max_output_tokens == 128_000
+    lowered = model_profile("deepseek/deepseek-v4-flash")
+    assert (lowered.max_output, lowered.context_limit, lowered.vision) == (4000, 64_000, True)
+    # A declared allowance is sent as declared, above the id's allowance too.
+    assert model_profile("openai/gpt-5.4").max_output == 500_000
+
+
+def test_seeding_is_logged_once_per_model(monkeypatch):
+    from agent.model import capabilities
+    lines = []
+    monkeypatch.setattr(capabilities.log, "info", lambda message, *args: lines.append(message % args))
+    capabilities._SEEDED.discard("openrouter/once-model")
+    model_profile("openrouter/once-model")
+    model_profile("openrouter/once-model")
+    assert len(lines) == 1 and "openrouter/once-model" in lines[0] and "max_output" in lines[0]
 
 
 @pytest.mark.parametrize("model_id,expected", [
@@ -90,7 +108,74 @@ def test_configuration_wins_where_it_exists(_default_config):
     ("openai/gpt-5.1-codex", 64_000), ("anthropic/claude-opus-5", 32_000), ("gpt-4o", 32_000),
 ])
 def test_builtin_output_allowance(model_id, expected):
-    assert model_capabilities(model_id).max_output_tokens == expected
+    assert model_profile(model_id).max_output == expected
+
+
+def test_former_name_checks_follow_the_profile(monkeypatch):
+    """Vision, the editor, image tokens, deadlines, caching and the tool dialect read the profile.
+
+    The profile below says the opposite of what the id's rules would, so a
+    caller that still tested the id would answer differently.
+    """
+    from dataclasses import replace
+
+    from agent.caching import apply_caching
+    from agent.model import capabilities
+    from agent.model.image_tokens import TileProfile, route_image_profile
+    from agent.model.stream_deadline import limits_for
+    from agent.tools.exposure import preferred_editor_id
+    from agent.vision import supports_vision
+
+    model = "openai/gpt-5.4"
+    seeded = capabilities.seed_profile
+    tiles = TileProfile(1, 2)
+    monkeypatch.setattr(capabilities, "seed_profile", lambda model_id, declared=None: replace(
+        seeded(model_id, declared), vision=False, prefers_patch=False,
+        image_token_rule=tiles, slow=True, cache_mode="markers", tool_dialect="responses"))
+
+    assert supports_vision(model) is False
+    assert preferred_editor_id(model, {"edit", "apply_patch"}) == "edit"
+    assert route_image_profile(model, provider_kwargs={"api_base": llm.OPENAI_DEFAULT_API_BASE}) is tiles
+    assert limits_for(model, None, "chat").total == 600
+    assert "cache_control" in str(apply_caching([{"role": "system", "content": "s"}], model))
+    assert llm.provider_tool_binding(model, provider_to_canonical={}).dialect == "responses"
+
+
+async def test_a_registered_adapter_serves_the_channel_a_profile_names(monkeypatch):
+    """``add_model_adapter(channel, adapter)``: the profile's channel picks the adapter, never the id."""
+    from agent.extensions import IncompleteRegistration, KernelExtensions, use
+    from agent.model import profile as profiles
+    from tool.framework.tool import ToolContext
+
+    sent = []
+
+    class Echo:
+        channel = "echo"
+
+        async def stream(self, request, run):
+            sent.append((request.model_id, request.profile.channel, request.output_tokens))
+            yield {"type": "text_delta", "text": "hi"}
+            yield {"type": "finish", "reason": "stop", "usage": {}}
+
+    channels = {"test/echo": "echo", "openai/gpt-5.4": "echo", "test/lost": "nowhere"}
+    declared = profiles.declared_fields
+    monkeypatch.setattr(profiles, "declared_fields", lambda model_id: {
+        **declared(model_id), **({"channel": channels[model_id]} if model_id in channels else {})})
+    registry = KernelExtensions()
+    registry.add_model_adapter("echo", Echo())
+    with pytest.raises(ValueError, match="already registered"):
+        registry.add_model_adapter("echo", Echo())
+    with pytest.raises(IncompleteRegistration):
+        registry.add_model_adapter("mute", object())
+    ctx = ToolContext(session_id="s", user_id="u")
+    with use(registry):
+        for model_id in ("test/echo", "openai/gpt-5.4"):
+            reply = await llm.complete(model_id, ctx, [{"role": "user", "content": "x"}], billing_kind="chat",
+                                       metered=False, max_output_tokens=512)
+            assert (reply.text, reply.finish_reason) == ("hi", "stop")
+        with pytest.raises(ValueError, match="no model adapter serves channel 'nowhere'"):
+            await llm.complete("test/lost", ctx, [], billing_kind="chat", metered=False)
+    assert sent == [("test/echo", "echo", 512), ("openai/gpt-5.4", "echo", 512)]
 
 
 @pytest.mark.parametrize("model_id,expected", [
@@ -179,10 +264,13 @@ def test_a_request_is_resolved_through_the_facade_names(monkeypatch):
     """Replacing agent.model.llm's resolution names still changes what is sent."""
     monkeypatch.setattr(llm, "provider_kwargs", lambda _model: {"api_key": "patched"})
     monkeypatch.setattr(llm, "_get_variant_kwargs", lambda *_args: {"reasoning_effort": "low"})
-    monkeypatch.setattr(llm, "_get_max_output_tokens", lambda _model: 123)
+    from dataclasses import replace
+    profile = replace(model_profile("openai/gpt-4o"), max_output=123)
+    monkeypatch.setattr(llm, "model_profile", lambda _model: profile)
     request = _request("openai/gpt-4o")
     assert (request.provider_kwargs, request.variant_kwargs, request.output_tokens) == (
         {"api_key": "patched"}, {"reasoning_effort": "low"}, 123)
+    assert request.profile is profile
 
 
 # -- Shared rules ------------------------------------------------------------------
@@ -329,36 +417,14 @@ async def test_closing_the_facade_stream_closes_the_responses_request_at_once(mo
 
 
 def test_old_import_paths_still_resolve():
-    from agent.model.llm import (
-        OUTPUT_TOKEN_MAX,
-        RESPONSES_API_VERSION,
-        THINKING_OUTPUT_RESERVE,
-        TRUNCATED_REPLY_NOTE,
-        _FC_ID_OK,
-        OutputLimitReached as LegacyOutputLimitReached,
-        ReasoningProfile,
-        _detect_provider,
-        _get_max_output_tokens,
-        provider_kwargs,
-        _get_variant_kwargs,
-        _model_family,
-        _needs_responses_api,
-        _stream_litellm_direct,
-        _stream_responses_api,
-        build_litellm_messages,
-        build_responses_input,
-        ensure_fc_id,
-        history_has_tool_calls,
-        metered_completion,
-        provider_api_base,
-        provider_tool_binding,
-        reasoning_profile,
-        request_output_tokens,
-        request_timeout,
-        resolved_subagent_provider_binding,
-        responses_event_error,
-        stream_llm,
-        tool_dialect_for_model,
+    from agent.model.llm import (  # noqa: F401
+        OUTPUT_TOKEN_MAX, RESPONSES_API_VERSION, THINKING_OUTPUT_RESERVE, TRUNCATED_REPLY_NOTE, _FC_ID_OK,
+        OutputLimitReached as LegacyOutputLimitReached, ReasoningProfile, _detect_provider,
+        provider_kwargs, _get_variant_kwargs, _model_family,
+        _stream_litellm_direct, _stream_responses_api, build_litellm_messages,
+        build_responses_input, ensure_fc_id, history_has_tool_calls,
+        provider_api_base, provider_tool_binding, reasoning_profile, request_output_tokens,
+        request_timeout, resolved_subagent_provider_binding, responses_event_error, stream_llm,
         validate_reasoning_variant,
     )
     assert LegacyOutputLimitReached is OutputLimitReached

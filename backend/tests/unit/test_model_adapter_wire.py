@@ -624,6 +624,8 @@ async def _prepare_litellm(case, monkeypatch):
 
 
 async def _prepare_responses(case, monkeypatch):
+    from tests.support.model_routes import route_to_responses
+    route_to_responses(monkeypatch)
     sent: list = []
     client = _Client(case["responses"], sent)
     monkeypatch.setattr("agent.model.gateway.responses_client", lambda: client)
@@ -1032,7 +1034,6 @@ async def test_stream_llm_keeps_observed_usage_on_deadline_or_sparse_finish(monk
     monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=meter))
     monkeypatch.setattr(llm, "capture_billing", AsyncMock())
     monkeypatch.setattr(llm, "active_request", lambda _ctx: None)
-    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
 
     async def provider(*args, **kwargs):
         yield {"type": "usage", "usage": usage}
@@ -1091,7 +1092,6 @@ async def test_metered_finish_distinguishes_missing_counts_from_zero_and_fees(mo
     monkeypatch.setattr(llm, "_start_meter", AsyncMock(return_value=Meter()))
     monkeypatch.setattr(llm, "capture_billing", AsyncMock())
     monkeypatch.setattr(llm, "active_request", lambda _ctx: None)
-    monkeypatch.setattr(llm, "_needs_responses_api", lambda _model: False)
     monkeypatch.setattr(llm, "_stream_litellm_direct", provider)
     events = [e async for e in llm.stream_llm(None, [], [], {}, "test/chat", ctx)]
     assert events == [{"type": "finish", "reason": "stop", "usage": expected}]

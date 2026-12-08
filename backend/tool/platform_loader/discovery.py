@@ -365,6 +365,7 @@ def _validated_execute(tool: ToolInfo, *, typed_arguments: bool):
             return ToolResult(
                 title=f"Invalid input for {tool_id}",
                 output=f"Parameter validation error: {exc}",
+                metadata={"error": True, "error_code": "invalid_arguments"},
             )
         call_args: BaseModel | dict[str, Any]
         if typed_arguments:

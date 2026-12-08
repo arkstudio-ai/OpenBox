@@ -18,6 +18,7 @@ from agent.tool_resolution import (
 )
 from permission.permission import Rule
 from tests.unit.test_durable_questions import state  # noqa: F401
+from tests.unit.test_processor_tool_concurrency import processor_spy  # noqa: F401
 from mcp.catalogue import build_bindings, build_meta_search_index, _canonical_tool_id, _clear_mcp_normalization_cache
 from tool.mcp_tool import (
     MCP_CANONICAL_PREFIX,
@@ -263,7 +264,8 @@ async def test_resource_body_is_safely_bounded_without_copying_blob_or_unknown_c
     assert text_marker in result.output
     assert blob_secret not in result.output
     assert unknown_secret not in result.output
-    assert "MCP resource output truncated" in result.output
+    # The dispatcher's common limit, not a resource-specific one.
+    assert "omitted from the middle of this output" in result.output
     assert len(result.output.encode("utf-8")) <= MAX_BYTES
     assert result.output.count("\n") + 1 <= MAX_LINES
     assert sandbox.reads == 1
@@ -928,9 +930,10 @@ async def test_meta_connect_failure_never_reflects_unbounded_raw_identity():
     assert target_id in result.title + result.output
     assert len(result.title.encode("utf-8")) <= MCP_FAILURE_IDENTITY_CHARS + 40
     assert len(result.output.encode("utf-8")) <= MCP_FAILURE_MAX_BYTES
-    assert result.metadata == {
+    assert {key: value for key, value in result.metadata.items() if key != "duration"} == {
         "truncated": True,
         "identity_redacted": True,
+        "error": True,
     }
     assert sandbox.calls == [(target["server"], target["name"], {})]
 
@@ -1037,12 +1040,17 @@ async def test_meta_index_never_leaks_or_executes_denied_tool():
     )
 
     assert sentinel not in found.title + found.output + str(found.metadata)
-    assert guessed.metadata["blocked"] is True
+    assert guessed.metadata["error_code"] == "invalid_arguments"
+    assert sentinel not in guessed.title + guessed.output
     assert sandbox.calls == []
 
 
 @pytest.mark.parametrize("meta", [False, True], ids=["direct", "discovered"])
-async def test_declared_mcp_schema_blocks_the_entire_batch_before_dispatch(meta):
+async def test_declared_mcp_schema_blocks_the_entire_batch_before_dispatch(state, meta):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question.runtime import now
     from tool.framework.batch import batch_tool
 
     target = _raw_tool(0)
@@ -1054,7 +1062,18 @@ async def test_declared_mcp_schema_blocks_the_entire_batch_before_dispatch(meta)
     }
     sandbox = Sandbox([target, *([_raw_tool(i) for i in range(1, 41)] if meta else [])])
     tools = await create_mcp_tools(sandbox, [], agent_id="build")
-    ctx = _ctx(sandbox, _tool_execution_lookup=tools)
+    ctx = _ctx(sandbox, session_id="s1", user_id="u1", message_id="m-mcp-schema", _tool_execution_lookup=tools)
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+    hooks = ToolHooks("s1", "u1")
+    hooks.authorize_tool = lambda *_args, **_kwargs: _allow()
+    batches = iter(range(100))
+
+    async def run_batch(invocations):
+        ctx.part_id = f"batch-{next(batches)}"
+        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+        return await batch_tool.execute({"invocations": invocations}, ctx)
+
     identity = _canonical_tool_id("srv", target["name"])
     name = "mcp_call_tool" if meta else next(iter(tools))
 
@@ -1064,24 +1083,23 @@ async def test_declared_mcp_schema_blocks_the_entire_batch_before_dispatch(meta)
 
     valid = {"value": 1, "note": None}
     if meta:
-        guessed = await batch_tool.execute({"invocations": [invocation({})]}, ctx)
+        guessed = await run_batch([invocation({})])
         assert "Use mcp_find_tool first" in guessed.output
         assert sandbox.calls == []
         found = await tools["mcp_find_tool"].execute({"query": target["name"]}, ctx)
         assert identity in found.output
     for invalid in ({"note": None}, {"value": "1", "note": None}, {"value": 3, "note": None}):
-        result = await batch_tool.execute({"invocations": [invocation(valid), invocation(invalid)]}, ctx)
+        result = await run_batch([invocation(valid), invocation(invalid)])
         assert result.metadata["failed_count"] == 2
         assert "Invalid input" in result.output
         assert sandbox.calls == []
-    result = await batch_tool.execute({"invocations": [invocation(valid)]}, ctx)
+    result = await run_batch([invocation(valid)])
     assert result.metadata["completed_count"] == 1
     assert sandbox.calls == [("srv", target["name"], valid)]
 
 
-@pytest.mark.parametrize("durable", [False, True])
 @pytest.mark.parametrize("deny_second", [False, True])
-async def test_batch_grants_exact_mcp_arguments_before_first_send(state, durable, deny_second):
+async def test_batch_grants_exact_mcp_arguments_before_first_send(state, deny_second):
     from agent.tools.nested_runtime import NestedToolRuntime
     from db.base import get_db_session
     from db.models.message import Message
@@ -1103,13 +1121,12 @@ async def test_batch_grants_exact_mcp_arguments_before_first_send(state, durable
         return None
 
     ctx = _ctx(sandbox, authorize, session_id="s1", user_id="u1", _tool_execution_lookup=tools)
-    if durable:
-        ctx.message_id, ctx.part_id = "m-mcp-batch", "parent"
-        async with get_db_session() as db:
-            db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
-        hooks = ToolHooks("s1", "u1")
-        hooks.authorize_tool = authorize
-        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+    ctx.message_id, ctx.part_id = "m-mcp-batch", "parent"
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+    hooks = ToolHooks("s1", "u1")
+    hooks.authorize_tool = authorize
+    ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
     children = []
     for name, identity in zip(names, ids, strict=True):
         found = await tools["mcp_find_tool"].execute({"query": name}, ctx)
@@ -1157,15 +1174,18 @@ async def test_meta_call_requires_exact_discovery_and_authorizes_canonical_args(
         authorized.append((tool_id, arguments))
         return None
 
-    ctx = _ctx(sandbox, authorize)
-    guessed = await tools["mcp_call_tool"].execute(
-        {"canonical_id": target_id, "arguments": {"value": "before"}}, ctx
-    )
-    fuzzy = await tools["mcp_call_tool"].execute(
-        {"canonical_id": "search_fixture_17", "arguments": {}}, ctx
-    )
-    assert guessed.metadata["blocked"] is True
-    assert fuzzy.metadata["blocked"] is True
+    ctx = _ctx(sandbox)
+    hooks = ToolHooks("session-a", "user-a")
+    hooks.authorize_tool = authorize
+    call = tools["mcp_call_tool"]
+
+    def dispatch(arguments):
+        return hooks.wrap_execute(call.id, call.execute, arguments, ctx, tool_info=call)
+
+    guessed = await dispatch({"canonical_id": target_id, "arguments": {"value": "before"}})
+    fuzzy = await dispatch({"canonical_id": "search_fixture_17", "arguments": {}})
+    assert "Use mcp_find_tool first" in guessed.output
+    assert guessed.metadata["error_code"] == fuzzy.metadata["error_code"] == "invalid_arguments"
     assert sandbox.calls == []
     assert authorized == []
 
@@ -1173,16 +1193,12 @@ async def test_meta_call_requires_exact_discovery_and_authorizes_canonical_args(
         {"query": "fixture_17", "server": "srv"}, ctx
     )
     assert target_id in found.output
-    result = await tools["mcp_call_tool"].execute(
-        {
-            "canonical_id": target_id,
-            "arguments": {"value": "after", "drop": None},
-        },
-        ctx,
-    )
+    sent = {"canonical_id": target_id, "arguments": {"value": "after", "drop": None}}
+    result = await dispatch(sent)
 
     assert result.metadata.get("blocked") is not True
-    assert authorized == [(target_id, {"value": "after"})]
+    # The meta tool's own permission, then the discovered tool's, once, on what is sent.
+    assert authorized == [("mcp_call_tool", sent), (target_id, {"value": "after"})]
     assert sandbox.calls == [("srv", "search_fixture_17", {"value": "after"})]
 
 
@@ -1474,32 +1490,32 @@ async def test_success_and_failure_logs_never_contain_argument_values(monkeypatc
     assert any("argument_count=1" in message for message in messages)
 
 
-@pytest.mark.parametrize("meta", [False, True])
-async def test_large_result_can_be_read_from_the_bound_files_even_with_long_lines(meta):
-    from agent.execution_space import BoundExecutionSpace, using_execution_space
-    from tool.builtin.read import read_tool
+@pytest.mark.parametrize("overflow", [False, True], ids=["switch_off", "switch_on"])
+@pytest.mark.parametrize("meta", [False, True], ids=["direct", "discovered"])
+async def test_a_large_result_is_bounded_by_the_common_path_and_leaves_only_prunable_files(
+        meta, overflow, monkeypatch, tmp_path):
+    """Defect 16: MCP wrote tool_<ULID>.json beside a .txt view, whatever the
+    overflow switch said, and the prune deletes only tool_<ULID>.txt."""
+    import core.config as config_mod
+    import tool.truncation as truncation
+    from core.config import AgentTuningConfig, OpenBoxConfig
 
+    monkeypatch.setattr(truncation, "_data_dir", str(tmp_path))
+    monkeypatch.setattr(config_mod, "_config", OpenBoxConfig(
+        agent_tuning=AgentTuningConfig(tool_output_overflow_in_sandbox=overflow)))
     remote_result = {"isError": True, "content": [{"type": "text", "text": "剧本" * MAX_BYTES}]}
     raw = json.dumps(remote_result, ensure_ascii=False)
 
     class Remote(Sandbox):
+        contents: dict[str, str] = {}
+
         async def call_mcp_tool(self, *args):
             return remote_result
 
-        async def write_file(self, *args):
-            pytest.fail("MCP response went to the desktop instead of the bound file system")
-
-    class Files:
-        def __init__(self):
-            self.contents = {}
-
         async def write_file(self, path, content):
+            if not overflow:
+                pytest.fail("A result was written to the sandbox with the overflow switch off")
             self.contents[path] = content
-
-        async def read_file(self, path, offset, limit):
-            # Existing Action Servers clip individual lines at 2,000 characters.
-            lines = self.contents[path].split("\n")[offset:offset + limit]
-            return "\n".join(f"{idx}\t{line[:2000]}" for idx, line in enumerate(lines, offset + 1))
 
     sandbox = Remote([_raw_tool(i) for i in range(42 if meta else 1)])
     tools = await create_mcp_tools(sandbox, [], agent_id="build")
@@ -1511,49 +1527,148 @@ async def test_large_result_can_be_read_from_the_bound_files_even_with_long_line
         args = {"canonical_id": _canonical_tool_id("srv", "search_fixture_0"), "arguments": {}}
     else:
         call, = tools.values()
-    files = Files()
-    with using_execution_space(ctx, BoundExecutionSpace(files, None)):
-        result = await call.execute(args, ctx)
-        assert result.metadata == {"truncated": True, "error": True}
-        assert len(result.output.encode("utf-8")) <= MAX_BYTES
-        saved_path = result.output.split("Full output saved to: ")[1].splitlines()[0]
-        view_path = result.output.split("Use read with offset/limit on ")[1].split(".txt.")[0] + ".txt"
-        assert "/session-a/" in saved_path and files.contents[saved_path] == raw
-        chunks = []
-        for page in range(0, len(files.contents[view_path].splitlines()), 2):
-            read = await read_tool.execute({"file_path": view_path, "offset": page, "limit": 2}, ctx)
-            chunks.extend(line.partition("\t")[2] for line in read.output.splitlines())
-        assert "".join(chunks) == raw
+    hooks = ToolHooks("session-a", "user-a")
+    hooks.authorize_tool = lambda *_args, **_kwargs: _allow()
+    files = sandbox
+    files.contents = {}
+    result = await hooks.wrap_execute(call.id, call.execute, args, ctx, tool_info=call)
 
-        again = await call.execute(args, ctx)
-        assert saved_path not in again.output
+    assert result.metadata["truncated"] is True and result.metadata["error"] is True
+    assert len(result.output.encode("utf-8")) <= MAX_BYTES
+    assert "omitted from the middle of this output" in result.output
+    if not overflow:
+        assert files.contents == {}
+        return
+    # One file, named as the prune expects, holding the whole result.
+    path, = files.contents
+    directory, _, name = path.rpartition("/")
+    assert directory == f"{truncation.SANDBOX_OVERFLOW_DIR}/session-a"
+    assert truncation._OVERFLOW_FILE.fullmatch(name)
+    assert files.contents[path] == raw and path in result.output
 
 
-@pytest.mark.parametrize("failed_write", [1, 2])
-async def test_overflow_only_advertises_paths_that_were_written(failed_write, monkeypatch):
-    from agent.execution_space import BoundExecutionSpace, using_execution_space
-    from mcp.mcp_tool import _render_mcp_result
+# --- One dispatch path: validation, permission and failure (plan section 5) ---------
 
-    def forbidden_host_write(_raw):
-        pytest.fail("MCP overflow must not copy the payload to the host")
 
-    monkeypatch.setattr("tool.framework.truncation.save_full_output", forbidden_host_write)
+def _step_binding(tools: dict[str, ToolInfo]) -> dict:
+    """The step binding production builds: executors by canonical ID, wire names mapped to it."""
+    return {"execution_lookup": {info.canonical_id: info for info in tools.values()},
+            "provider_to_canonical": {name: info.canonical_id for name, info in tools.items()}}
 
-    class Files:
-        paths = []
 
-        async def write_file(self, path, content):
-            if len(self.paths) + 1 == failed_write:
-                raise OSError("volume unavailable")
-            self.paths.append(path)
+def _tool_call(name: str, args: dict, call_id: str = "mcp-call") -> list[dict]:
+    return [{"type": "tool_call", "tool": name, "args": args, "call_id": call_id, "invalid": False},
+            {"type": "finish", "reason": "tool_calls", "usage": {}}]
 
-    files = Files()
-    ctx = _ctx(Sandbox([]))
-    with using_execution_space(ctx, BoundExecutionSpace(files, None)):
-        result = await _render_mcp_result({"text": "a" * MAX_BYTES}, "tool", ctx)
-    assert result.metadata["truncated"]
-    assert "Use read" not in result.output
-    if files.paths:
-        assert result.output.endswith(files.paths[0])
+
+async def test_a_null_optional_argument_is_authorized_once_before_the_call_starts(monkeypatch, processor_spy):
+    """Defect 15: the hooks authorized the raw arguments, the executor dropped
+    the null optional one and authorized again, after TOOL_RUNNING."""
+    from tests.unit.test_processor_tool_concurrency import run_step, stream_of
+
+    target = _raw_tool(0, name="create_issue")
+    target["input_schema"] = {"type": "object", "required": ["title"],
+                              "properties": {"title": {"type": "string"}, "body": {"type": "string"}}}
+    sandbox = Sandbox([target])
+    tools = await create_mcp_tools(sandbox, [], agent_id="build")
+    (name, info), = tools.items()
+    _saves, events = processor_spy
+    grants = []
+
+    async def authorize(tool_id, args, **_kwargs):
+        grants.append((tool_id, args, [event for event, _ in events].count("tool.running")))
+        return None
+
+    hooks = ToolHooks("session", "user")
+    hooks.authorize_tool = authorize
+    ctx = _ctx(sandbox, session_id="session", user_id="user")
+    await run_step(monkeypatch, tools=tools, hooks=hooks, ctx=ctx, abort=asyncio.Event(),
+                   stream=stream_of(_tool_call(name, {"title": "t", "body": None})), **_step_binding(tools))
+
+    assert grants == [(info.canonical_id, {"title": "t"}, 0)]
+    assert sandbox.calls == [("srv", "create_issue", {"title": "t"})]
+
+
+@pytest.mark.parametrize(("names", "rule", "asks"), [
+    (["alpha"], "mcp_srv_alpha", True),
+    # A shared legacy name: an exact ask cannot pick one tool, a wildcard applies to all.
+    (["report.v1", "report/v1"], "mcp_srv_report_v1", False),
+    (["report.v1", "report/v1"], "mcp_srv_report_*", True),
+], ids=["unique", "shared_exact", "shared_wildcard"])
+async def test_a_legacy_name_ask_rule_asks_at_call_time(monkeypatch, processor_spy, names, rule, asks):
+    """Defect 13: the catalogue kept a tool under a legacy-name ask rule, then the
+    call was authorized under its canonical ID only, which the rule never named."""
+    from permission import permission as perm_mod
+    from tests.unit.test_processor_tool_concurrency import run_step, stream_of
+
+    asked = []
+
+    async def ask(*, permission, patterns, config_rules, **_kwargs):
+        if any(perm_mod.evaluate(permission, pattern, config_rules).action == "ask" for pattern in patterns):
+            asked.append(permission)
+            raise perm_mod.PermissionRejectedError()
+
+    monkeypatch.setattr(perm_mod, "ask", ask)
+    rules = [Rule(permission="*", pattern="*", action="allow"), Rule(permission=rule, pattern="*", action="ask")]
+    sandbox = Sandbox([_raw_tool(index, name=name) for index, name in enumerate(names)])
+    tools = await create_mcp_tools(sandbox, rules, agent_id="build")
+    name, info = next((name, info) for name, info in tools.items()
+                      if info.execute._mcp_raw_identity == ("srv", names[0]))
+    await run_step(monkeypatch, tools=tools, hooks=ToolHooks("session", "user", config_rules=rules),
+                   ctx=_ctx(sandbox, session_id="session", user_id="user"), abort=asyncio.Event(),
+                   stream=stream_of(_tool_call(name, {"value": "x"})), **_step_binding(tools))
+
+    assert asked == ([info.canonical_id] if asks else [])
+    assert sandbox.calls == ([] if asks else [("srv", names[0], {"value": "x"})])
+
+
+@pytest.mark.parametrize("meta", [False, True], ids=["direct", "discovered"])
+async def test_an_mcp_failure_ends_the_call_as_failed(meta):
+    """Defect 14: a timed-out or missing-sandbox MCP call ended as completed."""
+    import httpx
+
+    sandbox = Sandbox([_raw_tool(i) for i in range(41 if meta else 1)])
+    sandbox.raise_call = httpx.ReadTimeout("")
+    tools = await create_mcp_tools(sandbox, [], agent_id="build")
+    hooks = ToolHooks("session-a", "user-a")
+    hooks.authorize_tool = lambda *_args, **_kwargs: _allow()
+    ctx = _ctx(sandbox)
+    if meta:
+        await tools["mcp_find_tool"].execute({"query": "fixture_0"}, ctx)
+        call = tools["mcp_call_tool"]
+        args = {"canonical_id": _canonical_tool_id("srv", "search_fixture_0"), "arguments": {}}
     else:
-        assert "/tmp/" not in result.output
+        call, = tools.values()
+        args = {}
+
+    results = [await hooks.wrap_execute(call.id, call.execute, args, ctx, tool_info=call)]
+    assert "timed out" in results[0].output
+    if not meta:
+        # A discovered call is validated against the sandbox that discovered it.
+        results.append(await hooks.wrap_execute(call.id, call.execute, args, _ctx(None), tool_info=call))
+        assert "No sandbox available" in results[1].output
+    for result in results:
+        # Set only when the terminal event is the failed one (ToolDispatchOutcome.for_result).
+        assert result.metadata["error"] is True
+        assert result.metadata["failure_code"] == "tool_reported_error"
+
+
+@pytest.mark.parametrize("stop", ["revoked", "lease_lost"])
+async def test_an_mcp_call_reraises_a_stop_signal(stop):
+    """Defect 14: a revoked run or a lost lease during the MCP call became an
+    ordinary "MCP tool error" result, and the run went on to its next fence."""
+    from agent.driver import LeaseLostError
+    from question.runtime import RunRevoked
+
+    error = (RunRevoked(SimpleNamespace(run_id="mcp-stop-signal"), "superseded", "MCP call")
+             if stop == "revoked" else LeaseLostError("lease lost"))
+    sandbox = Sandbox([_raw_tool(0)])
+    sandbox.raise_call = error
+    tools = await create_mcp_tools(sandbox, [], agent_id="build")
+    (_name, call), = tools.items()
+    hooks = ToolHooks("session-a", "user-a")
+    hooks.authorize_tool = lambda *_args, **_kwargs: _allow()
+
+    with pytest.raises(type(error)):
+        await hooks.wrap_execute(call.id, call.execute, {}, _ctx(sandbox), tool_info=call)
+    assert len(sandbox.calls) == 1

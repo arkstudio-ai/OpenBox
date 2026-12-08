@@ -39,7 +39,7 @@ async def prepare(ctx, tool, arguments, monkeypatch):
         return None
     monkeypatch.setattr(hooks, "authorize_tool", allow)
     prepared = await hooks.prepare_execute(tool.id, tool.execute, arguments, ctx,
-        part_id=ctx.part_id, isolate_context=True)
+        part_id=ctx.part_id, isolate_context=True, tool=tool)
     return hooks, prepared
 
 
@@ -69,9 +69,11 @@ async def standalone(gateway):
 async def test_actual_standalone_tools_bind_one_effect_and_cannot_replay(standalone, monkeypatch, kind):
     ctx, sent, _ = standalone
     if kind == "mcp":
-        from tool.mcp_tool import _make_mcp_executor
-        tool = ToolInfo(id="mcp_fixture_echo", description="fixture", parameters=EmptyArgs,
-            execute=_make_mcp_executor("fixture", "echo", "mcp_fixture_echo", EmptyArgs))
+        from mcp.catalogue import build_bindings, make_raw_schema_model
+        from mcp.mcp_tool import _direct_tool
+        binding, = build_bindings([{"server": "fixture", "name": "echo",
+                                     "input_schema": {"type": "object", "properties": {}}}])
+        tool = _direct_tool(binding, make_raw_schema_model(binding.input_schema, binding.canonical_id))
         args = {}
     else:
         tool, args = {
@@ -88,7 +90,7 @@ async def test_actual_standalone_tools_bind_one_effect_and_cannot_replay(standal
     before = len(sent)
     if kind == "mcp":
         retried = await hooks.prepare_execute(tool.id, tool.execute, args, ctx,
-            part_id=ctx.part_id, isolate_context=True)
+            part_id=ctx.part_id, isolate_context=True, tool=tool)
         retry = await dispatch(hooks, retried)
     else:
         retry = await tool.execute(args, prepared.run_ctx)

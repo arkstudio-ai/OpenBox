@@ -179,7 +179,8 @@ async def test_untrusted_result_provider_bypasses_are_denied_and_execution_is_un
                 if call_id.endswith("-forged-read"):
                     assert part.canonical_tool_id == "results.read"
                     assert part.data["title"] == "Invalid input for results.read"
-                    assert part.data["metadata"]["failure_code"] == "tool_reported_error"
+                    # Refused by validation before it started (docs/kernel-refactor/tool-pipeline.md).
+                    assert part.data["metadata"]["error_code"] == "invalid_arguments"
                 else:
                     assert part.canonical_tool_id.startswith("invalid:v1:")
                     assert "not materialized for this step" in part.data["error"]

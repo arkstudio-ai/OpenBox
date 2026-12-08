@@ -149,16 +149,12 @@ def _batch_result(invocations, results):
                   **({"do_not_retry": True} if do_not_retry else {})})
 
 
-def _blocked_child(reason):
-    return ToolResult(title="Error: " + reason, output="", metadata={"blocked": True, "error": True})
-
-
 async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     """Execute multiple tool calls in parallel."""
     # A child can name its canonical ID or the provider alias from this attempt.
     # Resolve the alias before applying recursion, billing and permission checks.
     invocations, lookup = _bound_invocations(args, *_batch_binding(ctx))
-    from agent.tools.nested_runtime import NestedToolRuntime, batch_child_rejection
+    from agent.tools.nested_runtime import NestedToolRuntime
 
     runtime = ctx._nested_tool_runtime
     children = [(inv.tool, inv.parameters) for inv in invocations]
@@ -169,131 +165,13 @@ async def execute(args: BatchArgs, ctx: ToolContext) -> ToolResult:
     rejected = check_batch_children(children, lookup)
     if rejected is not None:
         return rejected
-    if runtime is not None:
-        return _batch_result(invocations, await runtime.execute_batch(children))
-    if ctx.run_fence is not None:
+    if runtime is None:
+        # The processor installs a NestedToolRuntime for every persisted step;
+        # without one the children would run with no part to record them on.
         return ToolResult(title="Batch unavailable",
             output="The current run has no durable nested tool dispatcher.",
             metadata={"error": True, "blocked": True})
-
-    get_tool = lookup.get
-
-    from agent.tools.scheduler import ScheduledToolCall, ToolCallPreparation, run_ordered_tool_calls
-    from tool.framework.tool import tool_body_timeout
-
-    prepared_hooks = {}
-    pending_outcomes = {}
-
-    async def finalize(index):
-        hooks, prepared = prepared_hooks[index]
-        return await hooks.finalize_execute(prepared, pending_outcomes.pop(index))
-
-    async def prepare_one(index: int, inv: Invocation):
-        import copy
-        from agent.hooks import ToolHooks
-        from agent import recording
-        from agent.recording import bind, context_for_tool, public_value, record, tool_schema
-        from core.identifier import ascending
-        child = copy.copy(ctx)
-        child._capability_revealed_ids = set(ctx._capability_revealed_ids)
-        child.part_id = ascending("call")
-        child._on_output = None
-        child._authorized_tool_id = ""
-        child._authorized_tool_args_key = ""
-        trace = await context_for_tool(ctx)
-        if trace is not None:
-            trace = trace.derive(parent_call_id=trace.call_id, call_id=child.part_id, part_id=None)
-        recording.attach(child, trace)
-        tool = get_tool(inv.tool)
-        with bind(trace):
-            await record("tool.requested", {
-                "tool": inv.tool, "requested_arguments": public_value(inv.parameters),
-                "schema": tool_schema(tool, inv.tool),
-                "schema_source": "executor_registry",
-            }, context=trace)
-            rejection = batch_child_rejection(inv.tool, inv.parameters, ctx.available_tools, tool)
-            if rejection is not None:
-                await record("tool.finished", {"tool": inv.tool, "status": "denied", "reason": rejection.output}, context=trace)
-                return ToolCallPreparation.ready(rejection)
-            hooks = getattr(ctx._authorize_tool, "__self__", None)
-            if not isinstance(hooks, ToolHooks):
-                hooks = ToolHooks(session_id=ctx.session_id, user_id=ctx.user_id)
-                if ctx._authorize_tool is not None:
-                    hooks.authorize_tool = ctx._authorize_tool
-            child._requested_part_id = child.part_id
-            prepared = await hooks.prepare_execute(inv.tool, tool.execute, inv.parameters, child,
-                                                   part_id=child.part_id, argument_schema=tool.parameters)
-            prepared_hooks[index] = (hooks, prepared)
-            if prepared.blocked_result is not None:
-                return ToolCallPreparation.ready(prepared.blocked_result)
-
-        async def dispatch():
-            with bind(trace):
-                pending_outcomes[index] = await hooks.dispatch_execute(prepared)
-                return pending_outcomes[index]
-
-        return ToolCallPreparation.dispatch(dispatch)
-
-    results = []
-
-    def scheduled(index, inv, admission):
-        async def commit(result):
-            if index in pending_outcomes:
-                result = await finalize(index)
-            results.append(result)
-
-        async def prepare():
-            return admission
-
-        async def aborted():
-            return _blocked_child("Tool call aborted before dispatch.")
-
-        async def timed_out(seconds):
-            hooks, prepared = prepared_hooks[index]
-            pending_outcomes[index] = await hooks.timeout_execute(prepared, seconds)
-            return pending_outcomes[index]
-
-        return ScheduledToolCall(
-            prepare, commit, aborted, timed_out,
-            parallel_safe=lambda: getattr(get_tool(inv.tool), "parallel_safe", False) is True,
-            body_timeout=lambda: tool_body_timeout(get_tool(inv.tool), inv.parameters, ctx),
-        )
-
-    try:
-        admissions = []
-        for index, inv in enumerate(invocations):
-            if ctx.abort.is_set():
-                admissions.append(ToolCallPreparation.ready(_blocked_child("Tool call aborted before dispatch.")))
-            else:
-                admissions.append(await prepare_one(index, inv))
-        if any(admission.body is None for admission in admissions):
-            admissions = [
-                admission if admission.body is None else ToolCallPreparation.ready(
-                    _blocked_child("A child failed preflight. No new batch tool was dispatched."))
-                for admission in admissions
-            ]
-        await run_ordered_tool_calls(
-            [scheduled(index, inv, admissions[index]) for index, inv in enumerate(invocations)],
-            ctx.abort, cancel_on_failure=True)
-    except BaseException as error:
-        # The scheduler drained all bodies. A later slot can already have a
-        # receipt even when an earlier slot raised before its ordered commit.
-        from agent.tools.result_metadata import ToolDispatchOutcome
-        for index, (hooks, prepared) in prepared_hooks.items():
-            try:
-                if index in pending_outcomes:
-                    await finalize(index)
-                elif prepared.running_event_open:
-                    result = ToolResult(title="Tool interrupted", output="The tool was interrupted after dispatch.",
-                                        metadata={"error": True, "outcome_unknown": True, "do_not_retry": True})
-                    await hooks.finalize_execute(prepared, ToolDispatchOutcome.for_result(result))
-            except Exception as terminal_error:
-                error.add_note(f"Batch child {index} terminal hook failed: {type(terminal_error).__name__}")
-        raise
-    finally:
-        for hooks, prepared in prepared_hooks.values():
-            await hooks.abandon_execute(prepared)
-    return _batch_result(invocations, results)
+    return _batch_result(invocations, await runtime.execute_batch(children))
 
 
 def batch_description(guidance=()) -> str:

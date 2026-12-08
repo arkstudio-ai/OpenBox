@@ -270,8 +270,9 @@ async def bound_tool_output(text: str, ctx=None, *, narrowable: bool = False,
                             runs_in_sandbox: bool = False) -> TruncateResult:
     """Bound a tool result to what the model is shown; the one entry point for it.
 
-    ``define_tool`` passes the call's ``ToolContext``, and ``runs_in_sandbox``
-    for a tool that runs in the sandbox (its ``sandbox_required``). The two
+    The dispatcher (``ToolHooks``, or ``define_tool`` for a direct call)
+    passes the call's ``ToolContext``, and ``runs_in_sandbox`` for a tool that
+    runs in the sandbox (its ``sandbox_required``). The two
     outbox projections of a child's result (``agent.task_handoff``,
     ``agent.subagent_runtime``) pass no context: they run inside a database
     transaction and must not reach a sandbox.

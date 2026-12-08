@@ -99,7 +99,7 @@ DEFAULT_USAGE = {"prompt_tokens": 1200, "completion_tokens": 40}
 
 # Tools whose real body runs: kernel tools whose effect on later requests is
 # what the cases check, and ones that need nothing outside the test database.
-REAL_TOOLS = frozenset({"capability_search", "question", "skill", "skill_search", "invalid", "batch",
+REAL_TOOLS = frozenset({"capability_search", "question", "skill", "skill_search", "batch",
                         "todo_write", "todo_read"})
 # Wall-clock measurements that land in persisted rows.
 VOLATILE_NUMBERS = frozenset({"duration", "duration_ms", "elapsed_ms", "latency_ms"})

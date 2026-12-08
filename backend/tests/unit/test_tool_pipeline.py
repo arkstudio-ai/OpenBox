@@ -296,7 +296,11 @@ def test_stage_names_are_unique_and_registration_is_closed_once_installed():
         registry.add_tool_wrapper(SimpleNamespace(name="w", order=1, wrap=wrap))
 
 
-async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child_error(monkeypatch):
+async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child_error(state, monkeypatch):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question.runtime import now
     from tool.batch import batch_tool
 
     async def held(args, ctx):
@@ -312,17 +316,14 @@ async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child
     class Lookup(dict):
         pass
 
-    def context():
-        ctx = ToolContext(session_id="s", user_id="u")
-        ctx._tool_execution_lookup = Lookup(tools)
-        return ctx
-
-    async def authorize(*_args):
-        return None
+    async with get_db_session() as db:
+        db.add(Message(id="m-refusal", session_id="s1", user_id="u1", role="assistant", created_at=now()))
+    calls = iter(range(100))
 
     def batch(tool):
-        ctx = context()
-        ctx._authorize_tool = authorize
+        ctx = ToolContext(session_id="s1", user_id="u1", message_id="m-refusal", part_id=f"parent-{next(calls)}")
+        ctx._tool_execution_lookup = Lookup(tools)
+        ctx._nested_tool_runtime = NestedToolRuntime(_hooks(), ctx)
         return batch_tool.execute({"invocations": [{"tool": tool, "parameters": {}}]}, ctx)
 
     broken_result = await batch("broken")
@@ -358,7 +359,7 @@ def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
     assert ids == [
         "bash", "read", "write", "edit", "apply_patch", "glob", "grep", "task", "batch",
         "question", "todo_write", "todo_read", "plan_enter", "plan_exit", "skill", "skill_search",
-        "web_fetch", "web_search", "invalid", "multiedit", "cron", "view_image", "share_file",
+        "web_fetch", "web_search", "multiedit", "cron", "view_image", "share_file",
         "image_gen", "image_to_pdf", "example_pick", "light_production_form", "media_template",
         "light_remake", "light_wan_story", "light_gallery", "video_generate", "video_transcribe",
         "video_compose", "music_search", "video_analyze", "footage_analyze", "hot_trends",
@@ -535,14 +536,17 @@ async def test_a_direct_define_tool_call_runs_each_stage_once(counted):
     assert _totals(counted) == DIRECT and _once_per_call(counted, ["part-direct"])
 
 
-async def test_a_batch_child_runs_each_stage_once(counted):
+async def test_a_batch_child_runs_each_stage_once(state, counted):
+    from agent.tools.nested_runtime import NestedToolRuntime
+    from db.base import get_db_session
+    from db.models.message import Message
+    from question.runtime import now
     from tool.batch import batch_tool
-    ctx = ToolContext(session_id="s1", user_id="u1", part_id="part-batch")
+    async with get_db_session() as db:
+        db.add(Message(id="m-batch", session_id="s1", user_id="u1", role="assistant", created_at=now()))
+    ctx = ToolContext(session_id="s1", user_id="u1", message_id="m-batch", part_id="part-batch")
     ctx._tool_execution_lookup = {"echo": _echo_tool([]), "plain": _plain_tool()}
-
-    async def allow(*_args):
-        return None
-    ctx._authorize_tool = allow
+    ctx._nested_tool_runtime = NestedToolRuntime(_hooks(), ctx)
     result = await batch_tool.execute({"invocations": [{"tool": "echo", "parameters": {"text": "a"}},
                                                        {"tool": "plain", "parameters": {}}]}, ctx)
     assert "[echo]" in result.output and "[plain]" in result.output
@@ -552,8 +556,7 @@ async def test_a_batch_child_runs_each_stage_once(counted):
     assert counted["guard"]["run"] == DIRECT["guard"] + 2 * DISPATCHED["guard"]
 
 
-@pytest.mark.parametrize("durable", [False, True])
-async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_arguments(state, durable, monkeypatch):
+async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_arguments(state, monkeypatch):
     from pydantic import field_validator
     from agent.tools.nested_runtime import NestedToolRuntime
     from db.base import get_db_session
@@ -591,15 +594,13 @@ async def test_batch_validates_every_child_before_dispatch_and_reuses_repaired_a
     hooks = _hooks()
     ctx = ToolContext(session_id="s1", user_id="u1", _authorize_tool=hooks.authorize_tool,
                       _tool_execution_lookup={"local": local})
-    if durable:
-        async with get_db_session() as db:
-            db.add(Message(id="m-schema", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
-        ctx.message_id = "m-schema"
+    async with get_db_session() as db:
+        db.add(Message(id="m-schema", session_id="s1", user_id="u1", role="assistant", created_at=runtime.now()))
+    ctx.message_id = "m-schema"
 
     async def run(children, part_id):
         ctx.part_id = part_id
-        if durable:
-            ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
         return await batch_tool.execute({"invocations": [{"tool": "local", "parameters": args} for args in children]}, ctx)
 
     assert (await run([{"items": [1]}, {}], "invalid")).metadata["failed_count"] == 2
@@ -661,8 +662,7 @@ async def test_nested_hold_before_dispatch_can_resume_the_same_slot_once(state, 
     assert len(bodies) == 1
 
 
-@pytest.mark.parametrize("durable", [False, True])
-async def test_interrupted_batch_body_closes_its_running_event(state, monkeypatch, durable):
+async def test_interrupted_batch_body_closes_its_running_event(state, monkeypatch):
     from agent.tools.nested_runtime import NestedToolRuntime
     from bus import bus
     from db.base import get_db_session
@@ -680,11 +680,10 @@ async def test_interrupted_batch_body_closes_its_running_event(state, monkeypatc
     hooks = _hooks()
     ctx = ToolContext(session_id="s1", user_id="u1", _tool_execution_lookup={tool.id: tool},
                       _authorize_tool=hooks.authorize_tool)
-    if durable:
-        ctx.message_id, ctx.part_id = "m-cancel", "parent"
-        async with get_db_session() as db:
-            db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
-        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+    ctx.message_id, ctx.part_id = "m-cancel", "parent"
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+    ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
     events = []
     publish = bus.publish
     def observe(event, data):
@@ -701,16 +700,14 @@ async def test_interrupted_batch_body_closes_its_running_event(state, monkeypatc
             await task
     assert [event for event, _ in events] == ["tool.running", "tool.error"]
     assert events[0][1] == events[1][1]
-    if durable:
-        async with get_db_session(read_only=True) as db:
-            row = await db.get(Part, events[0][1])
-            assert row.data["status"] == "error"
-            assert row.data["metadata"]["outcome_unknown"]
+    async with get_db_session(read_only=True) as db:
+        row = await db.get(Part, events[0][1])
+        assert row.data["status"] == "error"
+        assert row.data["metadata"]["outcome_unknown"]
 
 
-@pytest.mark.parametrize("durable", [False, True])
 @pytest.mark.parametrize("reject", [False, True])
-async def test_explicit_batch_checks_the_bound_policy_once(state, durable, reject):
+async def test_explicit_batch_checks_the_bound_policy_once(state, reject):
     from agent.tools.nested_runtime import NestedToolRuntime
     from db.base import get_db_session
     from db.models.message import Message
@@ -728,11 +725,10 @@ async def test_explicit_batch_checks_the_bound_policy_once(state, durable, rejec
     hooks = _hooks()
     ctx = ToolContext(session_id="s1", user_id="u1", _tool_execution_lookup={tool.id: tool},
                       _authorize_tool=hooks.authorize_tool)
-    if durable:
-        ctx.message_id, ctx.part_id = "m-admission", "parent"
-        async with get_db_session() as db:
-            db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
-        ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
+    ctx.message_id, ctx.part_id = "m-admission", "parent"
+    async with get_db_session() as db:
+        db.add(Message(id=ctx.message_id, session_id="s1", user_id="u1", role="assistant", created_at=now()))
+    ctx._nested_tool_runtime = NestedToolRuntime(hooks, ctx)
     children = [{"tool": tool.id, "parameters": {"text": text}} for text in ("A", "B")]
     result = await batch_tool.execute({"invocations": children}, ctx)
     assert checks == [tuple((tool.id, child["parameters"]) for child in children)]
@@ -840,3 +836,43 @@ async def test_aborting_a_recovered_batch_keeps_earlier_running_child_for_reconc
     assert results[1].metadata["failure_code"] == "aborted_before_dispatch"
     async with get_db_session() as db:
         assert (await db.get(Part, child.part.id)).data["status"] == "running"
+
+
+@pytest.mark.parametrize("failure", ["path", "io"])
+async def test_a_read_failure_ends_the_call_as_failed(failure):
+    """Defect 14: read reported a bad path or an I/O error as a completed call."""
+    from tool.builtin.read import read_tool
+
+    class Files:
+        async def read_file(self, **_kwargs):
+            raise OSError("volume unavailable")
+
+    hooks = _hooks()
+    path = "bad\x00path" if failure == "path" else "/workspace/notes.txt"
+    result = await hooks.wrap_execute("read", read_tool.execute, {"file_path": path},
+                                      ToolContext(session_id="s1", user_id="u1", sandbox=Files()),
+                                      part_id="read-call", tool_info=read_tool)
+    assert result.title.startswith("Error reading")
+    # Set only when the terminal event is the failed one (ToolDispatchOutcome.for_result).
+    assert result.metadata["failure_code"] == "tool_reported_error"
+
+
+@pytest.mark.parametrize("stop", ["revoked", "lease_lost"])
+async def test_a_read_reraises_a_stop_signal(stop):
+    """read reported a revoked run or a lost lease during the file read as
+    "Error reading ...", and the run went on to its next fence."""
+    from agent.driver import LeaseLostError
+    from question.runtime import RunRevoked
+    from tool.builtin.read import read_tool
+
+    error = (RunRevoked(SimpleNamespace(run_id="read-stop-signal"), "superseded", "read")
+             if stop == "revoked" else LeaseLostError("lease lost"))
+
+    class Files:
+        async def read_file(self, **_kwargs):
+            raise error
+
+    with pytest.raises(type(error)):
+        await _hooks().wrap_execute("read", read_tool.execute, {"file_path": "/workspace/notes.txt"},
+                                    ToolContext(session_id="s1", user_id="u1", sandbox=Files()),
+                                    part_id="read-call", tool_info=read_tool)

@@ -150,8 +150,7 @@
     "call_id": "call_read_2",
     "duration": null,
     "metadata": {
-     "error_code": "invalid_arguments",
-     "failure_code": "tool_reported_error"
+     "error_code": "invalid_arguments"
     },
     "state": null
    },

@@ -278,9 +278,9 @@ class ToolPack(Protocol):
 # (``staged_tool_call``): the guards when it prepares the call (an early
 # refusal, before permission is asked) and again right before the admissions
 # (a hold committed while permission was asked still refuses the body), the
-# admissions once, the wrappers around the body once, and the finishers on a
-# body that has none of its own; a ``define_tool`` body it calls runs only its
-# finishers, on its own result before truncation.
+# admissions once, the wrappers around the body once, and the finishers once,
+# on the body's result before truncation; a ``define_tool`` body it calls runs
+# none of them.
 
 
 @dataclass(frozen=True, slots=True)

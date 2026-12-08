@@ -34,7 +34,6 @@ class PermissionRequest(BaseModel):
     patterns: list[str] = []
     always: list[str] = []  # Patterns stored when the user clicks "always allow"; empty stores none
     metadata: dict[str, Any] = {}
-    is_doom_loop: bool = False
     created_at: str = ""
     expires_at: str | None = None
     assistant: dict | None = None
@@ -514,7 +513,6 @@ async def ask(
     guard_rules: Ruleset | None = None,
     authority_rulesets: list[Ruleset] | tuple[Ruleset, ...] | None = None,
     authority_guard_rulesets: list[Ruleset] | tuple[Ruleset, ...] | None = None,
-    is_doom_loop: bool = False,
     always: list[str] | None = None,
     user_id: str = "default",
     allow_prompt: bool = True,
@@ -580,7 +578,6 @@ async def ask(
         patterns=patterns,
         always=patterns if always is None else always,
         metadata=metadata,
-        is_doom_loop=is_doom_loop,
         created_at=created_at.isoformat(),
         expires_at=(created_at + timedelta(seconds=PERMISSION_REQUEST_TTL_SECONDS)).isoformat(),
         project_id=project_id or None,

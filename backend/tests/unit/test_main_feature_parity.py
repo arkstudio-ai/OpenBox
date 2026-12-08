@@ -355,7 +355,8 @@ async def test_canonical_alias_still_obeys_explicit_permissions():
     assert result is not None and result.metadata["blocked"]
 
 
-async def test_batch_keeps_legacy_tools_and_runs_unknown_mutations_in_order(monkeypatch):
+async def test_batch_keeps_legacy_tools_and_runs_unknown_mutations_in_order(state, monkeypatch):
+    from tests.unit.test_batch_parallel_safety import _batch_ctx
     from tool import registry
     from tool.batch import BatchArgs, Invocation, execute
 
@@ -372,8 +373,7 @@ async def test_batch_keeps_legacy_tools_and_runs_unknown_mutations_in_order(monk
     monkeypatch.setitem(registry._tools, tool.id, tool)
     result = await execute(BatchArgs(invocations=[
         Invocation(tool=tool.id, parameters={})] * 2),
-        ToolContext(available_tools=frozenset({"batch", tool.id}),
-                    _authorize_tool=AsyncMock(return_value=None)))
+        await _batch_ctx(available_tools=frozenset({"batch", tool.id})))
     assert order == ["start", "finish", "start", "finish"]
     assert result.output.count("saved") == 2
 
@@ -398,7 +398,8 @@ async def test_cron_result_survives_model_context_fork_and_read_model_rebuild(st
     assert [message.model_dump() for message in rebuilt] == [message.model_dump() for message in public]
 
 
-async def test_batch_uses_advertised_tool_and_cancels_peers_when_run_is_lost(monkeypatch):
+async def test_batch_uses_advertised_tool_and_cancels_peers_when_run_is_lost(state, monkeypatch):
+    from tests.unit.test_batch_parallel_safety import _batch_ctx
     from tool import registry
     from tool.batch import BatchArgs, Invocation, execute
 
@@ -422,10 +423,8 @@ async def test_batch_uses_advertised_tool_and_cancels_peers_when_run_is_lost(mon
         for name, body in (("slow", slow), ("expired", expired))
     }
     monkeypatch.setattr(registry, "get_tool", lambda *_args: pytest.fail("live registry bypassed frozen tools"))
+    ctx = await _batch_ctx(available_tools=frozenset({"batch", *selected}), _tool_execution_lookup=selected)
     with pytest.raises(driver.LeaseLostError, match="replaced run"):
         await execute(BatchArgs(invocations=[
-            Invocation(tool=name, parameters={}) for name in selected]),
-            ToolContext(available_tools=frozenset({"batch", *selected}),
-                        _tool_execution_lookup=selected,
-                        _authorize_tool=AsyncMock(return_value=None)))
+            Invocation(tool=name, parameters={}) for name in selected]), ctx)
     assert canceled == [True]

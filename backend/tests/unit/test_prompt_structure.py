@@ -209,6 +209,7 @@ def test_partial_browser_tools_keep_the_takeover_route(builtins):
     text = S.compose_system_prompt(MODEL, tool_ids=tools)
     assert "then call `desktop_takeover`. It suspends the run" in text
     assert "`computer`" not in text and "capability_search" not in text and "dev-browser" not in text
+    assert "waitForPageLoad" not in text and "verify you are human" in text
     assert referenced_tools(text, set(builtins._tools)) <= tools
 
 

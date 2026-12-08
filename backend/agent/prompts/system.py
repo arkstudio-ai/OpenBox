@@ -82,14 +82,6 @@ and say in your final answer that the user completed that step."""
 # ---------------------------------------------------------------------------
 
 
-def _replace_once(text: str, old: str, new: str) -> str:
-    count = text.count(old)
-    if count != 1:
-        raise ValueError(f"prompt edit needs exactly one match, found {count}: {old[:70]!r}")
-    return text.replace(old, new)
-
-
-
 def _pieces(text: str, markers: tuple[str, ...]) -> tuple[str, ...]:
     """Split ``text`` in front of each marker; markers occur once, in order."""
     cuts = []
@@ -123,6 +115,8 @@ _IB_PIECES = _pieces(_INTERNET_AND_BROWSER, (
 ))
 _IB_FULL_TOOLS = frozenset({"web_search", "web_fetch", "skill", "computer", "desktop_takeover", "capability_search"})
 _IB_CHALLENGE_FIELD = " `waitForPageLoad()` also reports a `challenge` field when it spots one."
+#: The captcha paragraph without the dev-browser field, for agents without the skill.
+_IB_CAPTCHA_WITHOUT_SKILL = _IB_PIECES[8].replace(_IB_CHALLENGE_FIELD, "")
 
 
 def _captcha_action(tools: frozenset[str]) -> str:
@@ -158,7 +152,7 @@ def _internet_and_browser(tools: frozenset[str]) -> str:
         (which, {"skill"}),
     ) if needs <= tools]
     if "skill" not in tools:
-        captcha = _replace_once(captcha, _IB_CHALLENGE_FIELD, "")
+        captcha = _IB_CAPTCHA_WITHOUT_SKILL
     return "".join([*([header] if body else []), *body, captcha, _captcha_action(tools)]).lstrip("\n")
 
 

@@ -14,7 +14,7 @@
 
 ## 新能力接到哪里
 
-产品包实现[内核协议](agent/extensions/contracts.py)，在 [kernel_plugins.py](kernel_plugins.py) 的 `production_extensions()` 中装配。产品运行必需的能力登记到 `REQUIRED`，由启动入口 `verify` 检查。独立执行回合或模型调用的进程也要先安装生产注册表。新增插件可参照[轨迹实现](trajectory/plugin.py)或[记忆实现](memory/plugin.py)。
+产品包实现[内核协议](agent/extensions/contracts.py)，在 [kernel_plugins.py](kernel_plugins.py) 的 `production_extensions()` 中装配。产品运行必需的能力登记到 `REQUIRED`，由启动入口 `verify` 检查。独立创建会话、执行回合或模型调用的进程也要先安装生产注册表。新增插件可参照[轨迹实现](trajectory/plugin.py)或[记忆实现](memory/plugin.py)。
 
 | 需要介入的时刻 | 选择的接口 |
 |---|---|

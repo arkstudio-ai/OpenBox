@@ -995,8 +995,10 @@ async def regenerate_message(
         )
         if not last_user:
             raise HTTPException(404, "Nothing to regenerate: no prompt precedes that message")
-    except BaseException:
+    except BaseException as exc:
         await lease.release(session_status="idle")
+        if isinstance(exc, session_mod.RegenerateConflictError):
+            raise HTTPException(409, str(exc)) from exc
         raise
 
     # No explicit "messages were deleted" event: the loop is about to emit a

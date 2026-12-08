@@ -1571,15 +1571,6 @@ class EventFold:
         # their contents once below, after discarded messages have been removed.
         model_states = self.public_messages()
         for replacement in self.replacements:
-            visible_ids = {str(item.get("id")) for item in model_states}
-            boundary_id = str(replacement.get("boundary_user_message_id") or "")
-            summary_id = str(replacement.get("summary_message_id") or "")
-            if boundary_id not in visible_ids and summary_id not in visible_ids:
-                # A later regenerate/dismiss removed the whole compaction attempt;
-                # immutable provenance stays in history but no longer shadows rows.
-                continue
-            if (boundary_id in visible_ids) != (summary_id in visible_ids):
-                raise AgentEventProjectionError("partial compaction replacement Surface")
             model_states = _apply_replacement_projection(model_states, replacement)
 
         model_states = [
@@ -1836,6 +1827,15 @@ def _apply_replacement_projection(
     messages: list[dict[str, Any]],
     replacement: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
+    visible_ids = {str(item.get("id")) for item in messages}
+    if str(replacement.get("summary_message_id") or "") not in visible_ids:
+        # A later regenerate/dismiss removed the summary: either the whole
+        # compaction attempt, or (before regenerate refused summary ids) the
+        # summary alone. Immutable provenance stays in history but no longer
+        # shadows rows; a boundary left behind reads like a failed attempt.
+        return list(messages)
+    if str(replacement.get("boundary_user_message_id") or "") not in visible_ids:
+        raise AgentEventProjectionError("partial compaction replacement Surface")
     source = replacement.get("source")
     if not isinstance(source, Mapping):
         raise AgentEventProjectionError("compaction replacement has no source")

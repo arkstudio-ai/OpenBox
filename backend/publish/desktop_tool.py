@@ -204,7 +204,7 @@ retryable=true → our upload/page step failed before anything was posted: retry
 Never answer a login or execution failure with an authorization QR code. Never loop on a refusal."""
 
 desktop_publish_tool = define_tool(
-    "desktop_publish",
+    "desktop_publish", build_only=True,
     description=DESKTOP_PUBLISH_DESCRIPTION,
     parameters=DesktopPublishArgs,
     execute=execute,

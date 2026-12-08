@@ -211,7 +211,7 @@ Centre; the skill-creator skill provides authoring guidance only."""
 
 
 skill_manage_tool = define_tool(
-    "skill_manage",
+    "skill_manage", build_only=True,
     description=SKILL_MANAGE_DESCRIPTION,
     parameters=SkillManageArgs,
     execute=execute,

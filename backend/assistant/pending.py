@@ -94,22 +94,22 @@ def detachable(row, session) -> bool:
 
 async def detach_locked(db, session, row):
     """Leave a preparation card answerable without blocking another decision."""
-    from question import surface
+    from session import transcript_writer
     if not detachable(row, session):
         raise ValueError("Only task preparation decisions can detach")
     row.detached = True
     part = await db.get(Part, row.part_id) if row.part_id else None
     if part is not None:
-        part.data = {**part.data, "status": "completed", "error": None,
+        await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+            **part.data, "status": "completed", "error": None,
             "output": "This decision is still pending independently. The work has not started. "
                       "Use cards.list / cards.answer to continue this exact request.",
-            "metadata": {**(part.data.get("metadata") or {}), "question_status": "pending"}}
-        await surface.part_updated(db, session, part)
+            "metadata": {**(part.data.get("metadata") or {}), "question_status": "pending"}}))
 
 
 async def finish_locked(db, session, execution, row, *, enqueue=True):
     """Apply only the saved choice, in the same transaction as its durable wake."""
-    from question import surface
+    from session import transcript_writer
     from question.continuation import _apply
     from agent.inbox import accept_inbox_item_locked
     if not row.detached or not detachable(row, session):
@@ -120,9 +120,8 @@ async def finish_locked(db, session, execution, row, *, enqueue=True):
     result, events = await _apply(db, session, row)
     if events:
         raise ValueError("A detached choice cannot execute an approval continuation")
-    await surface.prepare(db, session)
-    part.data = {**part.data, **result, "status": "completed", "error": None}
-    await surface.part_updated(db, session, part)
+    await transcript_writer.append(db, session, transcript_writer.PartUpdated(
+        part, {**part.data, **result, "status": "completed", "error": None}))
     row.applied = True
     # Source tool input is immutable evidence; only normal tools may execute it.
     original = {"tool": part.canonical_tool_id or part.data.get("tool"),

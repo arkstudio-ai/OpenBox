@@ -41,6 +41,8 @@ What is replaced, and why (everything else is the shipped code):
   platforms there is no confinement. Commands the model writes run as you,
   so run live evaluations on a development machine. Tasks that need a cloud
   desktop (browser, the second half of video production) are not in this set.
+  A child the ``task`` tool starts shares the sandbox, as it shares its
+  parent's project sandbox in production.
 - Title generation and reply suggestions are switched off (side calls, not
   agent behaviour); memory is off; trajectory recording is off; billing is
   metered in shadow mode (the synthetic workspace owns no credits). Every
@@ -52,7 +54,9 @@ What is replaced, and why (everything else is the shipped code):
 - Change snapshots are skipped (``snapshot.track`` returns no snapshot).
 
 Hard limits per run: 30 steps and 200,000 tokens (25.5); the run is stopped
-when either is reached and recorded with ``limit_hit``.
+when either is reached and recorded with ``limit_hit``. A task with later
+``turns`` (one conversation, each input naming its agent) has these limits
+per turn and a judgement per turn.
 
 Research tasks are judged by a person: each run in the result file carries
 ``"judge": "human"``, the rubric and the final answer. Set ``"completed"``
@@ -65,6 +69,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -408,12 +413,17 @@ class ObservedProvider:
         self.max_tokens = max_tokens
         self.calls: list[ProviderCall] = []
         self.limit_hit: str | None = None
+        self._turn_from = 0
+
+    def start_turn(self) -> None:
+        """Count the limits from here on: each input of a multi-turn task has its own budget."""
+        self._turn_from = len(self.calls)
 
     def main_steps(self) -> int:
-        return len({call.message_id for call in self.calls if call.main})
+        return len({call.message_id for call in self.calls[self._turn_from:] if call.main})
 
     def total_tokens(self) -> int:
-        return sum(usage_total(call.usage) for call in self.calls)
+        return sum(usage_total(call.usage) for call in self.calls[self._turn_from:])
 
     async def __call__(self, **kwargs):
         ctx = kwargs["ctx"]
@@ -838,6 +848,8 @@ class RunView:
     final_text: str
     pending_questions: list[dict]
     finish: str | None
+    #: Files under ``/workspace`` (relative to it) created, changed or deleted while the judged turn ran.
+    changed: list[str] = field(default_factory=list)
 
     def calls_of(self, tool: str) -> list[dict]:
         return [part for part in self.tool_parts if part.get("tool") == tool]
@@ -991,6 +1003,57 @@ def _registry_ids() -> set[str]:
     return {tool.id for tool in list_tools()}
 
 
+def _file_digests(root: Path) -> dict[str, str]:
+    """Every file under the sandbox root by content digest, byte-code caches left out."""
+    return {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in root.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"}
+
+
+def _changed_files(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    return sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+
+
+async def _in_conversation(session_id: str, env: TaskEnv) -> bool:
+    """The evaluated conversation, or a child it delegated to (the task tool) at any depth."""
+    from session.session import get_session
+    seen = set()
+    while session_id and session_id not in seen:
+        if session_id == env.session_id:
+            return True
+        seen.add(session_id)
+        session = await get_session(session_id, user_id=env.user_id)
+        session_id = session.parent_id if session else None
+    return False
+
+
+def _turn_inputs(task) -> list[tuple]:
+    """(prompt, agent, synthetic, entrypoint, judge) of each input the task sends to its conversation."""
+    return [(task.prompt, task.agent, False, "session_prompt", task.judge),
+            *((turn.prompt, turn.agent, turn.synthetic, turn.entrypoint, turn.judge) for turn in task.turns)]
+
+
+async def _verdict(judge, view: RunView, error: str | None, limit_hit: str | None) -> tuple[Verdict, str | None]:
+    """The judge's verdict, failed by a broken run or a reached limit; and the harness error a judge raised."""
+    harness_error = None
+    if judge == "human":
+        verdict = Verdict(None, "pending human judgement")
+    else:
+        try:
+            verdict = judge(view)
+            if asyncio.iscoroutine(verdict):
+                verdict = await verdict
+        except Exception as exc:
+            harness_error = f"judge raised {type(exc).__name__}: {exc}"
+            verdict = Verdict(False, harness_error)
+    if verdict.passed is True and (error or view.finish in {"aborted", "error"}):
+        verdict = Verdict(False, f"run ended with {error or view.finish}")
+    if limit_hit and verdict.passed is not False:
+        # Over budget is not done, whatever the artefacts say (25.5 预算).
+        verdict = Verdict(False, f"{limit_hit} limit reached (judge alone: {verdict.passed}, {verdict.detail})")
+    return verdict, harness_error
+
+
 class EvalExternalActions:
     """Keep production tool definitions visible while refusing real media and publishing work."""
 
@@ -1011,7 +1074,12 @@ def eval_extensions():
 
 
 async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=None) -> dict:
-    """One run of ``task``: fresh database and sandbox, the real loop, the task's judge."""
+    """One run of ``task``: fresh database and sandbox, the real loop, the task's judge.
+
+    A task with later ``turns`` sends each input to the same conversation once
+    the previous turn has ended, judges each turn when it ends, and gives each
+    turn its own step and token limits. The record then carries ``turns``.
+    """
     from agent import processor
     from agent.driver import reserve_run
     from core.config import get_config
@@ -1048,12 +1116,13 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
             patches.set(config, "permission", {**(config.permission or {}), "browser_action": "deny"})
 
         async def local_client(session_id, *_args, **_kwargs):
-            return sandbox if session_id == env.session_id else None
+            # A child the task tool starts works in its parent's project sandbox, as in production.
+            return sandbox if await _in_conversation(session_id, env) else None
         patches.set(sandbox_manager, "get_client", local_client)
+        variables = {"workdir": env.workdir, **{key: value for key, value in env.extra.items()
+                                                 if isinstance(value, str)}}
         if upstream is None:
             if options.fake_model:
-                variables = {"workdir": env.workdir, **{key: value for key, value in env.extra.items()
-                                                         if isinstance(value, str)}}
                 upstream_stream = FakeModel(task.fake_script, variables, env)
             else:
                 from agent.model.llm import stream_llm as upstream_stream
@@ -1064,69 +1133,102 @@ async def run_task_once(task, options: EvalOptions, repeat: int, *, upstream=Non
         patches.set(processor, "stream_llm", observed)
 
         from agent.loop import run_loop
-        quiet_platform_logs(options.log_level, capture)
-        started = time.monotonic()
-        error = None
-        if task.session_kind == "assistant":
-            from agent.inbox import accept_inbox_item
-            await accept_inbox_item(session_id=env.session_id, user_id=env.user_id, delivery="followup",
-                                    prompt=task.prompt, agent="assistant", origin="human",
-                                    origin_ref={"actor_user_id": env.user_id})
-            runner = run_loop(env.session_id, user_id=env.user_id)
-        else:
-            lease = await reserve_run(env.session_id, env.user_id)
-            fence = (env.session_id, lease.run_id, lease.generation)
-            await create_user_message(env.session_id, task.prompt, model=model, user_id=env.user_id,
-                                      run_fence=fence, bind_trigger=True, origin="human",
-                                      origin_ref={"actor_user_id": env.user_id, "entrypoint": "session_prompt",
-                                                  "selected_skills": list(task.selected_skills)})
-            runner = run_loop(env.session_id, user_id=env.user_id, lease=lease)
         from tests.manual.prompt_cache_metrics import CacheRun
+        quiet_platform_logs(options.log_level, capture)
         cache_run = CacheRun(env.session_id)
-        try:
-            with cache_run.observe():
-                await asyncio.wait_for(runner, options.run_timeout)
-        except asyncio.TimeoutError:
-            error = f"run exceeded {options.run_timeout:.0f}s"
-        except Exception as exc:  # the record says what broke; the suite goes on
-            error = f"{type(exc).__name__}: {str(exc)[:500]}"
-        wall = time.monotonic() - started
-
-        parts = await _tool_parts(env.session_id)
-        metrics = extract_metrics(observed.calls, parts, _registry_ids())
-        if cache_run.receipts or (not options.fake_model and upstream is None):
-            metrics.prompt_usage_by_request = cache_run.receipts
-        final_text, finish = await _final_text(env.session_id, env.user_id)
-        view = RunView(env=env, metrics=metrics, tool_parts=parts, provider_calls=observed.calls,
-                       final_text=final_text, pending_questions=await _pending_questions(env.session_id),
-                       finish=finish)
-        if task.judge == "human":
-            verdict = Verdict(None, "pending human judgement")
-        else:
+        inputs = _turn_inputs(task)
+        if len(inputs) > 1 and task.session_kind == "assistant":
+            raise ValueError("later turns need an ordinary conversation")
+        registry_ids = _registry_ids()
+        turns: list[dict] = []
+        error = None
+        for index, (prompt, agent, synthetic, entrypoint, judge) in enumerate(inputs):
+            if error or observed.limit_hit:
+                break  # the conversation broke; later inputs would measure the breakage
+            observed.start_turn()
+            calls_from, receipts_from = len(observed.calls), len(cache_run.receipts)
+            parts_from = len(await _tool_parts(env.session_id)) if index else 0
+            files_before = _file_digests(sandbox.root)
+            if index:
+                for key, value in variables.items():
+                    prompt = prompt.replace("{" + key + "}", value)
+            started = time.monotonic()
+            if task.session_kind == "assistant":
+                from agent.inbox import accept_inbox_item
+                await accept_inbox_item(session_id=env.session_id, user_id=env.user_id, delivery="followup",
+                                        prompt=prompt, agent="assistant", origin="human",
+                                        origin_ref={"actor_user_id": env.user_id})
+                runner = run_loop(env.session_id, user_id=env.user_id)
+            else:
+                lease = await reserve_run(env.session_id, env.user_id)
+                fence = (env.session_id, lease.run_id, lease.generation)
+                origin_ref = {"actor_user_id": env.user_id, "entrypoint": entrypoint}
+                if not index:
+                    origin_ref["selected_skills"] = list(task.selected_skills)
+                await create_user_message(env.session_id, prompt, agent=agent, model=model, user_id=env.user_id,
+                                          synthetic=synthetic, run_fence=fence, bind_trigger=True,
+                                          origin="system_recovery" if synthetic else "human", origin_ref=origin_ref)
+                runner = run_loop(env.session_id, user_id=env.user_id, lease=lease)
             try:
-                verdict = task.judge(view)
-                if asyncio.iscoroutine(verdict):
-                    verdict = await verdict
-            except Exception as exc:
-                record["harness_error"] = f"judge raised {type(exc).__name__}: {exc}"
-                verdict = Verdict(False, record["harness_error"])
-        if verdict.passed is True and (error or finish in {"aborted", "error"}):
-            verdict = Verdict(False, f"run ended with {error or finish}")
-        if observed.limit_hit and verdict.passed is not False:
-            # Over budget is not done, whatever the artefacts say (25.5 预算).
-            verdict = Verdict(False, f"{observed.limit_hit} limit reached (judge alone: {verdict.passed}, "
-                                     f"{verdict.detail})")
+                with cache_run.observe():
+                    await asyncio.wait_for(runner, options.run_timeout)
+            except asyncio.TimeoutError:
+                error = f"run exceeded {options.run_timeout:.0f}s"
+            except Exception as exc:  # the record says what broke; the suite goes on
+                error = f"{type(exc).__name__}: {str(exc)[:500]}"
+            wall = time.monotonic() - started
+            if lease is not None:
+                # run_loop releases its own lease; this settles one that broke first.
+                with contextlib.suppress(Exception):
+                    await lease.release(session_status="idle")
+                lease = None
+
+            # Judge each turn as it ends: the next turn changes the files.
+            parts = (await _tool_parts(env.session_id))[parts_from:]
+            calls = observed.calls[calls_from:]
+            metrics = extract_metrics(calls, parts, registry_ids)
+            if cache_run.receipts or (not options.fake_model and upstream is None):
+                metrics.prompt_usage_by_request = cache_run.receipts[receipts_from:]
+            final_text, finish = await _final_text(env.session_id, env.user_id)
+            view = RunView(env=env, metrics=metrics, tool_parts=parts, provider_calls=calls,
+                           final_text=final_text, pending_questions=await _pending_questions(env.session_id),
+                           finish=finish, changed=_changed_files(files_before, _file_digests(sandbox.root)))
+            verdict, harness_error = await _verdict(judge, view, error, observed.limit_hit)
+            if harness_error:
+                record.setdefault("harness_error", harness_error)
+            turns.append({
+                "turn": index + 1, "agent": agent, "completed": verdict.passed, "judge_detail": verdict.detail,
+                "metrics": asdict(metrics), "wall_seconds": round(wall, 3), "limit_hit": observed.limit_hit,
+                "error": error, "finish": finish, "final_text": final_text[:2000],
+                "tools": [entry["tool"] for request in calls if request.main for entry in request.tool_calls],
+                "changed": view.changed,
+            })
+
+        if len(inputs) == 1:
+            completed, detail = turns[0]["completed"], turns[0]["judge_detail"]
+            parts, metrics = view.tool_parts, view.metrics
+        else:
+            outcomes = [turn["completed"] for turn in turns]
+            completed = (False if len(turns) < len(inputs) or False in outcomes
+                         else None if None in outcomes else True)
+            detail = "; ".join([f"turn {turn['turn']}: {turn['judge_detail']}" for turn in turns]
+                               + [f"turn {n} not run" for n in range(len(turns) + 1, len(inputs) + 1)])
+            parts = await _tool_parts(env.session_id)
+            metrics = extract_metrics(observed.calls, parts, registry_ids)
+            if cache_run.receipts or (not options.fake_model and upstream is None):
+                metrics.prompt_usage_by_request = cache_run.receipts
+            record["turns"] = turns
         record.update({
-            "completed": verdict.passed,
-            "judge_detail": verdict.detail,
+            "completed": completed,
+            "judge_detail": detail,
             **({"rubric": task.rubric} if task.rubric else {}),
             "metrics": asdict(metrics),
-            "wall_seconds": round(wall, 3),
+            "wall_seconds": round(sum(turn["wall_seconds"] for turn in turns), 3),
             "limit_hit": observed.limit_hit,
             "final_reply_reason": next((c.final_reply_reason for c in observed.calls if c.final_reply_reason), None),
             "error": error,
-            "finish": finish,
-            "final_text": final_text[:4000],
+            "finish": view.finish,
+            "final_text": view.final_text[:4000],
             "tools": [entry["tool"] for request in observed.calls if request.main for entry in request.tool_calls],
             "models_used": sorted({request.model_id for request in observed.calls if request.model_id}),
             "tool_trace": [{"tool": part.get("tool"), "status": part.get("status"),
@@ -1592,10 +1694,10 @@ def main(argv: list[str] | None = None) -> int:
         if len(inputs) not in (2, 3):
             parser.error("comparison takes BASELINE [BASELINE2] CANDIDATE")
         loaded = [json.loads(path.read_text()) for path in inputs]
-        from tests.manual.agent_behavior_tasks import SKILL_DISCOVERY_TASKS, TASKS
+        from tests.manual.agent_behavior_tasks import OPT_IN_TASKS, TASKS
         if args.tasks == [] or args.repeats < 1:
             parser.error("comparison requires named tasks when --tasks is given, and positive --repeats")
-        requested = {task.id for task in select_tasks(TASKS + SKILL_DISCOVERY_TASKS, args.tasks)} if args.tasks else None
+        requested = {task.id for task in select_tasks(TASKS + OPT_IN_TASKS, args.tasks)} if args.tasks else None
         if args.describe_comparison:
             if args.a1:
                 parser.error("--a1 requires --compare")
@@ -1618,8 +1720,8 @@ def main(argv: list[str] | None = None) -> int:
         print(format_rules(rules))
         return 0 if all(rule["passed"] is not False for rule in rules) else 1
 
-    from tests.manual.agent_behavior_tasks import SKILL_DISCOVERY_TASKS, TASKS
-    available = TASKS + SKILL_DISCOVERY_TASKS if args.tasks or args.list else TASKS
+    from tests.manual.agent_behavior_tasks import OPT_IN_TASKS, TASKS
+    available = TASKS + OPT_IN_TASKS if args.tasks or args.list else TASKS
     tasks = select_tasks(available, args.tasks)
     if args.list:
         for task in tasks:

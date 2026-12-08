@@ -155,7 +155,7 @@ async def test_native_auto_with_an_unavailable_route_sends_the_filtered_portable
     assert "studio-kit" not in loader["description"] and "private-kit" not in loader["description"]
 
 
-async def test_plan_entry_replays_one_copy_of_the_persisted_instructions(state, monkeypatch, tmp_path):
+async def test_plan_entry_replays_one_copy_of_the_plan_instructions(state, monkeypatch, tmp_path):
     case = harness.load_case("single_tool")
     case["turns"][0]["agent"] = "plan"
     case["turns"][0]["replies"].insert(0, harness.load_case("provider_retry")["turns"][0]["replies"][0])

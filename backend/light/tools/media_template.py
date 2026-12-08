@@ -159,7 +159,7 @@ async def execute(args: Draft, ctx: ToolContext) -> ToolResult:
 
 
 media_template_tool = define_tool(
-    "media_template",
+    "media_template", agents={"build"},
     description=(
         "Show the draft to the owner and let them explicitly choose whether to save it as a private media template. "
         "Supports video, footage_edit, menu and poster. Read the media-template-author skill first and call this tool "

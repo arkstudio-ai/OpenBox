@@ -49,15 +49,11 @@ async def switch_plan_agent(db, session, row, agent, content, reply_ref):
     part_data = {"type": "text", "id": part_id, "session_id": row.session_id,
         "message_id": message_id, "text": content, "synthetic": True,
         "origin": "system_recovery", "origin_ref": reference}
-    message = Message(id=message_id, session_id=row.session_id, user_id=row.user_id,
-        role="user", agent=agent, model=session.model, client_message_id=f"ask:{row.id}", created_at=runtime.now())
-    part = Part(id=part_id, message_id=message_id, session_id=row.session_id,
-        user_id=row.user_id, type="text", data=part_data, created_at=runtime.now())
-    db.add_all([message, part])
-    await db.flush()
-    from session.event_append import append_message_events_locked, append_part_event_locked
-    await append_message_events_locked(db, session, message, operation="created", run_fence=None)
-    await append_part_event_locked(db, session, part, message, operation="created", run_fence=None)
+    from session import transcript_writer
+    await transcript_writer.append(db, session, transcript_writer.MessageCreated(
+        id=message_id, role="user", agent=agent, model=session.model, client_message_id=f"ask:{row.id}",
+        created_at=runtime.now(), parts=(transcript_writer.PartCreated(part_data),),
+    ))
     session.agent = agent
     return [{"type": "message.created", "data": {"userId": row.user_id, "sessionId": row.session_id,
         "message": {"id": message_id, "session_id": row.session_id, "role": "user", "agent": agent,
@@ -190,7 +186,7 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
             QuestionCheckpoint.status.in_(("answered", "rejected")),
             QuestionCheckpoint.applied == False,  # noqa: E712
         ).order_by(QuestionCheckpoint.created_at))).all()
-        from question import surface
+        from session import transcript_writer
         from question.question import QuestionGone
         decisions = {}
         for row in rows:
@@ -206,13 +202,13 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
                 session.status = "error"
                 part = await db.get(Part, row.part_id)
                 if part is not None:
-                    await surface.prepare(db, session)
-                    part.data = {**part.data, "status": "error", "error": execution.resume_error,
-                        "metadata": {**(part.data.get("metadata") or {}), "question_status": "superseded"}}
-                    await surface.part_updated(db, session, part)
+                    await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+                        **part.data, "status": "error", "error": execution.resume_error,
+                        "metadata": {**(part.data.get("metadata") or {}), "question_status": "superseded"}}))
                 return None
         if rows:
-            await surface.prepare(db, session)
+            # Applying a decision appends to the log before its card changes.
+            await transcript_writer.prepare(db, session)
         for row in rows:
             from question.question import checkpoint_context
             context = await checkpoint_context(db, row, execution)
@@ -224,14 +220,14 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
                 part = await db.get(Part, row.part_id)
                 if part is None or part.user_id != user_id or part.session_id != session_id:
                     raise ValueError("Question checkpoint lost its tool call")
-                part.data = {**part.data, **result, "status": "completed", "error": None}
-                await surface.part_updated(db, session, part)
+                await transcript_writer.append(db, session, transcript_writer.PartUpdated(
+                    part, {**part.data, **result, "status": "completed", "error": None}))
                 events.append({"type": "part.updated", "data": {"userId": user_id,
                     "sessionId": session_id, "messageId": row.message_id, "part": part.data}})
                 message = await db.get(Message, row.message_id)
                 if message and message.user_id == user_id:
-                    message.finish = "tool_calls"
-                    await surface.message_updated(db, session, message)
+                    await transcript_writer.append(db, session, transcript_writer.MessageUpdated(
+                        message, {"finish": "tool_calls"}))
                 from agent.recording import record
                 if context:
                     await record("part.committed", {"part": part.data}, db=db, context=context)
@@ -294,9 +290,10 @@ async def expire_questions() -> None:
                     QuestionCheckpoint.session_id == session_id,
                     QuestionCheckpoint.status == "pending", QuestionCheckpoint.expires_at <= runtime.now(),
                 ))).all()
-                from question import surface
+                from session import transcript_writer
                 if due:
-                    await surface.prepare(db, session)
+                    # Cancelling a checkpoint appends to the log before its card changes.
+                    await transcript_writer.prepare(db, session)
                 for row in due:
                     from question.question import checkpoint_context, record_checkpoint
                     await checkpoint_context(db, row, execution)
@@ -305,9 +302,9 @@ async def expire_questions() -> None:
                                             {"status": "cancelled", "reason": "expired"})
                     part = await db.get(Part, row.part_id) if row.part_id else None
                     if part:
-                        part.data = {**part.data, "status": "error", "error": "Question expired; no approval was granted.",
-                                     "metadata": {**(part.data.get("metadata") or {}), "question_status": "expired"}}
-                        await surface.part_updated(db, session, part)
+                        await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+                            **part.data, "status": "error", "error": "Question expired; no approval was granted.",
+                            "metadata": {**(part.data.get("metadata") or {}), "question_status": "expired"}}))
                 await db.flush()
                 if not runtime.is_live(execution):
                     session.status = await runtime.waiting_status(db, execution)

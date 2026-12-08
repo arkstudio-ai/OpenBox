@@ -52,7 +52,7 @@ async def execute(args: remake_case.Adaptation, ctx: ToolContext) -> ToolResult:
 
 
 light_remake_tool = define_tool(
-    "light_remake",
+    "light_remake", agents={"build"},
     description=(
         "Apply the user's selected 30-second, seven-beat remake template. Supply only the real product name, "
         "its appearance and brief optional reveal, tasting and end-card copy from the user's reference. The current App "
@@ -133,7 +133,7 @@ async def execute_wan(args: wan_story.StoryRequest, ctx: ToolContext) -> ToolRes
 
 
 light_wan_story_tool = define_tool(
-    "light_wan_story",
+    "light_wan_story", agents={"build"},
     description="The single tool for the App's selected Wan remake. With action=prepare, supply the storyboard in plan to save the preview. With action=render after confirmation, omit plan to film the saved storyboard, review actual frames and dialogue, select cuts and attach the full composition. The action must match the owner's App button.",
     parameters=wan_story.StoryRequest,
     execute=execute_wan,
@@ -176,7 +176,7 @@ def wan_tool_for_action(action: str, template: str | None = None):
     # The 28-shot commercial includes provider queues, endpoint checks and bounded automatic retakes.
     minutes = 90 if template == product_story_plan.TEMPLATE and action == "render" else 55
     return define_tool(
-        "light_wan_story",
+        "light_wan_story", agents={"build"},
         description=description,
         parameters=parameters,
         execute=execute_owned,

@@ -69,7 +69,7 @@ async def accept_turn(*, user_id, workspace_id, main_id, client_id, text,
             origin_ref["request_context"] = request_context
         receipt = await accept_inbox_item_locked(db, main, delivery="followup", prompt=text,
             attachments=attachments, client_id=key, agent="assistant", model=chosen_model, variant=chosen_variant,
-            video_model=video, video_resolution=resolution,
+            options={"video_model": video, "video_resolution": resolution},
             origin="human", origin_ref=origin_ref)
     if receipt.created:
         from bus import bus

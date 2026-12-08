@@ -125,12 +125,12 @@ async def test_information_creation_and_redelivery_on_the_model_wire(state, monk
 
 
 def _build_catalog(monkeypatch):
-    from agent.agent import AGENTS
+    from agent.agent import get_agent
     from tool.framework import registry
 
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
-    return build_eligible_catalog(registry.get_tools_for_agent(AGENTS["build"].tools))
+    return build_eligible_catalog(registry.get_tools_for_agent(get_agent("build").tools))
 
 
 @pytest.mark.parametrize("request_text", [

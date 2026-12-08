@@ -226,7 +226,7 @@ style, never copy its wording, shop name, dishes or prices) or a line saying no 
 you use the skill's own defaults. Costs no credits and needs no sandbox. Do not put it inside batch."""
 
 example_pick_tool = define_tool(
-    "example_pick",
+    "example_pick", build_only=True,
     description=EXAMPLE_PICK_DESCRIPTION,
     parameters=ExamplePickArgs,
     execute=execute,

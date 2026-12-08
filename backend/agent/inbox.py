@@ -20,7 +20,8 @@ import weakref
 from sqlalchemy import JSON, func, or_, select, type_coerce
 
 from agent.extensions.inbox import (
-    BindInput, ClaimBoundary, NewInput, SubmissionChanged, TurnResult, apply_inbox_locked, bind_voice_locked,
+    BindInput, ClaimBoundary, ClaimedInputs, InputOptions, NewInput, SubmissionChanged, TurnResult,
+    apply_inbox_locked,
 )
 from core.identifier import ascending
 from core.log import create_logger
@@ -220,34 +221,31 @@ def _request_digest(
     attachments: Sequence[str],
     agent: str | None,
     model: str | None,
-    video_model: str | None,
-    video_resolution: str | None = None,
+    options: dict | None = None,
     variant: str | None,
     output_format: dict | None,
     origin: InputOrigin = "unknown",
     origin_ref: dict | None = None,
 ) -> str:
+    """``options`` is ``InputOptions.digest``, the fields option handlers add to the request."""
     # Language and timezone describe the device at first acceptance. A retry
     # after switching settings must return the original receipt.
     from core.device_locale import ORIGIN_KEY
     origin_ref = {key: value for key, value in (origin_ref or {}).items() if key != ORIGIN_KEY}
-    return hashlib.sha256(
-        _canonical_json(
-            {
-                "delivery": delivery,
-                "prompt": prompt,
-                "attachments": list(attachments),
-                "agent": agent,
-                "model": model,
-                "video_model": video_model,
-                "video_resolution": video_resolution,
-                "variant": variant,
-                "output_format": output_format,
-                **({"origin": origin, "origin_ref": origin_ref or {}}
-                   if origin != "unknown" or origin_ref else {}),
-            }
-        )
-    ).hexdigest()
+    fields = {
+        "delivery": delivery,
+        "prompt": prompt,
+        "attachments": list(attachments),
+        "agent": agent,
+        "model": model,
+        "variant": variant,
+        "output_format": output_format,
+        **({"origin": origin, "origin_ref": origin_ref or {}}
+           if origin != "unknown" or origin_ref else {}),
+    }
+    if clash := {*fields, "origin", "origin_ref"} & (options or {}).keys():
+        raise ValueError(f"Input options cannot replace request fields: {', '.join(sorted(clash))}")
+    return hashlib.sha256(_canonical_json({**fields, **(options or {})})).hexdigest()
 
 
 #: Client ids the platform itself writes. A user message carrying one is a
@@ -376,20 +374,19 @@ async def accept_inbox_item(
     client_id: str | None = None,
     agent: str | None = None,
     model: str | None = None,
-    video_model: str | None = None,
-    video_resolution: str | None = None,
     variant: str | None = None,
     output_format: dict | None = None,
     origin: InputOrigin = "unknown",
     origin_ref: dict | None = None,
     system: bool = False,
-    voice_asset_id: str | None = None,
+    options: dict | None = None,
 ) -> InboxReceipt:
     """Persist one idempotent input before attempting to own its Session.
 
     ``system`` marks a platform-written continuation (a reserved client id
     prefix); it is materialised as a synthetic user message and, unless the
     caller named a more specific origin, recorded as ``system_recovery``.
+    ``options`` carries product choices for registered ``InputOptions`` handlers.
     """
     from session.event_append import prepare_agent_event_write
 
@@ -400,9 +397,8 @@ async def accept_inbox_item(
         result = await accept_inbox_item_locked(
             db, owner,
             delivery=delivery, prompt=prompt, attachments=attachments, client_id=client_id,
-            agent=agent, model=model, video_model=video_model,
-            video_resolution=video_resolution, variant=variant, output_format=output_format,
-            origin=origin, origin_ref=origin_ref, system=system, voice_asset_id=voice_asset_id,
+            agent=agent, model=model, variant=variant, output_format=output_format,
+            origin=origin, origin_ref=origin_ref, system=system, options=options,
         )
     return result
 
@@ -417,19 +413,19 @@ async def accept_inbox_item_locked(
     client_id: str | None = None,
     agent: str | None = None,
     model: str | None = None,
-    video_model: str | None = None,
-    video_resolution: str | None = None,
     variant: str | None = None,
     output_format: dict | None = None,
     origin: InputOrigin = "unknown",
     origin_ref: dict | None = None,
     system: bool = False,
-    voice_asset_id: str | None = None,
+    options: dict | None = None,
 ) -> InboxReceipt:
     """Accept input inside a caller-owned Session transaction and row lock.
 
     Used by question continuations so their answer and attached input commit
     together. The caller schedules the run only after that transaction commits.
+    ``options`` is opaque here: registered ``InputOptions`` handlers take its
+    keys (``None`` values count as absent) and refuse what they cannot accept.
     """
     from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
 
@@ -454,19 +450,21 @@ async def accept_inbox_item_locked(
         output_format=output_format,
         system=system,
     )
-    if voice_asset_id:
-        if origin != "human" or not client_id or attachments:
-            raise ValueError("Voice requires a human client identity and no attachments")
-        voice_ref = await bind_voice_locked(db, owner, voice_asset_id, prompt)
-        origin_ref = {**origin_ref, "voice_message": voice_ref}
+    # Handlers run on every input, before the digest, so a verified reference
+    # they add to origin_ref and the fields they add to the digest both count.
+    chosen = InputOptions(owner, prompt, client_id, normalized_attachments, origin, origin_ref,
+                          {key: value for key, value in (options or {}).items() if value is not None})
+    await apply_inbox_locked(db, chosen)
+    if chosen.pending:
+        raise ValueError(f"Unsupported input options: {', '.join(sorted(chosen.pending))}")
+    origin_ref = chosen.origin_ref
     digest = _request_digest(
         delivery=delivery,
         prompt=prompt,
         attachments=normalized_attachments,
         agent=agent,
         model=model,
-        video_model=video_model,
-        video_resolution=video_resolution,
+        options=chosen.digest,
         variant=variant,
         output_format=output_format,
         origin=origin, origin_ref=origin_ref,
@@ -492,8 +490,8 @@ async def accept_inbox_item_locked(
             session_prompt
             and existing.request_digest == _request_digest(
                 delivery=delivery, prompt=prompt, attachments=normalized_attachments,
-                agent=agent, model=existing.model, video_model=video_model,
-                video_resolution=video_resolution, variant=existing.variant, output_format=output_format,
+                agent=agent, model=existing.model, options=chosen.digest,
+                variant=existing.variant, output_format=output_format,
                 origin=origin, origin_ref=origin_ref,
             )
         )
@@ -503,8 +501,8 @@ async def accept_inbox_item_locked(
             origin == "human" and existing.origin == "unknown" and not origin_ref.get("selected_skills")
             and existing.request_digest == _request_digest(
                 delivery=delivery, prompt=prompt, attachments=normalized_attachments,
-                agent=agent, model=existing.model if session_prompt else model, video_model=video_model,
-                video_resolution=video_resolution, variant=existing.variant if session_prompt else variant,
+                agent=agent, model=existing.model if session_prompt else model, options=chosen.digest,
+                variant=existing.variant if session_prompt else variant,
                 output_format=output_format,
             )
         )
@@ -548,8 +546,6 @@ async def accept_inbox_item_locked(
             attachments=list(normalized_attachments),
             agent=agent,
             model=model,
-            video_model=video_model,
-            video_resolution=video_resolution,
             variant=variant,
             output_format=output_format,
             state="accepted",
@@ -572,6 +568,7 @@ async def accept_inbox_item_locked(
             settled_at=None,
             created_at=now,
             updated_at=now,
+            **chosen.columns,
         )
         db.add(row)
         await db.flush()
@@ -1009,16 +1006,9 @@ async def _claim_inbox_boundary_once(
             generation=lease.generation,
             message_id=turn_id,
         )
-        final_row = rows[-1]
-        if final_row.video_model is not None:
-            owner.video_model = final_row.video_model.strip() or None
-        if final_row.video_resolution is not None:
-            owner.video_resolution = final_row.video_resolution.strip() or None
-        if final_row.video_model is not None or final_row.video_resolution is not None:
-            from core.config import get_config
-            from core.model_tiers import resolve_video_model_for_quality
-
-            owner.video_model = resolve_video_model_for_quality(get_config(), owner.video_model, owner.video_resolution)
+        # Options stored with the inputs may change the Session row; they do so
+        # in this transaction, before its flush.
+        await apply_inbox_locked(db, ClaimedInputs(owner, tuple(rows)))
         owner.updated_at = now
         await db.flush()
         if fault is not None:
@@ -1642,7 +1632,7 @@ async def create_delivery_error_locked(db, owner, *, lease, parent_id, turn_id, 
 
     ``lease`` only names the fence (session_id, user_id, run_id, generation).
     """
-    from session.event_append import append_message_events_locked, ensure_surface_seed_locked
+    from session import transcript_writer
     parent = await db.scalar(select(MessageRow).where(MessageRow.id == parent_id,
         MessageRow.session_id == lease.session_id, MessageRow.user_id == lease.user_id,
         MessageRow.role == "user")) if parent_id else None
@@ -1655,19 +1645,14 @@ async def create_delivery_error_locked(db, owner, *, lease, parent_id, turn_id, 
             latest_created = latest_created.replace(tzinfo=timezone.utc)
         if latest_created >= now:
             now = latest_created + timedelta(microseconds=1)
-    await ensure_surface_seed_locked(db, owner)
-    assistant = MessageRow(id=ascending("message"), session_id=lease.session_id,
-        user_id=lease.user_id, role="assistant", parent_id=parent_id,
-        model_id=parent.model or parent.model_id, agent=parent.agent, created_at=now)
-    db.add(assistant)
-    await db.flush()
     fence = (lease.session_id, lease.run_id, lease.generation)
-    await append_message_events_locked(db, owner, assistant, operation="created",
-        run_fence=fence, logical_turn_id=turn_id)
-    assistant.finish, assistant.error = "error", dict(error)
-    await db.flush()
-    await append_message_events_locked(db, owner, assistant, operation="updated",
-        run_fence=fence, logical_turn_id=turn_id)
+    assistant = await transcript_writer.append(db, owner, transcript_writer.MessageCreated(
+        id=ascending("message"), role="assistant", parent_id=parent_id,
+        model_id=parent.model or parent.model_id, agent=parent.agent, created_at=now, turn_id=turn_id,
+    ), run_fence=fence)
+    await transcript_writer.append(db, owner, transcript_writer.MessageUpdated(
+        assistant, {"finish": "error", "error": dict(error)}, turn_id=turn_id,
+    ), run_fence=fence)
     return assistant
 
 

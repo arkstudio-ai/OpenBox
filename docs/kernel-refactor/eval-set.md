@@ -25,9 +25,11 @@
 
 评测运行器使用每次模型请求已测量的输入长度及近期增长，在最后一步或再探索一步就可能挤掉答复时，用已有证据请求文字回答。结果的 `final_reply_reason` 记录预算原因。供应商终态回执和中止时已结算的用量都计入 200,000 token 硬上限。刚好等于上限的终态可判分，超出则记作 `limit_hit`。这是该评测的回合约束。步数上限为 30，累计用量包含评测观察到的子代理请求。
 
+多轮题目用 `Task.turns` 列出后续输入，第一轮的代理由 `Task.agent` 指定，例如 `plan`。每条输入在上一轮结束后写入同一对话，各轮分别计算步数和 token 上限，结束时立即判分。判定函数只看到本轮的工具记录、模型请求、最终回复，以及工作区内新增、修改或删除的文件（`RunView.changed`）。结果的 `turns` 逐轮记录判定、指标和缓存回执，顶层指标覆盖整次运行。某一轮出错或触及上限时，后续输入不再发送，整题记为未完成。
+
 ## 和生产环境不同的地方
 
-运行器复用生产插件清单，每次运行的合成工作区、会话和任务使用独立 SQLite 数据库。额外的评测准入检查允许能力发现并拦截付费提交和发布。每次模型尝试记录 `step`、`visible_tool_count`、`visible_tool_tokens` 和计量方法。原生延迟加载的工具定义单列在实际请求中，初始可见数量只含直接工具。首段正文延迟记作 `first_text_ms`，仅返回工具调用时保留空值。[评测装配](../../backend/tests/manual/agent_behavior_eval.py) · [请求观测](../../backend/tests/manual/prompt_cache_metrics.py)
+运行器复用生产插件清单，每次运行的合成工作区、会话和任务使用独立 SQLite 数据库。额外的评测准入检查允许能力发现并拦截付费提交和发布。`task` 工具启动的子会话与主对话共用同一个本地沙箱，与生产环境中子会话使用父会话项目沙箱的行为一致。每次模型尝试记录 `step`、`visible_tool_count`、`visible_tool_tokens` 和计量方法。原生延迟加载的工具定义单列在实际请求中，初始可见数量只含直接工具。首段正文延迟记作 `first_text_ms`，仅返回工具调用时保留空值。[评测装配](../../backend/tests/manual/agent_behavior_eval.py) · [请求观测](../../backend/tests/manual/prompt_cache_metrics.py)
 
 - **沙箱**：`LocalSandbox` 代替 Action Server。沙箱里的 `/workspace` 是这次运行的临时目录；`bash` 在宿主机上执行，路径里的 `/workspace` 被改写，环境变量只留系统 `PATH`，`HOME`、`TMPDIR` 都在临时目录里，模型拿不到 `.env` 里的密钥。macOS 上用 `sandbox-exec` 禁止写临时目录以外的地方；读不受限，其他平台没有任何隔离。模型写的命令以执行者的身份运行，所以请在开发机上跑。
 - 关掉了：会话标题生成、回复建议（都是旁路调用）、记忆、轨迹记录、变更快照。计费按影子模式计量（`BILLING_MODE=shadow`），合成的工作区没有积分，不能让它拒绝调用。
@@ -84,6 +86,8 @@
 都在 `backend` 目录下，用平常的本地模型配置（脚本会像 `assistant_placement_eval.py` 一样加载 `backend/.env`）。真实运行会调用模型、产生费用，由有密钥的人执行。资料查询题需要本地配置了联网搜索。
 
 单跑大目录 Skill 的三题，使用 `python -m tests.manual.agent_behavior_eval --tasks skill_discovery --repeats 1`。加 `--fake-model` 可离线重放。三题按需选择，默认基线仍为 24 题。
+
+计划模式另有一道三轮题 `plan_mode_todo_done`，用 `--tasks plan_mode` 单独运行，不计入 24 题基线。第一轮以 `plan` 代理请求给 todo_cli 增加 done 子命令，要求在 `.openbox/plans/` 下写出计划，且工作区内没有其他文件被改动。第二轮发送接受计划卡时平台写入的同一条消息，用 `build` 代理执行计划，要求测试通过且测试文件未被修改。第三轮在同一对话中切回 `plan`，提出新需求，检查模型只修订计划、不改代码。每轮的判定详情另记计划文件是否为会话指定的路径、`plan_exit` 的调用次数和结束状态。[题目](../../backend/tests/manual/agent_behavior_tasks.py)
 
 先看一眼题目：
 

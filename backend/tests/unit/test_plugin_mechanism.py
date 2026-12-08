@@ -732,10 +732,10 @@ def test_every_registry_slot_names_the_interface_its_registrations_are_checked_a
 def test_background_stops_survive_a_failing_plugin_and_never_replace_another():
     log = []
     registry = ext.KernelExtensions().add(_Lifecycle("broken", log, fails={"stop_background"}, stops=("a",))).add(
-        _Lifecycle("worker", log, stops=("push", "worker_queue")))
-    stops = registry.stop_background(None, reserved=frozenset({"push"}))
-    # The entry point's own "push" keeps its name; the plugin's stop still runs, renamed.
-    assert stops == {"worker.push": "worker:push", "worker_queue": "worker:worker_queue"}
+        _Lifecycle("worker", log, stops=("recovery", "worker_queue")))
+    stops = registry.stop_background(None, reserved=frozenset({"recovery"}))
+    # The entry point's own "recovery" keeps its name; the plugin's stop still runs, renamed.
+    assert stops == {"worker.recovery": "worker:recovery", "worker_queue": "worker:worker_queue"}
 
 
 def test_a_plugin_stop_needs_declared_names():
@@ -749,28 +749,6 @@ def test_a_plugin_stop_needs_declared_names():
             return {}
     with pytest.raises(TypeError, match="defines stop_background without background_services"):
         ext.KernelExtensions().add(Undeclared())
-
-
-def test_the_entry_point_refuses_a_plugin_stop_named_like_its_own_service(monkeypatch):
-    import kernel_plugins
-    import main
-    production = kernel_plugins.production_extensions
-
-    def with_a_push_worker():
-        return production().add(_Lifecycle("probe.push", [], stops=("push",)))
-
-    monkeypatch.setattr(kernel_plugins, "production_extensions", with_a_push_worker)
-    with pytest.raises(RuntimeError, match="push"):
-        main._build_kernel_extensions(None)
-
-
-def test_the_entry_points_own_service_names_are_the_ones_it_stops():
-    import ast
-    import inspect
-    import main
-    stopped = next(node for node in ast.walk(ast.parse(inspect.getsource(main.lifespan)))
-                   if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "own_services")
-    assert {keyword.arg for keyword in stopped.value.keywords} == main._BACKGROUND_SERVICES
 
 
 # ---------------------------------------------------------------------------

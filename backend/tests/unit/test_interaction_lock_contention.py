@@ -106,32 +106,22 @@ async def question_commands(request_id):
 async def plain_question():
     """A pending question in an ordinary conversation (no Task): the kernel's own reply path."""
     from session import session as sessions
-    from session.event_append import (
-        append_message_events_locked,
-        append_part_event_locked,
-        ensure_surface_seed_locked,
-    )
+    from session import transcript_writer
     from db.models.session import Session
     owner, _, workspace = await accounts()
     created = await sessions.create_session(user_id=owner, workspace_id=workspace, title="Plain")
     async with get_db_session() as db:
         session = await db.get(Session, created.id)
-        await ensure_surface_seed_locked(db, session)
-        message = Message(id=f"m-{created.id}", session_id=created.id, user_id=owner, role="assistant",
-                          finish="waiting_input", created_at=runtime.now())
-        db.add(message)
-        await db.flush()
-        part = Part(id=f"p-{created.id}", session_id=created.id, message_id=message.id, user_id=owner, type="tool",
-                    data={"id": f"p-{created.id}", "type": "tool", "tool": "question", "status": "running"},
-                    created_at=runtime.now())
-        db.add(part)
-        await db.flush()
-        await append_message_events_locked(db, session, message, operation="created", run_fence=None)
-        await append_part_event_locked(db, session, part, message, operation="created", run_fence=None)
+        message = await transcript_writer.append(db, session, transcript_writer.MessageCreated(
+            id=f"m-{created.id}", role="assistant", finish="waiting_input", created_at=runtime.now(),
+            parts=(transcript_writer.PartCreated(
+                {"id": f"p-{created.id}", "type": "tool", "tool": "question", "status": "running"}),),
+        ))
+    part_id = f"p-{created.id}"
     with pytest.raises(q.QuestionSuspended) as suspended:
         await q.ask(created.id, [q.Question(question="Choose?", options=[q.QuestionOption(label="Blue"),
                                                                          q.QuestionOption(label="Green")])],
-                    {"messageID": message.id, "callID": part.id}, owner)
+                    {"messageID": message.id, "callID": part_id}, owner)
     return owner, created.id, suspended.value.request_id
 
 

@@ -89,11 +89,13 @@ def test_run_owned_transcript_calls_keep_transaction_fence_keyword():
     }
     missing: list[str] = []
     # run_loop and process_step are split into phases and helpers across
-    # these modules; every call any of them makes is checked.
-    from agent import plan_part, run_boundaries
+    # these modules, and plan mode writes its card from a step; every call
+    # any of them makes is checked.
+    from agent import run_boundaries
     from agent.context import pressure as context_pressure
+    from tool.builtin import plan as plan_tools
 
-    for function in (loop, processor, context_pressure, plan_part, run_boundaries):
+    for function in (loop, processor, context_pressure, plan_tools, run_boundaries):
         tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
         for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
             target = call.func

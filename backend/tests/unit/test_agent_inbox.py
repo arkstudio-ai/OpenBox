@@ -1530,3 +1530,66 @@ async def test_item_waiters_do_not_grow_with_historical_prompts():
         reason="test cleanup",
     )
     assert accepted.id not in inbox._item_events
+
+
+@pytest.mark.asyncio
+async def test_input_queued_by_the_previous_release_is_retried_and_claimed():
+    """Rows keep their video columns and the digest their keys, so pre-options rows still work."""
+    import hashlib
+
+    user_id, _project_id, session_id, _other = await _seed()
+    first = await inbox.accept_inbox_item(
+        session_id=session_id, user_id=user_id, delivery="followup",
+        prompt="queued earlier", client_id="queued-earlier", model="test/model",
+    )
+    # The previous release digested both keys on every input and stored the raw pick.
+    old_digest = hashlib.sha256(inbox._canonical_json({
+        "delivery": "followup", "prompt": "queued earlier", "attachments": [], "agent": None,
+        "model": "test/model", "video_model": " picked-video ", "video_resolution": "768p",
+        "variant": None, "output_format": None,
+    })).hexdigest()
+    async with get_db_session() as db:
+        await db.execute(update(AgentInboxItem).where(AgentInboxItem.id == first.id).values(
+            video_model=" picked-video ", video_resolution="768p", request_digest=old_digest))
+
+    retry = await inbox.accept_inbox_item(
+        session_id=session_id, user_id=user_id, delivery="followup",
+        prompt="queued earlier", client_id="queued-earlier", model="test/model",
+        options={"video_model": " picked-video ", "video_resolution": "768p"},
+    )
+    assert (retry.id, retry.created) == (first.id, False)
+    with pytest.raises(inbox.InboxIdempotencyConflict):
+        await inbox.accept_inbox_item(
+            session_id=session_id, user_id=user_id, delivery="followup",
+            prompt="queued earlier", client_id="queued-earlier", model="test/model",
+            options={"video_model": "another-video", "video_resolution": "768p"},
+        )
+
+    lease = await reserve_run(session_id, user_id)
+    try:
+        batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+        assert [item.id for item in batch.receipts] == [first.id]
+        async with get_db_session() as db:
+            session = await db.get(Session, session_id)
+            assert (session.video_model, session.video_resolution) == ("picked-video", "768p")
+        await inbox.settle_claimed_inbox_items(lease, result_message_id=None, outcome="succeeded")
+    finally:
+        await lease.release(session_status="idle")
+
+
+@pytest.mark.asyncio
+async def test_input_options_no_handler_takes_refuse_the_input():
+    user_id, _project_id, session_id, _other = await _seed()
+    with pytest.raises(ValueError, match="Unsupported input options: colour"):
+        await inbox.accept_inbox_item(
+            session_id=session_id, user_id=user_id, delivery="followup",
+            prompt="paint it", client_id="options", options={"colour": "red", "video_model": None},
+        )
+    with pytest.raises(ValueError, match="Voice requires a human client identity"):
+        await inbox.accept_inbox_item(
+            session_id=session_id, user_id=user_id, delivery="followup",
+            prompt="spoken", client_id="voice", options={"voice_asset_id": "asset-1"},
+        )
+    async with get_db_session() as db:
+        assert await db.scalar(select(func.count()).select_from(AgentInboxItem)
+                               .where(AgentInboxItem.session_id == session_id)) == 0

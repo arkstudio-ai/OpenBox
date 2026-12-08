@@ -185,7 +185,7 @@ async def test_retry_of_already_queued_legacy_input_uses_original_receipt(client
               if authenticated else {})
     item = await accept_inbox_item(session_id="s1", user_id="u1", delivery="followup",
                                   prompt="Queued before launch", client_id="old", agent="build",
-                                  video_model="", **OLD_CHOICES, **origin)
+                                  options={"video_model": ""}, **OLD_CHOICES, **origin)
     body = {"text": "Queued before launch", "delivery": "followup", "client_message_id": "old", **OLD_CHOICES}
     reply = await client.post("/session/s1/prompt_async", json=body)
     assert reply.status_code == 200, reply.text

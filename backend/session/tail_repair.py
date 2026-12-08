@@ -28,10 +28,9 @@ from db.base import get_db_session
 from db.models.message import Message
 from db.models.part import Part
 from db.models.session import Session
+from session import transcript_writer
 from session.event_append import (
     append_agent_event_locked,
-    append_message_events_locked,
-    append_part_event_locked,
     ensure_model_seed_locked,
     prepare_agent_event_write,
 )
@@ -107,9 +106,10 @@ async def close_open_parts_locked(
     the Task rejoin in ``agent.recovery``): a pending tool becomes an error
     that says it was not started, a running one an error whose outcome is
     unknown (never replayed), and every step-start without a step-finish gets
-    one. Each change appends its part event under ``run_fence``, in part
-    order, then the closing step-finishes. Whether the Message itself is
-    closed, and its event, is the caller's rule.
+    one. Each change is written (silently: repair records no fact and
+    announces nothing) under ``run_fence``, in part order, then the closing
+    step-finishes. Whether the Message itself is closed, and its event, is
+    the caller's rule.
 
     A card waiting for an answer is the question runtime's while its
     checkpoint can still be answered; only ``close_questions`` (a copy that
@@ -140,11 +140,9 @@ async def close_open_parts_locked(
                 metadata["question_status"] = "cancelled"
                 data["title"] = "Question cancelled"
             data.update({"status": "error", "error": RECOVERY_ERRORS[code], "metadata": metadata})
-            part_row.data = data
-            await append_part_event_locked(
-                db, session_row, part_row, message_row,
-                operation="updated", run_fence=run_fence,
-            )
+            await transcript_writer.append(db, session_row, transcript_writer.PartUpdated(
+                part_row, data, message=message_row,
+            ), run_fence=run_fence)
             repaired_tools += 1
     closed_steps = 0
     for start in starts[finishes:]:
@@ -158,21 +156,9 @@ async def close_open_parts_locked(
             duration=0.0,
             snapshot=start.get("snapshot"),
         )
-        finish_row = Part(
-            id=finish.id,
-            message_id=message_row.id,
-            session_id=session_row.id,
-            user_id=session_row.user_id,
-            type="step-finish",
-            data=finish.model_dump(),
-            created_at=now,
-        )
-        db.add(finish_row)
-        await db.flush()
-        await append_part_event_locked(
-            db, session_row, finish_row, message_row,
-            operation="created", run_fence=run_fence,
-        )
+        await transcript_writer.append(db, session_row, transcript_writer.PartCreated(
+            finish.model_dump(), message=message_row, created_at=now,
+        ), run_fence=run_fence)
         closed_steps += 1
     return repaired_tools, closed_steps
 
@@ -634,33 +620,17 @@ async def _repair_projected_tail_locked(
     ) -> None:
         nonlocal closed_messages
         last_user = turn.last_user
-        terminal = Message(
+        terminal = await transcript_writer.append(db, session_row, transcript_writer.MessageCreated(
             id=ascending("message"),
-            session_id=session_row.id,
-            user_id=session_row.user_id,
             role="assistant",
             agent=last_user.get("agent"),
             model_id=last_user.get("model"),
             parent_id=str(last_user["id"]),
             created_at=now,
-        )
-        db.add(terminal)
-        await db.flush()
-        await append_message_events_locked(
-            db,
-            session_row,
-            terminal,
-            operation="created",
-            run_fence=logical_fence,
-        )
-        terminal.finish = "aborted"
-        await append_message_events_locked(
-            db,
-            session_row,
-            terminal,
-            operation="updated",
-            run_fence=logical_fence,
-        )
+        ), run_fence=logical_fence)
+        await transcript_writer.append(db, session_row, transcript_writer.MessageUpdated(
+            terminal, {"finish": "aborted"},
+        ), run_fence=logical_fence)
         if turn.reply_excluded:
             # Closing an audit-only failed input must not introduce an orphan
             # Assistant into the model view after its old error was removed.
@@ -698,27 +668,24 @@ async def _repair_projected_tail_locked(
                 Part.session_id == session_row.id,
                 Part.user_id == session_row.user_id,
             ).order_by(Part.created_at, Part.id))).scalars().all())
-            touched = False
+            changes: dict[str, Any] = {}
             if turn.legacy and not row.parent_id:
                 # The legacy grouping already established this parent.
                 # Persist it when assigning a durable logical turn so the next
                 # read can validate the same relationship without guessing.
-                row.parent_id = str(turn.last_user["id"])
-                touched = True
+                changes["parent_id"] = str(turn.last_user["id"])
             row_tools, row_steps = await close_open_parts_locked(
                 db, session_row, row, part_rows, run_fence=logical_fence, now=now,
             )
             repaired_tools += row_tools
             closed_steps += row_steps
-            touched = touched or bool(row_tools or row_steps)
             if row is rows[-1] and str(row.id) in turn.unfinished:
-                row.finish = "aborted"
-                touched = True
+                changes["finish"] = "aborted"
                 closed_messages += 1
-            if touched:
-                await append_message_events_locked(
-                    db, session_row, row, operation="updated", run_fence=logical_fence,
-                )
+            if changes or row_tools or row_steps:
+                await transcript_writer.append(db, session_row, transcript_writer.MessageUpdated(
+                    row, changes,
+                ), run_fence=logical_fence)
         if turn.reply:
             await synthesize_aborted_reply(turn, logical_fence)
     return CanonicalTailRepair(

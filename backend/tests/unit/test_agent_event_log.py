@@ -291,7 +291,7 @@ async def test_event_append_and_part_insert_roll_back_together(monkeypatch):
         raise RuntimeError("event append failed")
 
     monkeypatch.setattr(
-        "session.event_append.append_part_event_locked",
+        "session.transcript_writer._append_part_event",
         fail_append,
     )
     part = TextPart(

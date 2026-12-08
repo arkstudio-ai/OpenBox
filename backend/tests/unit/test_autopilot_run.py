@@ -104,8 +104,10 @@ async def test_no_run_and_validation():
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         AutopilotRunArgs(action="reserve", kind="x")
-    from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
-    assert "autopilot_run" in BUILD_ONLY_WORKFLOW_TOOLS and "autopilot_run" in AGENTS["build"].tools
+    from agent.agent import build_only_tools, get_agent
+    from tool.framework.registry import register_builtin_tools
+    register_builtin_tools()
+    assert "autopilot_run" in build_only_tools() and "autopilot_run" in get_agent("build").tools
 
 
 async def test_skill_is_loaded_and_names_the_tools():

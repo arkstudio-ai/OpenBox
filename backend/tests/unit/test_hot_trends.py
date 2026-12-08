@@ -286,9 +286,11 @@ def test_args_validation_and_registration():
     with pytest.raises(ValidationError, match="unknown board"):
         HotTrendsArgs(source="douhot", board="nope")
     assert get_source("douhot").board("search_rising").code == 3002
-    from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
+    from agent.agent import build_only_tools, get_agent
+    from tool.framework.registry import register_builtin_tools
+    register_builtin_tools()
     from agent.tools.intent_packs import registered_intent_packs
     from tool.hot_trends import hot_trends_tool
-    assert "hot_trends" in BUILD_ONLY_WORKFLOW_TOOLS and "hot_trends" in AGENTS["build"].tools
+    assert "hot_trends" in build_only_tools() and "hot_trends" in get_agent("build").tools
     assert "hot_trends" in registered_intent_packs().members("video")
     assert hot_trends_tool.sandbox_required is False and hot_trends_tool.parallel_safe is False

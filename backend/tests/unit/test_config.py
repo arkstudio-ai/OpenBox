@@ -60,6 +60,19 @@ def test_quota_config_defaults():
     assert config.monthly_cost_limit == 50.0
 
 
+def test_transcript_parity_sampling_is_low_by_default_and_bounded(monkeypatch):
+    from core.config import _apply_env_overrides
+
+    assert OpenBoxConfig().transcript_parity_sample_rate == 0.001
+    monkeypatch.setenv("TRANSCRIPT_PARITY_SAMPLE_RATE", "0.25")
+    assert OpenBoxConfig(**_apply_env_overrides({})).transcript_parity_sample_rate == 0.25
+    example = OpenBoxConfig(**_load_json(Path(__file__).parents[2] / "openbox.jsonc.example"))
+    assert example.transcript_parity_sample_rate == 0.001
+    for rate in (-0.1, 1.5):
+        with pytest.raises(ValidationError, match="transcript_parity_sample_rate"):
+            OpenBoxConfig(transcript_parity_sample_rate=rate)
+
+
 def test_rate_limit_config_defaults():
     config = OpenBoxConfig()
     assert config.rate_limit_login == "5/minute"

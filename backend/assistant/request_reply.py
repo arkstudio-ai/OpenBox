@@ -136,9 +136,11 @@ async def display_evidence(db, main, inbox, value):
         raise unavailable()
     event = await db.get(AgentEvent, displays[0].get("event_id"))
     accepted = await accepted_event(db, main, inbox)
+    # The video composer pick adds its two stored columns to every digest (video/tools/model_card.py).
     digest = _request_digest(delivery=inbox.delivery, prompt=inbox.prompt, attachments=inbox.attachments,
-        agent=inbox.agent, model=inbox.model, video_model=inbox.video_model,
-        video_resolution=inbox.video_resolution, variant=inbox.variant, output_format=inbox.output_format,
+        agent=inbox.agent, model=inbox.model,
+        options={"video_model": inbox.video_model, "video_resolution": inbox.video_resolution},
+        variant=inbox.variant, output_format=inbox.output_format,
         origin=inbox.origin, origin_ref=inbox.origin_ref)
     if (accepted is None or accepted.payload.get("origin") != "human"
             or accepted.payload.get("origin_ref") != inbox.origin_ref

@@ -796,8 +796,9 @@ async def accept_task_command(*, user_id: str, workspace_id: str, main_id: str,
         accepted = await accept_inbox_item_locked(db, execution, delivery=delivery,
             prompt=prompt, attachments=attachments, client_id=inbox_key("assistant-input", command.id),
             agent=execution.agent, model=PRODUCT_CHAT_MODEL, variant=PRODUCT_CHAT_VARIANT,
-            video_model=video_model if video_model is not None else execution.video_model,
-            video_resolution=video_resolution if video_resolution is not None else execution.video_resolution,
+            options={"video_model": video_model if video_model is not None else execution.video_model,
+                     "video_resolution": video_resolution if video_resolution is not None
+                     else execution.video_resolution},
             origin=origin, origin_ref=origin_ref)
         db.add(TaskSubmission(id=submission_id, task_id=task.id, command_id=command.id,
             inbox_id=accepted.id, origin=origin, source_message_id=None, delivery=delivery,

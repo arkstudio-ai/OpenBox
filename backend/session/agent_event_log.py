@@ -12,8 +12,6 @@ tests/unit/kernel_reverse_import_baseline.txt); add none.
 from session.event_append import (
     _event_key,
     append_agent_event_locked,
-    append_message_events_locked,
-    append_part_event_locked,
     ensure_surface_seed_locked,
     prepare_agent_event_write,
     strip_memory_text,
@@ -29,7 +27,7 @@ from session.request_checkpoint import load_canonical_model_surface
 
 __all__ = [
     "EVENT_SCHEMA_VERSION", "FOLD_CACHE_SIZE", "AgentEventPrefixDriftError", "AgentEventProjectionError",
-    "_FOLD_CACHE", "_event_key", "append_agent_event_locked", "append_message_events_locked",
-    "append_part_event_locked", "ensure_surface_seed_locked", "load_canonical_model_surface",
+    "_FOLD_CACHE", "_event_key", "append_agent_event_locked", "ensure_surface_seed_locked",
+    "load_canonical_model_surface",
     "load_event_fold_locked", "model_excluded_message_ids", "prepare_agent_event_write", "strip_memory_text",
 ]

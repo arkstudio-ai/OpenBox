@@ -8,10 +8,8 @@ from memory import service
 from memory.extraction import MemoryExtractionWorker
 from memory.policy import resolve_access_scope
 from memory.retrieval import authorized_documents
-from session.event_append import (
-    append_surface_remove_locked,
-    prepare_agent_event_write,
-)
+from session.event_append import prepare_agent_event_write
+from session.transcript_writer import _append_removal
 from tests.unit.test_automatic_knowledge import Verifier
 from tests.unit.test_memory_pipeline import (  # noqa: F401
     _finish_turn,
@@ -43,7 +41,7 @@ async def remembered(seed):
 async def remove(seed, *message_ids):
     async with get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id=seed[3], user_id=seed[0], run_fence=None)
-        await append_surface_remove_locked(db, owner, message_ids=list(message_ids))
+        await _append_removal(db, owner, message_ids=list(message_ids))
 
 
 async def automatic(monkeypatch):

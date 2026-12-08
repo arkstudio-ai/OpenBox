@@ -511,10 +511,9 @@ class ToolHooks(ToolPermissionPolicy):
             if isinstance(e, SandboxSubscriptionRequired):
                 return ToolDispatchOutcome(ToolResult(title="Sandbox unavailable", output=e.detail,
                     metadata={"error": True, **e.payload}), terminal_event="error", terminal_error=e.detail)
-            # Handle plan mode rejection gracefully (not a real error)
-            from tool.builtin.plan import PlanRejectedError
+            # A question the person rejected is an answer, not the tool's error.
             from question.question import QuestionRejectedError
-            if isinstance(e, (PlanRejectedError, QuestionRejectedError)):
+            if isinstance(e, QuestionRejectedError):
                 return ToolDispatchOutcome(
                     ToolResult(
                         title="Rejected",

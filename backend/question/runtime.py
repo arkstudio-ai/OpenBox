@@ -700,12 +700,13 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
         QuestionCheckpoint.applied == False,  # noqa: E712
         QuestionCheckpoint.status.in_(("pending", "answered", "rejected")),
     ))).all()
-    from question import surface
+    from session import transcript_writer
     from agent.extensions import question_invalidated_locked, question_superseded_locked
     if rows:
         from db.models.session import Session
         session = await db.get(Session, execution.session_id)
-        await surface.prepare(db, session)
+        # Cancelling a checkpoint appends to the log before its card changes.
+        await transcript_writer.prepare(db, session)
     for row in rows:
         from question.question import checkpoint_context, record_checkpoint
         # Adopt a legacy pending question before changing its persisted state.
@@ -721,10 +722,10 @@ async def invalidate_locked(db, execution: SessionExecution, status: str = "supe
                                 {"status": "cancelled", "reason": status})
         part = await db.get(Part, row.part_id) if row.part_id else None
         if part is not None and part.user_id == execution.user_id:
-            part.data = {**part.data, "status": "error", "error": status,
-                         "title": "Question superseded" if status == "superseded" else "Question cancelled",
-                         "metadata": {**(part.data.get("metadata") or {}), "question_status": status}}
-            await surface.part_updated(db, session, part)
+            await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
+                **part.data, "status": "error", "error": status,
+                "title": "Question superseded" if status == "superseded" else "Question cancelled",
+                "metadata": {**(part.data.get("metadata") or {}), "question_status": status}}))
     if execution.run_id:
         superseded = RunTicket(execution.session_id, execution.user_id,
                                execution.run_generation, execution.run_id)

@@ -268,19 +268,16 @@ async def test_removed_canonical_input_hides_snapshot_even_without_retrieved_ref
     scope, config, _run_id, _memory = debug_env
     from db.models.message import Message
     from db.models.part import Part
-    from session.event_append import (
-        append_message_events_locked,
-        append_part_event_locked,
-        append_surface_remove_locked,
-        prepare_agent_event_write,
-    )
+    from session.event_append import prepare_agent_event_write
+    # Events for rows the source session already holds, and an event-only removal.
+    from session.transcript_writer import _append_message_events, _append_part_event, _append_removal
     body = '这条原始问句只有当前输入，不查询记忆'
     sid, mid, pid = await source_session(scope, body=body)
     async with get_db_session() as db:
         session = await prepare_agent_event_write(db, session_id=sid, user_id=scope['user_id'], run_fence=None)
         message, part = await db.get(Message,mid), await db.get(Part,pid)
-        await append_message_events_locked(db,session,message,operation='created',run_fence=None)
-        await append_part_event_locked(db,session,part,message,operation='created',run_fence=None)
+        await _append_message_events(db,session,message,operation='created',run_fence=None)
+        await _append_part_event(db,session,part,message,operation='created',run_fence=None)
         access = await resolve_access_scope(db,**identity(scope),project_id=scope['p1'])
     run_id = await observability.create_debug_run(body,access,config.memory,session_id=sid,turn_id=mid)
     await observability.finish_debug_run(run_id,source_refs=[])
@@ -289,7 +286,7 @@ async def test_removed_canonical_input_hides_snapshot_even_without_retrieved_ref
     assert preview['can_submit']
     async with get_db_session() as db:
         session = await prepare_agent_event_write(db,session_id=sid,user_id=scope['user_id'],run_fence=None)
-        await append_surface_remove_locked(db,session,message_ids=[mid],run_fence=None)
+        await _append_removal(db,session,message_ids=[mid],run_fence=None)
     async def forbidden(*args,**kwargs):
         pytest.fail('Removed canonical input must not be replayed')
     monkeypatch.setattr('memory.orchestrator.run_memory_context',forbidden)

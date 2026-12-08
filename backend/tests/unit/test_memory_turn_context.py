@@ -39,14 +39,17 @@ def _sources(registry, method):
 
 def test_the_entry_point_registers_memorys_context_and_obligation_units(kernel_extensions):
     for registry in (main._build_kernel_extensions(None), kernel_extensions):
-        assert _sources(registry, "open_run") == ["memory.recall"]
-        assert _sources(registry, "project") == ["memory.tool_projection", "light.fixed_template_skill"]
+        # Plan mode and the assistant's revision baseline contribute per turn too (重构 3).
+        assert _sources(registry, "open_run") == ["plan_mode", "memory.recall", "assistant.revision_baseline"]
+        assert _sources(registry, "project") == ["memory.tool_projection", "assistant.plan_review",
+                                                 "light.fixed_template_skill"]
         assert _sources(registry, "isolated") == ["memory.isolation"]
         assert _sources(registry, "operation") == ["memory.transient_reads"]
         assert _names(registry.settlement_participants) == ["memory.extraction_receipt"]
     bare = without_memory_feature()
     # The feature's recall and re-read leave with it; the obligations stay.
-    assert _sources(bare, "open_run") == [] and _sources(bare, "project") == []
+    assert _sources(bare, "open_run") == ["assistant.revision_baseline"]
+    assert _sources(bare, "project") == ["assistant.plan_review"]
     assert _sources(bare, "isolated") == ["memory.isolation"]
     assert _sources(bare, "operation") == ["memory.transient_reads"]
 

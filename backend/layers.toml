@@ -119,6 +119,10 @@ catalogs = "products"
 # Writing to a session row from a product transaction: open the write, lock the row
 # and refuse a revoked run.
 "session.internal_parts" = ["begin_session_write", "lock_fenced"]
+# The one writer of a session's transcript (its messages, parts and their events): a change
+# written in the caller's locked transaction, the seeding of a legacy log before other
+# appends, and the refusal of a change the log forbids.
+"session.transcript_writer" = "*"
 # Withdrawing a tool's earlier copies (Supersedes) from a session: a /name Skill
 # selection that closes clears the bodies of that Skill (skill/selection.py).
 "agent.context.compaction" = ["clear_tool_copies"]

@@ -9,11 +9,25 @@ from .contracts import Settlement
 from .registry import dispatcher, require_installed
 
 
-@dataclass(frozen=True, slots=True)
-class VoiceInput:
+@dataclass(slots=True)
+class InputOptions:
+    """Product options on one input, opaque to the kernel; offered on every acceptance.
+
+    Each handler takes the keys it owns out of ``pending``; a key nobody takes
+    refuses the input. A handler may add a server-checked reference to
+    ``origin_ref``. ``digest`` joins the request digest and ``columns`` are
+    stored on a new Inbox row, so a handler that writes its keys there on every
+    input keeps receipts from earlier releases matching.
+    """
     session: Any
-    asset_id: str
-    text: str
+    prompt: str
+    client_id: str | None
+    attachments: Sequence[str]
+    origin: str
+    origin_ref: dict
+    pending: dict
+    digest: dict = field(default_factory=dict)
+    columns: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +47,13 @@ class BindInput:
 @dataclass(frozen=True, slots=True)
 class ClaimBoundary:
     session: Any
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimedInputs:
+    """The rows one claim turned into messages, oldest first, before the Session row is flushed."""
+    session: Any
+    rows: Sequence
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,12 +91,3 @@ async def apply_inbox_locked(db, event) -> None:
         return
     for subscription in registry.inbox_handlers.get(type(event), ()):
         await subscription.apply_locked(db, event)
-
-
-@dispatcher("propagate")
-async def bind_voice_locked(db, session, asset_id: str, text: str) -> dict:
-    """Exactly one handler must authenticate the recording before its reference enters the digest."""
-    handlers = require_installed("bind a voice input").inbox_handlers.get(VoiceInput, ())
-    if len(handlers) != 1:
-        raise ValueError("Voice input requires one recording verifier")
-    return await handlers[0].apply_locked(db, VoiceInput(session, asset_id, text))

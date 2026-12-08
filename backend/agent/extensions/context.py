@@ -131,6 +131,28 @@ async def gather_context(runs: Sequence, step: ContextStep) -> tuple:
     return tuple(contribution for contribution in found if contribution is not None)
 
 
+@dispatcher("declared")
+async def context_step_finished(runs: Sequence, step: ContextStep, message_id: str) -> None:
+    """A step's assistant message is saved: each run that records steps does, in registration order.
+
+    Each provider's failure policy applies: under ``raise`` the exception
+    reaches the run; otherwise it is logged and the other runs still record.
+    """
+    for provider, run in runs:
+        finished = getattr(run, "step_finished", None)
+        if finished is None:
+            continue
+        try:
+            await finished(step, message_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("Context provider step record failed provider=%s policy=%s error_type=%s",
+                        provider.name, provider.failure, type(exc).__name__)
+            if provider.failure not in (CONTEXT_FAILURE_SKIP, CONTEXT_FAILURE_STATUS):
+                raise
+
+
 @dispatcher("open")
 def close_context_runs(runs: Sequence) -> None:
     """End each source's run state; one failure never stops the rest or the run's own release."""

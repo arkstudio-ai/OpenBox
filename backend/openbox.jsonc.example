@@ -259,6 +259,11 @@
   // Permission rules
   "permission": {},
 
+  // Share of transcript writes followed, once they commit, by a check that the
+  // event log's fold equals the message and part rows (session/transcript_writer.py).
+  // A mismatch is logged, never raised; 0 turns it off. Env: TRANSCRIPT_PARITY_SAMPLE_RATE.
+  "transcript_parity_sample_rate": 0.001,
+
   // MCP server connections
   "mcp": {
     // Local stdio server:

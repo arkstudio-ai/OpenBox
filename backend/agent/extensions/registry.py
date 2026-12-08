@@ -273,12 +273,17 @@ class KernelExtensions:
         return tuple(item for item in self.registrations if item.plugin in self.required_plugins)
 
     def missing_required(self) -> list[str]:
-        """Each required registration no longer in the registry, and each required plugin that registered nothing."""
+        """Each required registration no longer in the registry, and each required plugin with no part at all.
+
+        A plugin whose only part is its lifecycle (assets/plugin.py) registers
+        nothing and still counts.
+        """
         present = set(self._registered())
         gaps = [item.describe() for item in self.required_registrations()
                 if (item.slot, item.name, item.members) not in present]
-        registering = {item.plugin for item in self.registrations}
-        gaps += [f"anything from the required plugin {name!r}" for name in sorted(self.required_plugins - registering)]
+        taking_part = {item.plugin for item in self.registrations} | {
+            plugin.name for plugin in self.plugins if lifecycle_hooks(plugin)}
+        gaps += [f"anything from the required plugin {name!r}" for name in sorted(self.required_plugins - taking_part)]
         return gaps
 
     def set_recorder(self, recorder: Recorder) -> None:
@@ -417,14 +422,8 @@ class KernelExtensions:
         if transition is Settlement:
             raise IncompleteRegistration(f"inbox handler {handler.name!r}: settlement participants "
                                          "register with add_settlement_participant")
-        from .inbox import VoiceInput
-
         handlers = self.inbox_handlers.get(transition, ())
         handler = _unique(handlers, handler, "inbox handler")
-        if transition is VoiceInput and handlers:
-            # bind_voice_locked needs exactly one verifier; refuse the second at startup, not on a recording.
-            raise ValueError(f"voice input has one recording verifier, {_label(handlers[0])!r}; "
-                             f"{handler.name!r} cannot be another")
         self.inbox_handlers = {**self.inbox_handlers, transition: (*handlers, handler)}
 
     def add_settlement_participant(self, participant: SettlementParticipant) -> None:
@@ -598,6 +597,15 @@ class KernelExtensions:
         """Each plugin's ``shutdown``, in reverse registration order; one that fails is logged and the rest go on."""
         for plugin in reversed(self.plugins):
             await _lifecycle(plugin, "shutdown", app)
+
+
+#: ``Plugin``'s optional hooks, in the order the entry point's lifespan reaches them.
+LIFECYCLE_HOOKS = ("mount", "startup", "start_background", "stop_background", "shutdown")
+
+
+def lifecycle_hooks(plugin) -> tuple[str, ...]:
+    """The lifecycle hooks ``plugin`` defines."""
+    return tuple(hook for hook in LIFECYCLE_HOOKS if getattr(plugin, hook, None) is not None)
 
 
 #: Continuation kinds the kernel applies itself (question/continuation.py).

@@ -5,7 +5,9 @@ The tool hook that fences every sandbox request a tool body makes
 ``tool.around`` the body, as ``define_tool`` called it before; the execution
 space; the effect adapters of the desktop requests it sends; the evidence
 kind its runtime operations append; and the system prompt's sections about
-the workspace (sandbox/prompt.py).
+the workspace (sandbox/prompt.py). Its lifecycle reconciles the provider,
+starts the desktop activation sweep and Wuying's fleet patrol, and releases
+container state at shutdown.
 
 The method resolves the sandbox function when it is called, so the same
 function runs with the same arguments and a test that patches it still
@@ -81,6 +83,7 @@ class DesktopEffects:
 
 class SandboxPlugin:
     name = "sandbox"
+    background_services = frozenset({"desktop_activation", "desktop_patrol"})
 
     def register(self, registry) -> None:
         from sandbox.prompt import SECTIONS
@@ -92,3 +95,67 @@ class SandboxPlugin:
         registry.add_evidence_kinds({"resource.runtime_requested"})
         for section in SECTIONS:
             registry.add_prompt_section(section)
+
+    async def startup(self, app) -> None:
+        """Process-local routing from the real execution plane, before anything schedules work on it.
+
+        Runs before the scheduler (cron/plugin.py) replays missed jobs and the
+        kernel recovers interrupted runs.
+        """
+        from core.config import get_config
+        from core.log import create_logger
+        from sandbox import provider
+        log = create_logger("sandbox.plugin")
+        config = get_config()
+        # Provider resources can outlive one web process; deleting them on
+        # startup would kill work that a restarted process still needs to recover.
+        await provider.reconcile()
+        log.info(f"OpenBox starting ({config.sandbox_provider} provider, reconciled)")
+        if config.sandbox_provider == "wuying":
+            _log_desktop_planes(config, log)
+            if config.wuying_mode == "per_user":
+                # Per-user ECD fleet patrol (log-only; desktops are subscription-resident).
+                from sandbox.wuying_desktop_service import wuying_desktop_service
+                wuying_desktop_service.start_patrol(config.wuying_health_interval_sec)
+        from sandbox.desktop_activation import desktop_activation_service
+        desktop_activation_service.start()
+
+    def stop_background(self, app) -> dict:
+        from sandbox.desktop_activation import desktop_activation_service
+        return {"desktop_activation": desktop_activation_service.stop(), "desktop_patrol": _stop_patrol()}
+
+    async def shutdown(self, app) -> None:
+        # Container state only, after agent loops drained. Provider resources
+        # intentionally outlive the web process: explicit owner deletion and
+        # the database-guarded idle reaper own cleanup.
+        from sandbox import sandbox_manager
+        await sandbox_manager.release_all(destroy=False)
+
+
+def _log_desktop_planes(config, log) -> None:
+    """Say, in one place, which desktop each plane means.
+
+    They drifted apart once already — the view streamed a per-user desktop
+    while the agent ran on the shared one — and nothing in the logs put the two
+    side by side, so it read as "the agent is lying" rather than "these are two
+    machines". The region belongs here too: a desktop id that is real in
+    another region fails as NotFindDesktopId, which reads like a missing desktop.
+    """
+    if config.wuying_routing == "per_desktop":
+        log.info("Cloud desktop — agent and view route to each caller's assigned desktop in %s",
+                 config.wuying_region_id)
+        return
+    # The view's routing rule lives with the view (api/desktop.py).
+    from api.desktop import _per_user
+    from sandbox import get_provider
+    view = "the caller's own desktop" if _per_user() else (
+        f"{config.wuying_desktop_id or '(unset)'} in {config.wuying_region_id}")
+    log.info(f"Cloud desktop — agent runs on: {get_provider().desktop_id}; view streams: {view}")
+
+
+async def _stop_patrol() -> None:
+    from core.config import get_config
+    config = get_config()
+    if config.sandbox_provider == "wuying" and config.wuying_mode == "per_user":
+        from sandbox.wuying_desktop_service import wuying_desktop_service
+        wuying_desktop_service.stop_patrol()

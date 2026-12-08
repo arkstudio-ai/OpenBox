@@ -77,7 +77,7 @@ async def search(args: MusicSearchArgs, _ctx: ToolContext) -> ToolResult:
 
 
 music_search_tool = define_tool(
-    "music_search",
+    "music_search", build_only=True,
     description=(
         "Find eligible instrumental tracks to score a video, by moods such as 轻快, 美食, "
         "舒缓, 动感 or 俏皮. Returns curated NetEase tracks with measured beats, or IMS tracks "

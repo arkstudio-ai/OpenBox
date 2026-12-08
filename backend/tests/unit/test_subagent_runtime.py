@@ -647,6 +647,47 @@ async def test_prompt_bound_rejects_without_orphan_child():
         await parent["lease"].release(session_status="idle")
 
 
+async def _sibling_task_part(parent: dict, seq: int) -> dict:
+    """Another ``task`` call of the same model step, as parallel calls arrive."""
+    part_id = f"{parent['part_id']}-{seq}"
+    async with get_db_session() as db:
+        db.add(Part(
+            id=part_id, message_id=parent["message_id"], session_id=parent["session_id"],
+            user_id=parent["user_id"], type="tool", canonical_tool_id="task", wire_tool_name="task",
+            provider_binding_digest="a" * 64, provider_dialect="litellm", stream_seq=seq,
+            data={"type": "tool", "id": part_id, "tool": "task", "status": "running",
+                  "session_id": parent["session_id"], "message_id": parent["message_id"]},
+            created_at=datetime.now(timezone.utc),
+        ))
+    return {**parent, "part_id": part_id}
+
+
+@pytest.mark.asyncio
+async def test_a_task_tree_accepts_no_more_subagents_at_work_than_its_limit(monkeypatch):
+    from agent.subagent_runtime import SubagentCapacityError
+    from core.config import get_config
+
+    monkeypatch.setattr(get_config(), "max_active_subagents_per_tree", 2)
+    parent = await _parent_tool(user_prefix="capacity")
+    try:
+        first = await _accept(parent)
+        await _accept(await _sibling_task_part(parent, 2))
+        with pytest.raises(SubagentCapacityError, match="already has 2 subagents at work"):
+            await _accept(await _sibling_task_part(parent, 3))
+        async with get_db_session() as db:
+            children = await db.scalar(select(func.count()).select_from(Session).where(
+                Session.parent_id == parent["session_id"]))
+            descriptors = await db.scalar(select(func.count()).select_from(SubagentDescriptor))
+        assert children == descriptors == 2
+        # A child whose activation finished no longer counts against the tree.
+        async with get_db_session() as db:
+            descriptor = await db.get(SubagentDescriptor, first.descriptor_id)
+            descriptor.active_activation_id = None
+        await _accept(await _sibling_task_part(parent, 4))
+    finally:
+        await parent["lease"].release(session_status="idle")
+
+
 @pytest.mark.asyncio
 async def test_continuable_follow_up_monotonically_persists_current_parent_boundary():
     parent = await _parent_tool(user_prefix="follow")

@@ -31,6 +31,8 @@ class SessionExecution(Base):
     __table_args__ = (
         Index("ix_session_executions_resume", "resume_pending", "lease_until"),
         Index("ix_session_executions_lease", "lease_until"),
+        # The continuation candidates' index once lease_until is gone (run-single-lease.md).
+        Index("ix_session_executions_resume_due", "resume_pending", "next_attempt_at"),
     )
 
 

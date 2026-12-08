@@ -23,9 +23,13 @@ export function WorkspaceOperations({ operations }: { operations: BillingOperati
             header: t("operations.result"),
             render: (row) => (
               <div className="space-y-1 text-xs">
-                <p>
-                  {formatCredits(row.before_balance)} → {formatCredits(row.balance)}
-                </p>
+                {row.creative_team == null ? (
+                  <p>
+                    {formatCredits(row.before_balance)} → {formatCredits(row.balance)}
+                  </p>
+                ) : (
+                  <p>{t(row.creative_team ? "operations.creativeOn" : "operations.creativeOff")}</p>
+                )}
                 {row.subscription && (
                   <p>
                     {t(`plans.${row.subscription.plan_id}`)} ·{" "}

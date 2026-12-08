@@ -10,8 +10,9 @@ from audit import record
 from auth.middleware import require_admin
 from billing.denomination import video_ratio
 from billing.plans import plan_catalog
-from billing.admin import (CreditGrant, SubscriptionGrant, SubscriptionChange,
+from billing.admin import (CreativeTeamChange, CreditGrant, SubscriptionGrant, SubscriptionChange,
                            SubscriptionCancel, manage_billing, subscription_record)
+from billing.creative_team import creative_team_workspaces, is_creative_team
 from billing.refunds import quote_refund, refund_subscription, void_pending_refund
 from billing.service import BillingError, now
 from billing.subscriptions import active_subscription, utc
@@ -40,7 +41,8 @@ USAGE_WINDOW_DAYS = 30
 DETAIL_ORDER_LIMIT = 100
 DETAIL_LEDGER_LIMIT = 50
 ADMIN_ACTIONS = ("admin.grant_credits", "admin.grant_subscription", "admin.change_subscription",
-                 "admin.cancel_subscription", "admin.refund_order", "admin.void_refund", "admin.requote_refund")
+                 "admin.cancel_subscription", "admin.refund_order", "admin.void_refund", "admin.requote_refund",
+                 "admin.set_creative_team")
 ORDER_STATUSES = "pending|paid|cancelled"
 ORDER_KINDS = "topup|subscription"
 
@@ -259,6 +261,7 @@ async def list_subscriptions(
                 select(BillingSubscription.workspace_id).distinct()
                 .where(BillingSubscription.workspace_id.in_(workspace_ids))
             )).scalars())
+            creative = await creative_team_workspaces(db, workspace_ids)
         items = []
         for workspace, owner in rows:
             # Same predicate the workspace-facing /api/billing/subscription
@@ -283,6 +286,7 @@ async def list_subscriptions(
                 # allowance — a read-only view must not move money.
                 "balance": _amount(balances.get(workspace.id, Decimal(0))),
                 "last_paid_at": _at(last_paid.get(workspace.id)),
+                "creative_team": workspace.id in creative,
             })
     await record(
         admin["user_id"], None, "admin.view_billing", "billing_subscription", None,
@@ -381,6 +385,7 @@ async def get_workspace_billing(
             select(CreditBalance.balance).where(CreditBalance.workspace_id == workspace_id, CreditBalance.meter == VIDEO)
         )
         current = await active_subscription(db, workspace_id, at)
+        creative_team = await is_creative_team(db, workspace_id)
         history = (await db.scalars(
             select(BillingSubscription)
             .where(BillingSubscription.workspace_id == workspace_id)
@@ -433,6 +438,7 @@ async def get_workspace_billing(
         "member_count": member_count or 0,
         "can_manage": bool(not workspace.is_deleted and owner and not owner.is_deleted and owner.is_active),
         "balance": _amount(balance if balance is not None else Decimal(0)),
+        "creative_team": creative_team,
         "plan_id": current.plan_id if current else catalog.plan("free").id,
         "subscription": _subscription_view(current) if current else None,
         # Queued terms are already in `history`; filtering it avoids a second query.
@@ -451,7 +457,8 @@ async def get_workspace_billing(
              "reason": (entry.details or {}).get("request", {}).get("reason", ""),
              "before_balance": (entry.details or {}).get("before", {}).get("balance"),
              "balance": (entry.details or {}).get("result", {}).get("balance"),
-             "subscription": (entry.details or {}).get("result", {}).get("subscription")}
+             "subscription": (entry.details or {}).get("result", {}).get("subscription"),
+             "creative_team": (entry.details or {}).get("result", {}).get("creative_team")}
             for entry, actor in operations
         ],
         "usage": {
@@ -480,6 +487,13 @@ async def get_workspace_billing(
 async def grant_credits(workspace_id: str, body: CreditGrant, request: Request,
                         admin: dict = Depends(require_admin)):
     return await manage_billing(workspace_id, admin["user_id"], "grant_credits", body, request)
+
+
+@router.put("/workspaces/{workspace_id}/creative-team")
+async def set_creative_team(workspace_id: str, body: CreativeTeamChange, request: Request,
+                            admin: dict = Depends(require_admin)):
+    """Platform administrators only; ``manage_billing`` re-checks the actor's current role."""
+    return await manage_billing(workspace_id, admin["user_id"], "set_creative_team", body, request)
 
 
 @router.post("/workspaces/{workspace_id}/subscriptions")

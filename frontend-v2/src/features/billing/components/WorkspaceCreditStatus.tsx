@@ -36,7 +36,9 @@ export function WorkspaceCreditStatus() {
   return (
     <Link to={paths.billing("usage")}
       className="hover:bg-hairsoft flex max-w-48 flex-none flex-col rounded-md px-2 py-1 text-xs">
-      <span className="text-ink tabular-nums">{t("usage.videoBalanceShort", { value: formatCredits(data.balance) })}</span>
+      <span className="text-ink tabular-nums">
+        {data.unlimited ? t("usage.videoUnlimited") : t("usage.videoBalanceShort", { value: formatCredits(data.balance) })}
+      </span>
       <GptQuotaStatus quota={quota} mode={data.mode} compact />
     </Link>
   )

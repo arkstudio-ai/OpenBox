@@ -200,9 +200,11 @@
     "kindFilter": "类型",
     "allKinds": "全部类型",
     "paymentRegionNote": "当前地区暂不支持在线支付，请联系管理员为你开通套餐或充值。",
+    "videoUnlimited": "视频积分不限",
     "videoBalanceShort": "视频积分 {{value}}"
   },
   "quota": {
+    "unlimited": "创意团队 · 对话不限额",
     "weeklyUsed": "本周对话已用 {{percent}}%",
     "trialUsed": "对话试用已用 {{percent}}%",
     "reset": "北京时间 {{date}} 重置",

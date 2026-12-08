@@ -327,6 +327,9 @@ async def voice_credit_room(workspace_id: str) -> Decimal | None:
         account = await lock_balance(db, workspace_id)
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, datetime.now(timezone.utc))
+        from billing.creative_team import is_creative_team
+        if await is_creative_team(db, workspace_id):
+            return None
         if account.balance <= 0:
             raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
         return account.balance / video_ratio()
@@ -360,7 +363,8 @@ async def precheck_compose(session_id: str | None) -> None:
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, datetime.now(timezone.utc),
                                       legacy_partner_weekly=bool(getattr(session, "api_key_id", None)))
-        if account.balance <= 0:
+        from billing.creative_team import is_creative_team
+        if account.balance <= 0 and not await is_creative_team(db, session.workspace_id):
             raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
 
 
@@ -491,6 +495,10 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
         await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=legacy_partner_weekly)
         need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
         in_flight = await workspace_in_flight(db, workspace_id, exclude_job_id=exclude_job_id)
+        from billing.creative_team import is_creative_team
+        if await is_creative_team(db, workspace_id):
+            yield
+            return
         if account.balance <= 0 or account.balance - in_flight < need:
             from billing.partner import is_partner_session
 
@@ -661,7 +669,8 @@ async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: st
     else:
         event = UsageEvent(**values)
         db.add(event)
-        if status == "charged":
+        from billing.creative_team import is_creative_team
+        if status == "charged" and not await is_creative_team(db, workspace_id):
             post_ledger(db, account, amount=-price.credits, kind="usage", reference_id=event.id,
                         key=f"usage:{event.id}", ratio=snapshot_ratio(price.snapshot))
     return price.credits if status in ("charged", "shadow") else None

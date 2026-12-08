@@ -187,6 +187,7 @@
     "kindFilter": "Loại",
     "allKinds": "Tất cả loại",
     "paymentRegionNote": "Khu vực của bạn chưa hỗ trợ thanh toán trực tuyến. Hãy liên hệ quản trị viên để được kích hoạt gói hoặc nạp điểm.",
+    "videoUnlimited": "Điểm video không giới hạn",
     "videoBalanceShort": "{{value}} điểm video"
   },
   "orders": {
@@ -203,6 +204,7 @@
     "closeOldCashier": "Đơn này đã hủy. Hãy đóng trang thanh toán Alipay đã mở trước đó và đừng trả tiền ở đó."
   },
   "quota": {
+    "unlimited": "Nhóm sáng tạo · trò chuyện không giới hạn",
     "weeklyUsed": "Đã dùng {{percent}}% hạn mức GPT tuần này",
     "trialUsed": "Đã dùng {{percent}}% hạn mức GPT dùng thử",
     "reset": "Đặt lại lúc {{date}} theo giờ Bắc Kinh",

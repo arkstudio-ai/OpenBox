@@ -91,6 +91,8 @@ export function useManageBilling(workspaceId: string) {
         throw new ApiError(403, "ADMIN_REQUIRED", "Admin access changed")
       const base = `/api/admin/billing/workspaces/${encodeURIComponent(workspaceId)}`
       if (write.kind === "credits") return http.post<BillingWriteResult>(`${base}/credits`, write.body)
+      if (write.kind === "creativeOn" || write.kind === "creativeOff")
+        return http.put<BillingWriteResult>(`${base}/creative-team`, write.body)
       if (write.kind === "grant") return http.post<BillingWriteResult>(`${base}/subscriptions`, write.body)
       const term = `${base}/subscriptions/${encodeURIComponent(write.subscriptionId ?? "")}`
       return write.kind === "cancel"

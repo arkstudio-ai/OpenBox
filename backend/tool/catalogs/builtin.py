@@ -64,7 +64,7 @@ class BuiltinToolsPlugin:
         # sandbox's MCP tools come before the Skill search companion.
         registry.add_tool_catalog(MCPToolCatalog())
         registry.add_tool_catalog(SkillToolCatalog())
-        registry.add_history_projection(SelectedSkillProjection())
+        registry.add_context_source(SelectedSkillProjection())
         # The Skill package's own source list (skill/providers), not a kernel
         # registration: the Skill catalogue above is what reads it.
         register_standard_providers()

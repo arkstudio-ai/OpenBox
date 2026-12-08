@@ -3,15 +3,12 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
-from core.log import create_logger
 from .contracts import (
     AnswerExtra, AnswerInterpreter, ContinuationHandler, QuestionInteraction, RecordedDecision,
     RunContinuation,
 )
-from .validation import _defining, _label
+from .validation import _defining
 from .registry import dispatcher, extensions, require_installed
-
-log = create_logger("agent.extensions")
 
 
 # ---------------------------------------------------------------------------
@@ -248,21 +245,6 @@ async def run_cancel_requested_locked(db, session, *, expected_run_id: str | Non
     return closed
 
 
-@dispatcher("open")
-async def run_finished(ticket, *, failed: bool) -> None:
-    """After a run's end committed: each participant's failure is logged, never raised.
-
-    The run's outcome is already durable; a notice that cannot be sent must not
-    turn a finished turn into a failed one.
-    """
-    for item, finished in _defining(extensions().run_participants, "finished"):
-        try:
-            await finished(ticket, failed=failed)
-        except Exception:
-            log.exception("Run participant failed after the run ended participant=%s session=%s",
-                          _label(item), ticket.session_id)
-
-
 @dispatcher("propagate")
 async def register_approval(request):
     """The request to wait on after every interaction registered it."""
@@ -271,18 +253,6 @@ async def register_approval(request):
         if registered is not None:
             request = registered
     return request
-
-
-@dispatcher("propagate")
-async def approval_waiting(request, ticket) -> None:
-    for _item, waiting in _defining(extensions().approval_interactions, "waiting"):
-        await waiting(request, ticket)
-
-
-@dispatcher("propagate")
-async def approval_resolved(request_id: str, user_id: str) -> None:
-    for _item, resolved in _defining(extensions().approval_interactions, "resolved"):
-        await resolved(request_id, user_id)
 
 
 @dispatcher("propagate")

@@ -432,7 +432,6 @@ async def project_main_messages(messages: list, *, ctx, for_compaction=False) ->
     sizes = {message.id: sum(len(json.dumps(part, ensure_ascii=False, default=str)) for part in message.parts)
              for message in detached}
     if for_compaction:
-        ctx._assistant_compaction_context = {"version": 2, "mode": "compaction"}
         return detached
     remaining = MAX_CONTEXT_CHARS - sum(sizes.get(message_id, 0) for message_id in protected)
     if remaining < 0:

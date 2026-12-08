@@ -136,7 +136,7 @@ async def _run_tool_stage(monkeypatch, *, stage: str, error: BaseException):
     ctx = ToolContext(abort=abort)
     checks, bodies = [], []
 
-    async def allowed():
+    async def allowed(_call):
         checks.append(True)
         if (stage == "prepare" and len(checks) == 1) or (stage == "dispatch" and len(checks) == 2):
             raise error

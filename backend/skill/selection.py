@@ -337,12 +337,13 @@ async def _check_body_budget(ctx, bodies):
 class SelectedSkillProjection:
     name = "skill.selected"
 
-    def needs_refresh(self, messages):
+    def needs_refresh(self, messages, *, ctx=None):
+        # With the step's ctx: whether its latest projection found selected input,
+        # which may come from the fenced turn's inputs rather than these messages.
+        if ctx is not None:
+            return plugin_state(ctx, "skill.selection_present", False)
         latest = next((m for m in reversed(messages) if getattr(m, "role", None) == "user"), None)
         return _needs_turn_inputs(messages, latest) or bool(_selected_parts(messages))
-
-    def request_needs_refresh(self, ctx):
-        return plugin_state(ctx, "skill.selection_present", False)
 
     async def project(self, messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False):
         if ctx is None:

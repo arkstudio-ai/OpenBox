@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from agent.extensions import ToolRestriction, reserved_tools, tool_restrictions, withheld_tools
+from agent.extensions import ToolHook, reserved_tools, tool_restrictions, withheld_tools
 from agent.subagent_authority import SubagentAuthority, restrict_tools
 from agent.timing import span
 from agent.tools.catalogue_sources import StepWorkflow, step_workflow
@@ -59,11 +59,11 @@ class StepToolScope:
     reserved: frozenset[str]
     withheld: frozenset[str]
     allowed: frozenset[str] | None
-    restrictions: tuple[tuple[ToolRestriction, Any], ...]
+    restrictions: tuple[tuple[ToolHook, Any], ...]
 
     @classmethod
     def for_step(cls, session, last_user, inherited, allowed, history):
-        active = tuple((rule, state) for rule in tool_restrictions() if (state := rule.state(history)))
+        active = tuple((rule, state) for rule in tool_restrictions() if (state := rule.restrict(history)))
         return cls(step_workflow(session, last_user), inherited, reserved_tools(session.kind),
                    withheld_tools(session), allowed, active)
 

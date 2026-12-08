@@ -714,9 +714,10 @@ async def _until_disconnected(request: Request) -> None:
     next ``receive()`` after the body with ``http.disconnect`` instead.
     """
     try:
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
+        message = await request.receive()
     except Exception:
+        message = {}
+    if message.get("type") != "http.disconnect":
         # No way to observe this client: only cancellation ends the request.
         await asyncio.Event().wait()
 

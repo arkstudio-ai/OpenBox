@@ -17,6 +17,7 @@ import '../../../onboarding/state/onboarding_store.dart';
 import '../../../onboarding/widgets/first_seen_hint.dart';
 import '../../api/assistant_reply.dart';
 import '../../api/chat_api.dart';
+import '../../cards/approval_card.dart';
 import '../../state/pending_store.dart';
 import '../../utils/tool_map.dart';
 
@@ -125,25 +126,6 @@ class _PermissionCardState extends ConsumerState<PermissionCard> {
     }
   }
 
-  /// What "Always allow" remembers, for a session and an assistant Task
-  /// alike. The grant holds only in the call's project and kind of execution
-  /// environment: the whole tool (`*`), the exact secret paths asked, or
-  /// nothing when a target is a wildcard.
-  String _alwaysScope(I18nState i18n) {
-    final always = request.always;
-    if (always.isEmpty) return i18n.t('chat:permission.alwaysNotRemembered');
-    if (always.length == 1 && always.first == '*') {
-      return i18n.t(
-        'chat:permission.alwaysScopeProjectAll',
-        vars: {'tool': request.tool},
-      );
-    }
-    return i18n.t(
-      'chat:permission.alwaysScopeProject',
-      vars: {'patterns': always.join(', ')},
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final t = context.tokens;
@@ -192,7 +174,7 @@ class _PermissionCardState extends ConsumerState<PermissionCard> {
             ),
           ),
           const SizedBox(height: 12),
-          Text(_alwaysScope(i18n)),
+          Text(alwaysScopeText(i18n, request.tool, request.always)),
           if (request.assistant != null) ...[
             Material(
               color: Colors.transparent,

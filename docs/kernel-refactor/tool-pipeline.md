@@ -168,7 +168,7 @@ from agent.execution_space import PathTarget    # 代替 sandbox.client.PathReso
 | 卡片种类 | `video_model_switch`、`light_example_pick` | `ProductToolsPlugin` |
 | 提问工具 | 确认卡的 8 个工具；`example_pick`、`media_template` 和样例卡拦下的 `image_gen`、`footage_analyze`；`video_generate`；`desktop_takeover` | `AssistantPlugin`、`LightPromptPlugin`、`VideoToolPacks`、`ProductToolsPlugin` |
 
-顺序就是原来分支的顺序。所有处理器都在锁住会话的那个事务里运行，拿到的是同一个 `db`，调用位置和原来完全一样；代码是原样搬过去的（`memory/continuations.py`、`assistant/plugin.py`、`tool/desktop_takeover.py`）。没注册的种类：拒绝时得到通用的"Question skipped"，答复时报"Unknown saved question continuation"，和原来遇到未知种类一样。
+顺序就是原来分支的顺序。所有处理器都在锁住会话的那个事务里运行，拿到的是同一个 `db`，调用位置和原来完全一样；代码是原样搬过去的（`memory/continuations.py`、`assistant/plugin.py`、`tool/desktop_takeover.py`）。没注册的种类：拒绝时得到通用的"Question skipped"；答复时抛 `UnknownContinuation`，续跑 worker 记一行带种类名的日志，保留答案和 `resume_pending`，10 秒后重试，等认识这个种类的进程来应用（新旧进程重叠时新进程写下的种类，见[持久审批](../plans/durable-approvals.md#发布与迁移)），不把会话置为 `error`。
 
 `question/` 里剩下的上层依赖都属于 `4bb0d546:docs/kernel-refactor/assistant-probe.md` 第 (iii) 节的"交互插件"：提问时绑定和刷新版本摘要、读时的可见性、回复的接管、应用前复核和应用后结算（`apply_guard`、`decision_for`、`finish_decision`、`emit_question_change`）、助理主会话经 Inbox 续跑，以及应用答案前在调用方事务里带锁的挂起检查（第 (i) 节的 `ANSWER_APPLY`）。这些涉及加锁顺序，验收要在 PostgreSQL 上跑锁竞争测试，这一轮没做。
 

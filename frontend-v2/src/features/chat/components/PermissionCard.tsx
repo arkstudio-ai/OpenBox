@@ -1,9 +1,9 @@
-import type { TFunction } from "i18next"
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { PermissionRequest } from "@/shared/types/api"
 import { useReplyPermission } from "../api/permission"
 import { previewInput } from "../lib/tool-map"
+import { alwaysScope } from "../lib/approval-card"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 
 /** Whether an assistant-linked request has passed its server-side expiry. */
@@ -30,20 +30,6 @@ function useExpired(expiresAt: string | null | undefined): boolean {
   return expired
 }
 
-/**
- * What "Always allow" remembers, for a session and an assistant Task alike.
- * The grant holds only in the call's project and kind of execution
- * environment: the whole tool (`*`), the exact secret paths asked, or nothing
- * when a target is a wildcard.
- */
-function alwaysScope(request: PermissionRequest, t: TFunction): string | null {
-  const always = request.always
-  if (!always) return null
-  if (!always.length) return t("permission.alwaysNotRemembered")
-  if (always.length === 1 && always[0] === "*") return t("permission.alwaysScopeProjectAll", { tool: request.tool })
-  return t("permission.alwaysScopeProject", { patterns: always.join(", ") })
-}
-
 /** Inline permission prompt: tool + input summary and allow / always / reject. */
 export function PermissionCard({ request }: { request: PermissionRequest }) {
   const { t } = useTranslation("chat")
@@ -53,7 +39,7 @@ export function PermissionCard({ request }: { request: PermissionRequest }) {
   const detail = previewInput(request.input)
   const errorMessage = useApiErrorMessage()
   const binding = request.assistant ? { assistant: request.assistant } : {}
-  const scope = alwaysScope(request, t)
+  const scope = alwaysScope(request.tool, request.always, t)
   return (
     <div className="border-hair bg-card flex max-w-165 flex-col gap-3 rounded-xl border p-5">
       <div className="flex flex-col gap-1">

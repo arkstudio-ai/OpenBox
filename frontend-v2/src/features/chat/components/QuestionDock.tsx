@@ -20,6 +20,8 @@ import type { QuestionDraftAnswer, QuestionItem, QuestionRequest } from "@/share
 import { questionFailureMessage, useRejectQuestion, useReplyQuestion } from "../api/question"
 import { VideoApprovalDetail } from "./VideoApprovalDetail"
 import { DesktopTakeoverDetail } from "./DesktopTakeoverDetail"
+import { ApprovalDetail } from "./ApprovalDetail"
+import { readApprovalDetail } from "../lib/approval-card"
 import { questionAnswers, useQuestionDraft } from "../hooks/useQuestionDraft"
 import { useQuestionPager } from "../hooks/useQuestionPager"
 import type { MentionScope } from "../hooks/useMentionMenu"
@@ -65,7 +67,7 @@ function OneQuestion({ requestId, item, index, total, draft, disabled, onChange,
     <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-col gap-0.5">
         <span className="text-n600 flex items-center gap-1.5 text-xs">
-          {item.header || t("question.title")}
+          {item.header || t(readApprovalDetail(item.detail) ? "permission.title" : "question.title")}
         </span>
         <div className="text-ink min-w-0 text-base">
           <Suspense fallback={<p className="whitespace-pre-wrap">{item.question}</p>}>
@@ -76,6 +78,7 @@ function OneQuestion({ requestId, item, index, total, draft, disabled, onChange,
 
       <VideoApprovalDetail item={item} />
       <DesktopTakeoverDetail item={item} sessionId={sessionId} />
+      <ApprovalDetail item={item} />
 
       {options.length > 0 && (
         <div className="flex flex-wrap gap-1.5">

@@ -117,6 +117,7 @@
     "alwaysScopeProject": "始终允许只记住这些目标，仅在当前项目的同类运行环境（沙箱或云电脑）中有效：{{patterns}}",
     "alwaysNotRemembered": "目标含通配符，始终允许只对本次生效，下次仍会询问",
     "details": "查看完整操作参数",
+    "countdown": "{{time}} 内未处理，助手将按未授权继续",
     "expired": "这条授权请求已过期（5 分钟内未处理），助手已按未授权继续，不需要再点。"
   },
   "question": {

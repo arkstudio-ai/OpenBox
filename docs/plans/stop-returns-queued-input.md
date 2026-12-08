@@ -125,5 +125,5 @@ Inbox 认领与唤醒查询里的 `AgentInboxItem.outcome.is_(None)`，以及 `a
   - 后端：新增 2 项。停止、Inbox、v1、助理停止、Light 制作与技能相关的 12 个文件共 265 项通过。`make check-kernel` 190 项通过。
   - Web：TypeScript 检查通过，定向 11 个文件 77 项通过，改动文件的 ESLint 只剩 v2 原有问题。
   - Flutter：`test/features/chat` 与 `test/features/light` 共 447 项通过、4 项失败。失败的 `execution_conversation_test`、`assistant_cards_test`（2 项）、`empty_state_greeting_test` 在 `v2@ed4baf98` 上同样失败。新增用例在修复前的代码上失败。
-- 交付记录：2026-12-07 经 PR #303 合入 v2；复查修复另提 PR。均未部署。
+- 交付记录：2026-12-07 经 PR #303 合入 v2；复查修复 2026-12-08 经 PR #306 合入 v2。均未部署。
 - 待验收：发布到测试环境后，Web 和 App 各做一次「运行中连发两条（含技能和附件）、按停止、确认内容回到输入框、再发送只处理新内容」。

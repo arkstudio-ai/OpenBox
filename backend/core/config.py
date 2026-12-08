@@ -216,16 +216,6 @@ class AgentTuningConfig(BaseModel):
     def workspace_scope(self, name: str) -> list[str] | Literal["all"]:
         return self.rollout.get(name, self.workspaces or "all")
 
-    @field_validator("rollout", mode="before")
-    @classmethod
-    def _drop_retired_scopes(cls, value):
-        """Ignore this retired scope when loading a pre-migration file or environment override."""
-        if isinstance(value, dict):
-            retired = {"domain_intent_packs", "stable_prompt_prefix", "accepted_time_outside_system_prompt",
-                       "resident_skill_catalogue", "skill_mention_rule"}
-            return {name: scope for name, scope in value.items() if name not in retired}
-        return value
-
     @model_validator(mode="after")
     def _check_rollout(self) -> "AgentTuningConfig":
         switches = {name for name, field in type(self).model_fields.items() if field.annotation is bool}

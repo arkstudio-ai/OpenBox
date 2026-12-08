@@ -168,29 +168,6 @@ def test_production_config_without_rollout_keeps_the_shared_workspace_list(confi
         assert agent_tuning_enabled(name, None) is False
 
 
-@pytest.mark.parametrize("retired", ["domain_intent_packs", "stable_prompt_prefix", "accepted_time_outside_system_prompt",
-                                    "resident_skill_catalogue", "skill_mention_rule"])
-@pytest.mark.parametrize("legacy_value", [False, True])
-def test_config_load_discards_retired_settings(config_files, monkeypatch, legacy_value, retired):
-    config_files.project_file.write_text(json.dumps({"agent_tuning": {
-        retired: legacy_value, "relaxed_prompt": True, "batch_tool_fetch": True,
-        "workspaces": ["shared"], "rollout": {retired: ["old"], "batch_tool_fetch": ["pilot"]},
-    }}))
-    if legacy_value:
-        monkeypatch.setenv(f"AGENT_TUNING_{retired.upper()}", "false")
-        monkeypatch.setenv(f"AGENT_TUNING_ROLLOUT_{retired.upper()}", "all")
-
-    tuning = config_mod.get_config().agent_tuning
-    assert retired not in tuning.model_dump()
-    assert tuning.rollout == {"batch_tool_fetch": ["pilot"]}
-    assert agent_tuning_enabled("relaxed_prompt", "shared")
-    assert not agent_tuning_enabled("relaxed_prompt", "pilot")
-    assert agent_tuning_enabled("batch_tool_fetch", "pilot")
-    assert not agent_tuning_enabled("batch_tool_fetch", "shared")
-    with pytest.raises(KeyError, match=retired):
-        agent_tuning_enabled(retired, "old")
-
-
 def test_rollout_list_gives_one_switch_its_own_workspaces(tuning):
     tuning(relaxed_prompt=True, batch_tool_fetch=True, workspaces=["ws_internal"],
            rollout={"batch_tool_fetch": ["ws_pilot", "ws_customer"]})
@@ -227,7 +204,7 @@ def test_a_rollout_entry_does_not_turn_its_switch_on(tuning):
 @pytest.mark.parametrize("rollout", [{"relaxed_promt": "all"}, {"workspaces": "all"}, {"rollout": ["ws_a"]}])
 def test_rollout_of_an_unknown_switch_fails_at_load(config_files, rollout):
     config_files.project_file.write_text(json.dumps({"agent_tuning": {
-        "relaxed_prompt": True, "rollout": {"domain_intent_packs": "all", **rollout}}}))
+        "relaxed_prompt": True, "rollout": rollout}}))
     with pytest.raises(ValidationError, match="unknown switches: " + next(iter(rollout))):
         config_mod.get_config()
 
@@ -240,11 +217,11 @@ def test_rollout_scope_is_a_nonempty_list_or_all(scope):
 
 def test_rollout_environment_overrides_replace_one_entry_each(monkeypatch):
     monkeypatch.setenv("AGENT_TUNING_ROLLOUT_BATCH_TOOL_FETCH", "ws_a, ws_b")
-    monkeypatch.setenv("AGENT_TUNING_ROLLOUT_STABLE_PROMPT_PREFIX", "all")
+    monkeypatch.setenv("AGENT_TUNING_ROLLOUT_LIGHT_FINECUT", "all")
     data = config_mod._apply_env_overrides({"agent_tuning": {"batch_tool_fetch": True, "rollout": {
         "batch_tool_fetch": ["ws_file"], "unified_base_prompt": "all"}}})
     assert data["agent_tuning"] == {"batch_tool_fetch": True, "rollout": {
-        "batch_tool_fetch": ["ws_a", "ws_b"], "unified_base_prompt": "all", "stable_prompt_prefix": "all"}}
+        "batch_tool_fetch": ["ws_a", "ws_b"], "unified_base_prompt": "all", "light_finecut": "all"}}
     assert OpenBoxConfig(**data).agent_tuning.rollout["batch_tool_fetch"] == ["ws_a", "ws_b"]
 
 

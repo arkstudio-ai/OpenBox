@@ -42,8 +42,11 @@ class TurnToolState:
         catalogue, so the prompt is also the same across turns.
         """
         if self.prompt_skills is None:
-            self.prompt_skills = (runtime.execution_lookup["skill"].model_invocable_names
-                                  if {"skill", "bash"} <= runtime.step_executable_ids else frozenset())
+            # The step's loaders (ToolInfo.exposure "loader"); their workflows run through the shell.
+            executable, lookup = runtime.step_executable_ids, runtime.execution_lookup
+            names = [lookup[tool_id].model_invocable_names for tool_id in sorted(executable)
+                     if getattr(lookup.get(tool_id), "exposure", "default") == "loader"]
+            self.prompt_skills = frozenset().union(*names) if "bash" in executable else frozenset()
         return self.prompt_skills
 
 

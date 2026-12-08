@@ -149,7 +149,7 @@ async def world(monkeypatch):
     try:
         yield state
     finally:
-        for client in {*state.manager._clients.values(), state.direct}:
+        for client in {*(c for scoped in state.manager._clients.values() for c in scoped.values()), state.direct}:
             await client.aclose()
         await cloud_desktop_repo.update(record["id"], tunnel_port=None)
         sock.close()

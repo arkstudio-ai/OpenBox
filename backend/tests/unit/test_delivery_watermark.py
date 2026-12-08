@@ -422,3 +422,22 @@ def test_delivery_label_contains_exact_text_and_the_font_draws_both_chinese_glyp
     chinese_masks = [bytes(font.getmask(char)) for char in "创作"]
     assert all(any(mask) and mask != missing for mask in chinese_masks)
     assert chinese_masks[0] != chinese_masks[1]
+
+
+async def test_a_watermarked_transfer_marks_ready_only_the_object_it_published():
+    """A delivery re-keyed or deleted while the marked copy was published keeps its own state."""
+    ids = {}
+    async with get_db_session() as db:
+        for name, key, deleted in (("same", "videos/marked.mp4", False), ("rekeyed", "videos/clean.mp4", False),
+                                   ("deleted", "videos/marked.mp4", True)):
+            row = FileAsset(id=uuid4().hex, user_id="u1", workspace_id="w1", name=f"{name}.mp4", oss_key=key,
+                            mime="video/mp4", size=0, source="generated", status="pending", is_deleted=deleted,
+                            created_at=datetime.now(timezone.utc))
+            db.add(row)
+            ids[name] = row.id
+    for asset_id in ids.values():
+        await video_jobs.mark_asset(asset_id, status="ready", size=5, expected_key="videos/marked.mp4")
+    async with get_db_session() as db:
+        rows = {name: await db.get(FileAsset, asset_id) for name, asset_id in ids.items()}
+    assert (rows["same"].status, rows["same"].size) == ("ready", 5)
+    assert rows["rekeyed"].status == rows["deleted"].status == "pending"

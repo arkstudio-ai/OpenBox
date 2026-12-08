@@ -529,7 +529,13 @@ async def close_refused_submit(job_id: str, exc: BaseException, *, status: str =
         log.warning("could not close the refused submit of %s", job_id, exc_info=True)
 
 
-async def mark_asset(asset_id: str | None, *, status: str, size: int | None = None) -> None:
+async def mark_asset(asset_id: str | None, *, status: str, size: int | None = None,
+                     expected_key: str | None = None) -> None:
+    """Set an output asset's status (and size).
+
+    ``expected_key``: change it only while it still names that object and is
+    not deleted; a watermarked delivery can be re-keyed or removed meanwhile.
+    """
     if not asset_id:
         return
     from db.base import get_db_session
@@ -538,14 +544,17 @@ async def mark_asset(asset_id: str | None, *, status: str, size: int | None = No
     values: dict[str, Any] = {"status": status}
     if size is not None:
         values["size"] = size
+    scope = [FileAsset.id == asset_id]
+    if expected_key is not None:
+        scope.extend((FileAsset.oss_key == expected_key, FileAsset.is_deleted.is_(False)))
     from trajectory import enabled
     if status != "ready" or not enabled():
         async with get_db_session() as db:
-            await db.execute(update(FileAsset).where(FileAsset.id == asset_id).values(**values))
+            await db.execute(update(FileAsset).where(*scope).values(**values))
         return
     from trajectory.artifacts import capture_asset_in_tx
     async with get_db_session() as db:
-        asset = await db.scalar(select(FileAsset).where(FileAsset.id == asset_id).with_for_update())
+        asset = await db.scalar(select(FileAsset).where(*scope).with_for_update())
         if asset is None or asset.is_deleted:
             return
         for key, value in values.items():
@@ -890,7 +899,8 @@ async def finalize_segment(
     if persist_guard is not None:
         await persist_guard()
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-    await mark_asset(job.output_asset_id, status="ready", size=size)
+    await mark_asset(job.output_asset_id, status="ready", size=size,
+                     **({"expected_key": asset.oss_key} if watermark else {}))
     credits = None
     settlement_pending = False
     try:

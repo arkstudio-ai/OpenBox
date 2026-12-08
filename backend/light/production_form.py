@@ -521,6 +521,8 @@ def edition_instruction(form: dict, action: str) -> str:
         )
     if action == "render" and form.get("builtin_h3") and not form.get("script", "").strip():
         operation += "用户已从本模板入口确认制作。按模板切点和这次表单的素材、文案直接编排镜头。"
+    if action == "render":
+        operation += retry_direction(run)
     if action == "render" and (music := run.get("music_style")):
         operation += (f" 本次表单配乐选择为 {music}。选 off 时使用镜头原声。"
                       "选 auto 或指定风格时 IMS 会按设置添加背景音乐并保留原生对白和环境声。"
@@ -587,6 +589,7 @@ def _fixed_template_instruction(form, template: fixed_template.FixedTemplate) ->
         '<skill_content name="fixed-template-video">\n' + skill + "\n</skill_content>\n"
         + "The owner has already approved this render. "
         + source + "\n" + review + "\n" + video_language.task_direction(form)
+        + retry_direction(run)
         + "\nConfirmed cut slots: " + json.dumps(template.slots(), ensure_ascii=False)
         + "\nOutput canvas: " + (template.spec.get("aspect_ratio") or "use the confirmed output settings")
         + "\nRecorded material workflow: " + json.dumps(template.workflow or {}, ensure_ascii=False)
@@ -662,7 +665,7 @@ def _production_instruction(session, action: str) -> str:
     if session.light_entry == "video":
         instruction += "\n" + video_language.task_direction(form)
         if action == "render":
-            instruction += "\n" + review_instruction(run)
+            instruction += "\n" + review_instruction(run) + retry_direction(run)
     elif session.light_entry == "footage_edit":
         if "output_language" in form:
             instruction += "\n" + video_language.footage_direction(form)
@@ -806,6 +809,16 @@ def prepare_prompt(entry: str, form: dict) -> str:
         "Do not generate or render media, "
         "ask for confirmation, or place the draft only in your reply. "
         f"{template_direction(entry, form)}\nForm: {prompt_data(form)}"
+    )
+
+
+def retry_direction(run: dict) -> str:
+    if not (jobs := run.get("retry_rejected_jobs")):
+        return ""
+    return (
+        f"\nThe owner pressed Retry. These shots were definitively rejected before generation: {json.dumps(jobs)}. "
+        "Call video_generate(action=retry_rejected, job_id=...) for each listed shot, using the stored original request. "
+        "Wait for those jobs, reuse completed segments and submit the final IMS timeline. Do not create replacement keys."
     )
 
 

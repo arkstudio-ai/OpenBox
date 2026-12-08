@@ -327,6 +327,21 @@ async def test_fixed_template_replaces_single_clip_guidance(render):
     assert history[0].parts[0].output == 'Make a single 15-second clip'
 
 
+def test_fixed_template_retry_replays_refused_shots_under_their_slot_keys(render):
+    _, form = render
+    form["run"] = {**form["run"], "retry_rejected_jobs": ["video_1"]}
+    instruction = production_form.turn_instruction(SimpleNamespace(light_entry='video', light_production=form), 'render')
+    assert 'video_generate(action=retry_rejected' in instruction and '["video_1"]' in instruction
+
+
+async def test_retry_rejected_is_not_bound_to_a_template_slot(render):
+    ctx, _ = render
+    result = await video_production.execute_generate(
+        video_production.VideoGenerateArgs(action='retry_rejected', job_id='video_unknown'), ctx)
+    # No slot error: the replay keeps the refused job's own key, and an unlisted job is refused.
+    assert result.title == 'Video retry unavailable'
+
+
 def test_a_failed_shot_batch_replays_its_full_receipt():
     from agent.loop import _to_llm_messages
     from agent.tools.result_metadata import persisted_tool_metadata

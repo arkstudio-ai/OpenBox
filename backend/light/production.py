@@ -1492,10 +1492,18 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                 output_language = video_language.output_name(form, lang)
                 if prior.get("job_prefix") == prefix and prior.get("action") == body.action:
                     output_language = prior.get("output_language") or output_language
+                jobs = (await db.scalars(select(VideoJob).where(
+                    VideoJob.session_id == row.id, VideoJob.idempotency_key.startswith(prefix + ":"),
+                ))).all()
                 existing = [{"id": j.id, "kind": j.kind, "key": j.idempotency_key, "status": j.status,
-                             "asset_id": j.output_asset_id} for j in (await db.scalars(select(VideoJob).where(
-                                VideoJob.session_id == row.id, VideoJob.idempotency_key.startswith(prefix + ":"),
-                             ))).all()]
+                             "asset_id": j.output_asset_id} for j in jobs]
+                retry_rejected = []
+                if row.light_entry == "video" and same_render:
+                    # Pressing Retry on the same render authorizes replaying the
+                    # shots the provider refused before creating them.
+                    from video.providers.router import retryable_safety_refusal
+
+                    retry_rejected = [j.id for j in jobs if retryable_safety_refusal(j)]
                 artwork = []
                 if (form.get("template_ref") or form.get("builtin_h3") or form.get("agent_recipe")) and body.action == "render" and prior.get("job_prefix") == prefix:
                     # Reuse only artwork from this revision in this buyer's session.
@@ -1564,6 +1572,7 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                                             "copy_locale": lang or "zh-CN"}
                                            if run_video_spec and run_video_spec["mode"] == "remake" and body.action == "render" else {}),
                                         "chat_model": PRODUCT_CHAT_MODEL, "chat_variant": PRODUCT_CHAT_VARIANT,
+                                        **({"retry_rejected_jobs": retry_rejected} if retry_rejected else {}),
                                         "existing": existing,
                                         **({"artwork": artwork} if artwork else {}),
                                         **({"gallery_plan": prior["gallery_plan"]}

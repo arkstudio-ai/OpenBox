@@ -147,7 +147,8 @@ VideoRefRole = Literal[
 
 
 class VideoInputRef(BaseModel):
-    """One input asset, optionally with the role it plays in the shot."""
+    # One input asset, optionally with the role it plays in the shot. A comment,
+    # not a docstring: the schema would repeat input_assets' description.
 
     asset_id: str = Field(max_length=512, description="Exact owned ID or unique conversation filename; verify suggested matches.")
     role: VideoRefRole | None = Field(default=None, description=(
@@ -157,7 +158,7 @@ class VideoInputRef(BaseModel):
 
 
 class VideoGenerateArgs(BaseModel):
-    action: Literal["models", "prepare_template", "validate", "submit", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
+    action: Literal["models", "prepare_template", "validate", "submit", "retry_rejected", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
@@ -1692,6 +1693,46 @@ async def _fixed_shot_request(args: VideoGenerateArgs, ctx: ToolContext) -> Vide
     })
 
 
+async def _guided_retry_source(job_id: str, ctx: ToolContext):
+    """The refused shot the App's Retry authorized for this run, or None."""
+    from db.base import get_db_session
+    from db.models.session import Session
+    from video.providers.router import retryable_safety_refusal
+
+    if not getattr(ctx, "guided_video_render", False):
+        return None
+    job = await video_jobs.owned_job(job_id, ctx, "segment")
+    if not job or job.session_id != ctx.session_id or not retryable_safety_refusal(job):
+        return None
+    async with get_db_session() as db:
+        session = await db.get(Session, ctx.session_id)
+    run = ((session.light_production or {}).get("run") or {}) if session and session.user_id == ctx.user_id else {}
+    return job if job.id in (run.get("retry_rejected_jobs") or ()) else None
+
+
+async def _claim_guided_retry(job, ctx: ToolContext, request_data: dict) -> bool:
+    """Reopen the refused job under its own key; False when another call already did."""
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.video_job import VideoJob
+    from trajectory.jobs import record_job_in_tx
+
+    async with get_db_session() as db:
+        result = await db.execute(update(VideoJob).where(
+            VideoJob.id == job.id, VideoJob.user_id == ctx.user_id,
+            VideoJob.session_id == ctx.session_id, VideoJob.status == "failed",
+            VideoJob.provider_task_id.is_(None), VideoJob.updated_at == job.updated_at,
+        ).values(status="submitting", completed_at=None, error=None, result_data={},
+                 request_data={**job.request_data, **request_data}, updated_at=datetime.now(timezone.utc)))
+        if not result.rowcount:
+            return False
+        if job.output_asset_id:
+            await db.execute(update(FileAsset).where(FileAsset.id == job.output_asset_id,
+                FileAsset.user_id == ctx.user_id, FileAsset.status == "failed").values(status="pending"))
+        await record_job_in_tx(db, await db.get(VideoJob, job.id))
+        return True
+
+
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
     from agent.extensions import plugin_state
 
@@ -1706,6 +1747,30 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         if isinstance(bound, ToolResult):
             return bound
         args = bound
+    # After the slot binding: a replay keeps the refused shot's own key.
+    retry_source = saved = None
+    corrected_retry = False
+    if args.action == "retry_rejected":
+        retry_source = await _guided_retry_source(args.job_id or "", ctx)
+        if retry_source is None:
+            return ToolResult.failure("Video retry unavailable",
+                                      "Only an explicitly retried production can resume a confirmed unaccepted shot.",
+                                      "video_retry_unavailable")
+        saved = retry_source.request_data or {}
+        try:
+            args = VideoGenerateArgs(
+                action="submit", idempotency_key=retry_source.idempotency_key, model=retry_source.model,
+                prompt=retry_source.prompt, duration=saved["duration"], ratio=saved["ratio"],
+                resolution=saved["resolution"], generate_audio=saved["generate_audio"],
+                spoken_line=saved.get("spoken_line"),
+                no_speech=not saved.get("spoken_line") and "<d>" not in retry_source.prompt,
+                watermark=saved["watermark"], seed=saved.get("seed"), shot=saved.get("shot"),
+                input_assets=[VideoInputRef(asset_id=asset, role=role)
+                              for asset, role in zip(saved["input_asset_ids"], saved["roles"], strict=True)],
+            )
+        except (ValueError, TypeError, KeyError):
+            return ToolResult.failure("Video retry unavailable", "The stored shot request is incomplete.",
+                                      "video_retry_unavailable")
     if args.action == "models":
         result = await _execute_models(ctx, args.model_scope)
         if template:
@@ -1916,8 +1981,22 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
 
         try:
             approved = await _resolve_open_submission(args, ctx)
+            if retry_source:
+                if approved["prompt"] != retry_source.prompt:
+                    # The old request was definitively rejected. A corrected native prompt
+                    # is a different payload and must never reuse its provider key.
+                    key = retry_source.idempotency_key
+                    base, _, number = key.rpartition(":retry:")
+                    next_key = f"{base}:retry:{int(number) + 1}" if base and number.isdigit() else key + ":retry:1"
+                    args = args.model_copy(update={"idempotency_key": next_key})
+                    approved = await _resolve_open_submission(args, ctx)
+                    corrected_retry = True
+                else:
+                    approved.update(spoken_line=saved.get("spoken_line"),
+                                    output_language=saved.get("output_language"), model=retry_source.model)
             admitted = await video_jobs.existing_job_for_key(ctx, "segment", args.idempotency_key or "")
-            if admitted is None:
+            if admitted is None or (retry_source and not corrected_retry):
+                # A replayed refusal is a new paid submission under its old key.
                 await _check_submit_budget(ctx)
             elif admitted.session_id == (ctx.session_id or None) and video_jobs.submission_unknown(admitted):
                 raise _UncertainShot(admitted)
@@ -2054,6 +2133,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             **h3_options,
                         },
                     )
+            if retry_source:
+                if (getattr(target, "channel", None) != "jusuanhub"
+                        or saved.get("provider_route_fingerprint") != request_data["provider_route_fingerprint"]
+                        or (not corrected_retry and (admitted is None or admitted.id != retry_source.id
+                                                     or retry_source.request_hash != request_hash))):
+                    raise _RequestError("This shot's original request or provider route no longer matches. No video was submitted.")
+                if corrected_retry:
+                    retry_source = None  # normal idempotent admission under the corrected key
             # Same-key reconciliation takes precedence over a different take
             # still running with identical content (possibly in another chat).
             if template and admitted and admitted.session_id != (ctx.session_id or None):
@@ -2097,11 +2184,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # Same for the workspace balance: generation is charged when the
             # job finishes, so concurrent shots are admitted one at a time
             # against balance minus what is already in flight.
+            # A replayed refusal held nothing when it failed, so it is admitted afresh.
+            reused = admitted is not None and retry_source is None
             async with hold_for_submit(ctx.session_id, credits=_quote.credits, step="视频生成",
-                                       already_admitted=admitted is not None), \
+                                       already_admitted=reused), \
                     _credit_cap.reserve(ctx.session_id, step="generation", credits=_quote.credits,
                                         note=f"{target.model} {resolution} {duration}s",
-                                        already_admitted=admitted is not None):
+                                        already_admitted=reused):
                 job, asset, created = await video_jobs.create_pending_job(
                     ctx=ctx,
                     kind="segment",
@@ -2114,6 +2203,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     prompt_hash=prompt_hash,
                     transient=ctx.transient_output,
                 )
+                if retry_source and not created:
+                    created = await _claim_guided_retry(retry_source, ctx, request_data)
+                    job = await video_jobs.owned_job(job.id, ctx, "segment")
+                    asset = await video_jobs.job_asset(job)
             if not created:
                 attached = await video_jobs.attach_completed(job, ctx) if job.status == "completed" else False
                 lines = await _tool_job_lines(job, ctx, asset, attached=attached)
@@ -2874,6 +2967,7 @@ models lists capabilities; validate checks a shot without rendering. prepare_tem
 Submit each confirmed shot once with an idempotency_key. Clarify ambiguous asset roles. \
 Use spoken_line or native H3 <d>[Chinese] …</d> for dialogue. \
 status without job_id lists chat jobs; await_ready returns receipts, including requested reviews. \
+retry_rejected(job_id) resends a refused shot the App lists. \
 fetch materializes an owned video; attach delivers its playable card."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\

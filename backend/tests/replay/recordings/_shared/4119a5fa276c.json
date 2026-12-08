@@ -580,7 +580,7 @@
   "type": "function",
   "function": {
    "name": "video_generate",
-   "description": "models lists capabilities; validate checks a shot without rendering. prepare_template loads a storyboard and frames. Submit each confirmed shot once with an idempotency_key. Clarify ambiguous asset roles. Use spoken_line or native H3 <d>[Chinese] …</d> for dialogue. status without job_id lists chat jobs; await_ready returns receipts, including requested reviews. fetch materializes an owned video; attach delivers its playable card.",
+   "description": "models lists capabilities; validate checks a shot without rendering. prepare_template loads a storyboard and frames. Submit each confirmed shot once with an idempotency_key. Clarify ambiguous asset roles. Use spoken_line or native H3 <d>[Chinese] …</d> for dialogue. status without job_id lists chat jobs; await_ready returns receipts, including requested reviews. retry_rejected(job_id) resends a refused shot the App lists. fetch materializes an owned video; attach delivers its playable card.",
    "parameters": {
     "properties": {
      "action": {
@@ -589,6 +589,7 @@
        "prepare_template",
        "validate",
        "submit",
+       "retry_rejected",
        "status",
        "await_ready",
        "wait",
@@ -723,7 +724,6 @@
      "input_assets": {
       "description": "Owned references and frames; models lists supported combinations.",
       "items": {
-       "description": "One input asset, optionally with the role it plays in the shot.",
        "properties": {
         "asset_id": {
          "description": "Exact owned ID or unique conversation filename; verify suggested matches.",

@@ -20,9 +20,9 @@ PERMANENT_MEDIA_TOOLS = (
 )
 
 EXPECTED_ACTIONS = {
-    # prepare_template and await_ready since 7c8fa116.
+    # prepare_template and await_ready since 7c8fa116; retry_rejected since be990e06.
     "video_generate": {
-        "models", "prepare_template", "validate", "submit", "status", "await_ready",
+        "models", "prepare_template", "validate", "submit", "retry_rejected", "status", "await_ready",
         "wait", "cancel", "fetch", "attach",
     },
     "video_transcribe": {"submit", "status", "wait", "cancel", "retry"},

@@ -6,7 +6,7 @@ from core.log import create_logger
 from light import production_form
 from light.fixed_template import for_form, tool_stage
 from light.video_language import render_output_language
-from video.providers.jusuanhub import MODEL as CLOUD_H3
+from video.providers.jusuanhub import MODELS as CLOUD_H3
 from video.tools import set_guided_video_render, set_production_output_language
 
 log = create_logger("light.workflow")
@@ -20,8 +20,9 @@ class ProductionTurn:
         self.action = "render" if render_steer else production_form.turn_action(session, user_message)
         self.compact_generated = self.action == "render" and getattr(session, "light_entry", None) == "video"
         run = (session.light_production.get("run") or {}) if self.compact_generated else {}
-        self.cloud_route = ((CLOUD_H3, run.get("video_resolution") or getattr(session, "video_resolution", None))
-                            if run.get("video_model") == CLOUD_H3 else None)
+        model = run.get("video_model")
+        self.cloud_route = ((model, run.get("video_resolution") or getattr(session, "video_resolution", None))
+                            if model in CLOUD_H3 else None)
         # A fixed template's render films its slots first, then composes (refresh_step).
         self.fixed_stage = None
 

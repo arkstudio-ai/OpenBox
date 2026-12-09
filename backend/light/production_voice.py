@@ -223,15 +223,15 @@ async def render_clip(*, user: str, workspace: str, session: str | None, model: 
             return key
         # Admission uses a conservative estimate only. The ledger records the provider's exact token counts.
         estimate = production_usage.tts_quote(model, {"input_tokens": len(text) * 3, "output_tokens": 32 * len(text)})
-        async with production_usage.admit(workspace, session, estimate, "语音合成"):
+        async with production_usage.admit(workspace, session, estimate, "语音合成", user=user) as hold:
             receipt = await _synthesize(model, voice, text, locale)
-        usage = receipt.get("usage") or {}
-        known = bool(usage.get("output_tokens"))
-        price = production_usage.tts_quote(model, usage)
-        request_id = str(receipt.get("request_id") or uuid4().hex)
-        await media.settle(key=f"voice_synthesis:{request_id}", workspace_id=workspace, user_id=user, session_id=session,
-                           price=price, kind="voice_synthesis", quantity_known=known,
-                           tokens=usage, default_title="语音合成", title="语音合成")
+            usage = receipt.get("usage") or {}
+            known = bool(usage.get("output_tokens"))
+            price = production_usage.tts_quote(model, usage)
+            request_id = str(receipt.get("request_id") or uuid4().hex)
+            await media.settle(key=f"voice_synthesis:{request_id}", workspace_id=workspace, user_id=user,
+                               session_id=session, price=price, kind="voice_synthesis", quantity_known=known,
+                               tokens=usage, default_title="语音合成", title="语音合成", hold=hold)
         sound, _duration = _canonical_wav(await _read_audio(receipt["output"].get("audio") or {}))
         await oss.put_object(key, sound, content_type="audio/wav", forbid_overwrite=True)
     return key

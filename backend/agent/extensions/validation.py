@@ -88,7 +88,8 @@ _INTERFACES: dict[str, _Interface] = {
         "activity_reader"), pairs=(
         ("bind", ("tool_ids", "scope"), "the kernel binds the tools it names in the scope it returns"),)),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
-                            optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
+                            optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids",
+                                      "stage_summary")),
     "tool hook": _Interface("ToolHook", ("name",), optional=(
         "before", "admit", "around", "restrict", "admits", "instruction", "refusal"), pairs=(
         ("around", ("order",), "the kernel nests the bodies' wrappers by it"),
@@ -142,7 +143,6 @@ _INTERFACES: dict[str, _Interface] = {
     "auxiliary context": _Interface("AuxiliaryContext", ("name",), ("suggestions",)),
     "effect adapter": _Interface("EffectAdapter", ("name", "owner_acknowledgeable", "can_reconcile_without_handle"),
                                  optional=("reconcile", "validate_locked")),
-    "model adapter": _Interface("agent.model.adapter.ModelAdapter", ("channel",), ("stream",)),
     "file delivery": _Interface("FileDelivery", methods=("record_locked",)),
     "settlement participant": _Interface("SettlementParticipant", ("name",), ("settled_locked",)),
 }

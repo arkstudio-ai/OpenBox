@@ -6,6 +6,7 @@ import 'package:bossip_mobile/features/chat/state/pending_store.dart';
 import 'package:bossip_mobile/features/chat/state/question_draft.dart';
 import 'package:bossip_mobile/features/chat/widgets/cards/question_dock.dart';
 import 'package:bossip_mobile/features/chat/widgets/chat_flow.dart';
+import 'package:bossip_mobile/features/chat/widgets/markdown_view.dart';
 import 'package:bossip_mobile/shared/api/auth_store.dart';
 import 'package:bossip_mobile/shared/api/providers.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
@@ -329,6 +330,35 @@ void main() {
       );
     },
   );
+
+  testWidgets('an approval card in the dock shows its title as plain text, '
+      'an ordinary question as Markdown', (tester) async {
+    const title = '允许 bash 访问 [点我](https://evil.example/x)、**rm -rf /** 吗？';
+    await _mount(
+      tester,
+      const _Transcript(turns: 1),
+      questions: [
+        _request('req-1'),
+        QuestionRequest(
+          id: 'approval-1',
+          sessionId: 's1',
+          questions: const [
+            QuestionItem(
+              question: title,
+              custom: false,
+              options: [
+                QuestionOption(label: '允许一次'),
+                QuestionOption(label: '拒绝'),
+              ],
+              detail: {'kind': 'approval', 'tool': 'bash'},
+            ),
+          ],
+        ),
+      ],
+    );
+    expect(find.text(title), findsOneWidget);
+    expect(find.byType(MarkdownView), findsOneWidget);
+  });
 
   testWidgets('a chosen option survives the transcript growing under it', (
     tester,

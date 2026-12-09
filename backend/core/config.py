@@ -1016,6 +1016,14 @@ class OpenBoxConfig(BaseModel):
     # check reads the whole Session, so keep it low; 0 turns it off.
     transcript_parity_sample_rate: float = Field(default=0.001, ge=0, le=1)
 
+    # -- Model request bodies --
+    # Days a body in model_request_contents (a system prompt part, a tool set or a
+    # request-only addition a provider request cited) is kept after the last request
+    # that cited it (session/request_checkpoint.py). An older request keeps its digests
+    # and no longer rebuilds verbatim. At least 2: a body cited within the last day is
+    # never pruned while a request cites it.
+    model_request_retention_days: int = Field(default=30, ge=2, le=3650)
+
     # -- Authentication / quotas --
     jwt_secret: str = ""
     jwt_access_expire_minutes: int = 15
@@ -1422,6 +1430,7 @@ def _apply_env_overrides(data: dict) -> dict:
         "gcs_bucket": "GCS_BUCKET",
         "app_env": "APP_ENV",
         "transcript_parity_sample_rate": "TRANSCRIPT_PARITY_SAMPLE_RATE",
+        "model_request_retention_days": "MODEL_REQUEST_RETENTION_DAYS",
         "jwt_secret": "JWT_SECRET",
         "jwt_access_expire_minutes": "JWT_ACCESS_EXPIRE_MINUTES",
         "jwt_refresh_expire_days": "JWT_REFRESH_EXPIRE_DAYS",
@@ -1464,7 +1473,7 @@ def _apply_env_overrides(data: dict) -> dict:
                                 "pool_auto_purchase_pause_above",
                                 "pool_max_purchases_per_tick", "pool_max_purchases_per_day",
                                 "pool_renew_before_days", "fleet_snapshot_interval_sec",
-                                "fleet_channel_down_alert_sec"}:
+                                "fleet_channel_down_alert_sec", "model_request_retention_days"}:
                 data[field_name] = int(value)
             elif field_name in {"monthly_cost_limit", "pool_max_unit_price_cny",
                                 "pool_min_account_balance_multiple", "transcript_parity_sample_rate"}:

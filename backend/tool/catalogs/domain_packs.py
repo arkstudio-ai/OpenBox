@@ -3,12 +3,14 @@
 kernel_plugins.py installs these declarations alongside the video workflow's
 pack in video/tool_pack.py. Each pack names existing tools and selects them
 by request or activity. The later matching pack owns a shared tool, and
-precedence ranks members that compete for the same budget.
+precedence ranks members that compete for the same budget. The web research
+pack also says what a stage summary keeps of its work: the evidence ledger.
 """
 from __future__ import annotations
 
 import re
 
+from agent.extensions import StageSummary
 from agent.tools.intent_packs import IntentPack, IntentRequest, IntentToolPack, ResidentCandidate
 from assets.media_intent import requests_media_work, requests_redelivery
 
@@ -92,6 +94,50 @@ WEB_RESIDENT = (ResidentCandidate("web_search", 10), ResidentCandidate("web_fetc
 AUTOMATION_RESIDENT = (ResidentCandidate("cron", 30),)
 
 
+#: A stage summary of a task still in progress keeps the sources the research tools found
+#: (agent/context/compaction.py asks the packs, ``ToolPack.stage_summary``).
+STAGE_SUMMARY_RULES = """This is a checkpoint for a task still in progress.
+Keep an evidence ledger for any source the user asked to trace. For each finding
+carry forward the exact source title and original URL, publisher and attribution
+when known, original media timestamp or range, and what the passage establishes.
+Preserve the distinction between original and secondary material, observations
+and derivations, and confirmed and unverified points. Keep paired URL and time
+references together. Never infer a missing timestamp, link, or attribution.
+Keep any completed evidence ledger from earlier summaries verbatim.
+"""
+STAGE_EVIDENCE_HEADING = "## Previously reported source evidence (verbatim)"
+_SOURCE_URL = re.compile(r"https?://[^\s<>]+")
+_MEDIA_TIME = re.compile(r"(?<![\d:])(?:\d{1,2}:)?\d{1,2}:[0-5]\d(?![\d:])")
+
+
+def stage_evidence_text(messages: list) -> str:
+    """Carry forward already-reported citations even if the summarizer omits them.
+
+    The answers that cite a URL with a media time, each once; a stage summary's
+    earlier ledger is read past its heading, so it carries over verbatim.
+    """
+    evidence: list[str] = []
+    for message in messages:
+        if message.role != "assistant" or message.finish not in {"stop", "tool_calls", "tool-calls"} or message.error:
+            continue
+        for part in message.parts or ():
+            value = part if isinstance(part, dict) else part.model_dump()
+            if value.get("type") != "text":
+                continue
+            text = str(value.get("text") or "").strip()
+            if message.summary and message.agent == "compaction":
+                _, _, text = text.partition(STAGE_EVIDENCE_HEADING + "\n")
+            if _SOURCE_URL.search(text) and _MEDIA_TIME.search(text) and text not in evidence:
+                evidence.append(text)
+    return f"{STAGE_EVIDENCE_HEADING}\n" + "\n\n".join(evidence) if evidence else ""
+
+
+class ResearchToolPack(IntentToolPack):
+    """The web research pack, whose source evidence a stage summary keeps verbatim."""
+
+    stage_summary = StageSummary(STAGE_SUMMARY_RULES, stage_evidence_text)
+
+
 class DeliveryToolPack(IntentToolPack):
     async def deliverable_asset_ids(self, user_id, session_id):
         from assets.exposure import deliverable_asset_ids
@@ -102,7 +148,7 @@ def general_tool_packs() -> tuple[IntentToolPack, ...]:
     return (
         IntentToolPack("platform.planning", PLANNING),
         IntentToolPack("platform.editing", EFFICIENCY),
-        IntentToolPack("platform.web", RESEARCH, resident=WEB_RESIDENT),
+        ResearchToolPack("platform.web", RESEARCH, resident=WEB_RESIDENT),
         IntentToolPack("platform.browser", BROWSER),
         IntentToolPack("platform.vision", VISION),
         DeliveryToolPack("platform.delivery", DELIVERY),

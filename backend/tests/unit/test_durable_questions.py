@@ -84,6 +84,8 @@ async def state(tmp_path, monkeypatch):
         await connection.execute(text("CREATE TABLE kv_store (key VARCHAR(512) PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP WITH TIME ZONE NOT NULL)"))
     events = []
     monkeypatch.setattr("bus.bus.publish", lambda event, data: events.append((event, data)))
+    # With events recorded instead of dispatched, no reply wakes a waiting approval: it only polls its card.
+    monkeypatch.setattr("question.approvals.POLL_SECONDS", 0.02)
     async with database.get_db_session() as db:
         from db.models.user import User
         from db.models.workspace import Workspace

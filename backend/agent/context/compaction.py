@@ -56,38 +56,9 @@ When constructing the summary, try to stick to this template:
 ---"""
 
 
-STAGE_SUMMARY_RULES = """This is a checkpoint for a task still in progress.
-Keep an evidence ledger for any source the user asked to trace. For each finding
-carry forward the exact source title and original URL, publisher and attribution
-when known, original media timestamp or range, and what the passage establishes.
-Preserve the distinction between original and secondary material, observations
-and derivations, and confirmed and unverified points. Keep paired URL and time
-references together. Never infer a missing timestamp, link, or attribution.
-Keep any completed evidence ledger from earlier summaries verbatim.
-"""
-
+#: The recent history a stage summary keeps verbatim. What it keeps of a tool
+#: pack's work comes from the pack (``ToolPack.stage_summary``).
 STAGE_SUMMARY_TAIL_TOKENS = 32_000
-STAGE_EVIDENCE_HEADING = "## Previously reported source evidence (verbatim)"
-_SOURCE_URL = re.compile(r"https?://[^\s<>]+")
-_MEDIA_TIME = re.compile(r"(?<![\d:])(?:\d{1,2}:)?\d{1,2}:[0-5]\d(?![\d:])")
-
-
-def stage_evidence_text(messages: list) -> str:
-    """Carry forward already-reported citations even if the summarizer omits them."""
-    evidence: list[str] = []
-    for message in messages:
-        if message.role != "assistant" or message.finish not in {"stop", "tool_calls", "tool-calls"} or message.error:
-            continue
-        for part in message.parts or ():
-            value = part if isinstance(part, dict) else part.model_dump()
-            if value.get("type") != "text":
-                continue
-            text = str(value.get("text") or "").strip()
-            if message.summary and message.agent == "compaction":
-                _, _, text = text.partition(STAGE_EVIDENCE_HEADING + "\n")
-            if _SOURCE_URL.search(text) and _MEDIA_TIME.search(text) and text not in evidence:
-                evidence.append(text)
-    return "\n\n".join(evidence)
 
 
 async def project_compaction_memory_view(messages: list, *, session_id: str, user_id: str) -> list:
@@ -678,15 +649,19 @@ async def _summary_source(
     """The frozen range as the summary's provider input.
 
     Returns ``(messages, estimated input tokens, safe input limit, source
-    tokens, evidence)``.
-    A stage summary keeps the tool output (old results may hold the only
-    source URL or media timestamp) and carries its evidence forward; a full
-    summary reads the range with old tool output pruned.
+    tokens, carried)``.
+    A stage summary keeps the tool output (an old result may hold the only
+    copy of what a pack carries forward) and ``carried`` is what the packs'
+    ``StageSummary.carry_forward`` keep verbatim; a full summary reads the
+    range with old tool output pruned.
     """
+    from agent.extensions import stage_summaries
+
     session_id, user_id = attempt.session_id, attempt.user_id
     messages = compaction_range.source.messages()
     messages = await project_compaction_memory_view(messages, session_id=session_id, user_id=user_id)
-    evidence = stage_evidence_text(messages) if stage_summary else ""
+    carried = "\n\n".join(filter(None, (rules.carry_forward(messages) for rules in stage_summaries()))) \
+        if stage_summary else ""
     if not stage_summary:
         messages = prune_tool_outputs_view(messages, aggressive=True)
     log.info(
@@ -731,7 +706,7 @@ async def _summary_source(
         source = _chunk_source(compaction_messages) if with_images else compaction_messages
         return count_payload(source)
 
-    return compaction_messages, estimated_tokens, safe_limit, await asyncio.to_thread(source_size), evidence
+    return compaction_messages, estimated_tokens, safe_limit, await asyncio.to_thread(source_size), carried
 
 
 async def _stream_summary(
@@ -991,10 +966,12 @@ async def process_compaction(
         return await attempt.failed(f"Compaction source range is unstable: {exc}", reason=str(exc))
     attempt.mark("range_frozen")
     tail_start_id = compaction_range.tail_start_id
-    if stage_summary:
-        instructions = STAGE_SUMMARY_RULES
+    from agent.extensions import stage_summaries
+    if stage_summary and stage_summaries():
+        # The packs' rules for a task still in progress replace the kind's summary instructions.
+        instructions = "\n".join(rules.instructions for rules in stage_summaries())
     summary_prompt = COMPACTION_PROMPT + ("\n\n" + instructions if instructions else "")
-    compaction_messages, estimated_tokens, safe_limit, source_token_count, evidence = await _summary_source(
+    compaction_messages, estimated_tokens, safe_limit, source_token_count, carried = await _summary_source(
         attempt, compaction_range, model_id=model_id, prefix=prefix, output_limit=output_limit,
         stage_summary=stage_summary, summary_prompt=summary_prompt, build_messages=build_messages,
     )
@@ -1062,8 +1039,8 @@ async def process_compaction(
         SummaryNotCompactError,
         finalize_compaction_replacement,
     )
-    if evidence:
-        summary_text = f"{summary_text.rstrip()}\n\n{STAGE_EVIDENCE_HEADING}\n{evidence}"
+    if carried:
+        summary_text = f"{summary_text.rstrip()}\n\n{carried}"
     summary_token_count = count_payload([{"role": "assistant", "content": summary_text}])
     stream_usage = _combined_usage(*attempt.spent)
     try:

@@ -285,13 +285,31 @@ class ToolCatalog(Protocol):
     def tools(self) -> list: ...
 
 
+@dataclass(frozen=True, slots=True)
+class StageSummary:
+    """What a stage summary keeps of a tool pack's work (``ToolPack.stage_summary``).
+
+    A stage summary is the compaction a run makes at the long-context price
+    step while its task is still in progress (``agent.context.compaction``).
+    ``instructions`` stand in its request for the session kind's
+    ``summary_instructions``; ``carry_forward(messages)`` reads the summarized
+    messages and returns text the summary keeps verbatim after the model's own
+    ("" for none).
+    """
+
+    instructions: str
+    carry_forward: Callable[[list], str]
+
+
 class ToolPack(Protocol):
     """A group of tools: registered with the built-ins, narrowed per step, checked before each call.
 
     A pack whose ``tools()`` fails stops startup (``pack_tools``). Optional
     ``withholds``: tool ids beyond its own that ``admit`` may withhold (another
     product's tools of the same capability); when ``admit`` fails the kernel
-    withholds them with the pack's own tools.
+    withholds them with the pack's own tools. Optional ``stage_summary``: a
+    ``StageSummary``, what a stage summary keeps of the pack's work (the web
+    pack's source evidence).
     """
 
     name: str

@@ -6,12 +6,14 @@ A tool call whose permission checks need the person files one card: a
 offers 「允许一次」「始终允许」「拒绝」 and is answered like any question
 (``question.reply`` by option text, or ``reject``).
 
-While the run lives, the call waits here (``authorize``): the card is read once
-a second, and a ``question.replied`` in this process wakes the wait sooner. The
-waiter applies the answer itself, in one transaction under the Session lock and
-the run's live Driver lease: a product re-verifies the decision it bound, an
-"always" writes its ``permission_rules`` rows, and the card is ``applied``. The
-same call then goes on. The wait ends at ``continuation.live_deadline``
+While the run lives, the call waits here (``authorize``): a ``question.replied``,
+``question.rejected`` or ``question.cancelled`` for the card (from any worker on
+the bus) wakes the wait to read the card, and it reads it every
+``POLL_SECONDS`` in case no wake comes. The waiter applies the answer itself, in
+one transaction under the Session lock and the run's live Driver lease: a
+product re-verifies the decision it bound, an "always" writes its
+``permission_rules`` rows, and the card is ``applied``. The same call then goes
+on. The wait ends at ``continuation.live_deadline``
 (the card ``expired``) or with the run's abort.
 
 Once the run is dead, its recovery (or the end of its run) leaves a durable card
@@ -52,8 +54,10 @@ KIND = "approval"
 #: a concurrency slot meanwhile; a dead run's card has no deadline.
 LIVE_DEADLINE_SECONDS = 300
 
-#: The waiter reads its card this often. A local ``question.replied`` only shortens the wait.
-POLL_SECONDS = 1.0
+#: The waiter reads its card when a reply or cancellation wakes it (``_wake``: published in this
+#: process, or by another worker through the Redis bus), and at least this often in case a wake
+#: never comes (a worker without Redis, a lost message). The row is the truth either way.
+POLL_SECONDS = 5.0
 
 ONCE, ALWAYS, REJECT = "once", "always", "reject"
 
@@ -337,7 +341,8 @@ async def _suspend(row_id: str, ticket: runtime.RunTicket) -> bool:
 
 
 async def _park_locked(db, session, row) -> None:
-    """A durable card outlives its run: its countdown goes, and its running call waits for input.
+    """A durable card outlives its run: its countdown goes (``question.updated`` once committed),
+    and its running call waits for input.
 
     Under the Session lock, after ``transcript_writer.prepare``.
     """
@@ -348,8 +353,12 @@ async def _park_locked(db, session, row) -> None:
         row.questions = questions
         row.continuation = {**row.continuation, "live_deadline": None}
         row.updated_at = runtime.now()
-        # A product's binding hashes the card it shows (AssistantQuestions.deadline_changed).
-        ext.question_deadline_changed(row)
+        if row.status == "pending":
+            # Clients still showing the card drop its countdown; its options and binding stay.
+            from question.question import _request
+            view = _request(row)
+            runtime.after_commit(db, lambda: bus.publish("question.updated",
+                                                         {**view.model_dump(), "userId": view.user_id}))
     part = await db.get(Part, row.part_id) if row.part_id else None
     if part is None or part.session_id != session.id:
         return

@@ -36,11 +36,21 @@ async def question_task(db, row, *, lock=False):
     return task, session
 
 
+def _decided(questions):
+    """The questions a decision is about. An approval card's countdown (``detail.live_deadline``) is the
+    asking run's wait, not the request: recovery clears it when the run dies (``question.approvals``),
+    and an answer given on the card before that must still apply after it."""
+    return [{**question, "detail": {key: value for key, value in question["detail"].items()
+                                    if key != "live_deadline"}}
+            if isinstance(question.get("detail"), dict) and "live_deadline" in question["detail"] else question
+            for question in questions]
+
+
 def _revision(row, binding):
     revision = command_digest({"kind": "question", "id": row.id, "actor": row.user_id,
         "session": row.session_id, "turn": row.generation, "message": row.message_id, "part": row.part_id,
         "task": binding["task_id"], "main": binding["assistant_session_id"], "workspace": binding["workspace_id"],
-        "run": binding["run_id"], "generation": binding["generation"], "options": row.questions,
+        "run": binding["run_id"], "generation": binding["generation"], "options": _decided(row.questions),
         "continuation_kind": row.continuation.get("kind"),
         "expires": runtime.utc(row.expires_at).isoformat() if row.expires_at else None})
     if row.continuation.get("kind") == "plan_exit":

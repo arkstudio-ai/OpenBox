@@ -55,6 +55,7 @@
 | `agent.model.profile` | `ModelProfile`、`model_profile`、`get_model_context_limit` |
 | `session.internal_parts` | `begin_session_write`、`lock_fenced` |
 | `session.transcript_writer` | 全部公开名字 |
+| `session.request_checkpoint` | `prune_model_request_contents` |
 | `agent.context.compaction` | `clear_tool_copies` |
 
 ## 同属一个产品的包

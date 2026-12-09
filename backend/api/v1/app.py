@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.v1.errors import code_and_message, error_body
+from auth.middleware import accept_api_keys
 from core.identifier import ascending
 from core.log import create_logger
 
@@ -67,6 +68,7 @@ def create_v1_app() -> FastAPI:
         version="1.0",
         description="API-key authenticated, polling-first access to OpenBox sessions.",
     )
+    accept_api_keys(app)
     # Bearer-only API: no cookies are ever read here, so any origin may call it.
     # Partners' browser-side test consoles depend on this; their servers do not.
     app.add_middleware(

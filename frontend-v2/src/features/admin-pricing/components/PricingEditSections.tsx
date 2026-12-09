@@ -1,6 +1,6 @@
 // The sheet's building blocks: a grid of price inputs, the cost block and the preview block.
 import { useTranslation } from "react-i18next"
-import { formatCredits } from "@/shared/lib/format"
+import { formatCreditsExact } from "@/shared/lib/format"
 import type { PricingEditor } from "../hooks/usePricingEditor"
 import { DASH, FIELDS, isDecimal, SAMPLE_USAGE } from "../lib"
 import type { PricingItem, PricingKind } from "../types"
@@ -51,7 +51,7 @@ export function FieldGroup({
 
 function summarize(t: (key: string) => string, values: Record<string, string>): string {
   return Object.entries(values)
-    .map(([k, v]) => `${t(`fields.${k}`)} ${formatCredits(v)}`)
+    .map(([k, v]) => `${t(`fields.${k}`)} ${formatCreditsExact(v)}`)
     .join(" · ")
 }
 
@@ -119,7 +119,7 @@ export function CostSection({ item, editor, id }: { item: PricingItem; editor: P
 }
 
 function Money({ value }: { value: string | null | undefined }) {
-  return <dd className="font-mono tabular-nums">{value == null ? DASH : formatCredits(value)}</dd>
+  return <dd className="font-mono tabular-nums">{value == null ? DASH : formatCreditsExact(value)}</dd>
 }
 
 export function PreviewSection({ item, editor }: { item: PricingItem; editor: PricingEditor }) {

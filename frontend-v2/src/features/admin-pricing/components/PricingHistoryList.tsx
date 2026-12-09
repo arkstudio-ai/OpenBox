@@ -1,6 +1,6 @@
 // Every revision an item ever had, newest first: who, when, why, and the price.
 import { useTranslation } from "react-i18next"
-import { formatCredits, formatDateTime } from "@/shared/lib/format"
+import { formatCreditsExact, formatDateTime } from "@/shared/lib/format"
 import { usePricingHistory } from "../api"
 import type { PricingRule } from "../types"
 
@@ -10,7 +10,7 @@ function priceSummary(rule: PricingRule, t: (key: string) => string): string {
   const per = (sale.per_million as Record<string, string> | undefined) ?? sale
   return Object.entries(per)
     .filter(([, v]) => typeof v === "string")
-    .map(([k, v]) => `${t(`fields.${k}`)} ${formatCredits(v as string)}`)
+    .map(([k, v]) => `${t(`fields.${k}`)} ${formatCreditsExact(v as string)}`)
     .join(" · ")
 }
 

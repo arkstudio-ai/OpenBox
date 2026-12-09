@@ -182,7 +182,7 @@ class LightMeScreen extends ConsumerWidget {
                                   : i18n.t(
                                       'workspace:creditBalance',
                                       vars: {
-                                        'value': formatCreditsBrief(
+                                        'value': formatCredits(
                                           credits.valueOrNull?.balance,
                                         ),
                                       },

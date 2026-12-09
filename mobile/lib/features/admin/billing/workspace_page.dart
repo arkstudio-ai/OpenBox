@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/api/api_error.dart';
 import '../../../shared/appearance/tokens.dart';
+import '../../../shared/utils/format.dart';
 import '../api/admin_api.dart';
 import '../models/admin_data.dart';
 import '../state/admin_load_state.dart';
@@ -147,7 +148,7 @@ class _WorkspaceState extends AdminLoadState<AdminRecord, AdminWorkspacePage> {
                                     i18n.t(
                                       'admin-billing:workspace.ledger.columns.balanceAfter',
                                     ),
-                                    row.string('balance_after', '—'),
+                                    formatCredits(row.string('balance_after')),
                                   ),
                                   AdminField(
                                     i18n.t(
@@ -204,7 +205,7 @@ class _WorkspaceState extends AdminLoadState<AdminRecord, AdminWorkspacePage> {
               'kind': workspace.string('kind'),
               'owner': adminUser(value.record('owner')),
               'members': value.integer('member_count').toString(),
-              'balance': value.string('balance', '—'),
+              'balance': formatCredits(value.string('balance')),
               'expires': adminDate(
                 subscription.string('ends_at'),
                 i18n.language,
@@ -366,7 +367,7 @@ class _WorkspaceState extends AdminLoadState<AdminRecord, AdminWorkspacePage> {
             ),
             AdminField(
               i18n.t('admin-billing:operations.result'),
-              '${row.string('before_balance', '—')} → ${row.string('balance', '—')}',
+              '${formatCredits(row.string('before_balance'))} → ${formatCredits(row.string('balance'))}',
             ),
             if (row.record('subscription').string('plan_id').isNotEmpty)
               AdminField(
@@ -426,7 +427,7 @@ class _WorkspaceState extends AdminLoadState<AdminRecord, AdminWorkspacePage> {
             ),
             AdminField(
               i18n.t('admin-billing:workspace.usage.credits'),
-              row.string('credits', '—'),
+              formatCredits(row.string('credits')),
             ),
           ],
         ),

@@ -385,4 +385,4 @@ String formatCallDuration(int seconds) {
 }
 
 /// Yuan as the call shows it: four decimals, like the web control row.
-String formatYuan(double yuan) => yuan.toStringAsFixed(4);
+String formatYuan(double yuan) => yuan.toStringAsFixed(2);

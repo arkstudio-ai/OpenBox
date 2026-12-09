@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import shlex
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -95,6 +96,11 @@ class ProjectInfo:
 def project_directory(slug: str) -> str:
     """Where a project's files live inside the sandbox."""
     return f"{WORKSPACE_ROOT}/{slug}"
+
+
+def snapshot_store_directory(slug: str) -> str:
+    """Where the snapshots of a project's directory are kept inside the sandbox."""
+    return f"{SNAPSHOT_ROOT}/{slug}"
 
 
 def user_scope_for_identity(user_id: str) -> str:
@@ -329,9 +335,9 @@ async def create_project(
     now = datetime.now(timezone.utc)
     project_id = generate_id()
     # A deleted project's directory name stays reserved: anything its deletion
-    # left behind (a directory awaiting purge, its snapshot store) must never
-    # surface in a new project. A name-derived slug gets a short suffix
-    # instead; a slug asked for explicitly is refused.
+    # left behind (a directory awaiting purge, a snapshot store that could not
+    # be removed) must never surface in a new project. A name-derived slug
+    # gets a short suffix instead; a slug asked for explicitly is refused.
     requested = candidate
     for _attempt in range(8):
         async with get_db_session() as db:
@@ -408,7 +414,8 @@ async def delete_project(
     One transaction deletes the project, every session filed in it and its
     cron jobs, so a refusal (a session still running, the desktop offline)
     leaves all of them as they were. Runs are stopped and session bindings
-    released after the commit; the exclusive directory is purged last.
+    released after the commit; the exclusive directory is purged and its
+    snapshot store removed last, the store on a best-effort basis.
     """
     from bus import bus
     from db.models.session import Session as SessionORM
@@ -492,6 +499,7 @@ async def delete_project(
                                         "workspaceId": gone.workspace_id})
     if shared_directory:
         return "shared"
+    await remove_snapshot_store(sandbox, info.slug)
     if staged_name and not await reclaim.purge(sandbox, staged_name):
         return "pending"
     return "deleted"
@@ -580,3 +588,24 @@ async def ensure_directory(sandbox, slug: str) -> str:
         log.warning(f"Could not create {directory}: {e}")
     return directory
 
+
+async def remove_snapshot_store(sandbox, slug: str) -> bool:
+    """Remove a deleted project's snapshot store from its desktop; best effort, logged when it stays.
+
+    Only for a directory no other project shares. Its slug stays reserved
+    (``create_project``), so a store left behind is never read again; it
+    only takes space.
+    """
+    store = shlex.quote(snapshot_store_directory(slug))
+    # Never follow a link out of the internal tree.
+    command = (f"[ ! -L {shlex.quote(INTERNAL_ROOT)} ] && [ ! -L {shlex.quote(SNAPSHOT_ROOT)} ] && "
+               f"[ ! -L {store} ] && rm -rf -- {store} && [ ! -e {store} ]")
+    try:
+        result = await sandbox.execute(command, timeout=60)
+    except Exception as exc:
+        log.warning(f"Snapshot store of deleted project {slug} kept: {type(exc).__name__}")
+        return False
+    if result.exit_code != 0:
+        log.warning(f"Snapshot store of deleted project {slug} kept: exit {result.exit_code}")
+        return False
+    return True

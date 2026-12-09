@@ -61,6 +61,8 @@ def desktop(tmp_path, monkeypatch):
         pytest.skip("GNU coreutils are required to exercise the Linux desktop commands")
     runtime = TestDesktop(tmp_path, mv, stat)
     monkeypatch.setattr(workspace, "WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setattr(workspace, "INTERNAL_ROOT", str(tmp_path / ".openbox"))
+    monkeypatch.setattr(workspace, "SNAPSHOT_ROOT", str(tmp_path / ".openbox" / "snapshots"))
     monkeypatch.setattr(reclaim, "INTERNAL_ROOT", str(tmp_path / ".openbox"))
     monkeypatch.setattr(reclaim, "DELETION_ROOT", str(runtime.staging))
     monkeypatch.setattr(sandbox_manager, "get_client_any", AsyncMock(return_value=runtime))
@@ -90,12 +92,15 @@ async def test_old_client_cannot_permanently_remove_a_directory(desktop):
 async def test_explicit_delete_removes_the_exclusive_directory(desktop):
     project = await _project()
     directory = desktop.directory(project.slug)
+    store = desktop.directory(f".openbox/snapshots/{project.slug}")
+    other_store = desktop.directory(".openbox/snapshots/other-files")
     unrelated = desktop.directory("other-files")
 
     assert await _delete(project) == {"ok": True, "directory": "deleted"}
     assert not directory.exists()
+    assert not store.exists()
     assert list(desktop.staging.iterdir()) == []
-    assert (unrelated / "user-file.txt").exists()
+    assert (unrelated / "user-file.txt").exists() and (other_store / "user-file.txt").exists()
     assert await workspace.get_project(project.id, project.user_id, project.workspace_id) is None
 
 
@@ -175,13 +180,24 @@ async def test_a_new_project_of_the_same_name_gets_its_own_directory(desktop):
     assert not (desktop.root / ".openbox" / "snapshots" / again.slug).exists()
 
 
+async def test_a_store_that_cannot_be_removed_does_not_fail_the_deletion(desktop):
+    project = await _project()
+    desktop.directory(project.slug)
+    store = desktop.directory(f".openbox/snapshots/{project.slug}")
+    desktop.fail_purge = True
+
+    assert (await _delete(project))["directory"] == "pending"
+    assert (store / "user-file.txt").exists()
+
+
 async def test_deleting_a_project_with_a_shared_directory_keeps_other_projects_files(desktop):
     project = await _project()
     peer = await _project(project.workspace_id, owner="peer")
     directory = desktop.directory(project.slug)
+    store = desktop.directory(f".openbox/snapshots/{project.slug}")
 
     assert (await _delete(project))["directory"] == "shared"
-    assert (directory / "user-file.txt").exists()
+    assert (directory / "user-file.txt").exists() and (store / "user-file.txt").exists()
     assert desktop.commands == []
     assert (await _delete(peer))["directory"] == "deleted"
     assert not directory.exists()

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import uuid4
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, delete, or_, select
 
 from auth.mobile import cancel_deliveries, mobile_transaction, now, utc
 from core.log import create_logger
@@ -15,6 +15,10 @@ from notifications import presence
 from notifications.events import guard_valid
 
 log = create_logger("push")
+#: Outbox rows stay this long after their message expired, like expired inbox
+#: rows (inbox.EXPIRED_RETENTION), for delivery diagnostics.
+RETENTION = timedelta(days=30)
+PRUNE_BATCH = 1000
 
 
 @dataclass(frozen=True)
@@ -148,3 +152,32 @@ class PushWorker:
             except Exception as error:
                 log.warning("Push worker deferred: %s", type(error).__name__)
             await asyncio.sleep(1)
+
+
+async def prune_expired(*, retention: timedelta = RETENTION, batch: int = PRUNE_BATCH) -> int:
+    """Delete messages that expired ``retention`` ago with their deliveries; the number of messages.
+
+    No claim sends an expired message, and no producer repeats an event key
+    that late, so dropping its ``(user_id, event_key)`` dedupe is safe. Each
+    batch is its own binding-guarded transaction, like a claim, so a backlog
+    never holds one long transaction or races a claim's row locks.
+    """
+    cutoff = now() - retention
+    removed = 0
+    while True:
+        async with mobile_transaction() as db:
+            ids = list((await db.scalars(select(PushMessage.id).where(
+                PushMessage.expires_at < cutoff).limit(batch))).all())
+            if ids:
+                await db.execute(delete(PushDelivery).where(PushDelivery.message_id.in_(ids)))
+                await db.execute(delete(PushMessage).where(PushMessage.id.in_(ids)))
+        removed += len(ids)
+        if len(ids) < batch:
+            return removed
+
+
+async def run_prune_task() -> None:
+    """The daily internal maintenance task ``push_prune`` (cron/internal_tasks.py)."""
+    removed = await prune_expired()
+    if removed:
+        log.info("Pruned %d expired push messages", removed)

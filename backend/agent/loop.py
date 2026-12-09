@@ -2475,12 +2475,6 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
     # lease, then publishes that status (agent.driver.RunLease.release).
     if not await r.lease.release(ending=await _run_end(r)):
         raise LeaseLostError(f"agent lease lost while settling {r.session_id} generation {r.lease.generation}")
-    # Release first; the dispatcher can then reserve the next generation.
-    # The periodic recovery scan provides the durable fallback if this
-    # process exits in the small release-to-schedule window.
-    from agent.inbox import schedule_inbox_wake
-
-    schedule_inbox_wake(r.session_id, r.user_id)
     return r.last_assistant_msg
 
 
@@ -2657,12 +2651,23 @@ async def _close_run(r: _Run):
     A run that ended without settling its turn (an error before its handler
     ran, a lost lease) settles it with this release; a release that matches
     nothing leaves it to its new owner or to recovery.
+
+    Then, however it ended, input queued behind the run (a follow-up, a
+    steer) is woken now rather than at the next recovery pass. The release
+    comes first, so the wake can reserve the next generation; the periodic
+    recovery scan is the durable fallback if this process exits in between,
+    and the one path for a run left as a recovery marker, whose wake
+    finds that marker and leaves it. An interrupted run's process is
+    shutting down and wakes nothing.
     """
     ending = await _run_end(r)
     try:
         await _close_run_ticket(r)
     finally:
         await _close_run_lease(r, ending)
+        if not r.interrupted:
+            from agent.inbox import schedule_inbox_wake
+            schedule_inbox_wake(r.session_id, r.user_id)
 
 
 async def _close_run_ticket(r: _Run) -> None:

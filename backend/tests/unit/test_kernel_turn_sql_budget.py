@@ -73,11 +73,14 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # no longer marks progress on the execution row as well. Lowered 2026-12-09
 # by one commit per model request: the context bar's refresh reads and writes
 # the token counters in one transaction (it lost tokens added in between).
+# Lowered 2026-12-09 by the lease checks that repeated a fence with no work in
+# between, each its own transaction: 7 statements and 7 commits on a text turn,
+# 14 and 14 on a tool turn (docs/plans/v2-review6-fixes.md, P1).
 BUDGET = {
-    ("baseline", "text"): (184, 45),
-    ("baseline", "tool"): (291, 79),
-    ("production", "text"): (223, 53),
-    ("production", "tool"): (331, 88),
+    ("baseline", "text"): (177, 38),
+    ("baseline", "tool"): (277, 65),
+    ("production", "text"): (216, 46),
+    ("production", "tool"): (317, 74),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

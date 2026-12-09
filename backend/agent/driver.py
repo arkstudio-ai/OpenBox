@@ -932,7 +932,12 @@ class RunLease:
         row next, in the global Session -> Driver order. Matching no row is a
         lost lease, and the caller's transaction rolls back with it. Returns
         the lease's expiry, which the caller mirrors onto the execution row.
+        It is the start's lease check: no check precedes it.
         """
+        if self._lost:
+            raise LeaseLostError(
+                f"agent lease lost for {self.session_id} generation {self.generation}"
+            )
         database_now = _database_now(db)
         result = await db.execute(
             update(AgentDriverState)

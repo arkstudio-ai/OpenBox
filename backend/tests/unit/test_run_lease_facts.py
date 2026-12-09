@@ -249,6 +249,32 @@ async def test_a_lease_lost_at_start_admits_nothing(state, monkeypatch):
         await lease.preserve_for_recovery(session_status=None)
 
 
+@pytest.mark.parametrize("refusal", ["answer_waiting", "stale_resume"])
+async def test_a_refused_admission_checks_the_lease_before_it_writes(state, refusal):
+    """No check runs before the admission's transaction: a refusal checks the lease inside it."""
+    from datetime import datetime, timezone
+    from agent.driver import LeaseLostError, reserve_run
+    from db.models.session import Session
+
+    lease = await reserve_run("s1", "u1")
+    await lease.stop_monitor()
+    async with database.get_db_session() as db:
+        # A saved answer waits to resume the turn, so a new prompt is refused.
+        db.add(SessionExecution(session_id="s1", user_id="u1", generation=4, run_progress=False,
+                                resume_pending=refusal == "answer_waiting",
+                                updated_at=datetime.now(timezone.utc)))
+    # Another worker took the session over with a run of its own.
+    await drive(owner_id="another-worker", run_id="another-run", generation=lease.generation + 1)
+    try:
+        with pytest.raises(LeaseLostError):
+            await runtime.start_run("s1", "u1", driver_lease=lease,
+                                    expected_generation=None if refusal == "answer_waiting" else 3)
+        # The refusal wrote nothing: the status stays the reservation's.
+        assert (await read(Session, "s1")).status == "busy"
+    finally:
+        await lease.preserve_for_recovery(session_status=None)
+
+
 class LabelArgs(BaseModel):
     label: str
 

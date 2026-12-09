@@ -1811,7 +1811,9 @@ async def _run_provider_step(r: _Run, request: _StepRequest, provider_step: _Pro
             "timing_source": "producer_monotonic",
         }, context=r.trace.steps[r.step])
         r.trace.finished.add(r.step)
-    await r.lease.assert_current()
+    # No check of its own here: every attempt ended in a fence (the reply's
+    # fenced save or process_step's last check, or the request checkpoint of
+    # an attempt that never dispatched), and what settles the step is fenced.
 
 
 async def _admit_assistant_request(provider_step, *, budget, message_id, current_view, expected_view, single_candidate):
@@ -2428,6 +2430,7 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
         # What a hook could not append waits for the next run.
         log.debug(f"Run stopping skipped: {e}")
 
+    # set_phase writes only under this exact live lease: it is the check.
     await r.lease.set_phase("finalizing")
     bus.publish(SESSION_FINALIZING, {
         "userId": r.user_id,
@@ -2440,10 +2443,9 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
     # still scanning the same transcript; it could then mark the new
     # turn's pending tool cards as interrupted.  Keep the session in the
     # explicit finalizing phase until every read-model cleanup is durable.
-    await r.lease.assert_current()
+    # The cleanup's writes, and the Inbox settlement after it, are fenced.
     latency_phase("finalize_run")
     await _post_loop_cleanup(r)
-    await r.lease.assert_current()
     from agent.inbox import settle_claimed_inbox_items
 
     inbox_error = getattr(r.last_step_info, "error", None) if r.last_step_info else None

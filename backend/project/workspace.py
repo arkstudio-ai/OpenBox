@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -278,9 +279,18 @@ async def get_by_workspace_slug(slug: str, workspace_id: str) -> ProjectInfo | N
     return _row_to_info(row) if row else None
 
 
+def _directory_namespace(statement, workspace_id: str):
+    """Limit a project query to the projects whose slugs name directories on the same desktop."""
+    config = get_config()
+    if config.sandbox_provider == "wuying" and config.wuying_routing == "shared":
+        return statement
+    return statement.where(ProjectORM.workspace_id == workspace_id)
+
+
 async def _lock_project_directory(db, slug: str) -> None:
-    # A registered slug can be reused after deletion, and some desktops are
-    # shared across workspaces. Serialize registration and detachment by slug.
+    # Registering a slug checks the projects that hold it, deleted ones
+    # included, and some desktops are shared across workspaces. Serialize
+    # registration and detachment by slug.
     if db.get_bind().dialect.name == "postgresql":
         digest = hashlib.sha256(f"project-directory:{slug}".encode()).digest()
         key = int.from_bytes(digest[:8], "big", signed=True)
@@ -318,23 +328,39 @@ async def create_project(
 
     now = datetime.now(timezone.utc)
     project_id = generate_id()
-    async with get_db_session() as db:
-        await _lock_project_directory(db, candidate)
-        if await db.scalar(select(ProjectORM.id).where(
-            ProjectORM.slug == candidate, ProjectORM.user_id == user_id,
-            ProjectORM.workspace_id == workspace_id, ProjectORM.is_deleted.is_(False),
-        )):
-            raise ProjectError(f"A project with id '{candidate}' already exists")
-        db.add(ProjectORM(
-            id=project_id,
-            user_id=user_id,
-            workspace_id=workspace_id,
-            name=name,
-            slug=candidate,
-            description=(description or None),
-            created_at=now,
-            updated_at=now,
-        ))
+    # A deleted project's directory name stays reserved: anything its deletion
+    # left behind (a directory awaiting purge, its snapshot store) must never
+    # surface in a new project. A name-derived slug gets a short suffix
+    # instead; a slug asked for explicitly is refused.
+    requested = candidate
+    for _attempt in range(8):
+        async with get_db_session() as db:
+            await _lock_project_directory(db, candidate)
+            if await db.scalar(select(ProjectORM.id).where(
+                ProjectORM.slug == candidate, ProjectORM.user_id == user_id,
+                ProjectORM.workspace_id == workspace_id, ProjectORM.is_deleted.is_(False),
+            )):
+                if candidate == requested:
+                    raise ProjectError(f"A project with id '{candidate}' already exists")
+            elif await db.scalar(_directory_namespace(select(ProjectORM.id).where(
+                ProjectORM.slug == candidate, ProjectORM.is_deleted.is_(True),
+            ), workspace_id).limit(1)) is None:
+                db.add(ProjectORM(
+                    id=project_id,
+                    user_id=user_id,
+                    workspace_id=workspace_id,
+                    name=name,
+                    slug=candidate,
+                    description=(description or None),
+                    created_at=now,
+                    updated_at=now,
+                ))
+                break
+            elif slug:
+                raise ProjectError(f"'{candidate}' belonged to a deleted project and cannot be reused")
+        candidate = f"{requested[:57]}-{secrets.token_hex(3)}"
+    else:
+        raise ProjectError("Could not choose a directory name for this project; try another name")
 
     _cache_put(project_id, candidate)
     info = ProjectInfo(
@@ -377,9 +403,18 @@ async def rename_project(
 async def delete_project(
     project_id: str, user_id: str, workspace_id: str, sandbox=None
 ) -> str:
-    """Delete the project record and permanently remove its exclusive directory."""
+    """Delete the project with its sessions and cron jobs, and permanently remove its exclusive directory.
+
+    One transaction deletes the project, every session filed in it and its
+    cron jobs, so a refusal (a session still running, the desktop offline)
+    leaves all of them as they were. Runs are stopped and session bindings
+    released after the commit; the exclusive directory is purged last.
+    """
+    from bus import bus
+    from db.models.session import Session as SessionORM
     from project import reclaim
     from sandbox import sandbox_manager
+    from session.session import delete_session_locked, finish_session_deletion
 
     info = await get_project(project_id, user_id, workspace_id)
     if not info:
@@ -400,22 +435,18 @@ async def delete_project(
         if project is None:
             raise ProjectError("Project not found")
 
-        active = await _active_session_count(db, project_id, user_id, workspace_id)
+        active = await _active_session_count(db, project_id, workspace_id)
         if active:
             raise ProjectError(
                 f"{active} session(s) are still running in this project. "
                 "Stop them before deleting it."
             )
 
-        other_projects = select(ProjectORM.id).where(
+        other_projects = _directory_namespace(select(ProjectORM.id).where(
             ProjectORM.id != project_id, ProjectORM.is_deleted.is_(False),
             (ProjectORM.slug == info.slug)
             | ((ProjectORM.slug.is_(None) | (ProjectORM.slug == "")) & (ProjectORM.id == info.slug)),
-        )
-        config = get_config()
-        shared_desktop = config.sandbox_provider == "wuying" and config.wuying_routing == "shared"
-        if not shared_desktop:
-            other_projects = other_projects.where(ProjectORM.workspace_id == workspace_id)
+        ), workspace_id)
         shared_directory = info.slug in RESERVED_SLUGS or await db.scalar(other_projects.limit(1)) is not None
         if not shared_directory:
             if not SLUG_RE.fullmatch(info.slug) and info.slug != info.id:
@@ -425,21 +456,40 @@ async def delete_project(
 
         project.is_deleted = True
         project.deleted_at = project.updated_at = now
-        # Cron jobs belong to the project; they die with it.
+        # Cron jobs belong to the project; they die with it. A claim rechecks
+        # is_deleted, so a timer armed for one of them fires nothing.
         from db.models.cron import CronJob
         await db.execute(
             update(CronJob)
             .where(
                 CronJob.project_id == project_id,
-                CronJob.user_id == user_id,
                 CronJob.workspace_id == workspace_id,
                 CronJob.is_deleted == False,  # noqa: E712
             )
             .values(enabled=False, is_deleted=True, updated_at=now)
         )
+        # The project lock comes first, then the session rows, as a run locks
+        # a session before its execution row. On SQLite the directory lock's
+        # BEGIN IMMEDIATE already fences every other writer.
+        sessions = (await db.scalars(select(SessionORM).where(
+            SessionORM.project_id == project_id, SessionORM.workspace_id == workspace_id,
+            SessionORM.is_deleted.is_(False),
+        ).order_by(SessionORM.id).with_for_update())).all()
+        try:
+            deleted = [await delete_session_locked(db, row, now) for row in sessions]
+        except ValueError as exc:
+            raise ProjectError(str(exc)) from exc
         await db.flush()
         staged_name = None if shared_directory else await reclaim.detach(sandbox, project_id, info.directory)
     invalidate_slug(project_id)
+    for gone in deleted:
+        # The deletion has committed: one session's cleanup failing must not stop the others'.
+        try:
+            await finish_session_deletion(gone)
+        except Exception:
+            log.exception(f"Cleanup after deleting session {gone.id} with project {project_id} failed")
+        bus.publish("session.deleted", {"userId": gone.user_id, "sessionId": gone.id,
+                                        "workspaceId": gone.workspace_id})
     if shared_directory:
         return "shared"
     if staged_name and not await reclaim.purge(sandbox, staged_name):
@@ -447,18 +497,18 @@ async def delete_project(
     return "deleted"
 
 
-async def active_session_count(project_id: str, user_id: str, workspace_id: str) -> int:
+async def active_session_count(project_id: str, workspace_id: str) -> int:
     async with get_db_session() as db:
-        return await _active_session_count(db, project_id, user_id, workspace_id)
+        return await _active_session_count(db, project_id, workspace_id)
 
 
-async def _active_session_count(db, project_id: str, user_id: str, workspace_id: str) -> int:
+async def _active_session_count(db, project_id: str, workspace_id: str) -> int:
+    """Sessions in the project with work under way; deleting the project would delete them too."""
     from db.models.session import Session as SessionORM
     from sqlalchemy import func
     return (await db.execute(
         select(func.count()).select_from(SessionORM).where(
             SessionORM.project_id == project_id,
-            SessionORM.user_id == user_id,
             SessionORM.workspace_id == workspace_id,
             SessionORM.is_deleted == False,  # noqa: E712
             SessionORM.status != "idle",
@@ -529,3 +579,4 @@ async def ensure_directory(sandbox, slug: str) -> str:
     except Exception as e:
         log.warning(f"Could not create {directory}: {e}")
     return directory
+

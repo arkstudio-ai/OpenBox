@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -63,8 +65,8 @@ class AssistantTurn extends ConsumerWidget {
   final RetryProgress? retry;
 
   final VoidCallback onReview;
-  final void Function(String messageId) onRegenerate;
-  final void Function(String messageId) onDismiss;
+  final FutureOr<void> Function(String messageId) onRegenerate;
+  final FutureOr<void> Function(String messageId) onDismiss;
 
   /// Abort the run — offered by the task card while one is in flight.
   final VoidCallback? onStop;

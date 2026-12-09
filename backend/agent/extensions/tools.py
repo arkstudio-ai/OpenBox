@@ -58,6 +58,13 @@ def pack_tools() -> list:
     return found
 
 
+@dispatcher("propagate")
+def stage_summaries() -> tuple:
+    """The installed packs' ``StageSummary`` declarations, in registration order."""
+    return tuple(pack.stage_summary for pack in extensions().tool_packs
+                 if getattr(pack, "stage_summary", None) is not None)
+
+
 @dispatcher("closed")
 def admit_pack_tools(tools: dict, *, user_id: str | None) -> dict:
     """A step's resolved tools after every pack withheld what it does not offer now.

@@ -25,6 +25,9 @@ export interface ResourceMention {
   search: (query: string, signal?: AbortSignal) => Promise<Resource[]>
 }
 
+/** A failed delivery is listed for recovery, with no file a message could carry. */
+const attachable = (resource: Resource) => resource.status !== "failed"
+
 /**
  * @param sessionId conversation in progress, or null on the empty chat
  * @param fallbackProject project the empty chat will file its first message in
@@ -51,7 +54,7 @@ export function useResourceMention(
   const list = useResourcesQuery({ project, source, kind: "all", q: "", sort: "created", limit: 200 }, true)
   const search = useCallback(async (q: string, signal?: AbortSignal) => {
     const page = await fetchResources({ project, source, kind: "all", q, sort: "created", limit: 200 }, workspaceId, signal)
-    return page.items
+    return page.items.filter(attachable)
   }, [project, source, workspaceId])
 
   return useMemo(
@@ -61,7 +64,7 @@ export function useResourceMention(
       setProject: setPicked,
       source,
       setSource,
-      items: list.data?.items ?? [],
+      items: (list.data?.items ?? []).filter(attachable),
       loading: list.isLoading,
       search,
     }),

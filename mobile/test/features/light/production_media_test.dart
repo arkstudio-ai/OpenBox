@@ -348,6 +348,93 @@ void main() {
     },
   );
 
+  for (final admin in [false, true]) {
+    testWidgets('a finished trial confirms on its own route (admin = $admin)', (
+      tester,
+    ) async {
+      final trial = <String, dynamic>{
+        'session_id': 'poster-trial',
+        'entry_id': 'poster',
+        'status': 'completed',
+        'revision': 3,
+        'template': '',
+        'media_template_trial': true,
+        'media_template_admin_trial': admin,
+        'reference_example_id': 'mt_private',
+        'reference_example_title': '夜色活动海报',
+        'output': {
+          'id': 'poster-out',
+          'name': 'poster.png',
+          'mime': 'image/png',
+        },
+      };
+      final posts = <String>[];
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid'))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              if (request.method == 'POST') posts.add(request.path);
+              final data = request.path.endsWith('/confirm')
+                  ? <String, dynamic>{'confirmed': true}
+                  : request.path.startsWith('/api/light/productions/')
+                  ? trial
+                  : <String, dynamic>{'url': 'https://assets.example/p.png'};
+              handler.resolve(Response(requestOptions: request, data: data));
+            },
+          ),
+        );
+      _cacheImage('https://assets.example/p.png');
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const Text('review queue')),
+          GoRoute(
+            path: '/trial',
+            builder: (_, _) => ProductionPage(
+              sessionId: 'poster-trial',
+              initial: LightProduction.fromJson(trial),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
+            lightProductionApiProvider.overrideWithValue(
+              LightProductionApi(dio),
+            ),
+            lightApiProvider.overrideWithValue(LightApi(dio)),
+            appConfigProvider.overrideWith(
+              (ref) async => AppConfig.fromJson({}),
+            ),
+          ],
+          child: MaterialApp.router(
+            theme: ThemeData(
+              extensions: [
+                BossipTokens.resolve(
+                  BossipThemeName.default_,
+                  Brightness.light,
+                ),
+              ],
+            ),
+            routerConfig: router,
+          ),
+        ),
+      );
+      unawaited(router.push('/trial'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-primary')));
+      await tester.pumpAndSettle();
+      expect(posts, [
+        admin
+            ? '/api/media-templates/admin/mt_private/confirm'
+            : '/api/media-templates/mt_private/confirm',
+      ]);
+      expect(find.text('review queue'), findsOneWidget);
+    });
+  }
+
   for (final keep in [false, true]) {
     testWidgets(
       'video opens with templates and handles a saved duration (keep=$keep)',

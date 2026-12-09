@@ -270,6 +270,33 @@ async def test_held_sandbox_rejects_transport_but_allows_lease_cleanup():
         await lease.release(session_status='idle')
 
 
+async def test_a_hold_stops_the_next_request_of_a_tool_call_once_it_aborts_the_run():
+    # A tool call reads the hold once (sandbox.client.tool_call_checks). The
+    # abort a pause sets (its local request, or the lease monitor's poll) makes
+    # the call's next request read it again and stay unsent.
+    from sandbox.client import SandboxClient, tool_call_checks
+    args, _, lease, _ = await running()
+    client = SandboxClient('sandbox.invalid', 8000, 'test')
+    requests = []
+    def transport(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={})
+    token = bind_current_lease(lease)
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport), base_url=client.base_url,
+                event_hooks={'request': [client._authorize_request]}) as http:
+            with tool_call_checks():
+                await http.post('/execute', json={'command': 'first'})
+                await hold(args['task_id'])
+                lease.abort.set()
+                with pytest.raises(TaskSchedulingHeld):
+                    await http.post('/execute', json={'command': 'must not execute'})
+        assert requests == ['/execute']
+    finally:
+        reset_current_lease(token)
+        await lease.release(session_status='idle')
+
+
 async def test_hold_during_attachment_delivery_stops_next_file_without_retry_failure(monkeypatch):
     # A delegated task Session delivers attachments on the shared workspace
     # runtime; a hold committed between two files still stops the second.

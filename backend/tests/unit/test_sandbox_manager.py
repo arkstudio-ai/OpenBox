@@ -371,3 +371,29 @@ async def test_a_member_joining_an_unresponsive_external_desktop_keeps_the_warm_
     assert bob is not warm
     assert bob._headers[USER_SCOPE_HEADER] == user_scope_for("bob")
     await bob.aclose()
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["new container", "running container"])
+async def test_a_docker_run_makes_its_session_directory_once(manager, sandbox_info, monkeypatch, running):
+    """Opening a run's space checks the container; the step's preparation alone makes the directory."""
+    from types import SimpleNamespace
+    from sandbox import plugin
+    monkeypatch.setattr("sandbox.sandbox_manager", manager)
+    monkeypatch.setattr("sandbox.entitlement.subscription_sandbox_enabled", lambda: False)
+    manager._verify_sandbox_alive = AsyncMock(return_value=True)
+    manager.ensure_session_dir = AsyncMock()
+    provider = MagicMock(spec=SandboxProvider, owns_containers=True, routes_per_user=False)
+    provider.get_user_container = MagicMock(return_value=None)
+    provider.create_container = AsyncMock(return_value=MagicMock(id="box", host="localhost", port=9000,
+                                                                 api_key="key"))
+    if running:
+        manager._project_map[_map_key("user1")] = sandbox_info
+    space = plugin.SandboxExecutionSpace()
+    with patch("sandbox.provider", provider):
+        client = await space.open("sess1", "user1", run=SimpleNamespace(workspace_id=None))
+        await space.prepare(client, "sess1")
+
+    manager.ensure_session_dir.assert_awaited_once_with(client, "sess1")
+    assert manager._verify_sandbox_alive.await_count == (1 if running else 0)
+    assert provider.create_container.await_count == (0 if running else 1)
+    await manager.release_all(destroy=False)

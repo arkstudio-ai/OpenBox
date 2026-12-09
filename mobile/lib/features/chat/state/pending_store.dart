@@ -115,7 +115,11 @@ class PendingStore extends Notifier<PendingState> {
     }
     final list = state.questionsOf(request.sessionId);
     final existing = list.where((q) => q.id == request.id).firstOrNull;
-    if (existing != null && existing.draftRevision >= request.draftRevision) {
+    // Events arrive in order, so one with the same draft revision is the
+    // card's newer state (an approval card whose run died loses its
+    // countdown); only an older draft is stale. The draft keeps its own
+    // revision check (`hydrate`).
+    if (existing != null && existing.draftRevision > request.draftRevision) {
       return;
     }
     ref.read(questionDraftProvider.notifier).hydrate(request);

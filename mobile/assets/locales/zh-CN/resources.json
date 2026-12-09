@@ -73,7 +73,9 @@
   },
   "preview": {
     "unsupported": "该类型暂不支持预览",
-    "textFailed": "无法读取文本内容"
+    "textFailed": "无法读取文本内容",
+    "failedTag": "交付失败",
+    "deliveryFailed": "视频交付失败，暂时不能预览或下载。"
   },
   "delete": {
     "title": "删除资源？",

@@ -337,6 +337,19 @@ module backup workflow. `--force-media-bundle` is not a supported option in the
 current script. For the latency/video preparation release, use the bounded
 procedure below instead of re-running bootstrap or the default deploy mode.
 
+### Action Server 2026.12.09-linear-command-guard（v2 第六次审查修复）
+
+`/alive` 返回的 `version` 从 `2026.12.08-exact-read-cancel-kill` 升到
+`2026.12.09-linear-command-guard`。这个版本含下一节的全部改动，另加一项
+（[第六次审查修复计划](plans/v2-review6-fixes.md) T11 的容器部分），同样只在 v2 上合入，
+**尚未发布到任何桌面**。
+
+| 改动 | 来源 | 旧桌面上的后端行为 |
+|---|---|---|
+| `/execute`、`/execute_stream` 执行前的保护命令检查改为线性时间，拦截哪些命令不变。原来约 5 万字符的命令要检查 1 到 7 秒，期间服务不响应任何请求 | T11 | 后端不需要改动。旧服务上，一条很长的命令仍会让服务在检查时停顿数秒 |
+
+发布方式同下一节，更新后用 `/alive` 确认 `version`。
+
 ### Action Server 2026.12.08-exact-read-cancel-kill（v2 审查修复）
 
 `/alive` 返回的 `version` 从 `2026.10.29-managed-cache-v1` 升到
@@ -1022,7 +1035,7 @@ belong to `WUYING_REGION_ID`'s directory too.
 
 WebSocket 票据记录经过成员校验的当前工作空间，终端与浏览器 relay 用它检查套餐；旧票据及扩展登录仍兼容个人默认空间，不能用请求参数随意指定其他空间。
 
-- `billing_subscriptions.starts_at <= now < ends_at` 且非 Free 才可访问，和积分余额、`BILLING_MODE=off/shadow/enforce` 无关。缓存 SandboxClient 每次 HTTP 请求重新检查；桌面票据发放前再次检查；预览转发同样检查归属空间的订阅。
+- `billing_subscriptions.starts_at <= now < ends_at` 且非 Free 才可访问，和积分余额、`BILLING_MODE=off/shadow/enforce` 无关。缓存 SandboxClient 在工具调用外的每次 HTTP 请求重新检查，在一次工具调用内只在首个请求检查（运行被中止后每个请求重新检查，见 `sandbox.client.tool_call_checks`）；桌面票据发放前再次检查；预览转发同样检查归属空间的订阅。
 - 终端与浏览器 relay WebSocket 每次用户输入检查，另有 5 秒停用 watchdog；无影云面板轮询后关闭 SDK 会话。消费者撤销 ECD 授权并调用 [DisconnectDesktopSessions](https://help.aliyun.com/zh/wuying-workspace/developer-reference/api-ecd-2020-09-30-disconnectdesktopsessions) 断开已有云端会话，通常在到期后一个扫描周期内完成。已经提交的远端命令不在本次实现中强制终止。
 - 云授权撤销需要服务端和 ECD 可用。停机期间无法即时调用云 API，重启后补做；后端请求权限仍按订阅时间即时判断。ECD 的 [ModifyEntitlement](https://help.aliyun.com/zh/wuying-workspace/developer-reference/api-ecd-2020-09-30-modifyentitlement) 只支持 Running 状态，Stopped/过期机器不会为了撤权而被启动，后续扫描会继续检查。
 - 停用**不调用** stop/delete/release/recycle/rebuild，不软删除记录，不清空 `workspace_id`，不移回预热池。桌面/磁盘/密钥和归属保留；机器 ID 不变。

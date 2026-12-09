@@ -113,7 +113,9 @@ export const usePendingStore = create<PendingState>((set, get) => ({
       const questions = new Map(s.questions)
       const list = questions.get(item.session_id) ?? []
       const existing = list.find((q) => q.id === item.id)
-      if (existing && (existing.draft_revision ?? 0) >= (item.draft_revision ?? 0)) return s
+      // Events arrive in order, so one with the same draft revision is the card's newer state
+      // (an approval card whose run died loses its countdown); only an older draft is stale.
+      if (existing && (existing.draft_revision ?? 0) > (item.draft_revision ?? 0)) return s
       questions.set(
         item.session_id,
         existing ? list.map((q) => (q.id === item.id ? item : q)) : [...list, item],

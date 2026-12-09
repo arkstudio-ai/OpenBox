@@ -15,6 +15,7 @@
   "MEDIA_TEMPLATE_AUDIO_REQUIRED": "Mẫu cần lời thoại gốc. Hãy chọn video gốc có âm thanh.",
   "MEDIA_TEMPLATE_REVIEW_SCRIPT": "Thời lượng mẫu đã được khôi phục. Hãy kiểm tra kịch bản cũ hoặc soạn lại.",
   "HTTP_409": "Thao tác bị xung đột với thay đổi khác. Hãy làm mới rồi thử lại.",
+  "TRANSCRIPT_CONFLICT": "Không thể xóa hoặc tạo lại riêng lượt này vì phần còn lại của cuộc trò chuyện phụ thuộc vào nó.",
   "HTTP_422": "Yêu cầu gửi lên không hợp lệ.",
   "HTTP_500": "Máy chủ gặp lỗi. Bạn thử lại sau chút nhé.",
   "SANDBOX_NOT_READY": "Sandbox chưa sẵn sàng — hãy tạo sandbox trước.",

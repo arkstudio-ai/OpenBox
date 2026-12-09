@@ -118,6 +118,10 @@ export function ResourceDetail({ resource, onDelete }: Props) {
       )}
       <ResourceDescription key={resource.id} resource={resource} />
       {resource.url && <ResourcePreview resource={resource} onDownload={download} />}
+      {/* A video whose delivery failed is listed for recovery, with no file to show. */}
+      {resource.status === "failed" && (
+        <p role="status" className="text-n700 px-5 py-6 text-center text-sm">{t("preview.deliveryFailed")}</p>
+      )}
     </section>
   )
 }

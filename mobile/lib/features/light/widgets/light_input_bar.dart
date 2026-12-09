@@ -157,6 +157,7 @@ class _LightInputBarState extends ConsumerState<LightInputBar> {
 
   bool get _showChips =>
       widget.chips.isNotEmpty &&
+      !_sending &&
       widget.state.userTurns <= 1 &&
       !widget.state.busy &&
       !widget.state.hasPendingInput &&
@@ -204,6 +205,7 @@ class _LightInputBarState extends ConsumerState<LightInputBar> {
     if (_sending || widget.state.busy) return;
     final i18n = ref.read(i18nProvider);
     final toast = ref.read(toastProvider.notifier);
+    String? typed;
     setState(() => _sending = true);
     try {
       final ids = <String>[];
@@ -243,6 +245,13 @@ class _LightInputBarState extends ConsumerState<LightInputBar> {
         );
       }
       final clips = _photos.any(lightIsVideo);
+      // Clear before the prompt goes out, as the chat composer does: a Stop
+      // answered while it is in flight hands the words back into the field,
+      // and clearing after it returned wiped them.
+      if (chip == null) {
+        typed = _controller.text;
+        _controller.clear();
+      }
       await widget.state.onSend(
         text.isNotEmpty
             ? text
@@ -254,10 +263,15 @@ class _LightInputBarState extends ConsumerState<LightInputBar> {
         ids,
       );
       if (!mounted) return;
-      _controller.clear();
       setState(_photos.clear);
     } catch (error) {
       if (!mounted) return;
+      if (typed != null && _controller.text.isEmpty) {
+        _controller.value = TextEditingValue(
+          text: typed,
+          selection: TextSelection.collapsed(offset: typed.length),
+        );
+      }
       toast.error(errorText(i18n, error));
     } finally {
       if (mounted) {

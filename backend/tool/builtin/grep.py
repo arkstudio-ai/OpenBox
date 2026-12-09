@@ -17,7 +17,7 @@ async def execute(args: GrepArgs, ctx: ToolContext) -> ToolResult:
     try:
         search_path = ctx.resolve_file_path(args.path, allow_user_scope=True)
     except ValueError as exc:
-        return ToolResult(title=f"grep: {args.pattern}", output=str(exc))
+        return ToolResult(title=f"grep: {args.pattern}", output=str(exc), metadata={"error": True})
     output = await ctx.files.grep(
         pattern=args.pattern,
         path=search_path,

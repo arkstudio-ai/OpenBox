@@ -36,6 +36,7 @@ class CreditBalance {
     required this.balance,
     required this.mode,
     this.gptQuota,
+    this.unlimited = false,
   });
 
   factory CreditBalance.fromJson(Map<String, dynamic> json) => CreditBalance(
@@ -43,16 +44,25 @@ class CreditBalance {
     balance: asString(json['balance']) ?? '0',
     mode: asString(json['mode']) ?? 'off',
     gptQuota: GptQuota.fromJson(asMap(json['gpt_quota'])),
+    unlimited: json['unlimited'] == true,
   );
 
   final String workspaceId;
   final String balance;
   final String mode;
   final GptQuota? gptQuota;
+
+  /// A creative team workspace: usage is recorded, nothing is limited or
+  /// debited, so there is no balance to show.
+  final bool unlimited;
 }
 
 class GptQuota {
-  const GptQuota({required this.usedPercent, this.resetAt});
+  const GptQuota({
+    required this.usedPercent,
+    this.resetAt,
+    this.unlimited = false,
+  });
 
   static GptQuota? fromJson(Map<String, dynamic> json) {
     final used = asInt(json['used_percent']);
@@ -60,14 +70,17 @@ class GptQuota {
     return GptQuota(
       usedPercent: used.clamp(0, 100),
       resetAt: asDate(json['reset_at']),
+      unlimited: json['unlimited'] == true,
     );
   }
 
   final int usedPercent;
   final DateTime? resetAt;
+  final bool unlimited;
 
   bool exhausted(String? mode, {DateTime? now}) =>
       mode == 'enforce' &&
+      !unlimited &&
       usedPercent >= 100 &&
       (resetAt == null || resetAt!.isAfter(now ?? DateTime.now()));
 }

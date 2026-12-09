@@ -136,7 +136,10 @@ class _ComposerState extends ConsumerState<Composer> {
   bool _sending = false;
   bool _voiceMode = false;
   String? _dismissedSuggestionsId;
-  int _suggestionEpoch = 0;
+
+  /// Bumped when the composer moves to another conversation, so a late
+  /// failure never puts a draft back into a different one.
+  int _sessionEpoch = 0;
 
   bool get _showSuggestions =>
       widget.suggestions != null &&
@@ -226,7 +229,7 @@ class _ComposerState extends ConsumerState<Composer> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sessionKey != widget.sessionKey) {
       _selectedSkills.clear();
-      _suggestionEpoch++;
+      _sessionEpoch++;
       _dismissedSuggestionsId = null;
       _sending = false;
     }
@@ -494,23 +497,48 @@ class _ComposerState extends ConsumerState<Composer> {
             vars: {'count': _attachments.length},
           );
     }
-    setState(() => _sending = true);
+    // Clear at once, as web does, and put the draft back only if the send
+    // fails. Clearing after the send returned wiped whatever reached the
+    // field meanwhile: words typed during the send, or the ones a Stop
+    // handed back while the server was still claiming this very input.
+    final typed = _controller.text;
+    final files = List.of(_attachments);
+    final epoch = _sessionEpoch;
+    _controller.clear();
+    setState(() {
+      _sending = true;
+      _attachments.clear();
+      _selectedSkills.clear();
+    });
     try {
-      await widget.onSend(text, [for (final r in _attachments) r.id], skills);
-      // Only now: a rejected send — a quota, a dropped connection — must not
-      // eat what the person typed, with an empty box reading as success.
-      if (mounted) {
-        _controller.clear();
-        setState(() {
-          _attachments.clear();
-          _selectedSkills.clear();
-        });
-      }
+      await widget.onSend(text, [for (final r in files) r.id], skills);
     } catch (_) {
-      // The send path already reported it; the draft above is the remedy.
+      // The send path already reported it. A rejected send — a quota, a
+      // dropped connection — must not eat what the person typed, but never
+      // over newer text or into another conversation.
+      if (mounted && epoch == _sessionEpoch) {
+        _restoreDraft(typed, files, skills);
+      }
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  void _restoreDraft(String text, List<Resource> files, List<String> skills) {
+    setState(() {
+      if (_controller.text.isEmpty && _selectedSkills.isEmpty) {
+        _controller.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+        _selectedSkills.addAll(skills);
+      }
+      for (final file in files) {
+        if (!_attachments.any((held) => held.id == file.id)) {
+          _attachments.add(file);
+        }
+      }
+    });
   }
 
   Future<void> _selectSuggestion(NextStepSuggestion item) async {
@@ -531,7 +559,7 @@ class _ComposerState extends ConsumerState<Composer> {
       fill();
       return;
     }
-    final epoch = _suggestionEpoch;
+    final epoch = _sessionEpoch;
     setState(() => _sending = true);
     try {
       // A suggestion sends through the same path as typed text.
@@ -539,11 +567,11 @@ class _ComposerState extends ConsumerState<Composer> {
     } catch (_) {
       // The send path reports the error. Never overwrite a new draft or
       // restore a failed request into a different conversation.
-      if (mounted && epoch == _suggestionEpoch && _controller.text.isEmpty) {
+      if (mounted && epoch == _sessionEpoch && _controller.text.isEmpty) {
         fill();
       }
     } finally {
-      if (mounted && epoch == _suggestionEpoch) {
+      if (mounted && epoch == _sessionEpoch) {
         setState(() => _sending = false);
       }
     }

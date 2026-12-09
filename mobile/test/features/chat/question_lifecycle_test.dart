@@ -109,6 +109,36 @@ void main() {
     },
   );
 
+  test(
+    'a same-revision update replaces the card: an approval loses its countdown',
+    () async {
+      final container = await _container(_Api());
+      final pending = container.read(pendingProvider.notifier);
+      QuestionRequest card(String? deadline) => QuestionRequest(
+        id: 'approval',
+        sessionId: 's1',
+        questions: [
+          QuestionItem(
+            question: '允许 bash 访问 ls 吗？',
+            detail: {'kind': 'approval', 'live_deadline': deadline},
+          ),
+        ],
+      );
+      pending.addQuestion(card('2026-12-09T12:05:00+00:00'));
+      pending.addQuestion(card(null));
+      expect(
+        container
+            .read(pendingProvider)
+            .questionsOf('s1')
+            .single
+            .questions
+            .single
+            .detail!['live_deadline'],
+        isNull,
+      );
+    },
+  );
+
   test('failed refresh preserves pending input and its draft', () async {
     final api = _Api()..holdReads = true;
     final container = await _container(api);

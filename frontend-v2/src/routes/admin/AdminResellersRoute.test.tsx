@@ -256,6 +256,44 @@ it("voids the pending refund request only after the operator confirms", async ()
   expect(screen.queryByRole("button", { name: "作废退款请求" })).toBeNull()
 })
 
+it("explains a refused void and shows the order's current refund state", async () => {
+  const requestId = "REFUND-FIXTURE"
+  let status = "pending"
+  vi.mocked(http.get).mockImplementation(async (path) => {
+    if (path.endsWith("/refund-quote")) return { ...order, status, request_id: requestId }
+    throw new Error("Unexpected admin endpoint " + path)
+  })
+  vi.mocked(http.post).mockImplementationOnce(async () => {
+    status = "refunded"
+    throw new ApiError(409, "REFUND_ALREADY_PAID", "The payment channel has already refunded this request")
+  })
+  show("refunds")
+  enter("订单号", order.order_id)
+  press("计算退款")
+  fireEvent.click(await screen.findByRole("button", { name: "作废退款请求" }))
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "确认" }))
+  expect(await screen.findByText("退款已完成。")).toBeTruthy()
+  expect(screen.getByRole("alert").textContent).toBe("支付宝已退款，此请求不能作废。")
+  expect(screen.queryByRole("button", { name: "作废退款请求" })).toBeNull()
+  expect(vi.mocked(http.get).mock.calls.filter(([path]) => path.endsWith("/refund-quote"))).toHaveLength(2)
+})
+
+it("has copy in every language for each error the refund routes return", async () => {
+  // billing/refunds.py and api/admin_billing.py `_refund_error`.
+  const codes = [
+    "PAYMENT_ORDER_NOT_FOUND", "PAYMENT_REFUND_UNCONFIRMED", "PAYMENT_UNAVAILABLE", "PAYMENT_QUERY_FAILED",
+    "PAYMENT_INVALID_RECEIPT", "PAYMENT_INVALID_SIGNATURE", "REFUND_ALREADY_PAID",
+    "REFUND_NOTHING_REMAINING", "REFUND_NOT_PAID", "REFUND_NO_SUBSCRIPTION", "REFUND_PRICE_CHANGED",
+    "REFUND_PROVIDER_UNSUPPORTED", "REFUND_REQUEST_CHANGED", "REFUND_SUBSCRIPTION_ENDED",
+    "REFUND_TOPUP_UNSUPPORTED", "REFUND_UPGRADE_PENDING", "REFUND_USAGE_PENDING", "REFUND_WINDOW_EXPIRED",
+  ]
+  for (const language of ["zh-CN", "en-US", "vi-VN"]) {
+    await i18n.loadLanguages(language)
+    const missing = codes.filter((code) => !i18n.exists(`admin-resellers:errors.${code}`, { lng: language }))
+    expect(missing, language).toEqual([])
+  }
+})
+
 it("blocks direct access for an authenticated non-platform user", async () => {
   const user = useAuthStore.getState().user!
   useAuthStore.setState({ user: { ...user, role: "user" } })

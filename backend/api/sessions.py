@@ -916,6 +916,15 @@ async def set_message_reaction(
     return {"ok": True, "reaction": body.reaction, "reason": body.reason}
 
 
+def _transcript_conflict(exc: TranscriptConflictError) -> HTTPException:
+    """The 409 for a removal the transcript cannot take.
+
+    The code lets clients say why in their own words and reload; the message
+    stays for older clients, which show it or their generic conflict copy.
+    """
+    return HTTPException(409, detail={"code": "TRANSCRIPT_CONFLICT", "message": str(exc)})
+
+
 @router.delete("/session/{session_id}/message/{message_id}")
 async def dismiss_failed_turn(
     session_id: str,
@@ -933,7 +942,7 @@ async def dismiss_failed_turn(
     try:
         removed = await session_mod.delete_failed_turn(session_id, message_id, user_id=user_id)
     except TranscriptConflictError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise _transcript_conflict(exc) from exc
     if not removed:
         raise HTTPException(404, "No failed turn to dismiss at that message")
     return {"ok": True, "removed": removed}
@@ -1004,7 +1013,7 @@ async def regenerate_message(
     except BaseException as exc:
         await lease.release(session_status="idle")
         if isinstance(exc, TranscriptConflictError):
-            raise HTTPException(409, str(exc)) from exc
+            raise _transcript_conflict(exc) from exc
         raise
 
     # No explicit "messages were deleted" event: the loop is about to emit a
@@ -1123,15 +1132,11 @@ async def reject_plan(session_id: str, current_user: dict = Depends(get_current_
 @router.post("/session/{session_id}/abort")
 async def abort_session(session_id: str, current_user: dict = Depends(get_current_user), body: StopBody | None = None):
     """Abort a running session."""
-    from session.abort import abort_session_turn
-
-    user_id = current_user["user_id"]
     session = await _require_session_owned(session_id, current_user)
-    from assistant.session_control import stop_task
     from assistant.policy import AssistantError
     from assistant.scheduling import TaskSchedulingHeld
     try:
-        receipt = await stop_task(session, user_id, body)
+        return await stop_session(session, current_user["user_id"], body)
     except TaskSchedulingHeld:
         raise
     except AssistantError as exc:
@@ -1139,6 +1144,19 @@ async def abort_session(session_id: str, current_user: dict = Depends(get_curren
         if getattr(exc, "current_task", None) is not None:
             detail["current_task"] = exc.current_task
         raise HTTPException(exc.status, detail) from exc
+
+
+async def stop_session(session, user_id: str, body: StopBody | None = None) -> dict:
+    """Stop for the session's owner: the one path HTTP and WebSocket Stop share.
+
+    The caller has already checked that ``user_id`` owns ``session``. Assistant
+    refusals propagate as ``AssistantError`` for the caller to translate.
+    """
+    from session.abort import abort_session_turn
+    from assistant.session_control import stop_task
+
+    session_id = session.id
+    receipt = await stop_task(session, user_id, body)
     if receipt is not None:
         return {"ok": True, "marked": False, "task_control": receipt}
     # Stop cancels input no generation has claimed yet and hands back what the

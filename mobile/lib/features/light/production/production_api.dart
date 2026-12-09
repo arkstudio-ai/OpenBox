@@ -190,6 +190,7 @@ class LightProduction {
       template = asString(json['template']) ?? '',
       communityTemplate = asMap(json['template_ref']).isNotEmpty,
       templateTrial = json['media_template_trial'] == true,
+      templateAdminTrial = json['media_template_admin_trial'] == true,
       referenceExampleId = asString(json['reference_example_id']),
       referenceExampleTitle = asString(json['reference_example_title']) ?? '',
       referenceExampleTitleTranslations = lightTitleTranslations(
@@ -267,6 +268,10 @@ class LightProduction {
   final String template;
   final bool communityTemplate;
   final bool templateTrial;
+
+  /// A reviewer's trial from the review queue: it is confirmed through the
+  /// review route, since the reviewer does not own the template.
+  final bool templateAdminTrial;
   final String? referenceExampleId;
   final String referenceExampleTitle;
   final Map<String, String> referenceExampleTitleTranslations;

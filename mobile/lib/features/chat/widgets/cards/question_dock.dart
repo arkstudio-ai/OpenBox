@@ -8,6 +8,7 @@ import '../../../../shared/appearance/type_scale.dart';
 import '../../../../shared/events/bus.dart';
 import '../../../../shared/i18n/i18n.dart';
 import '../../../../shared/models/interaction.dart';
+import '../../../../shared/models/json.dart';
 import '../../../../shared/widgets/toast.dart';
 import '../../../onboarding/state/onboarding_store.dart';
 import '../../../onboarding/widgets/first_seen_hint.dart';
@@ -19,7 +20,6 @@ import '../../state/pending_store.dart';
 import '../../state/question_draft.dart';
 import '../../state/question_fold.dart';
 import '../composer/conversation_voice_input.dart';
-import '../markdown_view.dart';
 import 'desktop_takeover_detail.dart';
 import 'folded_question_row.dart';
 import 'light_example_card.dart';
@@ -627,7 +627,10 @@ class _QuestionDockState extends ConsumerState<QuestionDock> {
                 color: t.n500,
               ),
             ),
-          MarkdownView(question.question),
+          CardQuestion(
+            question.question,
+            kind: asString(question.detail?['kind']),
+          ),
           // A server card's registered detail, as its popup sheet shows it:
           // an approval card's tool, targets and scope.
           if (ServerCard.of(widget.request) case final card?)

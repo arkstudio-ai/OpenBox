@@ -62,7 +62,11 @@ class UsageEvent(Base):
 
 
 class ImageChargeReservation(Base):
-    """One quoted image operation, held until its owned outputs have settled."""
+    """One quoted image operation, held until its owned outputs have settled.
+
+    A paid provider call admitted by ``billing.media.hold_call`` is held here
+    too, keyed ``held:`` with no outputs, until its own settlement drops it.
+    """
     __tablename__ = "image_charge_reservations"
     key: Mapped[str] = mapped_column(String(160), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(String(64), nullable=False)

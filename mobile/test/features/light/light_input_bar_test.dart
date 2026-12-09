@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bossip_mobile/features/chat/chat_screen.dart';
 import 'package:bossip_mobile/features/chat/widgets/composer/composer.dart';
 import 'package:bossip_mobile/features/light/api/light_api.dart';
@@ -18,6 +20,7 @@ Future<List<(String, List<String>)>> _mount(
   bool pending = false,
   List<String> chips = const ['我拍好了，看这几张', '没照片，用文字描述'],
   ComposerDraft? returned,
+  Future<void> Function()? onSend,
 }) async {
   SharedPreferences.setMockInitialValues({'bossip:lang': 'zh-CN'});
   final prefs = await SharedPreferences.getInstance();
@@ -46,8 +49,10 @@ Future<List<(String, List<String>)>> _mount(
                   busy: busy,
                   userTurns: userTurns,
                   hasPendingInput: pending,
-                  onSend: (text, attachments) async =>
-                      sent.add((text, attachments)),
+                  onSend: (text, attachments) async {
+                    sent.add((text, attachments));
+                    await onSend?.call();
+                  },
                   onStop: busy ? () {} : null,
                   returned: returned,
                 ),
@@ -75,6 +80,48 @@ void main() {
     );
     final field = tester.widget<TextField>(find.byType(TextField));
     expect(field.controller!.text, 'Use red\nThen check');
+  });
+
+  testWidgets('a Stop answered during the send keeps the words it returned', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    Future<void> held() => gate.future;
+    await _mount(tester, userTurns: 2, onSend: held);
+    await tester.enterText(find.byKey(const Key('light-input')), 'Use red');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('light-send')));
+    await tester.pump();
+    // The chat turns busy and the Stop hands the unclaimed words back.
+    await _mount(
+      tester,
+      userTurns: 2,
+      busy: true,
+      onSend: held,
+      returned: const ComposerDraft('Use red', 1, restored: true),
+    );
+    String typed() =>
+        tester.widget<TextField>(find.byType(TextField)).controller!.text;
+    expect(typed(), 'Use red', reason: 'once, not doubled');
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(typed(), 'Use red', reason: 'the send returning keeps them');
+  });
+
+  testWidgets('a failed send puts the typed words back', (tester) async {
+    await _mount(
+      tester,
+      userTurns: 2,
+      onSend: () async => throw StateError('offline'),
+    );
+    await tester.enterText(find.byKey(const Key('light-input')), 'Use red');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('light-send')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Use red',
+    );
   });
 
   testWidgets('words handed back before the bar appears are put in', (

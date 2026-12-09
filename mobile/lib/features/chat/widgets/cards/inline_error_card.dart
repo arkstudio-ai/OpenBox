@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,7 +8,7 @@ import '../../../../shared/appearance/type_scale.dart';
 import '../../../../shared/i18n/i18n.dart';
 
 /// Failed-turn card (web `InlineErrorCard`): message + Regenerate + Dismiss.
-class InlineErrorCard extends ConsumerWidget {
+class InlineErrorCard extends ConsumerStatefulWidget {
   const InlineErrorCard({
     super.key,
     required this.message,
@@ -15,13 +17,37 @@ class InlineErrorCard extends ConsumerWidget {
   });
 
   final String message;
-  final VoidCallback onRegenerate;
-  final VoidCallback onDismiss;
+
+  /// Each reports its own failure; the card only waits for it to finish.
+  final FutureOr<void> Function() onRegenerate;
+  final FutureOr<void> Function() onDismiss;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<InlineErrorCard> createState() => _InlineErrorCardState();
+}
+
+enum _Action { regenerate, dismiss }
+
+class _InlineErrorCardState extends ConsumerState<InlineErrorCard> {
+  /// One in flight disables both: the turn is being rewritten either way.
+  _Action? _pending;
+
+  Future<void> _run(_Action action, FutureOr<void> Function() call) async {
+    if (_pending != null) return;
+    setState(() => _pending = action);
+    try {
+      await call();
+    } finally {
+      // A refused action leaves the turn as it was, so both come back.
+      if (mounted) setState(() => _pending = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final t = context.tokens;
     final i18n = ref.watch(i18nProvider);
+    final busy = _pending != null;
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 8),
       padding: const EdgeInsets.all(14),
@@ -41,10 +67,10 @@ class InlineErrorCard extends ConsumerWidget {
               color: t.danger,
             ),
           ),
-          if (message.isNotEmpty) ...[
+          if (widget.message.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
-              message,
+              widget.message,
               style: TextStyle(
                 fontSize: FontSizes.sm,
                 color: t.dangerInk,
@@ -56,7 +82,9 @@ class InlineErrorCard extends ConsumerWidget {
           Row(
             children: [
               OutlinedButton(
-                onPressed: onRegenerate,
+                onPressed: busy
+                    ? null
+                    : () => _run(_Action.regenerate, widget.onRegenerate),
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: t.hair),
                   foregroundColor: t.ink,
@@ -69,15 +97,25 @@ class InlineErrorCard extends ConsumerWidget {
                   ),
                 ),
                 child: Text(
-                  i18n.t('chat:meta.regenerate'),
+                  i18n.t(
+                    _pending == _Action.regenerate
+                        ? 'chat:meta.regenerating'
+                        : 'chat:meta.regenerate',
+                  ),
                   style: const TextStyle(fontSize: FontSizes.sm),
                 ),
               ),
               const SizedBox(width: 8),
               TextButton(
-                onPressed: onDismiss,
+                onPressed: busy
+                    ? null
+                    : () => _run(_Action.dismiss, widget.onDismiss),
                 child: Text(
-                  i18n.t('chat:meta.dismissTurn'),
+                  i18n.t(
+                    _pending == _Action.dismiss
+                        ? 'chat:meta.dismissing'
+                        : 'chat:meta.dismissTurn',
+                  ),
                   style: TextStyle(fontSize: FontSizes.sm, color: t.n600),
                 ),
               ),

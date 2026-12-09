@@ -6,9 +6,11 @@ allowing the LLM to self-correct errors.
 """
 import os
 import re
+import shlex
 from dataclasses import dataclass
 
 from core.log import create_logger
+from lsp.format import COMMAND_NOT_FOUND, PROGRAMS
 
 log = create_logger("lsp.diagnostics")
 
@@ -137,9 +139,15 @@ async def run_diagnostics(sandbox, file_path: str, timeout: int = 15) -> list[Di
         return []
 
     for cmd_template in checks:
-        cmd = cmd_template.replace("{file}", file_path)
+        program = cmd_template.split()[0]
+        if PROGRAMS.get(sandbox, program) is False:
+            continue  # Not installed in this space: its run would only report that.
+        # The path comes from the model: one quoted word, never shell syntax.
+        cmd = cmd_template.replace("{file}", shlex.quote(file_path))
         try:
             result = await sandbox.execute(cmd, timeout=timeout)
+            if result.exit_code == COMMAND_NOT_FOUND:
+                PROGRAMS.set(sandbox, program, False)
             if result.exit_code != 0:
                 output = (getattr(result, "stdout", "") or "") + (getattr(result, "stderr", "") or "")
                 return _parse_output(output, file_path)

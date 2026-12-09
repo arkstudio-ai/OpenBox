@@ -40,12 +40,16 @@ class CreditBalanceCard extends StatelessWidget {
     this.balance,
     this.quota,
     this.mode,
+    this.unlimited = false,
     this.footer,
   });
 
   final String? balance;
   final GptQuota? quota;
   final String? mode;
+
+  /// A creative team workspace has no balance to show.
+  final bool unlimited;
   final Widget? footer;
 
   @override
@@ -67,10 +71,12 @@ class CreditBalanceCard extends StatelessWidget {
                 ),
               ),
               Text(
-                i18n.t(
-                  'billing:usage.points',
-                  vars: {'value': formatCredits(balance)},
-                ),
+                unlimited
+                    ? i18n.t('billing:usage.videoUnlimited')
+                    : i18n.t(
+                        'billing:usage.points',
+                        vars: {'value': formatCredits(balance)},
+                      ),
                 style: TextStyle(
                   fontSize: FontSizes.xl,
                   fontWeight: FontWeight.w500,

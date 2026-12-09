@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:bossip_mobile/features/admin/billing/billing_action_sheet.dart';
 import 'package:bossip_mobile/features/admin/billing/workspace_page.dart';
 import 'package:bossip_mobile/features/admin/models/admin_data.dart';
+import 'package:bossip_mobile/features/admin/widgets/admin_layout.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
 import 'package:bossip_mobile/shared/widgets/labeled_checkbox.dart';
 import 'package:dio/dio.dart';
@@ -163,6 +164,48 @@ void main() {
     expect(find.text('充值积分'), findsNothing);
     expect(find.text('开通 / 续期'), findsNothing);
     expect(h.requests.every((r) => r.method == 'GET'), isTrue);
+  });
+
+  testWidgets('usage names the meter of each charged row', (tester) async {
+    Map<String, dynamic> row(String meter, int events) => {
+      'meter': meter,
+      'status': 'charged',
+      'events': events,
+      'total_tokens': 0,
+      'credits': '1.5',
+    };
+    final h = AdminHarness()
+      ..responder = (_) => {
+        ...detail(writable: false),
+        'usage': {
+          'days': 30,
+          'since': '2026-11-09T00:00:00Z',
+          'items': [row('video', 3), row('gpt', 7)],
+        },
+      };
+    await mountAdmin(
+      tester,
+      h,
+      const AdminWorkspacePage(workspaceId: 'target'),
+      wrapInScaffold: false,
+    );
+    await tester.ensureVisible(find.text('近 30 天用量'));
+    await tester.tap(find.text('近 30 天用量'));
+    await tester.pumpAndSettle();
+    final video = find.ancestor(
+      of: find.text('3 次调用'),
+      matching: find.byType(AdminRecordTile),
+    );
+    final gpt = find.ancestor(
+      of: find.text('7 次调用'),
+      matching: find.byType(AdminRecordTile),
+    );
+    expect(tester.widget<AdminRecordTile>(video).title, '视频积分 · 已扣积分');
+    expect(tester.widget<AdminRecordTile>(gpt).title, 'GPT · 已扣积分');
+    expect(
+      find.descendant(of: gpt, matching: find.textContaining('美元等值')),
+      findsOneWidget,
+    );
   });
 
   testWidgets(

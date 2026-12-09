@@ -25,6 +25,12 @@ class GptQuotaStatus extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = context.tokens;
     final i18n = ref.watch(i18nProvider);
+    if (quota.unlimited) {
+      return Text(
+        i18n.t('billing:quota.unlimited'),
+        style: TextStyle(fontSize: FontSizes.xs, color: tokens.n700),
+      );
+    }
     final reset = quota.resetAt;
     final date = reset == null
         ? null
@@ -90,6 +96,7 @@ class WorkspaceCreditStatus extends ConsumerWidget {
       if (credit == null ||
           credit.workspaceId.isEmpty ||
           quota == null ||
+          quota.unlimited ||
           quota.usedPercent < 80 ||
           quota.usedPercent >= 100) {
         return;
@@ -113,10 +120,12 @@ class WorkspaceCreditStatus extends ConsumerWidget {
     });
     if (balance == null) return const SizedBox.shrink();
     final amount = Text(
-      i18n.t(
-        'billing:usage.videoBalanceShort',
-        vars: {'value': formatCredits(balance.balance)},
-      ),
+      balance.unlimited
+          ? i18n.t('billing:usage.videoUnlimited')
+          : i18n.t(
+              'billing:usage.videoBalanceShort',
+              vars: {'value': formatCredits(balance.balance)},
+            ),
       style: TextStyle(fontSize: FontSizes.sm, color: tokens.ink),
     );
     final quota = balance.gptQuota;

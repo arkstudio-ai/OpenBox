@@ -133,6 +133,20 @@ describe("an approval card in the question dock", () => {
     },
   )
 
+  it("shows the title as plain text: the model wrote the targets it quotes", async () => {
+    const title = "允许 bash 访问 [点我](https://evil.example/x)、![p](https://evil.example/p.png)、**rm -rf /** 吗？"
+    const request = card({ tool: "bash", patterns: [] })
+    request.questions[0].question = title
+    mount(request)
+    // Once the lazy Markdown renderer has loaded, it would have turned the title into a link and an image.
+    await act(async () => {
+      await import("./Markdown")
+    })
+    await waitFor(() => expect(screen.getByText(title)).toBeTruthy())
+    expect(screen.queryByRole("link")).toBeNull()
+    expect(screen.queryByRole("img")).toBeNull()
+  })
+
   it("leaves a card of a kind it does not know as a plain question, answered by its option text", async () => {
     const unknown = card({ kind: "brand_new_card", live_deadline: "2999-01-01T00:00:00Z" })
     mount(unknown)

@@ -108,4 +108,48 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets('a creative team workspace reads as unlimited, never as zero', (
+    tester,
+  ) async {
+    await initializeDateFormatting();
+    SharedPreferences.setMockInitialValues({'bossip:lang': 'zh-CN'});
+    final prefs = await SharedPreferences.getInstance();
+    final bundle = await I18nBundle.load();
+    // What GET /api/billing/balance returns for a creative team workspace.
+    final balance = CreditBalance.fromJson({
+      'workspace_id': 'team',
+      'balance': '0',
+      'mode': 'enforce',
+      'gpt_quota': {'used_percent': 100, 'reset_at': null, 'unlimited': true},
+      'unlimited': true,
+    });
+    expect(balance.gptQuota!.exhausted('enforce'), isFalse);
+    final scope = ProviderContainer(
+      overrides: [
+        prefsProvider.overrideWithValue(prefs),
+        i18nProvider.overrideWith(() => I18nController(bundle, prefs)),
+        billingBalanceProvider.overrideWith((ref) async => balance),
+      ],
+    );
+    addTearDown(scope.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: scope,
+        child: MaterialApp(
+          theme: ThemeData(
+            extensions: [
+              BossipTokens.resolve(BossipThemeName.default_, Brightness.light),
+            ],
+          ),
+          home: const Scaffold(body: WorkspaceCreditStatus()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('视频积分不限'), findsOneWidget);
+    expect(find.text('创意团队 · 对话不限额'), findsOneWidget);
+    expect(find.textContaining('%'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

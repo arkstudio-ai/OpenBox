@@ -132,6 +132,9 @@ catalogs = "products"
 "session.transcript_writer" = "*"
 # Restoring a session's files to before a message, its undo, and why either is refused.
 "session.revert" = ["revert_to_message", "unrevert", "RevertBusyError", "RevertSupersededError"]
+# Deleting the stored request bodies past their retention: the deployment's maintenance task
+# (cron/internal_tasks.py) runs it.
+"session.request_checkpoint" = ["prune_model_request_contents"]
 # Withdrawing a tool's earlier copies (Supersedes) from a session: a /name Skill
 # selection that closes clears the bodies of that Skill (skill/selection.py).
 "agent.context.compaction" = ["clear_tool_copies"]

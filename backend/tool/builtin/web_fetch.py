@@ -9,10 +9,12 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
+import httpcore
+import httpx
 from pydantic import BaseModel, Field
 
 from core.document_parser import DocumentError, parse_isolated
-from core.public_address import PrivateAddressError, is_public_address, require_public_url
+from core.public_address import PrivateAddressError, require_public_url
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.truncation import MAX_BYTES, MAX_LINES, head_within
 from tool.framework.permission_subjects import PermissionSubjects
@@ -287,30 +289,87 @@ def _static_history(ctx: ToolContext, url: str, format: str) -> tuple[bool, bool
     return False, nearby
 
 
-def _through_proxy(url: str) -> bool:
-    """Whether httpx sends this request through an environment proxy, whose address is then the peer."""
+def _env_proxy(url: str) -> str | None:
+    """The environment proxy (HTTP(S)_PROXY, ALL_PROXY less NO_PROXY) that carries a request to ``url``."""
     import urllib.request
 
     parts = urlsplit(url)
     proxies = urllib.request.getproxies_environment()
-    if not (proxies.get(parts.scheme) or proxies.get("all")):
-        return False
-    return not urllib.request.proxy_bypass_environment(parts.hostname or "")
+    proxy = proxies.get(parts.scheme) or proxies.get("all")
+    if not proxy or urllib.request.proxy_bypass_environment(parts.hostname or ""):
+        return None
+    return proxy
 
 
-def _peer_is_public(resp, url: str) -> bool:
-    """The connected address, checked after DNS so a name that re-resolves to a private address is refused."""
-    stream = resp.extensions.get("network_stream")
-    if stream is None or _through_proxy(url):
-        return True
-    peer = stream.get_extra_info("server_addr")
-    return not peer or is_public_address(str(peer[0]))
+class _VettedNetwork(httpcore.AsyncNetworkBackend):
+    """Connects a host only to the addresses ``_PublicTransport.vet`` checked for it.
+
+    httpx would resolve the name again when it connects, and a DNS server can
+    answer the check with a public address and the connection with a private
+    one (DNS rebinding). The request keeps its URL, so the Host header, TLS SNI
+    and certificate verification still use the name.
+    """
+
+    def __init__(self):
+        self._backend = httpcore.AnyIOBackend()
+        self.vetted: dict[str, list[str]] = {}
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        addresses = self.vetted.get(host)
+        if not addresses:
+            raise PrivateAddressError("The address of this host was not checked")
+        error = None
+        for address in addresses:
+            try:
+                return await self._backend.connect_tcp(address, port, timeout=timeout,
+                                                       local_address=local_address, socket_options=socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                error = exc
+        raise error
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise PrivateAddressError("web_fetch connects only to internet addresses")
+
+    async def sleep(self, seconds):
+        await self._backend.sleep(seconds)
+
+
+class _PublicTransport(httpx.AsyncBaseTransport):
+    """Sends a request to the vetted addresses of its host, or through the environment proxy."""
+
+    def __init__(self):
+        self._network = _VettedNetwork()
+        ssl_context = httpx.create_ssl_context()
+        self._direct = httpx.AsyncHTTPTransport(verify=ssl_context)
+        # httpx takes no network backend; the httpcore pool it wraps does.
+        self._direct._pool = httpcore.AsyncConnectionPool(ssl_context=ssl_context, network_backend=self._network)
+        self._proxied: dict[str, httpx.AsyncHTTPTransport] = {}
+
+    async def vet(self, url: str) -> None:
+        """Check ``url`` before it is requested; a direct request connects only to the addresses checked here.
+
+        Through a proxy the proxy resolves the name again, so a rebinding
+        answer between the two lookups reaches whatever the proxy can reach. A
+        deployment that sets a proxy relies on it to refuse private destinations.
+        """
+        addresses = await require_public_url(url)
+        self._network.vetted[httpx.URL(url).raw_host.decode("ascii")] = addresses
+
+    async def handle_async_request(self, request):
+        proxy = _env_proxy(str(request.url))
+        if proxy is None:
+            return await self._direct.handle_async_request(request)
+        if proxy not in self._proxied:
+            self._proxied[proxy] = httpx.AsyncHTTPTransport(proxy=proxy)
+        return await self._proxied[proxy].handle_async_request(request)
+
+    async def aclose(self):
+        for transport in (self._direct, *self._proxied.values()):
+            await transport.aclose()
 
 
 async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
     """Fetch a web page and extract content."""
-    import httpx
-
     url = args.url
     if not url.startswith(("http://", "https://")):
         return ToolResult(
@@ -341,20 +400,19 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
 
     try:
         # The tool runs in the backend process, next to internal services and
-        # the cloud metadata endpoint. Check the URL, every redirect target and
-        # the connected address before reading any body.
-        await require_public_url(url)
-        async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+        # the cloud metadata endpoint. The URL and every redirect target are
+        # checked before they are requested, and connected to only as checked.
+        transport = _PublicTransport()
+        await transport.vet(url)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=False, timeout=timeout) as client:
             target, hops, challenged = url, 0, False
             while True:
                 async with client.stream("GET", target, headers=headers) as resp:
-                    if not _peer_is_public(resp, target):
-                        raise PrivateAddressError("The URL points to a private, local or reserved network address")
                     if resp.next_request is not None:
                         if hops >= MAX_REDIRECTS:
                             raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=resp.request)
                         target = str(resp.next_request.url)
-                        await require_public_url(target)
+                        await transport.vet(target)
                         hops += 1
                         continue
                     if (not challenged and resp.status_code == 403

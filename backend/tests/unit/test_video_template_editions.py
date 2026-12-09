@@ -249,6 +249,9 @@ def test_gallery_pace_is_scoped_to_the_selected_reference_pack(monkeypatch):
     form["run"]["video_model"] = "JusuanHub-MiniMax-H3"
     cloud = production_form.edition_instruction(form, "render")
     assert "星海云" in cloud and "comfyui-h3" not in cloud and "h3_profile" not in cloud
+    form["run"]["video_model"] = "Metaso-MiniMax-H3"
+    reseller = production_form.edition_instruction(form, "render")
+    assert "秘塔 H3 云端" in reseller and "星海云" not in reseller and "h3_profile" not in reseller
     form["run"]["video_model"] = "other-model"
     assert "input_assets 只传这些关键帧" not in production_form.edition_instruction(form, "render")
 

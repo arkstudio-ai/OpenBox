@@ -221,9 +221,11 @@ class SandboxManager:
         from sandbox import provider
         # Externally managed runtimes have no local start/recreate lifecycle.
         # Conversation preparation needs their scoped catalogue, not a health
-        # round trip or a filesystem mutation. Actual tool dispatch prepares
-        # the directory later. Owned containers retain their existing lifecycle.
-        prepare = prepare or getattr(provider, "owns_containers", True) is not False
+        # round trip or a filesystem mutation. Owned containers are still
+        # checked, and replaced when dead. Either way the session directory is
+        # made only when the caller prepares: a run opens its space without it
+        # and makes it once before its first tool (SandboxExecutionSpace.prepare).
+        verify = prepare or getattr(provider, "owns_containers", True) is not False
 
         # Per-desktop routing is database-authoritative on every acquisition.
         # This makes a revoke or credential rotation invalidate a cached route
@@ -273,7 +275,7 @@ class SandboxManager:
         # per-user acquire lock already serializes this tenant; holding the
         # global map lock here would make one slow desktop block every user.
         if sandbox:
-            if not prepare or await self._verify_sandbox_alive(sandbox, key):
+            if not verify or await self._verify_sandbox_alive(sandbox, key):
                 created = None
                 if client is None:
                     client = created = connect(sandbox.container_id, sandbox.host, sandbox.port,

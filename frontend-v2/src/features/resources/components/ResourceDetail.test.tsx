@@ -44,3 +44,12 @@ it("only shows watermark removal for resources the backend permits", () => {
   fireEvent.click(screen.getByRole("button", { name: "actions.removeWatermark" }))
   expect(remove).toHaveBeenCalledWith(asset.id)
 })
+
+it("says a failed video delivery has nothing to open, and still offers paid recovery", () => {
+  const failed: Resource = { ...asset, id: "video", name: "final.mp4", mime: "video/mp4", kind: "video",
+    source: "agent", status: "failed", canRemoveWatermark: true, url: "" }
+  render(<ResourceDetail resource={failed} onDelete={vi.fn()} />)
+  expect(screen.getByRole("status").textContent).toBe("preview.deliveryFailed")
+  expect((screen.getByRole("button", { name: "actions.download" }) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.getByRole("button", { name: "actions.removeWatermark" })).toBeTruthy()
+})

@@ -95,5 +95,7 @@ export interface VideoAsset {
   mime: string
   size: number
   kind: string
+  /** "failed" for a delivery the resource centre keeps for recovery. */
+  status: string
   createdAt: string
 }

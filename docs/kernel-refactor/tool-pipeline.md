@@ -12,7 +12,7 @@ Skill 和 MCP 的目录带作用域：`tool_ids` 列出它替换的已声明工�
 
 `read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。路径无效和读取失败都是失败的调用。[目录指令](../../backend/session/instruction.py)
 
-MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_tool` 定义，只提供三样：参数模型、权限目标（规范 ID 和发出的参数，另带旧名字作别名），以及把结果渲染成文本的函数（工具结果是原样的 JSON，资源只取正文字段）。校验、授权、限长和溢出文件都走下文的统一流程：超长结果按 `bound_tool_output` 截断，开关 `agent_tuning.tool_output_overflow_in_sandbox` 打开时整份写成会话目录里的 `tool_<ULID>.txt`，由同一处定期清理。调用超时、服务端失败和没有沙箱都是失败的调用；运行被撤销、租约丢失或阶段拒绝时，异常原样抛出。[MCP 工具](../../backend/mcp/mcp_tool.py) · [MCP 回归](../../backend/tests/unit/test_mcp_security.py)
+MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_tool` 定义，只提供三样：参数模型、权限目标（规范 ID 和发出的参数，另带旧名字作别名），以及把结果渲染成文本的函数（工具结果是原样的 JSON，资源只取正文字段）。校验、授权、限长和溢出文件都走下文的统一流程：超长结果按 `bound_tool_output` 截断，开关 `agent_tuning.tool_output_overflow_in_sandbox` 打开时整份写成会话目录里的 `tool_<ULID>.txt`，由同一处定期清理；不再写入的会话，其目录由同一沙箱上其他会话的清理一并处理。调用超时、服务端失败和没有沙箱都是失败的调用；运行被撤销、租约丢失或阶段拒绝时，异常原样抛出。[MCP 工具](../../backend/mcp/mcp_tool.py) · [MCP 回归](../../backend/tests/unit/test_mcp_security.py)
 
 ### 同一响应中的调用边界
 
@@ -65,6 +65,8 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 确认卡片上的「始终允许」只在会话所属的项目、同类执行空间内生效，授权行写入 `permission_rules.project_id` 和 `execution_space_kind`。执行空间类型由 `execution_space_kind(ctx)` 每次调用算一次：已登记的执行空间用可选的 `kind(ctx)` 给出，沙箱插件对绑定用户云电脑的客户端（带 `desktop_id`）给 `desktop`，其余给 `sandbox`；调用既没有文件系统也没有进程执行器时是 `none`。普通询问记住整个工具；询问的目标含 `.env`、`.ssh` 或 credentials 时只记住这次的确切目标，目标含 `*` 时不记住。Assistant Task 的审批按同样的范围、同样的模式保存：项目取 Task 的项目，执行空间类型在登记请求时冻结。卡片按这三种情况说明范围，会话与 Task 的卡片文案相同。此前保存的授权照旧生效：无项目的在所有项目生效，无执行空间类型的在其项目的所有类型生效。[授权记录](../../backend/permission/permission.py) · [记住什么](../../backend/agent/tools/permission.py) · [执行空间类型](../../backend/agent/execution_space.py) · [回归](../../backend/tests/unit/test_permission_monotonic.py) · [Task 审批](../../backend/tests/unit/test_assistant_permissions.py)
 
 `read_file` 是给模型看的显示投影：带行号，每行截到 2,000 字符，无法解码的字节变成替换字符。`edit`、`multiedit`、`apply_patch` 改用 `read_text` 取得文件原文，改完整体写回，CRLF 文件保持 CRLF。Action Server 的 `/read_text` 拒绝非 UTF-8 和超过 10 MiB 的文件；含 NUL 的文件由工具按二进制拒绝。没有这个路由的旧镜像上，客户端退回显示读取，只要出现被截断的行、行数达到上限或替换字符就拒绝编辑，文件保持不变。[Action Server](../../container/action_server.py) · [精确读取](../../backend/sandbox/client.py) · [编辑回归](../../backend/tests/unit/test_edit_tools_exact_text.py)
+
+`edit`、`multiedit` 依次用九种策略定位 `old_string`，匹配在工作线程中进行，不占用事件循环。空的 `old_string` 只能写入空文件，文件有内容时返回错误。按首末行定位的近似匹配，只在两行之间的内容与 `old_string` 中间几行的相似度达到 0.5 时替换，候选块多到比较量超出预算时按未找到处理。[编辑匹配回归](../../backend/tests/unit/test_edit_matching.py)
 
 `apply_patch` 写入之前先核对全部目标：更新和删除的文件必须存在，更新的文件必须是文本，每个补丁块按上下文行和 `-` 行在文件中定位。没有 `@@` 定位行的补丁块必须恰好匹配一处；带定位行的取该行之后的第一处。任何一项不通过就返回错误，一个文件都不写。同一补丁里对同一路径的后续操作看到前面操作的结果。[补丁回归](../../backend/tests/unit/test_apply_patch.py)
 

@@ -34,6 +34,9 @@ export interface WsEventMap extends WsLifecycleEvents {
   "session.diff": { sessionId: string; generation?: number }
   "session.compaction.start": { sessionId: string }
   "session.compaction.complete": { sessionId: string; summary?: string }
+  /** Queued input changed. `canceled` lists inputs taken back before a run
+   *  claimed them, by whoever canceled them, so the sender drops its echoes. */
+  "agent.inbox.updated": { sessionId: string; canceled?: { id: string; clientMessageId?: string | null }[] }
   toast: { userId: string; level: "info" | "error" | "warning"; message: string }
   /** Message centre: unread counts changed for `userId`; refetch, no body carried. */
   "inbox.updated": { userId: string }

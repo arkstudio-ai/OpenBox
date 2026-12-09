@@ -73,6 +73,18 @@ def test_transcript_parity_sampling_is_low_by_default_and_bounded(monkeypatch):
             OpenBoxConfig(transcript_parity_sample_rate=rate)
 
 
+def test_model_request_bodies_are_kept_thirty_days_by_default_and_at_least_two(monkeypatch):
+    from core.config import _apply_env_overrides
+
+    assert OpenBoxConfig().model_request_retention_days == 30
+    monkeypatch.setenv("MODEL_REQUEST_RETENTION_DAYS", "7")
+    assert OpenBoxConfig(**_apply_env_overrides({})).model_request_retention_days == 7
+    example = OpenBoxConfig(**_load_json(Path(__file__).parents[2] / "openbox.jsonc.example"))
+    assert example.model_request_retention_days == 30
+    with pytest.raises(ValidationError, match="model_request_retention_days"):
+        OpenBoxConfig(model_request_retention_days=1)
+
+
 def test_rate_limit_config_defaults():
     config = OpenBoxConfig()
     assert config.rate_limit_login == "5/minute"

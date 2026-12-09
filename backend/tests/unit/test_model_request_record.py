@@ -127,6 +127,39 @@ async def test_recalled_memory_is_cited_by_digest_and_sources_and_never_stored(s
     assert all("回忆标记" not in json.loads(body) for body in await _stored_bodies())
 
 
+LEARNED = "Prefers answers that start with LEARNED-STYLE-7f3a"
+
+
+async def test_the_learned_style_card_is_cited_by_its_memories_and_never_stored(state, monkeypatch, tmp_path):
+    """The account settings of a build chat carry the learned style lines, read from memory (assistant/style.py).
+
+    Like recall, the request records the section's digest and those memories, never its text, so the
+    text does not outlive the memory in ``model_request_contents``.
+    """
+    from types import SimpleNamespace
+
+    from assistant import style
+
+    async def learned_rows(user_id, workspace_id):
+        return [SimpleNamespace(id="m9", revision=2, fact_key="personal.style.format", value={"summary": LEARNED})]
+
+    monkeypatch.setattr(style, "_learned_rows", learned_rows)
+    dispatched = _capture_dispatched(monkeypatch)
+    await harness.run_case(harness.load_case("text_only"), monkeypatch, tmp_path / "workdir")
+
+    checkpoints = await _checkpoints()
+    assert len(checkpoints) == len(dispatched) > 0
+    for payload, sent in zip(checkpoints, dispatched):
+        [index] = [index for index, part in enumerate(sent["system"]) if LEARNED in part]
+        assert payload["system"][index] == {"digest": content_digest(sent["system"][index]), "transient": True,
+                                            "sources": ["memory:m9@2"]}
+        assert "LEARNED-STYLE" not in json.dumps(payload)
+        rebuilt = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER,
+                                                  transient=[sent["system"][index]])
+        assert rebuilt.exact and rebuilt.system == sent["system"]
+    assert not [body for body in await _stored_bodies() if "LEARNED-STYLE" in body]
+
+
 GUIDE = "---\nname: guide\ndescription: A guide.\n---\n# Guide\n\nSELECTED_GUIDE_BODY\n"
 
 
@@ -213,6 +246,70 @@ async def test_transient_system_text_is_cited_and_a_wrong_tool_set_is_refused(st
     assert sorted(map(content_digest, bodies)) == sorted([
         content_digest("base prompt"), content_digest(tools), content_digest("<system-reminder>\nstep\n</system-reminder>")])
     assert all("旧记忆标记" not in json.dumps(body, ensure_ascii=False) for body in bodies)
+    await lease.release(session_status="idle")
+
+
+async def test_bodies_no_request_cited_for_the_retention_period_are_pruned(state, monkeypatch):
+    """The daily maintenance task deletes what no request cited for ``model_request_retention_days``.
+
+    A body a newer request cites again is refreshed, so a request rebuilds for as long as any of
+    its bodies is in use; an older request keeps its digests and lists the pruned bodies as missing.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import update
+
+    from agent.driver import reserve_run
+    from cron import internal_tasks
+    from session.session import create_assistant_message, create_user_message
+
+    lease = await reserve_run(harness.SESSION, harness.USER, run_id="run-retention")
+    fence = (harness.SESSION, lease.run_id, lease.generation)
+    user = await create_user_message(harness.SESSION, "hello", user_id=harness.USER, run_fence=fence)
+    await lease.bind_trigger_message(user.id)
+    tools = model_tool_definitions([{"type": "function", "function": {"name": "read", "parameters": {}}}])
+
+    async def checkpoint(request_id, system):
+        assistant = await create_assistant_message(harness.SESSION, user.id, model_id="openai/test",
+                                                   user_id=harness.USER, run_fence=fence)
+        surface = await load_canonical_model_surface(harness.SESSION, user_id=harness.USER, run_fence=fence)
+        await checkpoint_model_request(
+            harness.SESSION, request_id=request_id, user_id=harness.USER, run_fence=fence, model_id="openai/test",
+            provider_binding_digest="a" * 64, tool_schema_digest=content_digest(tools), prompt_shape_digest="c" * 64,
+            expected_event_sequence=surface.event_sequence, expected_event_digest=surface.event_digest,
+            turn_id=user.id, message_id=assistant.id, record=ModelRequestRecord(
+                system=system, tool_definitions=tools, tool_choice=None, variant=None, prompt_cache_key="",
+                messages=RequestMessages(first_message_id=user.id)))
+
+    async def stored() -> set[str]:
+        return {json.dumps(json.loads(body), sort_keys=True) for body in await _stored_bodies()}
+
+    await checkpoint("request-old", ["base prompt", "retired part"])
+    async with get_db_session() as db:
+        await db.execute(update(ModelRequestContent).values(created_at=datetime.now(timezone.utc) - timedelta(days=40)))
+    # The newer request cites the base prompt and the tool set again: both are refreshed.
+    await checkpoint("request-new", ["base prompt"])
+    assert await stored() == {'"base prompt"', '"retired part"', json.dumps(tools, sort_keys=True)}
+
+    monkeypatch.setattr(internal_tasks, "_tasks", {})
+    internal_tasks.register_builtin_tasks()
+    task = internal_tasks._tasks["model_request_contents_prune"]
+    assert task.interval_sec == 24 * 60 * 60
+    await task.fn()
+
+    assert await stored() == {'"base prompt"', json.dumps(tools, sort_keys=True)}
+    old = await reconstruct_model_request(harness.SESSION, "request-old", user_id=harness.USER)
+    assert old.missing == (content_digest("retired part"),) and not old.exact
+    new = await reconstruct_model_request(harness.SESSION, "request-new", user_id=harness.USER)
+    assert new.missing == () and new.system == ["base prompt"] and new.tool_definitions == tools
+
+    # Once nothing cites them for the retention period, the tool set goes too and is listed as missing.
+    async with get_db_session() as db:
+        await db.execute(update(ModelRequestContent).values(created_at=datetime.now(timezone.utc) - timedelta(days=31)))
+    await task.fn()
+    assert await stored() == set()
+    new = await reconstruct_model_request(harness.SESSION, "request-new", user_id=harness.USER)
+    assert set(new.missing) == {content_digest("base prompt"), content_digest(tools)} and new.tool_definitions is None
     await lease.release(session_status="idle")
 
 

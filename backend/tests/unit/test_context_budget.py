@@ -15,6 +15,7 @@ from agent.context.budget import (
     stage_summary_threshold,
 )
 from core.config import PRODUCT_CHAT_MODEL, CompactionConfig, ModelConfig, OpenBoxConfig
+from tool.catalogs.domain_packs import STAGE_EVIDENCE_HEADING
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed
@@ -111,9 +112,32 @@ async def test_cost_stage_summary_preserves_reported_source_and_keeps_work_runni
     assert all("Keep an evidence ledger" in data[-1]["content"] for kind, data in calls if kind == "summary")
     continuation = "\n".join(str(message.get("content", "")) for message in calls[-1][1])
     assert citation in continuation
-    assert (compaction.STAGE_EVIDENCE_HEADING in continuation) is complete
+    assert (STAGE_EVIDENCE_HEADING in continuation) is complete
     assert observed_intents == ["Continue using the original material."] * 3
     assert not [data for kind, data in state if kind == "session.error"]
+
+
+def test_the_evidence_ledger_is_the_web_packs_stage_summary_not_the_kernels(long_chat):
+    """Compaction asks the tool packs what a stage summary keeps; only the web pack keeps sources."""
+    from pathlib import Path
+
+    from agent.extensions import extensions, stage_summaries
+    from models.message import MessageWithParts, TextPart
+
+    [rules] = stage_summaries()
+    assert [pack.name for pack in extensions().tool_packs if getattr(pack, "stage_summary", None)] == ["platform.web"]
+    assert rules.instructions.startswith("This is a checkpoint for a task still in progress.\nKeep an evidence ledger")
+    cited = "Source: https://example.test/a\n02:51 shows it."
+
+    def answer(text, **info):
+        return MessageWithParts(id="m", session_id="s", role="assistant", finish="stop", **info,
+                                parts=[TextPart(text=text, session_id="s", message_id="m")])
+
+    earlier = answer(f"Summary.\n\n{STAGE_EVIDENCE_HEADING}\n{cited}", summary=True, agent="compaction")
+    assert rules.carry_forward([earlier, answer(cited), answer("no source")]) == f"{STAGE_EVIDENCE_HEADING}\n{cited}"
+    assert rules.carry_forward([answer("no source")]) == ""
+    source = Path(compaction.__file__).read_text().lower()
+    assert "evidence ledger" not in source and "media time" not in source
 
 
 def test_request_count_includes_tools_arguments_and_unicode(long_chat):

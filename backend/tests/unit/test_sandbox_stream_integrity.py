@@ -76,6 +76,7 @@ async def test_bash_preview_truncation_is_distinct_from_complete_transport(monke
     class Sandbox:
         async def execute_stream(self, **kwargs):
             yield OutputChunk('stdout', 'abcdef')
+            yield OutputChunk('stdout', 'ghijkl')
             yield CommandExit(0, output_complete=True)
 
     ctx = ToolContext(sandbox=Sandbox())
@@ -84,5 +85,8 @@ async def test_bash_preview_truncation_is_distinct_from_complete_transport(monke
     assert result.metadata['stream_output_complete'] is True
     assert result.metadata['output_complete'] is False
     assert result.metadata['output_truncated'] is True
+    # bash holds both ends of the output and marks the characters it dropped.
+    held = 'abcde' + bash.OUTPUT_OMITTED.format(chars=2) + 'hijkl'
+    assert result.output == held
     from trajectory.capture import call_state
-    assert call_state(ctx, "full_output") == 'abcdef'
+    assert call_state(ctx, "full_output") == held

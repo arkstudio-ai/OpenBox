@@ -75,6 +75,9 @@ export function ResourceRow({ resource, active, checked, onOpen, onToggle, onRen
         <span className={cn("min-w-0 flex-1 truncate text-xs", active ? "text-ink" : "text-n800")}>
           {resource.name}
         </span>
+        {resource.status === "failed" && (
+          <span className="text-dangerink text-2xs flex-none">{t("preview.failedTag")}</span>
+        )}
       </button>
 
       {resource.source === "agent" && (

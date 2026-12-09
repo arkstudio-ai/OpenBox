@@ -4,6 +4,7 @@ import { I18nextProvider } from "react-i18next"
 import { MemoryRouter, Route, Routes } from "react-router"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import GetAppRoute from "@/routes/get-app/GetAppRoute"
+import { androidDownloadStallMs } from "@/routes/landing/AndroidDownloadButton"
 import { RedirectIfAuthed } from "@/app/router/guards"
 import { useAuthStore } from "@/shared/api/auth-store"
 import i18n from "@/shared/i18n"
@@ -94,9 +95,84 @@ it("downloads the raw APK from the existing OSS host with signed headers", async
   await waitFor(() => expect(save).toHaveBeenCalledOnce())
   expect(fetcher).toHaveBeenCalledWith(
     `/api/downloads/android/authorization?filename=${filename}`,
-    { cache: "no-store" },
+    { cache: "no-store", signal: expect.any(AbortSignal) },
   )
-  expect(fetcher).toHaveBeenCalledWith(url, { headers, credentials: "omit", redirect: "error" })
+  expect(fetcher).toHaveBeenCalledWith(url, {
+    headers,
+    credentials: "omit",
+    redirect: "error",
+    signal: expect.any(AbortSignal),
+  })
+})
+
+function servePackage(body: () => ReadableStream<Uint8Array>) {
+  const filename = "BossIP-1.2.20-147.apk"
+  const url = `https://bossip-app-releases-sh.oss-cn-shanghai.aliyuncs.com/android/${filename}`
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      if (input === "/api/downloads/android/latest.json") {
+        return { ok: true, json: async () => ({ ...release, bytes: 3 }) }
+      }
+      if (input === `/api/downloads/android/authorization?filename=${filename}`) {
+        return { ok: true, json: async () => ({ url, headers: {} }) }
+      }
+      // A package response whose body is the only way to read it.
+      return { ok: true, body: body(), blob: () => new Promise<Blob>(() => {}) }
+    }),
+  )
+  vi.stubGlobal("URL", Object.assign(class extends URL {}, {
+    createObjectURL: () => "blob:android-apk",
+    revokeObjectURL: vi.fn(),
+  }))
+  return vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+}
+
+it("fails a download that stops delivering bytes and lets the visitor try again", async () => {
+  const save = servePackage(() => new ReadableStream({ pull: () => new Promise<void>(() => {}) }))
+  show("/get-app")
+  const button = await screen.findByRole("button", { name: /下载安卓安装包/ })
+  vi.useFakeTimers()
+  try {
+    fireEvent.click(button)
+    // Past the stall, plus room for the query client's batched notifications.
+    await vi.advanceTimersByTimeAsync(androidDownloadStallMs + 1_000)
+  } finally {
+    vi.useRealTimers()
+  }
+  expect((await screen.findByRole("alert")).textContent).toBe("下载失败，请重试。")
+  expect(screen.getByRole("button", { name: /下载安卓安装包/ }).hasAttribute("disabled")).toBe(false)
+  expect(save).not.toHaveBeenCalled()
+})
+
+it("keeps a slow download that still makes progress", async () => {
+  const save = servePackage(() => {
+    let sent = 0
+    return new ReadableStream<Uint8Array>({
+      pull: (stream) =>
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            if (sent === 3) stream.close()
+            else {
+              stream.enqueue(new TextEncoder().encode("A"))
+              sent += 1
+            }
+            resolve()
+          }, androidDownloadStallMs - 10_000)
+        }),
+    })
+  })
+  show("/get-app")
+  const button = await screen.findByRole("button", { name: /下载安卓安装包/ })
+  vi.useFakeTimers()
+  try {
+    fireEvent.click(button)
+    await vi.advanceTimersByTimeAsync(4 * androidDownloadStallMs)
+  } finally {
+    vi.useRealTimers()
+  }
+  await waitFor(() => expect(save).toHaveBeenCalledOnce())
+  expect(screen.queryByRole("alert")).toBeNull()
 })
 
 it("still serves legacy releases with archive installation instructions", async () => {

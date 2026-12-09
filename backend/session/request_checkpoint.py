@@ -14,19 +14,21 @@ checkpoint's transaction. Transient text (what was recalled from the person's
 memory, ``agent.extensions.TransientText``) is cited by digest and source ids
 and never stored. The projected history itself is the cited Event prefix, so
 ``load_model_request`` returns everything a request is rebuilt from
-(``agent.context.request_messages.reconstruct_model_request``).
+(``agent.context.request_messages.reconstruct_model_request``). A body no
+request has cited for ``model_request_retention_days`` is deleted
+(``prune_model_request_contents``); older requests keep their digests only.
 """
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import re
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -341,19 +343,46 @@ def _record_payload(record: ModelRequestRecord, tool_schema_digest: str) -> tupl
     return payload, bodies
 
 
+#: A stored body cited again this long after it was stored or last refreshed is
+#: refreshed, so its ``created_at`` is within a day of the last request citing it.
+CITED_REFRESH = timedelta(days=1)
+
+
 async def _store_bodies_locked(db: AsyncSession, user_id: str, bodies: Mapping[str, tuple[str, Any]]) -> None:
-    """Write each body the owner has not stored yet; one read when all are stored."""
-    stored = set(await db.scalars(select(ModelRequestContent.digest).where(
-        ModelRequestContent.user_id == user_id, ModelRequestContent.digest.in_(list(bodies)))))
+    """Write each body the owner has not stored, or stored over a day ago; one read when none is due."""
     now = datetime.now(timezone.utc)
+    fresh = set(await db.scalars(select(ModelRequestContent.digest).where(
+        ModelRequestContent.user_id == user_id, ModelRequestContent.digest.in_(list(bodies)),
+        ModelRequestContent.created_at >= now - CITED_REFRESH)))
     rows = [{"user_id": user_id, "digest": digest, "kind": kind,
              "body": _canonical_bytes(value).decode("ascii"), "created_at": now}
-            for digest, (kind, value) in bodies.items() if digest not in stored]
+            for digest, (kind, value) in bodies.items() if digest not in fresh]
     if rows:
         insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
-        # A concurrent checkpoint of the same owner may store the same body first.
-        await db.execute(insert(ModelRequestContent).values(rows).on_conflict_do_nothing(
-            index_elements=["user_id", "digest"]))
+        statement = insert(ModelRequestContent).values(rows)
+        # A concurrent checkpoint of the same owner may store the same body first, and
+        # the retention job may delete a stale one meanwhile: either way the row ends up
+        # stored with this time. The job never deletes a fresh row (retention >= 2 days).
+        await db.execute(statement.on_conflict_do_update(
+            index_elements=["user_id", "digest"], set_={"created_at": statement.excluded.created_at}))
+
+
+async def prune_model_request_contents(retention_days: int | None = None) -> int:
+    """Delete the bodies no request has cited for ``retention_days``; the number deleted.
+
+    The default is the configured ``model_request_retention_days``. A checkpoint
+    refreshes a body it cites once a day (``_store_bodies_locked``), so a body is
+    kept for at least ``retention_days - 1`` days after the last request citing it;
+    an older request keeps its digests and rebuilds with those bodies missing.
+    Run by the internal maintenance task ``model_request_contents_prune``.
+    """
+    if retention_days is None:
+        from core.config import get_config
+        retention_days = get_config().model_request_retention_days
+    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+    async with get_db_session() as db:
+        result = await db.execute(delete(ModelRequestContent).where(ModelRequestContent.created_at < cutoff))
+        return result.rowcount or 0
 
 
 async def checkpoint_model_request(

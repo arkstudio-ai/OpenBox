@@ -141,41 +141,17 @@ def test_former_name_checks_follow_the_profile(monkeypatch):
     assert llm.provider_tool_binding(model, provider_to_canonical={}).dialect == "responses"
 
 
-async def test_a_registered_adapter_serves_the_channel_a_profile_names(monkeypatch):
-    """``add_model_adapter(channel, adapter)``: the profile's channel picks the adapter, never the id."""
-    from agent.extensions import IncompleteRegistration, KernelExtensions, use
+async def test_a_channel_no_adapter_serves_is_refused_before_any_request(monkeypatch):
+    """The profile's channel picks the adapter; a declared channel neither adapter speaks is refused."""
     from agent.model import profile as profiles
     from tool.framework.tool import ToolContext
 
-    sent = []
-
-    class Echo:
-        channel = "echo"
-
-        async def stream(self, request, run):
-            sent.append((request.model_id, request.profile.channel, request.output_tokens))
-            yield {"type": "text_delta", "text": "hi"}
-            yield {"type": "finish", "reason": "stop", "usage": {}}
-
-    channels = {"test/echo": "echo", "openai/gpt-5.4": "echo", "test/lost": "nowhere"}
     declared = profiles.declared_fields
     monkeypatch.setattr(profiles, "declared_fields", lambda model_id: {
-        **declared(model_id), **({"channel": channels[model_id]} if model_id in channels else {})})
-    registry = KernelExtensions()
-    registry.add_model_adapter("echo", Echo())
-    with pytest.raises(ValueError, match="already registered"):
-        registry.add_model_adapter("echo", Echo())
-    with pytest.raises(IncompleteRegistration):
-        registry.add_model_adapter("mute", object())
-    ctx = ToolContext(session_id="s", user_id="u")
-    with use(registry):
-        for model_id in ("test/echo", "openai/gpt-5.4"):
-            reply = await llm.complete(model_id, ctx, [{"role": "user", "content": "x"}], billing_kind="chat",
-                                       metered=False, max_output_tokens=512)
-            assert (reply.text, reply.finish_reason) == ("hi", "stop")
-        with pytest.raises(ValueError, match="no model adapter serves channel 'nowhere'"):
-            await llm.complete("test/lost", ctx, [], billing_kind="chat", metered=False)
-    assert sent == [("test/echo", "echo", 512), ("openai/gpt-5.4", "echo", 512)]
+        **declared(model_id), **({"channel": "nowhere"} if model_id == "test/lost" else {})})
+    with pytest.raises(ValueError, match="no model adapter serves channel 'nowhere'"):
+        await llm.complete("test/lost", ToolContext(session_id="s", user_id="u"), [], billing_kind="chat",
+                           metered=False)
 
 
 @pytest.mark.parametrize("model_id,expected", [

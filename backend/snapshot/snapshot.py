@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 from core.log import create_logger
 from core.git_path import unquote_git_path
-from project.workspace import SNAPSHOT_ROOT, project_directory, slug_for
+from project.workspace import project_directory, slug_for, snapshot_store_directory
 
 log = create_logger("snapshot")
 
@@ -121,7 +121,7 @@ async def _store(session_id: str) -> Store:
         slug = await slug_for(await project_id_for(session_id))
     except Exception as e:
         log.debug(f"Could not resolve project for {session_id}: {e}")
-    return Store(gitdir=f"{SNAPSHOT_ROOT}/{slug}", workdir=project_directory(slug))
+    return Store(gitdir=snapshot_store_directory(slug), workdir=project_directory(slug))
 
 
 async def _open_space(session_id: str, user_id: str | None, what: str):

@@ -2509,8 +2509,9 @@ async def _post_loop_cleanup(r: _Run) -> None:
     from agent.driver import LeaseLostError
     from question import runtime as question_runtime
     # Clean up any pending/running tool parts (matching opencode's processor cleanup)
+    surface = None
     try:
-        await close_dangling_tool_parts(
+        surface = await close_dangling_tool_parts(
             r.session_id, user_id=r.user_id, run_fence=r.run_fence, message_ids=r.run_message_ids,
         )
     except LeaseLostError:
@@ -2540,9 +2541,10 @@ async def _post_loop_cleanup(r: _Run) -> None:
     except Exception as todo_err:
         log.warning(f"Todo settle error: {todo_err}")
 
-    # Post-loop: prune old tool outputs
+    # Post-loop: prune old tool outputs, from the surface the card cleanup
+    # read when it wrote nothing (the Todo settlement writes no event).
     try:
-        await r.pressure.prune_after_run()
+        await r.pressure.prune_after_run(surface)
     except LeaseLostError:
         raise
     except Exception as prune_err:

@@ -383,12 +383,13 @@ class ContextPressure:
 
     # -- after the run -----------------------------------------------------
 
-    async def prune_after_run(self) -> None:
-        """Prune old tool output once the run's steps are done."""
+    async def prune_after_run(self, surface=None) -> None:
+        """Prune old tool output once the run's steps are done, from ``surface`` when the caller just read it."""
         await prune_tool_outputs(
             self.session_id,
             user_id=self.user_id,
             run_fence=self.run_fence,
+            surface=surface,
         )
 
 

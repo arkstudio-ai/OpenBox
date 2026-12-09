@@ -1,6 +1,7 @@
 """Canonical reads reuse one prefix without hiding recovery or corruption."""
 import asyncio
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, func, select, update
@@ -233,3 +234,38 @@ async def test_a_read_never_appends_tail_recovery(state):
     await repair_canonical_tail("s1", user_id="u1")
     recovered = await load_canonical_model_surface("s1", user_id="u1")
     assert recovered.messages[-1].finish == "aborted"
+
+
+async def test_the_run_cleanup_prunes_from_the_surface_it_read_when_it_wrote_nothing(state, monkeypatch):
+    """The run's end reads its surface once: the card cleanup hands it to the prune, unless it closed a card."""
+    from agent import loop
+    from agent.context import compaction
+    from agent.context.pressure import ContextPressure
+    from agent.run_boundaries import close_dangling_tool_parts
+    from models.message import ToolPartData, ToolStatus
+
+    user = await create_user_message("s1", "go", user_id="u1")
+    answer = await create_assistant_message("s1", user.id, user_id="u1")
+    await save_part(ToolPartData(tool="read", status=ToolStatus.RUNNING, input={}, call_id="call-1",
+                                 session_id="s1", message_id=answer.id), is_new=True, user_id="u1")
+    # Closing the card wrote: the prune must read the surface after it.
+    assert await close_dangling_tool_parts("s1", user_id="u1", run_fence=None, message_ids={answer.id}) is None
+    with history_reads() as reads:
+        surface = await close_dangling_tool_parts("s1", user_id="u1", run_fence=None, message_ids={answer.id})
+    assert len(reads) == 1 and surface.messages[-1].parts[-1].status == ToolStatus.ERROR
+
+    pruned = []
+    prune = compaction.prune_tool_outputs
+
+    async def recorded(*args, **kwargs):
+        pruned.append(kwargs.get("surface"))
+        return await prune(*args, **kwargs)
+    monkeypatch.setattr("agent.context.pressure.prune_tool_outputs", recorded)
+    async def current():
+        return None
+    run = loop._Run("s1", "u1", SimpleNamespace(assert_current=current, generation=1))
+    run.run_fence, run.run_message_ids = None, {answer.id}
+    run.pressure = ContextPressure(None, session_id="s1", user_id="u1", run_fence=None, generation=1)
+    with history_reads() as reads:
+        await loop._post_loop_cleanup(run)
+    assert len(reads) == 1 and pruned[0] is not None

@@ -75,12 +75,14 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # the token counters in one transaction (it lost tokens added in between).
 # Lowered 2026-12-09 by the lease checks that repeated a fence with no work in
 # between, each its own transaction: 7 statements and 7 commits on a text turn,
-# 14 and 14 on a tool turn (docs/plans/v2-review6-fixes.md, P1).
+# 14 and 14 on a tool turn (docs/plans/v2-review6-fixes.md, P1). Lowered
+# 2026-12-09 by 3 statements per run, no commit: the prune at the run's end
+# uses the surface the card cleanup read when it wrote nothing (P3).
 BUDGET = {
-    ("baseline", "text"): (177, 38),
-    ("baseline", "tool"): (277, 65),
-    ("production", "text"): (216, 46),
-    ("production", "tool"): (317, 74),
+    ("baseline", "text"): (174, 38),
+    ("baseline", "tool"): (274, 65),
+    ("production", "text"): (213, 46),
+    ("production", "tool"): (314, 74),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

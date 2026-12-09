@@ -237,11 +237,13 @@ async def close_dangling_tool_parts(
     user_id: str,
     run_fence,
     message_ids: set[str],
-) -> None:
+):
     """Close this run's tool cards still pending or running as aborted.
 
     Matching opencode's processor cleanup. Only the run's own Assistant
-    messages are touched; the caller decides what a failure means.
+    messages are touched; the caller decides what a failure means. Returns
+    the surface it read when it closed nothing, for the cleanup after it,
+    and None after it wrote.
     """
     from session.request_checkpoint import load_canonical_model_surface
 
@@ -251,6 +253,7 @@ async def close_dangling_tool_parts(
         run_fence=run_fence,
     )
     final_msgs = list(final_surface.messages)
+    closed = False
     for msg in final_msgs:
         msg_id = msg.get("id") if isinstance(msg, dict) else getattr(msg, "id", None)
         if msg_id not in message_ids:
@@ -274,6 +277,7 @@ async def close_dangling_tool_parts(
                         # that this row stops spinning. Without the
                         # event the store keeps the stale running
                         # copy and the composer stays busy.
+                        closed = True
                         await update_part_data(
                             part_id,
                             p,
@@ -281,3 +285,4 @@ async def close_dangling_tool_parts(
                             user_id=user_id,
                             run_fence=run_fence,
                         )
+    return None if closed else final_surface

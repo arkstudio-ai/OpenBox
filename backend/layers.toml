@@ -98,11 +98,12 @@ catalogs = "products"
 "agent.execution_space" = ["PathTarget", "SpaceRefusal", "AssetDeliveryError", "SpaceFiles", "SpaceProcesses",
                            "space_of"]
 "agent.effect_ledger" = "*"
-# Reading and creating sessions.
+# Reading, creating and deleting sessions. A deletion that must commit with the caller's own
+# writes (a project's) runs delete_session_locked in that transaction, then finish_session_deletion.
 "session.session" = [
     "Session", "create_session", "get_session", "get_session_in_workspace", "list_sessions", "search_sessions",
     "get_messages", "get_message_window", "MessageWindow", "HistoryCursorGone", "project_id_for", "plan_path",
-    "plan_path_for",
+    "plan_path_for", "delete_session", "delete_session_locked", "finish_session_deletion", "DeletedSession",
 ]
 # The refusals a fenced boundary raises for a stale run: its revocation, and a lost lease.
 "agent.run_fence" = ["RunRevoked", "LeaseLostError"]

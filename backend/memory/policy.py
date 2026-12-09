@@ -1,8 +1,12 @@
 """One personal-memory authorization policy for tools, HTTP and workers.
 
-Workspace membership never grants access to another user's personal memory.
-Project-less retrieval means personal workspace background only. A management
-view may explicitly request all the actor's current, owned projects.
+Workspace membership never grants access to another user's personal memory:
+every record is read by its owner only (``MemoryAccessScope.predicates``),
+project-scope records included. A project only narrows the actor's own
+records, and any live project of the workspace qualifies, as it does for the
+rest of the product (the workspace's default project may belong to another
+member). Project-less retrieval means personal workspace background only. A
+management view may explicitly request all the workspace's current projects.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -70,6 +74,15 @@ class MemoryAccessScope:
         return project_id in self.project_ids if self.include_all_projects else project_id == self.project_id
 
 
+def project_in_workspace(workspace_id) -> tuple:
+    """A project an active member may scope their own memory to: any live project of the workspace.
+
+    Who created the project does not matter; the records read in it are still
+    the actor's own (``MemoryAccessScope.predicates``).
+    """
+    return (Project.workspace_id == workspace_id, Project.is_deleted.is_(False))
+
+
 async def resolve_access_scope(db, *, user_id: str, workspace_id: str | None = None,
                                project_id: str | None = None,
                                include_all_projects: bool = False,
@@ -113,8 +126,7 @@ async def read_access_snapshot(db, *, user_id: str, workspace_id: str | None = N
     ))
     projects = ()
     if project_id or include_all_projects:
-        project_match = [Project.workspace_id == WorkspaceMember.workspace_id,
-                         Project.user_id == user_id, Project.is_deleted.is_(False)]
+        project_match = [*project_in_workspace(WorkspaceMember.workspace_id)]
         if project_id:
             project_match.append(Project.id == project_id)
         # Keep the membership even when no project matches, so an unavailable

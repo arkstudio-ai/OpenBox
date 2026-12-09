@@ -5,7 +5,6 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select
 
-from assistant.policy import AssistantError
 from assistant.requests import list_requests
 from assistant.retry import read_command
 from db.base import get_db_session
@@ -211,9 +210,10 @@ async def test_removed_membership_cannot_read_replay_or_apply(when):
     async with get_db_session() as db:
         (await db.get(WorkspaceMember, (scope["workspace_id"], scope["user_id"]))).status = "removed"
     assert await q.list_pending(scope["user_id"]) == []
-    with pytest.raises(AssistantError):
+    # The kernel refuses a removed member's card as not theirs, before the assistant's own checks.
+    with pytest.raises(LookupError):
         await q.get_request(request.id, scope["user_id"])
-    with pytest.raises(AssistantError):
+    with pytest.raises(LookupError):
         await q.reply(request.id, [["Blue"]], scope["user_id"], **binding)
     if when == "before_apply":
         assert await apply_answers(request.session_id, scope["user_id"]) is None

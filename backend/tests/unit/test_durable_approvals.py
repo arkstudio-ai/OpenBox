@@ -511,12 +511,16 @@ async def test_a_partner_sessions_card_only_lives_with_its_run(state):
 async def _seed_owner():
     from db.models.project import Project
     from db.models.user import User
-    from db.models.workspace import Workspace
+    from db.models.workspace import Workspace, WorkspaceMember
     async with database.get_db_session() as db:
         db.add(User(id="u1", username="u1", created_at=runtime.now(), updated_at=runtime.now()))
         await db.flush()
         db.add(Workspace(id="w1", name="Test workspace", owner_user_id="u1",
                          created_at=runtime.now(), updated_at=runtime.now()))
+        await db.flush()
+        # Answering a card requires active membership, as in production.
+        db.add(WorkspaceMember(user_id="u1", workspace_id="w1", role="owner", status="active",
+                               created_at=runtime.now(), updated_at=runtime.now()))
         await db.flush()
         db.add(Project(id="p1", name="Test project", user_id="u1", workspace_id="w1",
                        created_at=runtime.now(), updated_at=runtime.now()))

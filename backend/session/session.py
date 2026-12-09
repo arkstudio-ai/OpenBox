@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
@@ -543,18 +544,11 @@ async def delete_session(
 
     Also cascade-disables associated cron jobs.
     """
-    now = datetime.now(timezone.utc)
-
     # Establish ownership before *any* side effect. Previously a caller that
     # guessed another tenant's session id could detach its cron notifications
     # and release its in-memory sandbox binding even though the scoped session
     # update itself matched no row.
-    from session.internal_parts import (
-        begin_session_write,
-        clear_internal_session_locked,
-        lock_owned_session,
-        session_exposure_lock,
-    )
+    from session.internal_parts import begin_session_write, lock_owned_session, session_exposure_lock
 
     async with session_exposure_lock(session_id):
         async with get_db_session() as db:
@@ -570,23 +564,51 @@ async def delete_session(
                 return False
             if workspace_id and row.workspace_id != workspace_id:
                 return False
-            if not (policy := session_kind(row)).deletable:
-                raise ValueError(policy.refusal("delete"))
-            from question import runtime
-            execution = await runtime.execution_locked(db, session_id, user_id)
-            invalidated_questions = await runtime.invalidate_locked(db, execution, "cancelled")
-            await clear_internal_session_locked(db, row)
-            row.is_deleted = True
-            row.deleted_at = now
-            row.updated_at = now
-            # Written whether or not recording is on: the worker tombstones and
-            # purges the trajectory once the deletion has committed.
-            from agent.recording import emit_control, timestamp
-            emit_control({"type": "session.deleted", "session_id": session_id, "user_id": user_id,
-                          "deleted_at": timestamp(now)}, db=db)
-    runtime.publish_invalidated(invalidated_questions)
+            deleted = await delete_session_locked(db, row, datetime.now(timezone.utc))
+    await finish_session_deletion(deleted)
+    return True
+
+
+@dataclass(frozen=True)
+class DeletedSession:
+    """A deletion ``delete_session_locked`` wrote; ``finish_session_deletion`` completes it after commit."""
+    id: str
+    user_id: str
+    workspace_id: str
+    invalidated_questions: list
+
+
+async def delete_session_locked(db, row: SessionORM, now: datetime) -> DeletedSession:
+    """Soft-delete a session whose row the caller holds locked, in the caller's transaction.
+
+    Refuses (``ValueError``) a kind that is never deleted. Once the caller has
+    committed it calls ``finish_session_deletion``, so a run is stopped and
+    the session's bindings are released only for a deletion that holds.
+    """
+    if not (policy := session_kind(row)).deletable:
+        raise ValueError(policy.refusal("delete"))
+    from question import runtime
+    from session.internal_parts import clear_internal_session_locked
+    execution = await runtime.execution_locked(db, row.id, row.user_id)
+    invalidated_questions = await runtime.invalidate_locked(db, execution, "cancelled")
+    await clear_internal_session_locked(db, row)
+    row.is_deleted = True
+    row.deleted_at = now
+    row.updated_at = now
+    # Written whether or not recording is on: the worker tombstones and
+    # purges the trajectory once the deletion has committed.
+    from agent.recording import emit_control, timestamp
+    emit_control({"type": "session.deleted", "session_id": row.id, "user_id": row.user_id,
+                  "deleted_at": timestamp(now)}, db=db)
+    return DeletedSession(row.id, row.user_id, row.workspace_id, invalidated_questions)
+
+
+async def finish_session_deletion(deleted: DeletedSession) -> None:
+    """After a deletion committed: cancel its cards, stop its run and release what it held."""
+    from question import runtime
+    runtime.publish_invalidated(deleted.invalidated_questions)
     from session.status import trigger_abort
-    trigger_abort(session_id)
+    trigger_abort(deleted.id)
     # Cascade: cron jobs are project-scoped and outlive conversations. The
     # deleted session merely stops being their notify target.
     try:
@@ -595,20 +617,19 @@ async def delete_session(
             await db.execute(
                 update(CronJob)
                 .where(
-                    CronJob.session_id == session_id,
-                    CronJob.user_id == user_id,
+                    CronJob.session_id == deleted.id,
+                    CronJob.user_id == deleted.user_id,
                     CronJob.is_deleted == False,
                 )
-                .values(session_id=None, updated_at=now)
+                .values(session_id=None, updated_at=datetime.now(timezone.utc))
             )
     except Exception as exc:
         log.debug(f"Cron cascade cleanup: {type(exc).__name__}")
 
     from agent.extensions import release_execution_space
-    await release_execution_space(session_id, user_id)
+    await release_execution_space(deleted.id, deleted.user_id)
 
-    log.info(f"Deleted session {session_id}")
-    return True
+    log.info(f"Deleted session {deleted.id}")
 
 
 async def update_session(

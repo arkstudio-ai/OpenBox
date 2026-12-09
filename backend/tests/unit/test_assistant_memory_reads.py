@@ -151,12 +151,14 @@ async def test_hybrid_semantic_recall_explicit_owned_scope_and_ordinary_default_
     filters = [{clause["key"]: clause["match"] for clause in query["filter"]["must"]} for query in queries]
     assert filters[0]["project_id"] == {"any": [""]}
     assert filters[2]["project_id"] == {"any": ["", projects[0]]}
-    assert projects[2] not in filters[4]["project_id"]["any"]
+    # Any workspace project may hold the reader's own records; the user filter below keeps others' out.
+    assert {"", *projects} <= set(filters[4]["project_id"]["any"])
     assert [value["kind"]["value"] for value in filters] == ["memory", "source"] * 3
     assert all(value["user_id"] == {"value": identity["user_id"]}
                and value["workspace_id"] == {"value": identity["workspace_id"]} for value in filters)
-    with pytest.raises(AssistantError):
-        await memory.search(**identity, query="schedule", project_id=projects[2])
+    # Another member's project narrows the reader's own records; theirs stay out.
+    theirs = json.dumps(await memory.search(**identity, query="schedule", project_id=projects[2]))
+    assert foreign["id"] not in theirs and "FOREIGN_OWNER_CANARY" not in theirs
     with pytest.raises(ValueError):
         await memory.search(**identity, query="schedule", project_id=projects[0], include_all_projects=True)
     # The new strict loader is optional; old services keep their three kinds.
@@ -206,8 +208,10 @@ async def test_assistant_tools_enforce_the_readers_current_owned_scope(monkeypat
         every, _, _ = await call_tool(ctx, "memory.search", {"query": "MEMORY_CANARY", "include_all_projects": True})
         assert {item["id"] for item in json.loads(every.output)["items"]} == {personal["id"], project["id"]}
         assert "FOREIGN_OWNER" not in every.output
-        denied, _, _ = await call_tool(ctx, "memory.search", {"query": "MEMORY_CANARY", "project_id": projects[2]})
-        assert denied.metadata.get("error") and "FOREIGN_OWNER" not in denied.output
+        # Another member's project narrows the reader's own records; theirs stay out.
+        theirs, _, _ = await call_tool(ctx, "memory.search", {"query": "MEMORY_CANARY", "project_id": projects[2]})
+        assert [item["id"] for item in json.loads(theirs.output)["items"]] == [personal["id"]]
+        assert "FOREIGN_OWNER" not in theirs.output
         ref = next(item["source_ref"] for item in json.loads(every.output)["items"] if item["id"] == project["id"])
         # A project reference needs that project (or all owned projects) selected again at read time.
         unscoped, _, _ = await call_tool(ctx, "memory.read", {"source_ref": ref})

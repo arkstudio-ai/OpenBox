@@ -18,6 +18,7 @@ from db.models.part import Part
 from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
 from question import runtime
+from session.policy import active_membership
 
 
 #: The kernel's tools whose own part may carry a durable question, mapped to
@@ -343,12 +344,21 @@ async def ask(
     raise QuestionSuspended(request.id)
 
 
+def _answerable_by(user_id: str) -> tuple:
+    """A card its owner may read and answer: in their live session, while they still belong to its workspace.
+
+    The session routes refuse a removed member the same session; an answer here
+    would resume its run on the workspace's desktop.
+    """
+    return (QuestionCheckpoint.user_id == user_id, Session.user_id == user_id,
+            Session.is_deleted == False,  # noqa: E712
+            active_membership(user_id, Session.workspace_id))
+
+
 async def _owned_request(request_id: str, user_id: str) -> QuestionCheckpoint:
     async with get_db_session() as db:
         row = await db.scalar(select(QuestionCheckpoint).join(Session, Session.id == QuestionCheckpoint.session_id).where(
-            QuestionCheckpoint.id == request_id, QuestionCheckpoint.user_id == user_id,
-            Session.user_id == user_id, Session.is_deleted == False,  # noqa: E712
-        ))
+            QuestionCheckpoint.id == request_id, *_answerable_by(user_id)))
         if row is None:
             raise KeyError("Question not found")
         await ext.check_question_read(db, row)
@@ -552,8 +562,7 @@ async def list_pending(user_id: str) -> list[QuestionRequest]:
         rows = (await db.scalars(select(QuestionCheckpoint)
             .join(SessionExecution, SessionExecution.session_id == QuestionCheckpoint.session_id)
             .join(Session, Session.id == QuestionCheckpoint.session_id)
-            .where(QuestionCheckpoint.user_id == user_id, Session.user_id == user_id,
-                   Session.is_deleted == False,  # noqa: E712
+            .where(*_answerable_by(user_id),
                    QuestionCheckpoint.status == "pending",
                    (QuestionCheckpoint.generation == SessionExecution.generation) | QuestionCheckpoint.detached.is_(True))
             .order_by(QuestionCheckpoint.created_at))).all()

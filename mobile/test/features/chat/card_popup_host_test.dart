@@ -2,6 +2,7 @@ import 'package:bossip_mobile/features/chat/api/chat_api.dart';
 import 'package:bossip_mobile/features/chat/cards/card_popup_host.dart';
 import 'package:bossip_mobile/features/chat/cards/server_card.dart';
 import 'package:bossip_mobile/features/chat/state/pending_store.dart';
+import 'package:bossip_mobile/features/chat/widgets/markdown_view.dart';
 import 'package:bossip_mobile/shared/api/providers.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
@@ -72,13 +73,14 @@ QuestionRequest _approvalCard(
   String kind = 'approval',
   String? liveDeadline,
   List<String> always = const ['/workspace/.env'],
+  String question = '允许读取 /workspace/.env 吗？',
 }) => QuestionRequest.fromJson({
   'id': id,
   'session_id': 'task-1',
   'created_at': '2026-12-09T10:00:00Z',
   'questions': [
     {
-      'question': '允许读取 /workspace/.env 吗？',
+      'question': question,
       'custom': false,
       'options': [
         {'label': '允许一次'},
@@ -230,6 +232,14 @@ void main() {
       expect(container.read(pendingProvider).questionsOf('task-1'), isEmpty);
     });
   }
+
+  testWidgets('an approval card shows its title as plain text: the model '
+      'wrote the targets it quotes', (tester) async {
+    const title = '允许 bash 访问 [点我](https://evil.example/x)、**rm -rf /** 吗？';
+    await _mount(tester, [_approvalCard('a1', question: title)]);
+    expect(find.text(title), findsOneWidget);
+    expect(find.byType(MarkdownView), findsNothing);
+  });
 
   testWidgets('the scope line follows what Always allow remembers', (
     tester,

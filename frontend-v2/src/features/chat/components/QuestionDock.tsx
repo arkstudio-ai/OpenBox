@@ -52,6 +52,7 @@ function OneQuestion({ requestId, item, index, total, draft, disabled, onChange,
   const multiple = item.multiple ?? false
   // Absent means allowed — only an explicit false closes it.
   const allowCustom = item.custom !== false
+  const approval = readApprovalDetail(item.detail) !== null
 
   const toggle = (label: string) => {
     const selected = !multiple
@@ -67,12 +68,18 @@ function OneQuestion({ requestId, item, index, total, draft, disabled, onChange,
     <fieldset disabled={disabled} className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-col gap-0.5">
         <span className="text-n600 flex items-center gap-1.5 text-xs">
-          {item.header || t(readApprovalDetail(item.detail) ? "permission.title" : "question.title")}
+          {item.header || t(approval ? "permission.title" : "question.title")}
         </span>
         <div className="text-ink min-w-0 text-base">
-          <Suspense fallback={<p className="whitespace-pre-wrap">{item.question}</p>}>
-            <Markdown text={item.question} />
-          </Suspense>
+          {approval ? (
+            // An approval's title quotes the call's targets, which the model wrote
+            // (a command, a path): plain text, so it cannot render as a link or image.
+            <p className="break-words whitespace-pre-wrap">{item.question}</p>
+          ) : (
+            <Suspense fallback={<p className="whitespace-pre-wrap">{item.question}</p>}>
+              <Markdown text={item.question} />
+            </Suspense>
+          )}
         </div>
       </div>
 

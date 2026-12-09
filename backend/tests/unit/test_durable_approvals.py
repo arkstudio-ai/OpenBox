@@ -6,6 +6,7 @@ cancelled waiter whose Driver lease then lapses. One row kills a real worker
 process while its call waits (``test_kernel_process_death.killed_worker``).
 """
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,8 @@ from sqlalchemy import select
 import db.base as database
 import permission.permission as permission_mod
 from agent.hooks import ToolHooks
+from bus import bus
+from bus.events import QUESTION_REPLIED
 from db.models.part import Part
 from db.models.permission import PermissionRule
 from db.models.question import QuestionCheckpoint, SessionExecution
@@ -28,6 +31,8 @@ from tool.framework.tool import ToolContext
 
 ARGS = {"command": "echo ok"}
 ASK = [Rule(permission="bash", pattern="*", action="ask")]
+#: The waiter's fallback poll as shipped; ``_fresh_grants`` shortens it for the rows below.
+SHIPPED_POLL_SECONDS = approvals.POLL_SECONDS
 
 
 @pytest.fixture(autouse=True)
@@ -172,6 +177,41 @@ async def test_live_deadline_expires_the_card_and_expire_questions_leaves_the_ca
     await expire_questions()
     assert (await read(Part, "c1")).data == before
     assert any(event == "question.cancelled" and data["id"] == row.id for event, data in state)
+
+
+async def test_a_waiter_reads_its_card_when_woken_and_otherwise_only_at_the_fallback_poll(monkeypatch):
+    """A reply's event wakes the waiter (from this worker, or another one over the Redis bus); between
+    wakes it reads the card every ``POLL_SECONDS``, not every second (about 300 reads a card)."""
+    monkeypatch.setattr(approvals, "POLL_SECONDS", SHIPPED_POLL_SECONDS)
+    reads, status = [], {"now": "pending"}
+
+    async def read_status(row_id):
+        reads.append(row_id)
+        return status["now"]
+
+    monkeypatch.setattr(approvals, "_status", read_status)
+    waiting = asyncio.create_task(approvals._wait("a1", asyncio.Event(), runtime.now() + timedelta(minutes=5)))
+    await asyncio.sleep(1.2)
+    assert reads == ["a1"]
+    status["now"] = "answered"
+    bus.publish(QUESTION_REPLIED, {"id": "a1"})
+    assert await asyncio.wait_for(waiting, 1) == "answered"
+    assert reads == ["a1", "a1"]
+
+
+async def test_without_a_wake_the_fallback_poll_still_ends_the_wait(monkeypatch):
+    """A worker without Redis never hears another worker's reply: the poll alone finds it."""
+    monkeypatch.setattr(approvals, "POLL_SECONDS", 0.05)
+    status = {"now": "pending"}
+
+    async def read_status(_row_id):
+        return status["now"]
+
+    monkeypatch.setattr(approvals, "_status", read_status)
+    waiting = asyncio.create_task(approvals._wait("a1", asyncio.Event(), runtime.now() + timedelta(minutes=5)))
+    await asyncio.sleep(0.1)
+    status["now"] = "rejected"
+    assert await asyncio.wait_for(waiting, 1) == "rejected"
 
 
 async def test_an_answer_saved_by_another_worker_is_applied_by_the_waiter_only(state, monkeypatch):

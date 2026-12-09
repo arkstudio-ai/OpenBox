@@ -76,7 +76,7 @@
 |---|---|
 | `generation` | 回合纪元 |
 | `message_id`、`part_id` | 直接调用的工具片段。嵌套调用和子 Agent 会话见下文 |
-| `questions[0]` | `kind="approval"`；`question` 写明工具和目标；三个选项「允许一次」「始终允许」「拒绝」，「始终允许」的说明写出记住的范围（本项目同类执行空间内的整个工具，或具体路径）；`multiple=False`，`custom=False` |
+| `questions[0]` | `kind="approval"`；`question` 写明工具和目标（目标由模型写出，Web 与 App 按纯文本显示，不按 Markdown 渲染）；三个选项「允许一次」「始终允许」「拒绝」，「始终允许」的说明写出记住的范围（本项目同类执行空间内的整个工具，或具体路径）；`multiple=False`，`custom=False` |
 | `questions[0].detail` | `{"kind": "approval", "present": "sheet", "options": [{"id": "once"}, {"id": "always"}, {"id": "reject", "role": "cancel"}], "tool", "patterns", "always", "input", "live_deadline"}` |
 | `continuation` | `{"kind": "approval", "checks": [{"permission", "patterns", "always"}, ...], "project_id", "run_id", "live_deadline", "live_only"}` |
 | `expires_at` | NULL，见「期限」 |
@@ -90,7 +90,7 @@
 `permission.ask` 的评估部分不变。需要确认时：
 
 1. 在运行的写入防护下提交卡片（Session 锁、Driver 精确防护、回合纪元）。
-2. 等待：每秒读一次卡片行，同进程收到 `question.replied` 时提前醒来。这与今天助理路径的「以 SQL 为准，本地唤醒只缩短等待」一致（[permission.py:471-476](../../backend/permission/permission.py#L471-L476)）。等待随运行的 `abort` 结束。
+2. 等待：收到这张卡片的 `question.replied`、`question.rejected` 或 `question.cancelled`（本进程发布的，或其他进程经 Redis 总线转来的）时读一次卡片行；没有唤醒时每 5 秒（`POLL_SECONDS`）读一次兜底，覆盖没有 Redis 的多进程和丢失的消息。以 SQL 为准，唤醒只缩短等待。等待随运行的 `abort` 结束。（2026-12-09 起；原为每秒读一次，一张卡片最多约 300 次查询。）
 3. 卡片被回答（`answered`/`rejected`）后，由等待者自己在一个事务里应用：运行的写入防护通过；`ext.verify_decisions_locked` 复核助理绑定；「始终允许」在同一事务里写 `permission_rules`（带 `project_id` 和 `execution_space_kind`）；卡片 `applied = True`；本回合没有其他已答未应用的卡片时清掉 `resume_pending`（`resolve_locked` 会置它，[question.py:522-525](../../backend/question/question.py#L522-L525)）；片段的 `question_status` 改为已答，状态恢复到等待前的值。提交后更新本进程的规则缓存，发布内部事件 `permission.granted` 让其他进程同步缓存。
 4. 「允许」返回，工具派发照常进行。「拒绝」抛 `PermissionRejectedError`，结果文字与今天相同。
 
@@ -118,7 +118,7 @@
 
 - 卡片的 `expires_at` 为 NULL，期限记在 `continuation.live_deadline`，由活着的等待者执行：到点时它在写入防护下把卡片标为 `expired`，片段写「Permission unavailable」，与今天相同。`expire_questions` 不碰这些卡片，避免两个写入方争同一个片段。
 - 运行先死了，卡片没有期限，和提问一样等到被回答，或者被新消息、停止、删除取代（`invalidate_locked`）。
-- 客户端倒计时读 `detail.live_deadline`。运行已死时，服务端在恢复事务里把 `detail.live_deadline` 清空，倒计时消失。
+- 客户端倒计时读 `detail.live_deadline`。运行已死时，服务端在恢复事务里把 `detail.live_deadline` 清空，提交后对待答的卡片发布 `question.updated`，倒计时消失（两端的待答列表接受草稿修订号相同的更新）。倒计时属于运行的等待，不属于要决定的请求：助理 Task 的绑定修订（`request_revision`）不含它，运行死后、恢复前在卡片上给出的回答，恢复后照常应用（[`_decided`](../../backend/assistant/requests.py)）。
 
 ### 只能活着等待的情形
 

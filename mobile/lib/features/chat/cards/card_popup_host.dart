@@ -8,7 +8,6 @@ import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
 import '../state/pending_store.dart';
-import '../widgets/markdown_view.dart';
 import 'card_answer.dart';
 import 'card_registry.dart';
 import 'server_card.dart';
@@ -175,7 +174,7 @@ class _CardSheet extends ConsumerWidget {
                       ),
                     ),
                   ),
-                MarkdownView(card.question),
+                CardQuestion(card.question, kind: card.kind),
                 if (renderer?.cardDetail?.call(context, card)
                     case final detail?)
                   Padding(

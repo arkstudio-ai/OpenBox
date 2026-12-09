@@ -30,7 +30,7 @@ from voice.progress import Progress, RoomProgress
 from voice.control_notes import ControlWatcher
 from voice.reports import ReportWatcher
 from voice.room import RoomWatcher
-from voice.updates import CallUpdates
+from voice.updates import CallUpdates, fallback_seconds
 from voice.provider import RealtimeProvider
 
 log = create_logger("api.voice")
@@ -393,7 +393,7 @@ async def _call(websocket, access, config, workspace_id, main_id):
         failures, initialized = 0, False
         while True:
             try:
-                await asyncio.wait_for(updates.cards.wait(), cards.POLL_SECONDS)
+                await asyncio.wait_for(updates.cards.wait(), fallback_seconds(failures))
             except TimeoutError:
                 pass
             updates.cards.clear()

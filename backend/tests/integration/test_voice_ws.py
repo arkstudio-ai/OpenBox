@@ -173,7 +173,8 @@ async def test_old_form_is_not_replayed_and_new_form_survives_a_watch_failure(
         return [], [FORM] if len(scopes) < 4 else [FORM, {**FORM, "id": "new-form", "version": "new-version"}]
 
     monkeypatch.setattr(cards, "waiting", waiting)
-    monkeypatch.setattr(cards, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr("voice.updates.POLL_SECONDS", 0.05)
+    monkeypatch.setattr("voice.updates.RETRY_SECONDS", 0.05)
     headers = await account(http)
     with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         ready = socket.receive_json()
@@ -795,6 +796,40 @@ async def _progress_written(call_id):
     from db.models.voice import VoiceCall
     async with get_db_session() as db:
         return (await db.get(VoiceCall, call_id)).estimated_yuan != "0"
+
+
+async def test_an_idle_call_does_not_poll_the_database_between_fallback_scans(http, providers, app):
+    """Review 7 V3: every watcher scanned every 2 s, about 9.7 statements a second for a call nobody spoke on.
+
+    Hints wake the reads a call needs; the fallback scan runs every
+    ``updates.POLL_SECONDS`` (15 s, about 20 statements). Measured over 45 s
+    idle: 1.5 statements a second, the socket's access re-check and the
+    call's progress write included.
+    """
+    from sqlalchemy import event
+    from db.base import get_engine
+
+    statements = []
+
+    def count(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(" ".join(statement.split()[:4]))
+
+    headers = await account(http)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        socket.receive_json()
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        heard_greeting()
+        time.sleep(2)  # the first read of every watcher
+        event.listen(get_engine().sync_engine, "before_cursor_execute", count)
+        try:
+            for _ in range(10):  # 5 s of silence from the microphone
+                socket.send_bytes(FRAME)
+                time.sleep(0.5)
+        finally:
+            event.remove(get_engine().sync_engine, "before_cursor_execute", count)
+        socket.send_json({"type": "stop"})
+        read_until(socket, lambda item: item["type"] == "ended")
+    assert len(statements) <= 5, statements  # was about 48
 
 
 async def test_a_task_report_finished_during_the_call_is_told_unasked(http, providers, app, monkeypatch):

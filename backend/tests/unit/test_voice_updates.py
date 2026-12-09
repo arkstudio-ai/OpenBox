@@ -103,8 +103,9 @@ async def test_commit_during_read_is_not_lost(monkeypatch):
         await stop(task, watch)
 
 
-async def test_lost_hint_and_failed_read_recover_on_bounded_fallback(monkeypatch):
-    monkeypatch.setattr(updates, "POLL_SECONDS", .01)
+async def test_a_failed_read_is_retried_without_waiting_for_the_slow_fallback(monkeypatch):
+    monkeypatch.setattr(updates, "POLL_SECONDS", 60)
+    monkeypatch.setattr(updates, "RETRY_SECONDS", .01)
     watch, delivered = watcher(), asyncio.Event()
     reads = 0
     async def read():
@@ -122,6 +123,30 @@ async def test_lost_hint_and_failed_read_recover_on_bounded_fallback(monkeypatch
         assert reads == 2
     finally:
         await stop(task, watch)
+
+
+async def test_a_change_without_a_hint_is_read_on_the_fallback(monkeypatch):
+    monkeypatch.setattr(updates, "POLL_SECONDS", .01)
+    watch, values = watcher(), []
+    seen = asyncio.Event()
+    async def read():
+        return "committed without a hint" if values else "before"
+    async def deliver(value):
+        values.append(value)
+        if value == "committed without a hint":
+            seen.set()
+    task = asyncio.create_task(watch.watch(watch.reports, read, deliver, name="reports"))
+    try:
+        await asyncio.wait_for(seen.wait(), .5)
+        assert values[:2] == ["before", "committed without a hint"]
+    finally:
+        await stop(task, watch)
+
+
+def test_the_fallback_is_slow_and_a_failure_retries_soon():
+    """Hints wake every read the call needs; the fallback only catches lost ones (review 7 V3)."""
+    assert updates.fallback_seconds(0) == updates.POLL_SECONDS >= 15
+    assert updates.fallback_seconds(1) == updates.RETRY_SECONDS <= 2
 
 
 async def test_cancel_waits_for_bounded_read_to_release_connection():

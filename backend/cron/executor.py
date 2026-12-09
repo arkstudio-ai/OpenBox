@@ -202,7 +202,7 @@ async def _execute_cron_job(job: dict) -> dict:
         # one; page-created jobs live entirely in run history + the daily log.
         if job.get("session_id"):
             from cron.injector import try_inject_result
-            await try_inject_result(run_id, job, result_text)
+            await try_inject_result(run_id, job)
         else:
             await _update_run_entry(
                 run_id, job_id, temp_session_id, status="ok", injected=True,

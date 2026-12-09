@@ -94,14 +94,3 @@ async def check_warmup() -> None:
             log.info(f"Container pre-warmed for workspace {owner}")
         except Exception as e:
             log.warning(f"Warmup failed for workspace {owner}: {e}")
-
-
-def is_keepalive_user(user_id: str) -> bool:
-    """Always False: no schedule may fire more often than the warmup lead.
-
-    Validation keeps recurring jobs at least cron_min_interval_seconds (5
-    minutes, mirrored by the clients) apart, which is WARMUP_LEAD_TIME_MS,
-    so the keepalive set this used to read was always empty. Delete with its
-    last caller, the container cleanup in api/ws.py.
-    """
-    return False

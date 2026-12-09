@@ -22,7 +22,7 @@ async def test_busy_session_queues_instead_of_injecting(monkeypatch):
     monkeypatch.setattr(sess, "get_session", busy)
 
     job = {"session_id": "s1", "user_id": "u1", "id": "j1", "name": "n", "task_prompt": "p"}
-    assert await injector.try_inject_result("run1", job, "result") is False
+    assert await injector.try_inject_result("run1", job) is False
 
 
 async def test_missing_session_does_not_inject(monkeypatch):
@@ -33,7 +33,7 @@ async def test_missing_session_does_not_inject(monkeypatch):
 
     monkeypatch.setattr(sess, "get_session", nobody)
     job = {"session_id": "gone", "user_id": "u1", "id": "j1", "name": "n", "task_prompt": "p"}
-    assert await injector.try_inject_result("run1", job, "result") is False
+    assert await injector.try_inject_result("run1", job) is False
 
 
 async def _insert_run(session_id: str, summary: str | None) -> str:

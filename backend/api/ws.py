@@ -139,10 +139,7 @@ class WSConnectionManager:
         return bool(self._connections.get(user_id))
 
     def schedule_cleanup(self, user_id: str):
-        """Schedule container cleanup 30 min after last WS disconnect.
-
-        Skips cleanup if user has high-frequency cron jobs (keepalive).
-        """
+        """Schedule container cleanup 30 min after last WS disconnect."""
         self.cancel_cleanup(user_id)
 
         async def _cleanup():
@@ -168,14 +165,6 @@ class WSConnectionManager:
 
     async def _cleanup_user_if_inactive(self, user_id: str) -> str:
         """Clean one user's containers, or explain why cleanup was deferred."""
-        # Skip if user has cron keepalive (high-frequency jobs need container)
-        try:
-            from cron.warmup import is_keepalive_user
-            if is_keepalive_user(user_id):
-                return "keepalive"
-        except Exception:
-            pass
-
         # Re-check: user may have reconnected while the timer was waking.
         if self.has_connections(user_id):
             log.info(f"User {user_id} reconnected during cleanup wait, skipping cleanup")

@@ -26,7 +26,7 @@ from billing.pricing import normalize_usage, quote
 from session.session import create_session
 from tests.unit.test_durable_questions import state  # noqa: F401  (migration-backed database)
 from tests.unit.test_model_adapter_wire import USAGE, _Stream, _text_reply
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 MODEL = "openai/qwen3.8-flash"  # priced, and served by the LiteLLM channel
 

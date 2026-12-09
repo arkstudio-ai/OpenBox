@@ -762,7 +762,7 @@ async def test_a_question_a_v1_turn_asks_is_answered_over_v1_and_its_turn_resume
     from core.config import get_config
     from question import runtime
     from question.continuation import QuestionContinuationWorker
-    from tool.question_tool import question_tool
+    from tool.builtin.question_tool import question_tool
     config = get_config().model_copy(deep=True)
     config.tool_exposure.mode = "legacy_eager"
     config.model = "openai/gpt-4o"

@@ -25,7 +25,7 @@ from db.models.part import Part
 from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
-from tool.tool import ToolResult, define_tool
+from tool.framework.tool import ToolResult, define_tool
 
 USER = {"user_id": "u1", "workspace_id": "w1"}
 

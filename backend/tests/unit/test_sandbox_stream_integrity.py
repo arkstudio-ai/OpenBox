@@ -7,8 +7,8 @@ import httpx
 import pytest
 
 from sandbox.client import CommandExit, OutputChunk, SandboxClient
-from tool.bash import BashArgs, execute
-from tool.tool import ToolContext
+from tool.builtin.bash import BashArgs, execute
+from tool.framework.tool import ToolContext
 
 
 def client_for(monkeypatch, payload):
@@ -70,7 +70,7 @@ async def test_bash_reports_partial_output_without_reexecuting_command(complete)
 
 
 async def test_bash_preview_truncation_is_distinct_from_complete_transport(monkeypatch):
-    from tool import bash
+    from tool.builtin import bash
     monkeypatch.setattr(bash, 'MAX_STREAM_OUTPUT', 5)
 
     class Sandbox:

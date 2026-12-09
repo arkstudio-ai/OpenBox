@@ -424,7 +424,7 @@ async def test_the_light_samples_script_installs_the_production_registry(monkeyp
 
 
 def test_the_built_in_tools_are_not_registered_from_an_empty_catalogue(monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     monkeypatch.setattr(registry, "_tools", {})
     with _uninstalled():

@@ -42,7 +42,7 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_knowledge import seed as knowledge_seed
 from tests.unit.assistant_helpers import checkpoint, events, projected_request
 from tests.unit.test_assistant_reads import call_tool
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 @pytest.fixture(autouse=True)

@@ -11,7 +11,7 @@ from sandbox.client import user_scope_for
 from tests.unit.test_assistant_sandbox_tool_scope import (  # noqa: F401
     assistant_database, resource, gateway, standalone, prepare, dispatch, rows,
 )
-from tool.tool import ToolResult, define_tool
+from tool.framework.tool import ToolResult, define_tool
 from tests.unit.test_assistant_sandbox_tool_scope import EmptyArgs
 
 

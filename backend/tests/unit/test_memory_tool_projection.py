@@ -24,8 +24,8 @@ from tests.unit.test_batch_parallel_safety import _install_batch_dispatcher
 from tests.unit.test_memory_pipeline import _finish_turn, pipeline_database  # noqa: F401
 from tests.unit.test_memory_tools import manual_memory, seed_tools, tool_context
 from memory import tools
-from tool import batch
-from tool.creator_context import CreatorContextArgs, creator_context_tool, execute_creator_context
+from tool.framework import batch
+from memory.agent_tools.creator_context import CreatorContextArgs, creator_context_tool, execute_creator_context
 
 BODY = "temporary-only-memory-content-4823"
 
@@ -302,7 +302,7 @@ def test_historical_forget_card_metadata_is_filtered_without_losing_the_decision
 
 @pytest.mark.parametrize("operation", ["memory_search", "memory_read_sources", "current_task_state"])
 async def test_batch_refuses_memory_reads_before_execution(monkeypatch, operation):
-    from tool.tool import define_tool
+    from tool.framework.tool import define_tool
     seed = await seed_tools(monkeypatch)
     calls = []
 
@@ -319,7 +319,7 @@ async def test_batch_refuses_memory_reads_before_execution(monkeypatch, operatio
 
 
 async def test_legacy_batch_body_is_hidden_from_history_replay_and_compaction(monkeypatch):
-    from tool.tool import ToolResult
+    from tool.framework.tool import ToolResult
     seed = await seed_tools(monkeypatch)
 
     async def old_batch(*args):

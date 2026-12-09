@@ -999,7 +999,7 @@ async def _final_text(session_id: str, user_id: str) -> tuple[str, str | None]:
 
 
 def _registry_ids() -> set[str]:
-    from tool.registry import list_tools
+    from tool.framework.registry import list_tools
     return {tool.id for tool in list_tools()}
 
 

@@ -15,15 +15,15 @@ from tests.unit.test_durable_questions import checkpoint, read, state  # noqa: F
 @pytest.mark.parametrize("content", [None, "", "  \n "])
 def test_review_cannot_ask_for_an_unseen_proposal(content):
     from pydantic import ValidationError
-    from tool.question_tool import QuestionArgs
+    from tool.builtin.question_tool import QuestionArgs
     with pytest.raises(ValidationError, match="complete current proposal"):
         QuestionArgs.model_validate({"questions": [{"purpose": "review",
             "question": "Confirm this revision?", "review_content": content}]})
 
 
 async def test_review_content_is_visible_and_does_not_grant_media_execution(monkeypatch):
-    from tool.question_tool import QuestionArgs, execute
-    from tool.tool import ToolContext
+    from tool.builtin.question_tool import QuestionArgs, execute
+    from tool.framework.tool import ToolContext
     seen = []
     async def ask(**kwargs):
         seen.extend(kwargs["questions"])

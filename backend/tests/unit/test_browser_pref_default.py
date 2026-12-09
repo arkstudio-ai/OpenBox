@@ -18,8 +18,8 @@ async def test_stored_auto_is_still_honoured(monkeypatch):
 
 
 async def test_browser_mode_reports_actual_cloud_fallback_and_separate_profiles(monkeypatch):
-    from tool.browser_mode import BrowserModeArgs, execute
-    from tool.tool import ToolContext
+    from tool.builtin.browser_mode import BrowserModeArgs, execute
+    from tool.framework.tool import ToolContext
 
     monkeypatch.setattr("tool.builtin.browser_mode.get_browser_mode", AsyncMock(return_value="remote"))
     monkeypatch.setattr("sandbox.browser.browser_status", AsyncMock(return_value={"relay": {"mode": "launch"}, "presentation": "headless"}))
@@ -42,8 +42,8 @@ async def test_browser_mode_reports_actual_cloud_fallback_and_separate_profiles(
 
 
 async def test_browser_mode_incomplete_set_is_a_tool_error():
-    from tool.browser_mode import BrowserModeArgs, execute
-    from tool.tool import ToolContext
+    from tool.builtin.browser_mode import BrowserModeArgs, execute
+    from tool.framework.tool import ToolContext
 
     result = await execute(BrowserModeArgs(action="set"), ToolContext(user_id="u"))
     assert result.metadata["error"] == "missing_mode"

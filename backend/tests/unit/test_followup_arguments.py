@@ -2,7 +2,7 @@
 import pytest
 from pydantic import ValidationError
 
-from tool.assistant_tools import FollowupArgs
+from assistant.tools.catalog import FollowupArgs
 
 
 def payload(**extra):

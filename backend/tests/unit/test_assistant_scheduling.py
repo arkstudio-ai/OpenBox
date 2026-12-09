@@ -26,7 +26,7 @@ from session.session import create_session
 from tests.unit.test_assistant_commands import setup_task
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_steering import running, terminal
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 
 async def hold(task_id, state='paused'):

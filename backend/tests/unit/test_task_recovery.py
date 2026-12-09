@@ -42,7 +42,7 @@ async def test_same_provider_batch_cannot_escape_to_replacement_task(monkeypatch
     from agent import processor as p
     from agent.agent import AgentDef
     from tests.unit.test_processor_outcomes import Info, Ctx, NotAborted, fake_stream
-    from tool.tool import ToolResult
+    from tool.framework.tool import ToolResult
     calls = []
     async def followup(args, ctx):
         calls.append('followup')

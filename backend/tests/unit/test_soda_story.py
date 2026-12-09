@@ -5,7 +5,7 @@ from PIL import Image, ImageDraw
 from light import soda_story, wan_story
 from light.production_form import TEMPLATES
 from light.reference_plan import Shot
-from tool.video_runninghub import MODEL
+from video.providers.runninghub import MODEL
 
 
 def test_soda_recipe_keeps_source_analysis_out_of_the_timeline():

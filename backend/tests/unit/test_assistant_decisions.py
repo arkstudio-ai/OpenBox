@@ -30,7 +30,7 @@ from tests.unit.assistant_helpers import finish, next_turn
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_reads import call_tool
 from tests.unit.assistant_helpers import prepare_report
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def start(prompt="For this work, use blue. Never publish without my approval."):

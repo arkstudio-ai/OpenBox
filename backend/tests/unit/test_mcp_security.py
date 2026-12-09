@@ -17,7 +17,7 @@ from permission.permission import Rule
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_processor_tool_concurrency import processor_spy  # noqa: F401
 from mcp.catalogue import build_bindings, build_meta_search_index, _canonical_tool_id, _clear_mcp_normalization_cache
-from tool.mcp_tool import (
+from mcp.mcp_tool import (
     MCP_CANONICAL_PREFIX,
     MCP_FAILURE_IDENTITY_CHARS,
     MCP_FAILURE_MAX_BYTES,
@@ -28,8 +28,8 @@ from tool.mcp_tool import (
     create_mcp_resource_tool,
     create_mcp_tools,
 )
-from tool.tool import ToolContext, ToolInfo, ToolResult
-from tool.truncation import MAX_BYTES, MAX_LINES
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.truncation import MAX_BYTES, MAX_LINES
 from tool.framework.step_exposure import StepExposure
 
 
@@ -439,7 +439,7 @@ async def test_stale_projection_keeps_revealed_mcp_binding_and_executes_once(
     """A warm tunnel outage fails at execution, not historical replay."""
 
     from agent.tools import resolution
-    from tool.capability_search import capability_search_tool
+    from tool.framework.capability_search import capability_search_tool
 
     target = _raw_tool(1, name="get_sum")
     target_id = _canonical_tool_id("srv", "get_sum")
@@ -1416,7 +1416,7 @@ async def test_merge_passes_rules_and_never_overwrites_platform_namespace(monkey
             )
         }
 
-    monkeypatch.setattr("tool.mcp_tool.create_mcp_tools", fake_create)
+    monkeypatch.setattr("mcp.mcp_tool.create_mcp_tools", fake_create)
     original = ToolInfo(
         id="mcp_collision", parameters=Params, description="platform", execute=execute
     )
@@ -1450,7 +1450,7 @@ async def test_merge_never_installs_partial_meta_pair_over_platform_tool(monkeyp
             for name in ("mcp_find_tool", "mcp_call_tool")
         }
 
-    monkeypatch.setattr("tool.mcp_tool.create_mcp_tools", fake_create)
+    monkeypatch.setattr("mcp.mcp_tool.create_mcp_tools", fake_create)
     platform_find = ToolInfo(
         id="mcp_find_tool",
         parameters=Params,
@@ -1474,8 +1474,8 @@ async def test_success_and_failure_logs_never_contain_argument_values(monkeypatc
     def capture(message, *args, **_kwargs):
         messages.append(message % args if args else str(message))
 
-    monkeypatch.setattr("tool.mcp_tool.log.info", capture)
-    monkeypatch.setattr("tool.mcp_tool.log.error", capture)
+    monkeypatch.setattr("mcp.mcp_tool.log.info", capture)
+    monkeypatch.setattr("mcp.mcp_tool.log.error", capture)
     info = next(iter(tools.values()))
     ctx = _ctx(sandbox)
     await info.execute({"value": sentinel}, ctx)
@@ -1493,7 +1493,7 @@ async def test_a_large_result_is_bounded_by_the_common_path_and_leaves_only_prun
     """Defect 16: MCP wrote tool_<ULID>.json beside a .txt view, whatever the
     overflow switch said, and the prune deletes only tool_<ULID>.txt."""
     import core.config as config_mod
-    import tool.truncation as truncation
+    import tool.framework.truncation as truncation
     from core.config import AgentTuningConfig, OpenBoxConfig
 
     monkeypatch.setattr(truncation, "_data_dir", str(tmp_path))

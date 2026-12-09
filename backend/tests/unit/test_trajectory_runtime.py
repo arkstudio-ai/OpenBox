@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from agent.recording import retain_full_output
 from trajectory.capture import call_state, request_snapshot, responses_chunk_blocks, set_call_state
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 from trajectory.context import TraceContext
 
 
@@ -101,11 +101,11 @@ async def test_tool_denial_is_recorded_without_dispatch_or_execution_duration(re
 @pytest.mark.asyncio
 async def test_full_tool_result_is_retained_before_model_truncation(monkeypatch, recorded):
     from agent.hooks import ToolHooks
-    import tool.truncation
+    from tool.framework import truncation
 
     async def truncate(_):
         return SimpleNamespace(content="short", truncated=True)
-    monkeypatch.setattr(tool.truncation, "truncate_output", truncate)
+    monkeypatch.setattr(truncation, "truncate_output", truncate)
 
     class Args(BaseModel):
         value: str
@@ -346,14 +346,14 @@ async def test_a_2_mib_output_is_recorded_within_the_cap_with_its_size_and_diges
 
 @pytest.mark.asyncio
 async def test_bash_without_an_output_callback_records_each_chunk_once(monkeypatch, recorded):
-    import tool.truncation
-    from tool import bash
-    from tool.bash import MAX_STREAM_OUTPUT, bash_tool
+    from tool.framework import truncation
+    from tool.builtin import bash
+    from tool.builtin.bash import MAX_STREAM_OUTPUT, bash_tool
     from trajectory import tool_output
 
     async def truncate(text):
         return SimpleNamespace(content=text[:100], truncated=True)
-    monkeypatch.setattr(tool.truncation, "truncate_output", truncate)
+    monkeypatch.setattr(truncation, "truncate_output", truncate)
     # Every chunk is recorded (no interval, no cap), so the recorded bytes show the growth directly.
     monkeypatch.setattr(tool_output, "TOOL_OUTPUT_RECORD_SECONDS", 0)
     monkeypatch.setenv("TRAJECTORY_TOOL_OUTPUT_MAX_BYTES", str(64 * 1024 * 1024))

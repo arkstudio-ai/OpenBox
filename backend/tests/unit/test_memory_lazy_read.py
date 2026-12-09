@@ -11,7 +11,7 @@ from memory.read_contract import TURN_KEY, memory_read_budget, permits, set_memo
 from tests.unit.test_memory_read_protocol import allowed, context
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from memory.tools import MemoryPrepareArgs, execute_memory_prepare
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 def preparation_args():
@@ -149,7 +149,7 @@ async def test_assistant_preparation_keeps_mode_authority_and_original_turn(monk
     from assistant.policy import AssistantError
     from assistant.reporting import ASSISTANT_TOOLS, REPORT_TOOLS
     from assistant.runtime import _authorize_tool_scope
-    from tool.assistant_tools import assistant_tools
+    from assistant.tools.catalog import assistant_tools
     config, value = await deferred(monkeypatch)
     turn = value["_turn"]
     ctx = ToolContext(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id)
@@ -159,7 +159,7 @@ async def test_assistant_preparation_keeps_mode_authority_and_original_turn(monk
     async def authorize(ctx, operation, arguments):
         seen.append(operation)
         _authorize_tool_scope({"mode": "ordinary", "tool_ids": ASSISTANT_TOOLS}, operation, arguments)
-    monkeypatch.setattr("tool.assistant_tools.authorize_assistant_tool", authorize)
+    monkeypatch.setattr("assistant.tools.catalog.authorize_assistant_tool", authorize)
     async def route(query, scope, config, **kwargs):
         assert query == turn.query
         return {"read_policy": "current_only", "memory_forbidden": True,
@@ -179,9 +179,9 @@ async def test_preparation_tools_require_explicit_rollout(monkeypatch, enabled, 
     from agent.agent import AgentDef
     from agent.tools.resolution import resolve_step_tools
     from memory.session_policy import MEMORY_CAPABILITIES
-    from tool import registry
+    from tool.framework import registry
     from memory.tools import memory_prepare_tool
-    from tool.assistant_tools import assistant_tools
+    from assistant.tools.catalog import assistant_tools
     config, value = await deferred(monkeypatch)
     config.lazy_read_planning = enabled
     config.read_router_model = "" if native else "openai/qwen3.8-flash"

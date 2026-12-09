@@ -15,8 +15,8 @@ from db.models.message import Message
 from db.models.notification import Notification
 from db.models.part import Part
 from tests.unit.test_image_gen import fenced_image_env, _seed_image_run, _effect_and_assets, _sdk_status_error
-from tool.image_gen import ImageGenArgs, ProviderTarget, execute, image_gen_tool
-from tool.tool import tool_body_timeout
+from image.tools.generate import ImageGenArgs, ProviderTarget, execute, image_gen_tool
+from tool.framework.tool import tool_body_timeout
 
 
 @pytest.fixture(autouse=True)
@@ -198,9 +198,9 @@ async def _append(items, value):
 
 async def test_process_caps_concurrent_image_calls_at_ten(monkeypatch):
     from light import example_gate
-    from tool import image_gen
+    from image.tools import generate as image_gen
     from image.batch_policy import image_batch_limit, image_batch_rejection
-    from tool.tool import ToolContext, ToolResult
+    from tool.framework.tool import ToolContext, ToolResult
 
     monkeypatch.delenv("IMAGE_BATCH_MAX_CALLS", raising=False)
     assert image_batch_limit() == 10 and image_batch_rejection(11) is not None
@@ -237,7 +237,7 @@ async def test_process_caps_concurrent_image_calls_at_ten(monkeypatch):
 
 
 def test_composite_deadline_covers_serial_image_budgets():
-    from tool.batch import batch_tool
+    from tool.framework.batch import batch_tool
     ctx = SimpleNamespace(_tool_execution_lookup={"image_gen": image_gen_tool})
     one = tool_body_timeout(image_gen_tool, {}, ctx)
     total = tool_body_timeout(batch_tool, {"invocations": [{"tool": "image_gen"}] * 7}, ctx)
@@ -247,8 +247,8 @@ def test_composite_deadline_covers_serial_image_budgets():
 
 async def test_generation_and_edits_share_batch_limit_before_any_provider_call(monkeypatch):
     from image.batch_policy import image_batch_limit
-    from tool.batch import BatchArgs, execute as batch
-    from tool.tool import ToolContext
+    from tool.framework.batch import BatchArgs, execute as batch
+    from tool.framework.tool import ToolContext
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "3")
     assert image_batch_limit() == 3
     class Dispatcher:

@@ -11,8 +11,9 @@ import pytest
 from pydantic import ValidationError
 
 from core.config import VideoGenerationConfig, VideoModelConfig
-from tool import video_production, video_providers
-from tool.video_production import (
+from video.tools import production as video_production
+from video.providers import router as video_providers
+from video.tools.production import (
     VideoGenerateArgs,
     VideoInputRef,
     _model_capability_lines,
@@ -206,7 +207,7 @@ def _video_config():
 
 def _selected_preferences(monkeypatch, *, model="MiniMax-H3", resolution="720p", kind="normal", form=None):
     from types import SimpleNamespace
-    from tool import video_model_card
+    from video.tools import model_card as video_model_card
 
     config = _video_config()
     row = SimpleNamespace(kind=kind, parent_id=None, light_production=form)
@@ -607,7 +608,7 @@ def test_the_budget_line_says_what_is_left_not_what_is_spent():
     """"used=50/50" was reported to a person as "50 remaining"."""
     import re
 
-    from tool import video_production
+    from video.tools import production as video_production
 
     source = inspect.getsource(video_production._execute_validate)
     assert "daily_submits_remaining" in source

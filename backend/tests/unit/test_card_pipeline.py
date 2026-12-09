@@ -19,7 +19,7 @@ from question.continuation import apply_answers
 from session.session import create_assistant_message, save_part, update_message_info
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import MAIN_MESSAGES, assistant, card, conversation
-from tool import video_model_card as vmc
+from video.tools import model_card as vmc
 
 
 @pytest.fixture(autouse=True)
@@ -132,7 +132,7 @@ async def test_a_second_switch_waits_for_the_first_card():
     session = await conversation(owner, workspace, main, "净水器宣传片", visibility="private")
     _, ctx = await file_switch(session, owner)
     from core.config import get_config
-    from tool.video_production import _RequestError
+    from video.tools.production import _RequestError
     with pytest.raises(_RequestError, match="already waiting"):
         await vmc.ask_switch(ctx, get_config(), CURRENT, WANTED, picked=False)
 

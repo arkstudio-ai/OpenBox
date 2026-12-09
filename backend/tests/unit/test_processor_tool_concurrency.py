@@ -15,7 +15,7 @@ from agent.hooks import ToolHooks
 from agent.processor import process_step
 from models.message import ToolPartData
 from tests.support.step_binding import step_binding
-from tool.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 
 
 class Args(BaseModel):

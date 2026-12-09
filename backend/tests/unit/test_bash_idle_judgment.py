@@ -7,8 +7,8 @@ import httpx
 import pytest
 
 from sandbox.client import CommandExit, IdleNotification, OutputChunk
-from tool import bash
-from tool.tool import ToolContext
+from tool.builtin import bash
+from tool.framework.tool import ToolContext
 
 
 class CommandStream:

@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 from billing import media
-from tool import image_volcengine as volc
-from tool.image_gen import ImageGenArgs, InputImage, ProviderTarget, StoredImage, _call_provider, execute
-from tool.tool import ToolContext
+from image.providers import volcengine as volc
+from image.tools.generate import ImageGenArgs, InputImage, ProviderTarget, StoredImage, _call_provider, execute
+from tool.framework.tool import ToolContext
 
 MODEL = "doubao-seedream-5-0-pro-260628"
 TARGET = ProviderTarget("volcengine", MODEL, "secret", "https://ark.test/api/v3", 600)
@@ -89,7 +89,7 @@ def _fake_openai(monkeypatch, observed):
         observed["downloaded"] = url
         return _png(1024, 1536)
 
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
     monkeypatch.setattr(image_mod, "_download_generated_url", fake_download)
 
 
@@ -129,7 +129,7 @@ async def test_editing_uses_the_generations_endpoint_with_signed_input_urls(monk
 
 def _execute_env(monkeypatch, observed):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png")
     monkeypatch.setattr(image_mod, "_configured_target", lambda: (TARGET, settings))
@@ -208,7 +208,7 @@ async def test_the_real_sdk_posts_the_body_ark_accepted_in_the_live_runs(monkeyp
     import httpx
     import openai
 
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     seen = []
 

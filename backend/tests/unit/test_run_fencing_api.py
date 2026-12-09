@@ -224,7 +224,7 @@ async def test_a_takeover_refuses_the_old_runs_request_and_dispatch_in_one_state
     from agent import loop
     from agent.context.budget import RequestPrefix
     from agent.driver import LeaseLostError
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     old, ticket, new = await taken_over(monkeypatch)
     ctx = ToolContext(session_id="s1", user_id="u1", _assert_current=old.assert_current,
                       _assert_all_current=old.assert_tool_current)

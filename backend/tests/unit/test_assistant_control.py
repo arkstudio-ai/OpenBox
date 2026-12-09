@@ -606,7 +606,7 @@ async def test_report_only_runtime_cannot_offer_any_task_control():
     from assistant.runtime import authorize_assistant_tool
     from tests.unit.test_assistant_results import result_ready
     from assistant.results import deliver_task_result
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     assert not {'tasks.pause', 'tasks.resume', 'tasks.cancel'} & REPORT_TOOLS
     owner, workspace, main, task, execution_lease, _ = await result_ready()
     await execution_lease.release()

@@ -73,7 +73,7 @@ def _warnings(monkeypatch) -> list[str]:
 async def test_an_empty_query_skips_recall_and_sends_the_same_request(state, no_network, monkeypatch):
     import db.base as database
     from memory import recall_ahead
-    from tool.tool import ToolResult, define_tool
+    from tool.framework.tool import ToolResult, define_tool
 
     from core.config import get_config
 

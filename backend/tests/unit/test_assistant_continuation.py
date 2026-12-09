@@ -22,7 +22,7 @@ from models.message import TextPart, ToolPartData, ToolStatus
 from session.session import create_assistant_message, save_part, update_message_info
 from tests.unit.test_assistant_commands import setup_task
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 QUOTE = "Keep working on this same text task until complete, with at most one followup."
 

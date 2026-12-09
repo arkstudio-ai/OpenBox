@@ -12,8 +12,8 @@ import pytest
 from pydantic import ValidationError
 
 from core.markdown import parse_frontmatter
-import tool.video_production as video_mod
-from tool.video_production import (
+import video.tools.production as video_mod
+from video.tools.production import (
     VideoProviderTarget,
     VideoTranscriptionTarget,
     VideoGenerateArgs,
@@ -29,14 +29,14 @@ from tool.video_production import (
     video_generate_tool,
     video_transcribe_tool,
 )
-from tool.video_providers import provider_route_fingerprint
+from video.providers.router import provider_route_fingerprint
 
 
 async def test_typo_in_frame_id_returns_owned_current_candidates_without_binding():
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
-    from tool.tool import ToolContext
-    from tool.video_production import VideoInputRef, _RequestError, _resolve_open_inputs
+    from tool.framework.tool import ToolContext
+    from video.tools.production import VideoInputRef, _RequestError, _resolve_open_inputs
 
     ctx = ToolContext(user_id="frame-owner", workspace_id="frame-workspace", session_id="frame-run")
     stem = "asset_img_0123456789abcdef0123456789abcde"
@@ -392,7 +392,7 @@ async def test_generation_wait_provider_timeout_returns_running_snapshot(monkeyp
 async def test_generation_control_blocks_fingerprint_mismatch_without_provider_io(
     monkeypatch, action
 ):
-    from tool.video_providers import provider_route_fingerprint
+    from video.providers.router import provider_route_fingerprint
 
     submitted_route = VideoProviderTarget(
         provider="doubao",

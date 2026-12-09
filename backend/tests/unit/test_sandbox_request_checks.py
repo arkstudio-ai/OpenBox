@@ -19,7 +19,7 @@ from tests.unit.test_kernel_turn_sql_budget import (  # noqa: F401
 async def test_a_tool_calls_later_requests_read_only_the_lease(counted, monkeypatch):
     from sandbox.client import SandboxClient
     from session.session import create_user_message, update_session
-    from tool.tool import ToolResult, define_tool
+    from tool.framework.tool import ToolResult, define_tool
 
     async def answer(self, request):
         return httpx.Response(200, json={"exit_code": 0, "stdout": "", "stderr": ""}, request=request)

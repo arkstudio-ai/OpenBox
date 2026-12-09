@@ -29,7 +29,7 @@ from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_results import result_ready
 from tests.unit.test_agent_recovery import _expire
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def runtime(monkeypatch, **limits):
@@ -331,7 +331,7 @@ async def test_deadline_interrupts_retry_after_without_starting_another_attempt(
 
 async def test_compaction_requests_share_the_main_budget_and_cannot_cross_sessions(monkeypatch):
     from agent.context.compaction import _summary_stream, CompactionInterrupted
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     _, owner, _, main, _ = await runtime(monkeypatch, model_requests=1)
     lease = await reserve_run(main.id, owner)
     value = None
@@ -360,7 +360,7 @@ async def test_compaction_requests_share_the_main_budget_and_cannot_cross_sessio
 
 async def test_assistant_tool_hooks_only_apply_to_an_assistant_budget():
     from agent.extensions import current_turn_budget
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     ctx = ToolContext(session_id="other-kind")
     token = current_turn_budget.set(SimpleNamespace(session_id=ctx.session_id))

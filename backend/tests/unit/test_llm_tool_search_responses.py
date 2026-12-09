@@ -22,7 +22,7 @@ from agent.model.native_tool_search import (
 from agent.model import llm as LLM
 from agent.tools.exposure import ExposurePlan, build_eligible_catalog
 from session.internal_parts import ProviderCapabilityBinding
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 from tool.framework.step_exposure import StepExposure
 
 

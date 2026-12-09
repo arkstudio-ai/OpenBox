@@ -287,7 +287,7 @@ async def test_a_run_ended_by_an_error_records_its_end_after_its_step_and_tool_f
     the run's task is cancelled while its tool runs (``_on_run_cancelled``).
     """
     from pydantic import BaseModel
-    from tool.tool import ToolResult, define_tool
+    from tool.framework.tool import ToolResult, define_tool
 
     class LabelArgs(BaseModel):
         label: str

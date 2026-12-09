@@ -20,7 +20,7 @@ from core.config import AgentTuningConfig, ModelConfig, OpenBoxConfig
 from light import persona
 from light.plugin import LightPromptPlugin
 from tests.unit.test_durable_questions import state  # noqa: F401
-from tool import registry
+from tool.framework import registry
 
 MODEL = "openai/qwen3.8-max"
 #: One or more model ids per former prompt family; production's default chat model was qwen's.

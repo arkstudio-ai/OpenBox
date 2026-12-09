@@ -75,7 +75,7 @@ async def test_the_cut_attempt_and_the_retry_are_both_recorded(state, monkeypatc
 
 async def test_an_error_event_carries_the_usage_it_was_charged_for(monkeypatch):
     from agent.model import llm
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     async def admitted(ctx):
         return None

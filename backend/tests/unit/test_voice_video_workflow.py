@@ -497,7 +497,7 @@ async def test_image_timeout_is_reported_as_read_failure_without_partial_descrip
 async def test_builtin_skill_exposes_runtime_paths_without_claiming_other_host_files_are_readable(tmp_path):
     from dataclasses import replace
     from skill.providers.host import HostFilesystemSkillProvider
-    from tool import skill_tool
+    from skill import skill_tool
     from skill.provider import ScopeKey, skill_registry_for
     registry = skill_registry_for(None)
     snapshot = await registry.snapshot(ScopeKey())

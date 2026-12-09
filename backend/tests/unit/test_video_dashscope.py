@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from core.config import VideoModelConfig, ProviderConfig
-from tool import video_providers as providers
+from video.providers import router as providers
 
 
 @pytest.fixture

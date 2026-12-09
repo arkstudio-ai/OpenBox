@@ -19,7 +19,7 @@ from db.repository.preference_repo import PgPreferenceRepo
 from memory import service as memories
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import quiet_runtime  # noqa: F401
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 from voice import prompt as voice_prompt
 from voice.prompt import FRONT, FrontFacts, front_instructions
 

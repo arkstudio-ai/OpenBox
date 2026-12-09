@@ -34,7 +34,7 @@ from tests.unit.test_processor_tool_concurrency import (  # noqa: F401 - process
     tool_events,
     tool_info,
 )
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 from tests.support.step_binding import step_binding
 
 BUDGET_MESSAGE = "个人助理本轮达到工具调用次数上限，已停止。"

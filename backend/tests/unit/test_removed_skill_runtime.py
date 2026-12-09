@@ -3,7 +3,7 @@
 from api.sessions import PromptBody
 from db.models.message import Message
 from main import create_app
-from tool.registry import list_tools, register_builtin_tools
+from tool.framework.registry import list_tools, register_builtin_tools
 
 
 def test_retired_routes_are_not_mounted():

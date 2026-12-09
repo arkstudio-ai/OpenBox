@@ -44,7 +44,7 @@ def test_picker_never_offers_what_the_submit_path_would_refuse(monkeypatch):
 def test_hidden_models_are_omitted_from_the_picker_but_can_resolve_existing_jobs():
     from api.metadata import _model_tiers, _video_models
     from core.config import OpenBoxConfig
-    from tool.video_providers import resolve_route
+    from video.providers.router import resolve_route
 
     hidden = ["doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "video-sd-1080p-pro"]
     config = OpenBoxConfig(

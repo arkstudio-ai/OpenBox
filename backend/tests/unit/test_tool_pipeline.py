@@ -16,7 +16,7 @@ import main
 from agent import extensions as ext
 from assistant.budget import AssistantBudgetExceeded
 from assistant.scheduling import TaskHold, TaskSchedulingHeld
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 from tests.unit.test_durable_questions import state  # noqa: F401
 
 
@@ -289,7 +289,7 @@ async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child
     from db.base import get_db_session
     from db.models.message import Message
     from question.runtime import now
-    from tool.batch import batch_tool
+    from tool.framework.batch import batch_tool
 
     async def held(args, ctx):
         raise TaskSchedulingHeld(TaskHold("task", "paused", 1))
@@ -326,7 +326,7 @@ async def test_batch_reraises_a_stage_refusal_instead_of_reporting_it_as_a_child
 
 
 def test_builtin_tools_come_from_the_catalog_then_the_packs(monkeypatch):
-    from tool import registry as tool_registry
+    from tool.framework import registry as tool_registry
 
     production = main._build_kernel_extensions(None)
     catalogs = {catalog.name: catalog for catalog in production.tool_catalogs}
@@ -480,7 +480,7 @@ def _hooks():
 
 
 def _plain_tool():
-    from tool.tool import ToolInfo
+    from tool.framework.tool import ToolInfo
 
     async def body(args, ctx):
         return ToolResult(title="plain", output="plain")
@@ -512,7 +512,7 @@ async def test_a_batch_child_runs_each_stage_once(state, counted):
     from db.base import get_db_session
     from db.models.message import Message
     from question.runtime import now
-    from tool.batch import batch_tool
+    from tool.framework.batch import batch_tool
     async with get_db_session() as db:
         db.add(Message(id="m-batch", session_id="s1", user_id="u1", role="assistant", created_at=now()))
     ctx = ToolContext(session_id="s1", user_id="u1", message_id="m-batch", part_id="part-batch")

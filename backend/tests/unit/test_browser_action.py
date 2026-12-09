@@ -21,10 +21,10 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_resource_control import resource  # noqa: F401
 from tests.unit.test_assistant_resource_gateway import gateway, new_tool_call  # noqa: F401
 from tests.unit.test_assistant_sandbox_tool_scope import dispatch
-from tool.bash import bash_tool
-from tool.browser_action import BrowserActionArgs, _script_command, browser_action_tool, execute
-from tool.tool import ToolContext
-from tool.view_image import view_image_tool
+from tool.builtin.bash import bash_tool
+from tool.builtin.browser_action import BrowserActionArgs, _script_command, browser_action_tool, execute
+from tool.framework.tool import ToolContext
+from tool.builtin.view_image import view_image_tool
 
 
 @pytest.fixture
@@ -317,7 +317,7 @@ async def test_insufficient_or_unverified_lease_never_dispatches_browser_action(
 
 
 async def test_whole_sequence_deadline_stops_work_before_lease_expiration(browser_run, monkeypatch):
-    import tool.browser_action as browser
+    import tool.builtin.browser_action as browser
     ctx, sent, control = browser_run
     entered = asyncio.Event()
 
@@ -335,8 +335,8 @@ async def test_whole_sequence_deadline_stops_work_before_lease_expiration(browse
 
 
 def test_declared_lease_exceeds_all_execution_and_cleanup_budgets():
-    import tool.browser_action as browser
-    from tool.tool import tool_body_timeout
+    import tool.builtin.browser_action as browser
+    from tool.framework.tool import tool_body_timeout
     assert browser._LEASE_TTL > tool_body_timeout(browser_action_tool, {}, ToolContext()) + 3
     assert browser._SEQUENCE_TIMEOUT + browser._LEASE_CLEANUP_MARGIN < browser._LEASE_TTL
     assert 30 + browser._SEQUENCE_TIMEOUT + browser._LEASE_CLEANUP_MARGIN < browser._BODY_TIMEOUT
@@ -388,7 +388,7 @@ def test_real_browser_catalogue_budget_keeps_required_children(monkeypatch, memo
     from agent.agent import get_agent
     from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
     from agent.tools.exposure_budget import apply_exposure_budget
-    from tool import registry
+    from tool.framework import registry
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
     tools = registry.get_tools_for_agent(get_agent("build").tools)

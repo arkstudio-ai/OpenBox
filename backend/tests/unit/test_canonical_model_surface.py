@@ -319,7 +319,7 @@ def test_tool_schema_digest_supports_runtime_tool_info_deterministically():
     from pydantic import BaseModel, Field
 
     from tool.framework.permission_subjects import PermissionSubjects
-    from tool.tool import ToolInfo, ToolResult
+    from tool.framework.tool import ToolInfo, ToolResult
 
     class Args(BaseModel):
         path: str = Field(description="路径😀")

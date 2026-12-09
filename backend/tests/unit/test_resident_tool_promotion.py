@@ -10,7 +10,7 @@ from agent.extensions import KernelExtensions, use
 from agent.tools.intent_packs import IntentToolPack, ResidentCandidate, registered_resident_candidates
 from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
 from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 
 
 class _Args(BaseModel):

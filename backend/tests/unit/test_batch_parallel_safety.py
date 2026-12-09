@@ -3,9 +3,9 @@
 import pytest
 from pydantic import BaseModel
 
-from tool.batch import BatchArgs, Invocation, execute as execute_batch
-from tool.computer import computer_tool
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.batch import BatchArgs, Invocation, execute as execute_batch
+from tool.builtin.computer import computer_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.trajectory_producer_support import recording_spool  # noqa: F401
 
@@ -61,7 +61,7 @@ async def test_batch_length_is_validated_before_any_child_dispatch(count):
 
 @pytest.mark.asyncio
 async def test_generic_batch_rejects_computer(state, monkeypatch):
-    import tool.registry as registry
+    import tool.framework.registry as registry
 
     monkeypatch.setitem(registry._tools, "computer", computer_tool)
     ctx = await _batch_ctx(available_tools=frozenset({"batch", "computer"}))
@@ -79,7 +79,7 @@ async def test_generic_batch_rejects_computer(state, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_nested_tool_cannot_escape_agent_allowlist(state, monkeypatch):
-    import tool.registry as registry
+    import tool.framework.registry as registry
 
     called = False
 
@@ -108,7 +108,7 @@ async def test_nested_tool_cannot_escape_agent_allowlist(state, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_nested_tool_runs_permission_callback(state, monkeypatch):
-    import tool.registry as registry
+    import tool.framework.registry as registry
     from agent.hooks import ToolHooks
 
     called = False
@@ -144,7 +144,7 @@ async def test_nested_tool_runs_permission_callback(state, monkeypatch):
 
 
 async def test_nested_pause_propagates_to_the_parent_execution(state, monkeypatch):
-    import tool.registry as registry
+    import tool.framework.registry as registry
     from assistant.scheduling import TaskHold, TaskSchedulingHeld
 
     async def interrupted(_args, _ctx):

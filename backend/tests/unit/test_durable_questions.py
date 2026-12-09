@@ -429,7 +429,7 @@ async def test_forget_card_changes_nothing_unless_confirmed_on_the_shown_memory(
 async def test_forget_tool_asks_on_a_card_and_refuses_unknown_memories(state, decision):
     from memory import service as memories
     from memory.tools import MemoryForgetArgs, execute_memory_forget
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     note = await memories.create_note(user_id="u1", workspace_id="w1", project_id="p1", summary="用户对菠萝过敏。")
     ctx = ToolContext(user_id="u1", workspace_id="w1", project_id="p1", session_id="s1", message_id="m-p9", part_id="p9")
     missing = await execute_memory_forget(MemoryForgetArgs(memory_id="mem_missing"), ctx)
@@ -499,8 +499,8 @@ async def test_real_tool_processor_suspends_and_resumes_from_saved_result(state,
     from agent.hooks import ToolHooks
     from permission.permission import Rule
     from session.session import create_assistant_message, create_user_message
-    from tool.question_tool import question_tool
-    from tool.tool import ToolContext, ToolResult, define_tool
+    from tool.builtin.question_tool import question_tool
+    from tool.framework.tool import ToolContext, ToolResult, define_tool
     from pydantic import BaseModel
     class EffectArgs(BaseModel):
         label: str
@@ -696,7 +696,7 @@ async def test_complete_loop_releases_wait_and_new_worker_continues_with_answer(
     from agent.tools.resolution import ResolvedStepTools
     from core.config import get_config
     from session.session import create_user_message, get_messages
-    from tool.question_tool import question_tool
+    from tool.builtin.question_tool import question_tool
     config = get_config().model_copy(deep=True)
     config.tool_exposure.mode = "legacy_eager"
     config.model = "openai/gpt-4o"

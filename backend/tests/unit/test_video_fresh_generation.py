@@ -16,8 +16,9 @@ from db.models.project import Project
 from db.models.user import User
 from db.models.video_job import VideoJob
 from db.models.workspace import Workspace
-from tool import video_production as vp, video_providers as providers
-from tool.tool import ToolContext
+from video.tools import production as vp
+from video.providers import router as providers
+from tool.framework.tool import ToolContext
 
 
 async def _context():
@@ -113,7 +114,7 @@ async def test_original_job_recovers_after_switching_new_submissions_to_another_
     # The Agent always loads a Skill through its step's scoped catalogue; the
     # host registry here is the one production builds without a desktop.
     from skill.provider import ScopeKey, create_default_skill_registry
-    from tool.skill_tool import build_skill_tools_with_listing
+    from skill.skill_tool import build_skill_tools_with_listing
     skill, _ = await build_skill_tools_with_listing(
         None, [], scope_key=ScopeKey(user_id=ctx.user_id, project_id=ctx.project_id),
         registry=create_default_skill_registry(),
@@ -270,12 +271,12 @@ async def test_legacy_copied_output_is_reported_as_reused_not_regenerated(genera
 
 
 async def test_attach_returns_owned_existing_asset_without_generating(generation, monkeypatch):
-    from tool.tool import ToolResult
+    from tool.framework.tool import ToolResult
     ctx = await _context()
     first = await vp.execute_generate(generation.args, ctx)
     old = await _complete(first, ctx)
     attached = AsyncMock(return_value=ToolResult(title="Video attached", output="asset_id=" + old.output_asset_id))
-    monkeypatch.setattr("tool.asset_delivery.attach_owned_asset", attached)
+    monkeypatch.setattr("assets.agent_tools.delivery.attach_owned_asset", attached)
     result = await vp.execute_generate(vp.VideoGenerateArgs(action="attach", job_id=old.id), ctx)
     assert "new_generation=false" in result.output
     assert attached.await_args.args[0].id == old.output_asset_id

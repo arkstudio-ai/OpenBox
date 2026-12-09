@@ -412,7 +412,7 @@ async def test_tool_source_edit_is_not_retroactive_and_private_legacy_routes_are
 @pytest.mark.parametrize("operation", ["schedules.create", "schedules.update", "schedules.run"])
 async def test_report_only_cannot_write_schedules(operation):
     from tests.unit.assistant_helpers import prepare_report
-    from tool.assistant_tools import assistant_tools
+    from assistant.tools.catalog import assistant_tools
     ctx, lease, *_ = await prepare_report()
     try:
         tool = next(item for item in assistant_tools if item.id == operation)

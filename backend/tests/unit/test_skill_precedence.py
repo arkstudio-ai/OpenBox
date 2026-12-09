@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from skill.provider import ScopeKey, SkillCandidate, SkillDefinition, SkillProviderSnapshot, SkillRegistry
-from tool.skill_tool import build_skill_tools_with_listing
+from skill.skill_tool import build_skill_tools_with_listing
 
 ALICE = ScopeKey(user_id="alice", project_id="p1", workdir="/workspace/p1")
 

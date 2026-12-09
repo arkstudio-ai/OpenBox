@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from agent.model import llm
 from agent.extensions import KernelExtensions, _NullCallWrapper, use
 from tool.framework.permission_subjects import PermissionSubjects
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 from tool.framework.step_exposure import StepExposure
 
 GOLDEN = Path(__file__).resolve().parents[1] / "fixtures" / "model_adapter_wire.json"

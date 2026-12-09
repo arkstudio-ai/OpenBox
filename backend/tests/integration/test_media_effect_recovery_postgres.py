@@ -23,7 +23,7 @@ async def test_upgrade_restores_image_admission_from_owned_effect_without_moving
     from db.models.billing import UsageEvent
     from db.models.external_effect import ExternalEffect
     from tests.unit.test_image_gen import _seed_image_run
-    from tool.image_gen import ImageGenArgs, execute
+    from image.tools.generate import ImageGenArgs, execute
 
     migration = import_module("db.migrations.versions.cb24e8a7d319_media_admission_time")
     user, lease, context = await _seed_image_run("upgrade")

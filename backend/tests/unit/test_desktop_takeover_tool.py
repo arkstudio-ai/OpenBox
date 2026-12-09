@@ -8,7 +8,7 @@ back as three distinct instructions for the model.
 """
 import pytest
 
-from tool.desktop_takeover import (
+from platforms.desktop.takeover_tool import (
     ANSWER_ABANDON,
     ANSWER_DONE,
     ANSWER_SKIP,
@@ -16,7 +16,7 @@ from tool.desktop_takeover import (
     desktop_takeover_tool,
     execute,
 )
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 USER = "01MREALUSER"
 
@@ -50,7 +50,7 @@ def _ctx(sandbox=object()) -> ToolContext:
 def test_tool_is_registered_for_the_build_agent_and_the_browser_pack():
     from agent.agent import AGENTS
     from agent.tools.intent_packs import registered_intent_packs
-    from tool.registry import get_tool, register_builtin_tools
+    from tool.framework.registry import get_tool, register_builtin_tools
 
     register_builtin_tools()
     assert get_tool("desktop_takeover") is not None

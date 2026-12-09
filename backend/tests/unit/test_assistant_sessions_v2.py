@@ -40,8 +40,8 @@ from question import question as q
 from session.session import create_assistant_message, create_session, save_part, update_message_info
 from tests.unit.test_assistant_api import client_for
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.assistant_tools import assistant_tools
-from tool.tool import ToolContext
+from assistant.tools.catalog import assistant_tools
+from tool.framework.tool import ToolContext
 
 TOOLS = {tool.id: tool for tool in assistant_tools}
 CALLS = count(1)

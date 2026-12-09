@@ -13,7 +13,7 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_pending import pause, saved_request
 from tests.unit.test_assistant_placement import counts, prepare, quiet  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import card, main_turn, tool_call
-from tool.assistant_tools import SubmitArgs
+from assistant.tools.catalog import SubmitArgs
 
 
 PROPOSAL = {"project_name": "短视频运营", "question": "这项视频任务放在短视频运营项目里，可以吗？"}

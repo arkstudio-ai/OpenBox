@@ -18,7 +18,7 @@ from agent.context import pressure as context_pressure
 from agent.agent import AgentDef
 from agent.processor import StepOutcome, process_step
 from agent.model.retry import ContextOverflowError, RetryableError
-from tool.tool import ToolResult
+from tool.framework.tool import ToolResult
 from tool.framework.step_exposure import StepExposure
 from tests.support.step_binding import step_binding
 
@@ -796,7 +796,7 @@ async def test_native_reveal_is_committed_in_order_before_response_local_executi
     from agent.model.native_tool_search import NativeCapabilityKey, build_openai_responses_native_plan
     from agent.tools.exposure import ExposurePlan, build_eligible_catalog
     from session.internal_parts import ProviderCapabilityBinding
-    from tool.tool import ToolContext, ToolInfo
+    from tool.framework.tool import ToolContext, ToolInfo
     import session.internal_parts as internal
 
     async def execute(args, ctx):

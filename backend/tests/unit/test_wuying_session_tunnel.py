@@ -140,7 +140,7 @@ async def test_shutdown_closes_inflight_connections_and_children(tmp_path):
 async def test_sandbox_disconnect_reports_unknown_outcome_without_recreating_or_retrying(monkeypatch):
     from types import SimpleNamespace
     from agent.hooks import ToolHooks
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     calls = 0
     hooks = ToolHooks("session", "user")
 

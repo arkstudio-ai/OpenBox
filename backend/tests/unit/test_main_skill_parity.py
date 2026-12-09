@@ -6,8 +6,8 @@ import pytest
 
 from agent.tools.resolution import resolve_step_tools
 from project.workspace import user_scope_for_identity
-from tool.skill_tool import SkillArgs, skill_tool
-from tool.tool import ToolContext
+from skill.skill_tool import SkillArgs, skill_tool
+from tool.framework.tool import ToolContext
 
 
 class Catalogue:

@@ -106,8 +106,8 @@ async def _owner_with_clips(durations: list[float], *, audio: list[bool]):
 
 
 async def test_one_batch_is_one_charge_by_total_minutes(monkeypatch):
-    from tool import footage_analyze as fa
-    from tool.tool import ToolContext
+    from video.tools import footage_analyze as fa
+    from tool.framework.tool import ToolContext
 
     user, session, ids = await _owner_with_clips([15, 15, 15, 15, 15], audio=[True, True, False, False, False])
     heard: list[str] = []
@@ -167,8 +167,8 @@ async def test_exact_footage_frames_are_owned_image_assets(monkeypatch):
 
     import httpx
 
-    from tool.footage_analyze import FootageAnalyzeArgs, execute
-    from tool.tool import ToolContext
+    from video.tools.footage_analyze import FootageAnalyzeArgs, execute
+    from tool.framework.tool import ToolContext
 
     user, session, [clip] = await _owner_with_clips([5], audio=[False])
     _, _, [foreign] = await _owner_with_clips([5], audio=[False])
@@ -241,15 +241,15 @@ def test_footage_skill_and_entry_ship():
 
 @pytest.mark.parametrize("duration,expected", [(3, 6), (8, 6), (15, 10), (60, 16)])
 def test_frame_times_spread_over_the_clip(duration, expected):
-    from tool.footage_analyze import _frame_times
+    from video.tools.footage_analyze import _frame_times
     times = _frame_times(duration)
     assert len(times) == expected and 0 < times[0] < times[-1] < duration
 
 
 async def test_a_clip_read_on_upload_is_not_read_again(monkeypatch):
     """Clips on a 你拍我剪 page are read as they land; the tool then only collects."""
-    from tool import footage_analyze as fa
-    from tool.tool import ToolContext
+    from video.tools import footage_analyze as fa
+    from tool.framework.tool import ToolContext
 
     user, session, ids = await _owner_with_clips([15, 15], audio=[True, False])
     calls = {"asr": 0, "vision": 0}
@@ -317,7 +317,7 @@ def test_cutting_words_and_clips_open_the_video_tools():
 
 
 def test_picture_replies_are_read_despite_fences_prose_and_trailing_commas():
-    from tool.footage_analyze import parse_picture
+    from video.tools.footage_analyze import parse_picture
     reply = '好的，下面是结果：\n```json\n{"subject": "门头", "segments": [{"from_sec": 0, "to_sec": 3,},],}\n```'
     assert parse_picture(reply) == {"subject": "门头", "segments": [{"from_sec": 0, "to_sec": 3}]}
     with pytest.raises(ValueError):
@@ -329,7 +329,7 @@ def test_picture_replies_are_read_despite_fences_prose_and_trailing_commas():
 async def test_a_hung_picture_reading_is_asked_again_and_the_first_answer_wins():
     import asyncio
 
-    from tool.footage_analyze import FootageRefusal, first_answer
+    from video.tools.footage_analyze import FootageRefusal, first_answer
 
     calls = []
 
@@ -460,7 +460,7 @@ async def test_a_watched_cut_wakes_its_chat_once_it_settles(monkeypatch):
 
     monkeypatch.setattr(cr, "WATCH_INTERVAL_SECONDS", 0)
     monkeypatch.setattr("db.base.get_db_session", lambda: _Db())
-    monkeypatch.setattr("tool.video_compose.poll_compose_job", fake_poll)
+    monkeypatch.setattr("video.tools.compose.poll_compose_job", fake_poll)
     monkeypatch.setattr(cr, "_session_busy", not_busy)
     monkeypatch.setattr(cr, "wake_for", fake_wake)
     await cr._watch("video_w1")
@@ -557,7 +557,7 @@ def test_an_audio_bed_names_one_source():
 
 
 async def test_compose_fills_a_library_tracks_length_and_refuses_an_unknown_one():
-    from tool.video_compose import ComposeRefusal, _resolve_shot_assets
+    from video.tools.compose import ComposeRefusal, _resolve_shot_assets
     from video.timeline import Timeline
 
     class Ctx:
@@ -631,7 +631,7 @@ async def test_compose_passes_a_voiceover_through_asset_resolution():
     """2026-11-05 light-test: every timeline with a 旁白 failed submit with "operation failed" — the
     resolver read ``item.asset`` (None) of the voiceover as an OSS reference; the agent then dropped the
     narration the owner had just approved."""
-    from tool.video_compose import _resolve_shot_assets
+    from video.tools.compose import _resolve_shot_assets
     from video.timeline import Timeline
 
     class Ctx:
@@ -695,8 +695,8 @@ async def test_simultaneous_video_probes_share_one_throttled_ims_request(monkeyp
 
 
 async def test_footage_analysis_refuses_a_chat_model_without_image_input(monkeypatch):
-    from tool.footage_analyze import FootageAnalyzeArgs, execute
-    from tool.tool import ToolContext
+    from video.tools.footage_analyze import FootageAnalyzeArgs, execute
+    from tool.framework.tool import ToolContext
 
     def gate(*_args, **_kwargs):
         raise AssertionError("nothing is read or charged for a model that cannot see the clips")

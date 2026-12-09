@@ -13,8 +13,8 @@ from db.models.billing import CreditBalance
 from db.models.session import Session as SessionRow
 from db.models.video_job import VideoJob
 from tests.unit.test_v1_routes import _session, client, default_config, key_identity, seed_scope  # noqa: F401
-from tool import video_production as vp
-from tool.tool import ToolContext
+from video.tools import production as vp
+from tool.framework.tool import ToolContext
 
 
 pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
@@ -192,7 +192,7 @@ async def test_gate_only_bites_on_the_confirming_option_and_marks_confirmation(d
 
 def test_legacy_question_projection_survives_but_new_tool_schema_omits_quotes():
     from api.v1 import public
-    from tool.question_tool import QuestionArgs
+    from tool.builtin.question_tool import QuestionArgs
 
     card = {"question": "报价", "header": "分镜", "kind": "plan_confirm",
             "options": [{"label": "可以", "estimated_credits": "233.1"}, {"label": "改"}]}

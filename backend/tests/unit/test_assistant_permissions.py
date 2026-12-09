@@ -29,7 +29,7 @@ from session.session import create_assistant_message, save_part
 from tests.support import runs
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_steering import running
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 ARGS = {"file_path": "review/report.txt"}
 

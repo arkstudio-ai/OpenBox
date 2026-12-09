@@ -18,7 +18,7 @@ from agent.tools.exposure import (
     step_executable_ids,
 )
 from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 
 
 class Args(BaseModel):

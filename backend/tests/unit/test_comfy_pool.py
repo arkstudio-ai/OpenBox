@@ -8,7 +8,9 @@ import pytest
 
 from core.config import OpenBoxConfig, _apply_env_overrides
 from light import h3_recipes, production_form as forms, remake_case, video_tiers
-from tool import comfy_pool, video_comfyui as h3, video_providers
+from video.providers import comfy_pool
+from video.providers import comfyui as h3
+from video.providers import router as video_providers
 
 
 @pytest.fixture
@@ -132,7 +134,7 @@ def test_workbench_mixed_references_feed_original_sampler_and_both_frame_guides(
 @pytest.mark.asyncio
 async def test_pool_status_allows_publication_time_then_flags_missing_task(monkeypatch):
     from datetime import timedelta
-    from tool import video_production
+    from video.tools import production as video_production
 
     async def missing(*args):
         return {"status": "in_progress", "comfy_unseen": True}

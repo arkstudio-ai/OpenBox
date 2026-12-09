@@ -639,10 +639,10 @@ def test_dispatch_cas_keeps_all_caller_identity_values_bound_on_sqlite_and_postg
 @pytest.mark.asyncio
 async def test_image_adapter_runs_prepare_receipt_and_projection_end_to_end(monkeypatch):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
     from db.models.file_asset import FileAsset
-    from tool.image_gen import ImageGenArgs, ProviderTarget, StoredImage
-    from tool.tool import ToolContext
+    from image.tools.generate import ImageGenArgs, ProviderTarget, StoredImage
+    from tool.framework.tool import ToolContext
 
     user, project, session, lease, fence = await _seed("image-e2e")
     # A single OSS/materialization phase may exceed the normal effect TTL.

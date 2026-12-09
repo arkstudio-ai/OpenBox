@@ -58,7 +58,7 @@ def test_the_sandbox_hands_tools_its_protocols_and_nothing_else_of_the_client():
     """The type is the guard: what a tool reaches through ctx.files and ctx.processes."""
     from sandbox.client import SandboxClient
     from sandbox.plugin import SandboxExecutionSpace
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     def protocol(cls):
         return {name for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}

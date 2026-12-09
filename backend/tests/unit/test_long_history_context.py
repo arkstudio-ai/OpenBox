@@ -21,7 +21,7 @@ from session.session import get_messages, get_session
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.test_full_history import _seed
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
-from tool.tool import ToolResult, define_tool
+from tool.framework.tool import ToolResult, define_tool
 
 
 USER = {"user_id": "u1", "workspace_id": "w1"}
@@ -153,7 +153,7 @@ async def test_legacy_bootstrap_does_not_exhaust_the_database_bind_limit(state):
 async def test_ask_answer_after_200_turns_reaches_the_resumed_model_once(state, long_chat, monkeypatch):
     from api import questions
     from question.continuation import QuestionContinuationWorker
-    from tool.question_tool import question_tool
+    from tool.builtin.question_tool import question_tool
 
     await _seed("s1", "u1", turns=201)
     long_chat.tools["question"] = question_tool

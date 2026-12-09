@@ -25,7 +25,7 @@ from db.models.billing import CreditBalance, CreditLedger, PaymentOrder, UsageEv
 from db.models.message import Message
 from db.repository.user_repo import PgUserRepo
 from session.session import create_session
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")

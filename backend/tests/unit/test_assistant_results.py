@@ -68,7 +68,7 @@ async def test_stopping_after_publish_refusal_is_not_business_success(last_actio
 @pytest.mark.parametrize("verified", [False, True])
 async def test_browser_fallback_needs_a_matching_receipt_before_success(verified):
     from assistant.follow_through import unverified_publication
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     outcomes = [("desktop_publish", {"action":"publish", "asset_id":"video-a"},
         {"error":True, "refused":True, "job_id":"pub-a", "business_outcome":"failed", "business_target":"video-a"}),
         ("browser_action", {"script":"await page.getByText('Publish').click()"}, {})]

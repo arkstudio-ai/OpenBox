@@ -42,9 +42,9 @@ from session.internal_parts import (
     get_valid_revealed_ids,
 )
 from session.session import create_assistant_message
-from tool.batch import batch_tool
-from tool.capability_search import capability_search_tool, execute_capability_search
-from tool.tool import ToolContext, ToolInfo, ToolResult, define_tool
+from tool.framework.batch import batch_tool
+from tool.framework.capability_search import capability_search_tool, execute_capability_search
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult, define_tool
 from tool.framework.step_exposure import StepExposure
 from tests.support.step_binding import runtime_binding
 
@@ -280,7 +280,7 @@ async def test_typed_search_commit_materializes_next_step_and_survives_the_third
         target_calls.append(args.value)
         return ToolResult(title="target", output=args.value)
 
-    from tool.batch import batch_tool
+    from tool.framework.batch import batch_tool
     target_id = "hidden_report"
     alias = "wire_report"
     tools = {
@@ -494,7 +494,7 @@ async def test_hidden_exact_case_and_fuzzy_guesses_never_reach_the_executor(
 async def test_batch_cannot_escape_from_executable_ids_to_a_hidden_catalogue_tool(
     monkeypatch,
 ):
-    from tool import registry
+    from tool.framework import registry
 
     user_id, session_id, parent_id = await _seed_scope()
     executed: list[dict] = []
@@ -766,7 +766,7 @@ async def test_signal_planner_and_local_search_perform_zero_sandbox_http(monkeyp
     )
     # Invoke the reviewed local executor directly; the registered ToolInfo
     # wrapper is exercised by the process_step tests above.
-    from tool.capability_search import CapabilitySearchArgs
+    from tool.framework.capability_search import CapabilitySearchArgs
 
     result = await execute_capability_search(
         CapabilitySearchArgs(names=["hidden_report"]), ctx

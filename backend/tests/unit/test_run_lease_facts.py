@@ -26,7 +26,7 @@ from question import runtime
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from tests.unit.test_run_fencing_api import acting_as, emitted, loop_harness, statements  # noqa: F401
 from tests.unit.test_run_fencing_api import facts as trace_facts
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 MIGRATION = "db.migrations.versions.rl7c4e1a9d35_run_facts_on_driver"
 NO_FACTS = (None, None, False)

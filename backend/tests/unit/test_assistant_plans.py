@@ -26,8 +26,8 @@ from session.session import create_assistant_message, save_part, update_message_
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_steering import running
-from tool.plan import PlanExitArgs, execute_exit, plan_enter_tool, plan_exit_tool, upsert_plan_part
-from tool.tool import ToolContext
+from tool.builtin.plan import PlanExitArgs, execute_exit, plan_enter_tool, plan_exit_tool, upsert_plan_part
+from tool.framework.tool import ToolContext
 
 PLAN = "# Exact plan\n\n1. Save a blue report.\n2. Keep the original source.\n"
 
@@ -282,7 +282,7 @@ async def test_revision_draft_cannot_overwrite_the_previous_review_snapshot():
 @pytest.mark.parametrize("changed_after_step", [False, True])
 async def test_plan_entry_review_and_execution_complete_one_task_after_restarts(monkeypatch, changed_after_step):
     from agent.tools.resolution import ResolvedStepTools
-    from tool.tool import ToolResult, define_tool
+    from tool.framework.tool import ToolResult, define_tool
     config = _loop_config()
     config.permission = {"*": "allow"}
     _patch_real_loop_runtime(monkeypatch, config=config, process_step=processor.process_step)

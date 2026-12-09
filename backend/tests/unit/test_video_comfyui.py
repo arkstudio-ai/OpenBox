@@ -7,9 +7,11 @@ import pytest
 from api.metadata import _model_tiers, _video_models
 from core.config import OpenBoxConfig, _apply_env_overrides
 from light import production_form, video_tiers
-from tool import video_comfyui as h3, video_providers, video_template
-from tool.video_production import resolve_spoken_line
-from tool.video_providers import VideoRequestError
+from video.providers import comfyui as h3
+from video.providers import router as video_providers
+from video import storyboard_template as video_template
+from video.tools.production import resolve_spoken_line
+from video.providers.router import VideoRequestError
 
 
 @pytest.mark.asyncio
@@ -118,7 +120,7 @@ def test_creator_trial_automatically_gets_the_effective_h3_guidance(model, chann
 def test_gallery_resolves_promotional_artwork_from_current_form_and_cuts_it_in_ims():
     from light import remake_case
     from light.mode import LightError
-    from tool import light_gallery as gallery
+    from light.tools import gallery
 
     frames = gallery.Shot(duration=8, reference="gallery_first_and_last", prompt="Animate the lamp from the pond.")
     motion = gallery.Shot(duration=7, reference="motion", prompt="Follow the motion of the original camera.")
@@ -157,8 +159,10 @@ def test_gallery_resolves_promotional_artwork_from_current_form_and_cuts_it_in_i
 async def test_gallery_streams_child_job_progress_and_keeps_it_in_the_result(monkeypatch, failed_shot):
     from core import oss
     from light import production, remake
-    from tool import light_gallery as gallery, video_compose, video_production
-    from tool.tool import ToolContext, ToolResult
+    from light.tools import gallery
+    from video.tools import compose as video_compose
+    from video.tools import production as video_production
+    from tool.framework.tool import ToolContext, ToolResult
 
     plan = gallery.Plan(shots=[
         gallery.Shot(duration=7, reference=reference, prompt="Follow the action and framing of the reference.")
@@ -228,8 +232,9 @@ async def test_gallery_streams_child_job_progress_and_keeps_it_in_the_result(mon
 @pytest.mark.asyncio
 async def test_gallery_waits_for_the_original_job_past_the_standard_video_deadline(monkeypatch):
     from light import remake
-    from tool import light_gallery, video_production
-    from tool.tool import ToolContext, ToolResult
+    from light.tools import gallery as light_gallery
+    from video.tools import production as video_production
+    from tool.framework.tool import ToolContext, ToolResult
 
     times = iter([0, remake.MAX_VIDEO_WAIT + 60])
     monkeypatch.setattr(remake, "time", SimpleNamespace(monotonic=lambda: next(times)))
@@ -519,7 +524,7 @@ def test_token_pinned_to_proxy_and_output_path(monkeypatch):
 
 
 def test_direct_route_uses_its_token_file_and_scoped_ca(monkeypatch, tmp_path):
-    from tool.video_production import _model_capability_lines
+    from video.tools.production import _model_capability_lines
 
     endpoint = "https://comfy.example:31876"
     token_file = tmp_path / "api.token"

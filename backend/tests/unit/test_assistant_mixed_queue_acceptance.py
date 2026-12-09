@@ -25,7 +25,7 @@ from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_report_recovery_acceptance import _execution_facts
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def test_busy_mixed_queue_keeps_fair_read_only_report_retries(monkeypatch, record_property):

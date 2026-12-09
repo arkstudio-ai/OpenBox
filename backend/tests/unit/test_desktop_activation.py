@@ -417,7 +417,7 @@ async def test_real_agent_loop_can_reply_without_sandbox(account, monkeypatch, u
 
 async def test_sandbox_tool_is_normal_error_but_non_sandbox_tool_still_runs(account):
     from pydantic import BaseModel
-    from tool.tool import ToolContext, ToolResult, define_tool
+    from tool.framework.tool import ToolContext, ToolResult, define_tool
     class Args(BaseModel):
         pass
     executor = AsyncMock(return_value=ToolResult(output="ok"))

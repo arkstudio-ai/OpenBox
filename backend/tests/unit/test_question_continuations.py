@@ -149,7 +149,7 @@ async def test_with_no_interpreter_the_kernel_reports_the_plain_answer():
 
 
 def test_card_kinds_come_from_the_installed_registry():
-    from tool import video_model_card
+    from video.tools import model_card as video_model_card
     assert cards.get(video_model_card.KIND) is video_model_card.CARD
     with ext.use(ext.KernelExtensions()):
         assert cards.get(video_model_card.KIND) is None and cards.kinds() == {}

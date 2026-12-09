@@ -47,8 +47,8 @@ async def pending(*, expires_at=None, settle_inbox=False):
                 await q.ask(lease.session_id, [q.Question(**options)],
                     {"messageID": message.id, "callID": part.id}, lease.user_id, expires_at=expires_at)
             else:
-                from tool.question_tool import execute, QuestionArgs
-                from tool.tool import ToolContext
+                from tool.builtin.question_tool import execute, QuestionArgs
+                from tool.framework.tool import ToolContext
                 await execute(QuestionArgs(questions=[options]), ToolContext(session_id=lease.session_id,
                     user_id=lease.user_id, workspace_id=args["workspace_id"], message_id=message.id, part_id=part.id))
         message.finish = "waiting_input"

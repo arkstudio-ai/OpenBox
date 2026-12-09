@@ -26,7 +26,7 @@ from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_assistant_message, get_messages, update_message_info
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def _execution_facts(task_id):

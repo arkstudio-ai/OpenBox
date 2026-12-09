@@ -424,7 +424,7 @@ async def test_body_tool_preserves_normal_chat_and_inherited_memory_policy(monke
     from memory.session_policy import require_context_memory
     from session.session import create_session
     from tests.unit.test_assistant_reads import TOOLS
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     identity, _, _, _ = await seed(monkeypatch)
     page, _ = await page_for(identity, None, "Private background")
     ref = await reference(identity, page)

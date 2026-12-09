@@ -9,8 +9,8 @@ from light import production, reference_quality, remake, remake_case, wan_story
 from light.commercial import film as commercial_film, plan as recipe
 from light.mode import LightError
 from light.production_form import initial_form
-from tool.light_remake import wan_tool_for_action
-from tool.tool import ToolContext
+from light.tools.remake import wan_tool_for_action
+from tool.framework.tool import ToolContext
 
 
 def treatment(**overrides):
@@ -115,7 +115,7 @@ async def test_internal_schema_failure_returns_a_localized_failed_button_receipt
 
 
 async def test_provider_failure_uses_the_films_language_in_the_form_and_chat(monkeypatch):
-    from tool.tool import ToolResult
+    from tool.framework.tool import ToolResult
 
     plan = recipe.Plan(**treatment())
     run = {"id": "item", "action": "render", "video_language": "vi", "job_prefix": "job"}
@@ -178,7 +178,7 @@ async def test_picker_reads_all_materials_and_resolves_images_to_owned_inputs(mo
 
 
 async def test_filming_reads_native_detail_at_distinct_actual_frames_and_preserves_old_previews(monkeypatch):
-    from tool import footage_analyze
+    from video.tools import footage_analyze
     from video import media_probe
     row = SimpleNamespace(id="clip", mime="video/mp4", meta={}, oss_key="my-input.mp4")
     ctx = ToolContext(user_id="user", session_id="session", workspace_id="workspace")
@@ -216,7 +216,7 @@ async def test_filming_reads_native_detail_at_distinct_actual_frames_and_preserv
 ])
 async def test_reference_camera_recovers_only_confirmed_unsent_requests(monkeypatch, accepted, kind, expected_wait):
     from light import wan_remake
-    from tool.tool import ToolResult
+    from tool.framework.tool import ToolResult
     ctx = ToolContext(session_id="session", user_id="owner", workspace_id="ws")
     @asynccontextmanager
     async def connection():

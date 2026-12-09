@@ -16,7 +16,7 @@ from memory.read_contract import memory_read_budget, permits, set_memory_read_bu
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_memory_lazy_read import deferred, preparation_args
 from memory.tools import MemoryPrepareArgs, execute_memory_prepare
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 def plan(*, role="none", policy="allowed", quote="", confidence=1.0, **values):

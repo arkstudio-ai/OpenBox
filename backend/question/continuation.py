@@ -190,8 +190,28 @@ async def resume_main_through_inbox(session_id: str, user_id: str, generation: i
     return True
 
 
+#: ``_apply_saved_answers``: a decision's question was gone, which ended the turn in error.
+_GONE = object()
+
+
 async def apply_answers(session_id: str, user_id: str) -> int | None:
     """Apply accepted decisions exactly once; return the generation to resume."""
+    applied = await _apply_saved_answers(session_id, user_id)
+    if applied is _GONE:
+        # No run will stop this turn: what waited for it is appended now.
+        await runtime.turn_closed(session_id, user_id)
+        return None
+    if applied is None:
+        return None
+    generation, status, events = applied
+    for event in events:
+        bus.publish(event["type"], event["data"])
+    await runtime.publish_status(session_id, user_id, status)
+    return generation
+
+
+async def _apply_saved_answers(session_id: str, user_id: str):
+    """``apply_answers``' transaction: None, ``_GONE``, or the generation, status and events to publish."""
     events = []
     async with runtime.transaction(session_id, user_id, fence=False) as (db, session, execution):
         if not execution.resume_pending or await driver_live_locked(db, session_id):
@@ -238,7 +258,7 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
                     await transcript_writer.append(db, session, transcript_writer.PartUpdated(part, {
                         **part.data, "status": "error", "error": execution.resume_error,
                         "metadata": {**(part.data.get("metadata") or {}), "question_status": "superseded"}}))
-                return None
+                return _GONE
         if rows:
             # Applying a decision appends to the log before its card changes.
             await transcript_writer.prepare(db, session)
@@ -305,10 +325,7 @@ async def apply_answers(session_id: str, user_id: str) -> int | None:
             session.status = "queued"
             generation = execution.generation
         status = session.status
-    for event in events:
-        bus.publish(event["type"], event["data"])
-    await runtime.publish_status(session_id, user_id, status)
-    return generation
+    return generation, status, events
 
 
 async def expire_questions() -> None:
@@ -339,11 +356,16 @@ async def expire_questions() -> None:
                             **part.data, "status": "error", "error": "Question expired; no approval was granted.",
                             "metadata": {**(part.data.get("metadata") or {}), "question_status": "expired"}}))
                 await db.flush()
+                closed = False
                 if not await driver_live_locked(db, session_id):
                     session.status = await runtime.waiting_status(db, execution)
+                    closed = bool(due) and session.status == "idle"
                 status = session.status
             runtime.publish_invalidated(due)
             await runtime.publish_status(session_id, user_id, status)
+            if closed:
+                # The expired card was the turn's last wait and no run holds the Session.
+                await runtime.turn_closed(session_id, user_id)
         except LookupError:
             continue
         except Exception:
@@ -430,6 +452,7 @@ class QuestionContinuationWorker:
                 "code": "QUESTION_RESUME_FAILED",
                 "message": "Your answers are saved, but continuation failed. Send a message to continue.",
             })
+            await runtime.turn_closed(session_id, user_id)
         except Exception:
             log.exception("Transient question continuation failure for %s; keeping delivery intent", session_id)
             await self._retry_later(session_id, user_id, candidate_generation)

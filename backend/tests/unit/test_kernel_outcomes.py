@@ -289,9 +289,10 @@ def test_the_assistant_registers_one_of_each_in_the_production_registry(kernel_e
     assert [item.name for item in registry.hold_checks] == ["assistant.scheduling"]
     # One RunParticipant interface: the interaction's report stop follows it.
     assert [item.name for item in registry.run_participants] == ["assistant.control", "assistant.report_stop"]
-    # One TurnHook interface, in registration order; each method has one implementer.
+    # One TurnHook interface, in registration order; only observe has two implementers
+    # (scheduled results appended once a turn no run holds closed, and the run-end notices).
     from agent.extensions.registry import _entry
     assert [(item.name, _entry("turn_hooks", item.name, item)[2]) for item in registry.turn_hooks] == [
-        ("cron.pending_results", ("stopping",)),
+        ("cron.pending_results", ("stopping", "observe")),
         ("assistant", ("classify",)), ("assistant.plans", ("agent_for_turn",)),
         ("assistant.follow_through", ("reminder",)), ("notifications.turns", ("observe",))]

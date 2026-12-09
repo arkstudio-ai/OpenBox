@@ -747,6 +747,12 @@ async def run_ended(ticket: RunTicket, *, failed: bool) -> None:
     await observe(RunFinished(ticket, failed=failed))
 
 
+async def turn_closed(session_id: str, user_id: str) -> None:
+    """Tell the turn hooks a turn closed with no run left to stop it, once that committed (``agent.extensions.TurnClosed``)."""
+    from agent.extensions import TurnClosed, observe
+    await observe(TurnClosed(session_id, user_id))
+
+
 async def invalidate_locked(db, execution: SessionExecution, status: str = "superseded") -> list:
     """Called in the SAME transaction that accepts a replacement message."""
     from db.models.part import Part
@@ -840,6 +846,11 @@ async def cancel_session(session_id: str, user_id: str, *, expected_run_id: str 
         session.status = "idle"
     publish_invalidated(rows)
     await publish_status(session_id, user_id, "idle")
+    if hold is None:
+        # No run holds the Session to stop the turn (a card waited, or nothing
+        # did): what waited for it is appended now. A stopped run still holds
+        # it here; its revocation calls no turn.stopping.
+        await turn_closed(session_id, user_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -927,3 +938,5 @@ async def recovered_turn_ended(turn: RecoveredTurn, generation: int) -> None:
         "error": {"code": "EXECUTION_INTERRUPTED", "message": INTERRUPTED_ERROR},
     })
     await run_ended(ticket, failed=True)
+    # The dead run never reached its turn.stopping.
+    await turn_closed(ticket.session_id, ticket.user_id)

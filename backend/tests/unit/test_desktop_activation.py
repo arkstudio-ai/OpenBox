@@ -444,7 +444,7 @@ async def test_real_provider_denies_cached_routes_and_unauthenticated_preview_af
     record = await activation.desktops.get_for_workspace(account.workspace_id)
     account.clock[0] += timedelta(days=32)
     for action in (provider.resolve_user_container(account.workspace_id),
-                   provider.get_container(record["desktop_id"]),
+                   provider.get_container(record["desktop_id"], user_id=account.workspace_id),
                    provider.forward_to_container(record["desktop_id"], "GET", "/files")):
         with pytest.raises(SandboxSubscriptionRequired):
             await action

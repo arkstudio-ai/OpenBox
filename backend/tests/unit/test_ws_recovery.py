@@ -62,6 +62,7 @@ async def test_recovery_larger_than_queue_capacity_is_consumed_and_connection_st
     class Access:
         user_id, workspace_id = "owner", None
         async def check(self): return "user"
+        recent = check
         async def watch(self): await asyncio.Future()
 
     async def enqueue(user_id, queue):

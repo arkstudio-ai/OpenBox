@@ -124,11 +124,9 @@ async def test_ws_ticket_one_time_use(client, sync_client):
             ws.receive_json()
 
 
-async def test_ws_send_abort(client, sync_client):
-    """Test sending abort command through WebSocket."""
+async def test_ws_ignores_unknown_and_retired_messages(client, sync_client):
+    """session.abort is no longer a socket message; Stop is the HTTP route."""
     ticket = await _get_ticket(client)
     with sync_client.websocket_connect(f"/ws/agent?ticket={ticket}") as ws:
         ws.receive_json()  # server.connected
-        # Send abort — should not crash
         ws.send_json({"type": "session.abort", "sessionId": "nonexistent"})
-        # No response expected for abort, just verify no crash

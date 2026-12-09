@@ -19,7 +19,7 @@ import math
 from decimal import Decimal
 
 from billing.denomination import snapshot_ratio, video_quote, video_ratio
-from billing.media import MediaQuote, settle
+from billing.media import Hold, MediaQuote, settle
 from billing.pricing import PRECISION, catalogue
 
 ANALYZE_KIND = "footage_analyze"
@@ -95,7 +95,7 @@ async def is_footage_session(session_id: str | None) -> bool:
 
 
 async def settle_analysis(*, key: str, workspace_id: str, user_id: str, session_id: str | None,
-                          total_seconds: float, clips: int, hold: str | None = None):
+                          total_seconds: float, clips: int, hold: Hold | None = None):
     price = quote_analysis(total_seconds)
     return await settle(key=key, workspace_id=workspace_id, user_id=user_id, session_id=session_id, price=price,
                         kind=ANALYZE_KIND, quantity_known=total_seconds > 0,

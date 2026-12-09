@@ -5,7 +5,7 @@ import websockets
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect, Query, HTTPException
 
 from auth.ticket import consume_ticket
-from auth.socket_access import SocketAccess
+from auth.socket_access import Recheck, SocketAccess
 from auth.middleware import is_auth_enabled, get_current_user
 from auth.workspace import get_workspace
 from core.log import create_logger
@@ -184,6 +184,10 @@ async def dev_browser_ws_auto(
         if channel_access is not None:
             await channel_access.check()
 
+    # As in the terminal relay: frames reuse a full check for RECHECK_SECONDS
+    # while the watchers keep reading every interval.
+    check_frame = Recheck(check_access)
+
     try:
         await check_access()
     except (HTTPException, PermissionError):
@@ -224,7 +228,7 @@ async def dev_browser_ws_auto(
                         if msg["type"] == "websocket.disconnect":
                             logger.info(f"dev-browser ws: extension disconnected (user {user_id[:8]})")
                             break
-                        await check_access()
+                        await check_frame()
                         if "text" in msg and msg["text"]:
                             await container_ws.send(msg["text"])
                         elif "bytes" in msg and msg["bytes"]:
@@ -239,7 +243,7 @@ async def dev_browser_ws_auto(
             async def ctr_to_ext():
                 try:
                     async for m in container_ws:
-                        await check_access()
+                        await check_frame()
                         if isinstance(m, bytes):
                             await websocket.send_bytes(m)
                         else:

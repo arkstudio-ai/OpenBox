@@ -161,6 +161,7 @@ def test_a_required_plugin_whose_only_part_is_its_lifecycle_counts():
     ("question_interactions", "notifications.questions"),
     ("answer_interpreters", "assistant.placement"),
     ("recovery_hooks", "billing.image_settlements"),
+    ("recovery_hooks", "billing.voice_calls"),
     ("tool_hooks", "assistant.budget"),
     ("turn_hooks", "assistant.plans"),
     ("turn_hooks", "assistant.follow_through"),

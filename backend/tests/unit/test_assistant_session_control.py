@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from agent import inbox, loop, processor
 from agent.driver import reserve_run
-from api import sessions, ws
+from api import sessions
 from assistant.commands import accept_task_command
 from assistant.control import accept_control_command
 from assistant.policy import AssistantError
@@ -46,7 +46,7 @@ async def target_body(lease, key='execution-stop'):
     return {'task_control': {k: target[k] for k in ('task_id', 'expected_revision', 'expected_run')} | {'idempotency_key': key}}
 
 
-async def test_http_and_ws_stop_share_one_command_and_settle_original_task(monkeypatch):
+async def test_concurrent_stops_share_one_command_and_settle_original_task(monkeypatch):
     args, created, lease, batch = await running()
     followup = await accept_task_command(**{**args, 'delivery': 'followup', 'expected_run': None})
     body = await target_body(lease)
@@ -60,11 +60,9 @@ async def test_http_and_ws_stop_share_one_command_and_settle_original_task(monke
         assert 'memory_policy' not in detail.json()
         assert detail.json()['task_control']['expected_run'] == args['expected_run']
         path = f'/api/agent/session/{lease.session_id}/abort'
-        first, second, _ = await asyncio.gather(client.post(path, json=body), client.post(path, json=body),
-            ws._handle_client_message(lease.user_id, 'user', {'type': 'session.abort',
-                'sessionId': lease.session_id, 'taskControl': body['task_control']}))
-        assert first.status_code == second.status_code == 200
-        assert first.json() == second.json()
+        first, second, third = await asyncio.gather(*(client.post(path, json=body) for _ in range(3)))
+        assert first.status_code == second.status_code == third.status_code == 200
+        assert first.json() == second.json() == third.json()
         receipt = first.json()['task_control']
         assert receipt['action'] == 'cancel' and receipt['observed_state'] == 'canceling'
         assert lease.abort.is_set()

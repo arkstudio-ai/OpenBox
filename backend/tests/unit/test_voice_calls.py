@@ -29,13 +29,59 @@ async def new_call():
 
 
 async def test_one_call_per_user_across_workers(cache):
-    assert await calls.acquire_lock("u1")
-    assert not await calls.acquire_lock("u1")  # a second device, or a second worker
-    assert await calls.acquire_lock("u2")
-    await calls.renew_lock("u1")
-    assert not await calls.acquire_lock("u1")  # a renewed lock is still an integer counter
-    await calls.release_lock("u1")
-    assert await calls.acquire_lock("u1")
+    assert await calls.acquire_lock("u1", "call-a")
+    assert not await calls.acquire_lock("u1", "call-b")  # a second device, or a second worker
+    assert await calls.acquire_lock("u2", "call-c")
+    assert await calls.renew_lock("u1", "call-a")
+    assert not await calls.acquire_lock("u1", "call-b")  # a renewed lock is still an integer counter
+    await calls.release_lock("u1", "call-a")
+    assert await calls.acquire_lock("u1", "call-b")
+
+
+async def test_a_call_whose_lock_lapsed_never_releases_the_next_calls_lock(cache):
+    """Review 7 V4: release deleted the key whoever held it, letting a third call in beside the second."""
+    assert await calls.acquire_lock("u1", "stalled")
+    await cache.delete(calls._lock_key("u1"))  # its TTL ran out while the worker stalled
+    await cache.delete(calls._owner_key("u1"))
+    assert await calls.acquire_lock("u1", "next")
+    assert not await calls.renew_lock("u1", "stalled")  # it learns another call holds it
+    await calls.release_lock("u1", "stalled")
+    assert not await calls.acquire_lock("u1", "third")
+    assert await calls.renew_lock("u1", "next")
+    await calls.release_lock("u1", "next")
+    assert await calls.acquire_lock("u1", "third")
+
+
+async def test_a_renewal_after_a_lapse_takes_the_lock_back_when_it_is_free(cache):
+    assert await calls.acquire_lock("u1", "slow")
+    await cache.delete(calls._lock_key("u1"))
+    await cache.delete(calls._owner_key("u1"))
+    assert await calls.renew_lock("u1", "slow")
+    assert not await calls.acquire_lock("u1", "other")
+
+
+async def test_a_call_binds_only_to_rooms_of_its_own_workspace():
+    """Review 7 V4: a call in one workspace could watch the user's task in another."""
+    from uuid import uuid4
+
+    from api.voice import task_by_id, task_of_session
+    from db.models.assistant import AssistantTask
+    from session.session import create_session
+
+    owner, _, workspace = await accounts()
+    main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model")
+    session = await create_session(user_id=owner, workspace_id=workspace, title="鲜果店视频")
+    now, task_id = datetime.now(timezone.utc), "task-" + uuid4().hex
+    async with get_db_session() as db:
+        db.add(AssistantTask(id=task_id, assistant_session_id=main.id, user_id=owner, workspace_id=workspace,
+                             project_id=session.project_id, execution_session_id=session.id, title="鲜果店视频",
+                             created_at=now, updated_at=now))
+    binding = {"task_id": task_id, "title": "鲜果店视频", "session_id": session.id}
+    assert await task_by_id(task_id, owner, workspace) == binding
+    assert await task_of_session(session.id, owner, workspace) == binding
+    elsewhere = "ws-" + uuid4().hex  # the same user's call from another workspace
+    assert await task_by_id(task_id, owner, elsewhere) is None
+    assert await task_of_session(session.id, owner, elsewhere) is None
 
 
 async def test_live_conversation_context_is_scoped_and_never_creates_business_turns(cache):

@@ -30,6 +30,7 @@ from db.repository.cloud_desktop_repo import cloud_desktop_repo
 from sandbox import channel, entitlement, terminal_channel
 from sandbox.wuying import WuyingProvider
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
+from tests.unit.test_socket_access import freeze_frame_clock
 
 
 @asynccontextmanager
@@ -69,7 +70,8 @@ async def target(monkeypatch):
     monkeypatch.setattr(channel, "run_desktop_command", stop)
     data = SimpleNamespace(owner=owner, workspace=workspace, config=config, stop=stop,
         received=[], connections=0, socket=None, handshake=asyncio.Event(),
-        allow_handshake=asyncio.Event(), connected=asyncio.Event(), finished=asyncio.Event())
+        allow_handshake=asyncio.Event(), connected=asyncio.Event(), finished=asyncio.Event(),
+        expire=freeze_frame_clock(monkeypatch))
     data.allow_handshake.set()
     remote = FastAPI()
     data.remote_app = remote
@@ -162,6 +164,7 @@ async def test_committed_revocation_stops_next_frame_despite_failed_cloud_stop(t
     try:
         await ready(target, client)
         await revoke(target)
+        target.expire()
         if direction == "input":
             await client.send(b"\x00after-revoke")
         else:
@@ -247,6 +250,7 @@ async def test_live_socket_never_adopts_a_replacement_physical_channel(target, f
         await cloud_desktop_repo.update(target.record["id"], **{field: value})
         if field == "id":
             target.record["id"] = value  # Only fixture teardown follows the renamed SQL row.
+        target.expire()
         await client.send(b"\x00replacement-must-not-receive")
         await denied(client)
         await asyncio.wait_for(target.finished.wait(), 3)
@@ -277,6 +281,7 @@ async def test_real_account_revocation_still_stops_existing_terminal(target):
         await ready(target, client)
         async with get_db_session() as db:
             (await db.get(WorkspaceMember, (target.workspace, target.owner))).status = "removed"
+        target.expire()
         await target.socket.send_bytes(b"\x00membership-revoked")
         await denied(client)
         assert target.received == [b"\x00before"]
@@ -306,6 +311,38 @@ async def test_providers_without_a_physical_sql_channel_keep_their_contract(targ
         await client.send("ordinary-text")
         assert await asyncio.wait_for(client.recv(), 3) == "ordinary-text"
     finally:
+        await client.close()
+
+
+async def test_open_relay_reads_its_authority_once_per_window(target):
+    """Each frame read membership, subscription and channel: three SELECTs.
+
+    A full check now covers the frames of one ``RECHECK_SECONDS`` window in
+    both directions; the watchers keep their own interval reads.
+    """
+    client = await target.connect()
+    engine = get_engine().sync_engine
+    statements = []
+
+    def observe(_connection, _cursor, statement, *_):
+        statements.append(statement.split()[0].upper())
+
+    try:
+        await ready(target, client)
+        await asyncio.sleep(.1)  # The watchers' first reads have finished.
+        event.listen(engine, "before_cursor_execute", observe)
+        for n in range(20):
+            frame = b"\x00frame-%d" % n
+            await client.send(frame)
+            assert await asyncio.wait_for(client.recv(), 3) == frame
+        assert statements == []
+        target.expire()
+        await client.send(b"\x00next-window")
+        assert await asyncio.wait_for(client.recv(), 3) == b"\x00next-window"
+        assert statements == ["SELECT"] * 3
+    finally:
+        if event.contains(engine, "before_cursor_execute", observe):
+            event.remove(engine, "before_cursor_execute", observe)
         await client.close()
 
 

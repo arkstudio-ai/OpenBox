@@ -77,12 +77,13 @@ def _create_current_schema(connection, *, missing_internal_column: str | None = 
     from db.models.cron import CronJob, CronRun
     CronJob.__table__.create(connection)
     CronRun.__table__.create(connection)
-    from db.models.billing import BillingCompletionDelivery, BillingRefund, ImageChargeReservation, BillingSubscription, CreditBalance, CreditLedger, PaymentOrder, PaymentOrderRequest, UsageEvent
+    from db.models.billing import BillingCompletionDelivery, BillingRefund, CreativeTeamWorkspace, ImageChargeReservation, BillingSubscription, CreditBalance, CreditLedger, PaymentOrder, PaymentOrderRequest, UsageEvent
     from db.models.reseller import ResellerCommission, ResellerStatement, Reseller, ResellerCoupon, ResellerCouponRedemption, ResellerCustomer, ResellerCustomerReport, ResellerMember
     for model in (Reseller, ResellerMember, ResellerCustomer, ResellerCustomerReport, ResellerCoupon):
         model.__table__.create(connection)
     for model in (CreditBalance, CreditLedger, PaymentOrder, UsageEvent, BillingSubscription, PaymentOrderRequest,
-                  BillingCompletionDelivery, BillingRefund, ImageChargeReservation, ResellerCommission, ResellerStatement):
+                  BillingCompletionDelivery, BillingRefund, ImageChargeReservation, ResellerCommission, ResellerStatement,
+                  CreativeTeamWorkspace):
         model.__table__.create(connection)
     ResellerCouponRedemption.__table__.create(connection)
     connection.exec_driver_sql(

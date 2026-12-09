@@ -2471,7 +2471,7 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
         await r.lease.assert_current()
     # One transaction settles the turn, sets the Session status and ends the
     # lease, then publishes that status (agent.driver.RunLease.release).
-    if not await r.lease.release(ending=_run_end(r)):
+    if not await r.lease.release(ending=await _run_end(r)):
         raise LeaseLostError(f"agent lease lost while settling {r.session_id} generation {r.lease.generation}")
     # Release first; the dispatcher can then reserve the next generation.
     # The periodic recovery scan provides the durable fallback if this
@@ -2532,7 +2532,7 @@ async def _post_loop_cleanup(r: _Run) -> None:
 async def _on_run_revoked(r: _Run):
     """A newer request revoked this run: release quietly."""
     r.abort.set()
-    await r.lease.release(ending=_run_end(r))
+    await r.lease.release(ending=await _run_end(r))
     return None
 
 
@@ -2550,7 +2550,7 @@ async def _on_run_cancelled(r: _Run):
             r.lease,
             session_id=r.session_id,
             user_id=r.user_id,
-            ending=_run_end(r),
+            ending=await _run_end(r),
         )
     except asyncio.CancelledError:
         # A repeated cancellation is re-raised below after the shielded
@@ -2585,13 +2585,13 @@ async def _on_turn_failed(r: _Run, refusal):
         from agent.inbox import settle_claimed_inbox_items
         await settle_claimed_inbox_items(r.lease, result_message_id=r.last_step_info.id,
             outcome="error", error=r.last_step_info.error)
-        if not await r.lease.release(session_status=SessionStatus.ERROR.value, ending=_run_end(r)):
+        if not await r.lease.release(session_status=SessionStatus.ERROR.value, ending=await _run_end(r)):
             raise LeaseLostError(f"agent lease lost while settling {r.session_id} generation {r.lease.generation}")
         bus.publish(SESSION_ERROR, {"userId": r.user_id, "sessionId": r.session_id,
             "generation": r.lease.generation, "error": r.last_step_info.error})
         return r.last_step_info
     except Exception:
-        await _preserve_failed_run(r.lease, session_id=r.session_id, user_id=r.user_id, ending=_run_end(r))
+        await _preserve_failed_run(r.lease, session_id=r.session_id, user_id=r.user_id, ending=await _run_end(r))
         raise
 
 
@@ -2604,7 +2604,7 @@ async def _on_run_error(r: _Run, e: Exception):
             r.lease,
             session_id=r.session_id,
             user_id=r.user_id,
-            ending=_run_end(r),
+            ending=await _run_end(r),
         )
     except Exception:
         # A failed preserve does not clear the driver identity. The
@@ -2626,9 +2626,24 @@ async def _on_run_error(r: _Run, e: Exception):
     return None
 
 
-def _run_end(r: _Run):
-    """How the run ended, for the release of its lease to settle its turn (``question.runtime.RunEnd``)."""
+async def _run_end(r: _Run):
+    """How the run ended, for the release of its lease to settle its turn (``question.runtime.RunEnd``).
+
+    The release or preservation it goes to records the run's terminal fact
+    when it commits, so the steps the run left open end here first: a run's
+    terminal fact comes after all of its step facts (its tool calls settled
+    before the error reached the run). A step this records is not recorded again.
+    """
+    from agent.recording import record as record_trace
     from question import runtime as question_runtime
+    for unfinished_step in sorted(set(r.trace.steps) - r.trace.finished):
+        r.trace.finished.add(unfinished_step)
+        await record_trace("step.finished", {
+            "step": unfinished_step, "status": "cancelled" if r.interrupted or r.abort.is_set() else "failed",
+            "reason": "run_ended_before_step_result",
+            "duration_ms": (time.monotonic() - r.trace.started[unfinished_step]) * 1000,
+            "timing_source": "producer_monotonic",
+        }, context=r.trace.steps[unfinished_step])
     budget_error = r.main_budget is not None and r.main_budget.error
     return question_runtime.RunEnd(r.ticket, failed=r.failed, interrupted=r.interrupted, completed=r.completed,
                                    aborted=r.abort.is_set() and not r.interrupted and not budget_error)
@@ -2641,7 +2656,7 @@ async def _close_run(r: _Run):
     ran, a lost lease) settles it with this release; a release that matches
     nothing leaves it to its new owner or to recovery.
     """
-    ending = _run_end(r)
+    ending = await _run_end(r)
     try:
         await _close_run_ticket(r)
     finally:
@@ -2649,9 +2664,11 @@ async def _close_run(r: _Run):
 
 
 async def _close_run_ticket(r: _Run) -> None:
-    """Close the run's context, budget, traces and question ticket context."""
+    """Close the run's context, budget, trace bindings and question ticket context.
+
+    Its unfinished steps' facts were recorded with its end (``_run_end``).
+    """
     from agent.extensions import close_context_runs, current_turn_budget
-    from agent.recording import record as record_trace
     from question import runtime as question_runtime
     from session.status import clear_abort
     close_context_runs(r.context_runs)
@@ -2664,28 +2681,19 @@ async def _close_run_ticket(r: _Run) -> None:
         await r.main_budget.close()
     current_turn_budget.reset(r.budget_context)
     suggest = r.suggestion_target is not None and not r.failed and not r.interrupted and not r.abort.is_set()
+    question_runtime.current_run.reset(r.run_context)
+    clear_abort(r.session_id, r.abort)
     try:
-        for unfinished_step in set(r.trace.steps) - r.trace.finished:
-            await record_trace("step.finished", {
-                "step": unfinished_step, "status": "cancelled" if r.interrupted or r.abort.is_set() else "failed",
-                "reason": "run_ended_before_step_result",
-                "duration_ms": (time.monotonic() - r.trace.started[unfinished_step]) * 1000,
-                "timing_source": "producer_monotonic",
-            }, context=r.trace.steps[unfinished_step])
+        if suggest and r.suggestion_target is not None:
+            from agent.suggestions import generate_suggestions
+            task = asyncio.create_task(question_runtime.run_auxiliary(
+                r.ticket, "suggestions", generate_suggestions(r.ticket, *r.suggestion_target)))
+            _background_tasks.add(task)
+            task.add_done_callback(_background_tasks.discard)
     finally:
-        question_runtime.current_run.reset(r.run_context)
-        clear_abort(r.session_id, r.abort)
-        try:
-            if suggest and r.suggestion_target is not None:
-                from agent.suggestions import generate_suggestions
-                task = asyncio.create_task(question_runtime.run_auxiliary(
-                    r.ticket, "suggestions", generate_suggestions(r.ticket, *r.suggestion_target)))
-                _background_tasks.add(task)
-                task.add_done_callback(_background_tasks.discard)
-        finally:
-            if r.trace.step_scope is not None:
-                r.trace.step_scope.__exit__(None, None, None)
-            r.trace.scope.__exit__(None, None, None)
+        if r.trace.step_scope is not None:
+            r.trace.step_scope.__exit__(None, None, None)
+        r.trace.scope.__exit__(None, None, None)
 
 
 async def _close_run_lease(r: _Run, ending) -> None:

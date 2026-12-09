@@ -271,6 +271,12 @@
   // A mismatch is logged, never raised; 0 turns it off. Env: TRANSCRIPT_PARITY_SAMPLE_RATE.
   "transcript_parity_sample_rate": 0.001,
 
+  // Days a stored model request body (system prompt part, tool set, request-only
+  // addition) is kept after the last request that cited it (session/request_checkpoint.py);
+  // the daily internal task model_request_contents_prune deletes older ones. At least 2.
+  // Env: MODEL_REQUEST_RETENTION_DAYS.
+  "model_request_retention_days": 30,
+
   // MCP server connections
   "mcp": {
     // Local stdio server:

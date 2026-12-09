@@ -401,16 +401,3 @@ async def test_agent_egress_reads_authority_once_per_window_and_stops_when_it_en
         sql_event.remove(engine, "before_cursor_execute", observe)
         pump.cancel()
         await asyncio.gather(pump, return_exceptions=True)
-
-
-async def test_revoked_session_workspace_cannot_be_aborted_via_another_valid_socket(monkeypatch):
-    from api.ws import _handle_client_message
-    from session.session import create_session
-    from unittest.mock import AsyncMock
-    owner, _, workspace = await accounts()
-    session = await create_session(user_id=owner, workspace_id=workspace)
-    abort = AsyncMock()
-    monkeypatch.setattr("session.abort.abort_session_turn", abort)
-    await revoke(owner, workspace)
-    await _handle_client_message(owner, "user", {"type": "session.abort", "sessionId": session.id})
-    abort.assert_not_awaited()

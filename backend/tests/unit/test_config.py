@@ -87,8 +87,9 @@ def test_model_request_bodies_are_kept_thirty_days_by_default_and_at_least_two(m
 
 def test_rate_limit_config_defaults():
     config = OpenBoxConfig()
-    assert config.rate_limit_login == "5/minute"
     assert config.rate_limit_api == "60/minute"
+    # The login route keeps its own five-per-minute window; no setting feeds it.
+    assert not hasattr(config, "rate_limit_login")
 
 
 def test_image_generation_config_defaults():

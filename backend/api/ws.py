@@ -1,7 +1,7 @@
 """Main WebSocket endpoint — replaces SSE for real-time bidirectional communication.
 
 Server → Client: session events, message deltas, tool status, permission/question requests
-Client → Server: permission replies, question replies, abort, build trigger
+Client → Server: question replies, build trigger. Stop goes through the HTTP route.
 """
 import asyncio
 import json
@@ -314,24 +314,6 @@ async def _handle_client_message(user_id: str, user_role: str, msg: dict):
     elif msg_type == "question.reject":
         from question import question as q_mod
         await q_mod.reject(msg.get("id", ""), user_id=user_id)
-
-    elif msg_type == "session.abort":
-        session_id = msg.get("sessionId", "")
-        # The target's membership may differ from the socket's workspace.
-        # Ownership alone must not preserve control after target revocation.
-        from session.session import get_session
-        session = await get_session(session_id, user_id=user_id)
-        if session:
-            from session.session import get_session_in_workspace
-            session = await get_session_in_workspace(session_id, session.workspace_id, user_id=user_id)
-        if session:
-            # Same Stop as the HTTP route, so queued input is canceled here too.
-            # Nothing reads a reply on the socket: canceled echoes leave through
-            # agent.inbox.updated.
-            from api.sessions import stop_session
-            from assistant.session_control import StopBody
-            body = StopBody.model_validate({"task_control": msg.get("taskControl")})
-            await stop_session(session, user_id, body)
 
     elif msg_type == "build.start":
         if user_role != "admin":

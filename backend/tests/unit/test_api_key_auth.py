@@ -43,11 +43,14 @@ def test_secret_shape_and_hash_are_stable():
     assert keys.is_api_key(secret) and not keys.is_api_key("eyJhbGciOi")
 
 
-def test_policy_defaults_fill_in_and_scopes_are_validated():
-    policy = keys.normalize_policy({"interaction_timeout_s": 600, "allowed_tools": None})
-    assert policy["interaction_timeout_s"] == 600
-    assert policy["question"] == "auto_reject"
-    assert policy["allowed_tools"] == []
+def test_policy_keeps_only_enforced_limits_and_scopes_are_validated():
+    # Rows issued earlier carry permission/question/allowed_tools that nothing
+    # enforced; reads no longer pass them on, and issuance refuses them.
+    stored = {"permission": "auto_allow", "question": "auto_reject", "interaction_timeout_s": 300,
+              "allowed_tools": [], "max_concurrent_sessions": None}
+    assert keys.normalize_policy(stored) == {"interaction_timeout_s": 300, "max_concurrent_sessions": 5}
+    with pytest.raises(ValueError, match="allowed_tools"):
+        keys.validate_policy({"allowed_tools": ["bash"]})
     assert keys.validate_scopes(["files:read", "sessions:read", "files:read"]) == ["files:read", "sessions:read"]
     with pytest.raises(ValueError):
         keys.validate_scopes(["admin:*"])
@@ -77,6 +80,12 @@ async def test_issue_refuses_non_members():
     uid, wid = await seed_scope(member=False)
     with pytest.raises(LookupError):
         await keys.issue_key(user_id=uid, workspace_id=wid, name="x")
+
+
+async def test_issue_refuses_policy_keys_nothing_enforces():
+    uid, wid = await seed_scope()
+    with pytest.raises(ValueError, match="permission"):
+        await keys.issue_key(user_id=uid, workspace_id=wid, name="p", policy={"permission": "auto_allow"})
 
 
 async def test_revoked_expired_and_inactive_keys_fail_closed():

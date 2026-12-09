@@ -459,12 +459,20 @@ async def _apply_job_result(state: TimerState, job_id: str, result: dict, *, man
         await db.execute(
             update(CronJob).where(CronJob.id == job_id).values(**values)
         )
+
+    # The outcome commits first: a notification that fails must not roll back
+    # the counters and leave the job marked running. The notification is
+    # keyed by its run, so it is never queued twice.
+    try:
         from notifications.events import cron_result
-        # Recurring backoff remains a retry until the scheduler disables it.
-        # One-shot errors become final only when no retry is scheduled.
-        await cron_result(db, job, result, terminal_failure=(
-            status == "error" and (auto_disabled or values.get("enabled") is False
-                                   or values.get("next_run_at", job.next_run_at) is None)))
+        async with get_db_session() as db:
+            # Recurring backoff remains a retry until the scheduler disables it.
+            # One-shot errors become final only when no retry is scheduled.
+            await cron_result(db, job, result, terminal_failure=(
+                status == "error" and (auto_disabled or values.get("enabled") is False
+                                       or values.get("next_run_at", job.next_run_at) is None)))
+    except Exception as exc:
+        log.warning("Cron result notification failed job=%s error=%s", job_id, type(exc).__name__)
 
     if auto_disabled:
         from bus import bus

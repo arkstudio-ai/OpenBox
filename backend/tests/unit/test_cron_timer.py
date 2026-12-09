@@ -329,3 +329,22 @@ async def test_a_running_job_renews_its_claim(quiet_tick, monkeypatch):
     await run_tick(state)
     claimed, renewed = seen
     assert renewed > claimed and (await _fetch(job_id)).running_at is None
+
+
+async def test_a_failing_notification_does_not_undo_the_run_result(quiet_tick, monkeypatch):
+    job_id = await _insert_job()
+
+    async def failing_notification(*_a, **_k):
+        raise RuntimeError("push store unavailable")
+
+    monkeypatch.setattr("notifications.events.cron_result", failing_notification)
+
+    async def execute(job):
+        return {"status": "ok", "summary_text": "report ready"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await run_tick(state)
+
+    row = await _fetch(job_id)
+    assert (row.running_at, row.last_status, row.total_runs, row.total_successes) == (None, "ok", 1, 1)

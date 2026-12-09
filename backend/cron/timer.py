@@ -167,7 +167,7 @@ async def _run_claimed(state: TimerState, job: dict, *, manual: bool) -> None:
         result = {"status": "error", "error": str(e)}
     result["duration_ms"] = int((time.time() - start) * 1000)
     try:
-        await _apply_job_result(state, job_id, result)
+        await _apply_job_result(state, job_id, result, manual=manual)
     except Exception as e:
         log.error(f"Failed to apply result for job {job_id}: {e}")
 
@@ -359,7 +359,7 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
     return result.rowcount == 1
 
 
-async def _apply_job_result(state: TimerState, job_id: str, result: dict) -> None:
+async def _apply_job_result(state: TimerState, job_id: str, result: dict, *, manual: bool = False) -> None:
     """Apply execution result to job state in DB."""
     from db.base import get_db_session
     from db.models.cron import CronJob
@@ -378,7 +378,7 @@ async def _apply_job_result(state: TimerState, job_id: str, result: dict) -> Non
         if not job:
             return
 
-        values, auto_disabled = job_result_values(job, result, now)
+        values, auto_disabled = job_result_values(job, result, now, manual=manual)
 
         await db.execute(
             update(CronJob).where(CronJob.id == job_id).values(**values)
@@ -410,8 +410,13 @@ async def _apply_job_result(state: TimerState, job_id: str, result: dict) -> Non
 
 
 
-def job_result_values(job, result, now):
-    """Shared scheduler counters and next-slot policy; caller owns the transaction."""
+def job_result_values(job, result, now, *, manual=False):
+    """Shared scheduler counters and next-slot policy; caller owns the transaction.
+
+    A manual run ("Run now") records its outcome but leaves the schedule as
+    it was: it never consumes, deletes or reschedules the scheduled slot.
+    Only a failure streak reaching auto-disable still stops the job.
+    """
     job_id = job.id
     status, error = result.get("status", "error"), result.get("error")
     duration_ms = result.get("duration_ms", 0)
@@ -493,6 +498,9 @@ def job_result_values(job, result, now):
     if schedule_kind == "at" and job.delete_after_run and status == "ok":
         values["is_deleted"] = True
 
+    if manual and not auto_disabled:
+        for field in ("next_run_at", "enabled", "is_deleted"):
+            values.pop(field, None)
     return values, auto_disabled
 
 

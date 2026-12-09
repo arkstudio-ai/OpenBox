@@ -139,3 +139,34 @@ async def test_runs_include_temp_session_link(svc, owned_session):
 
     runs = await svc.list_runs(created["id"], user_id)
     assert runs and runs[0]["temp_session_id"] == "sess_temp_42"
+
+
+async def test_run_now_on_a_future_one_shot_keeps_the_scheduled_run(svc, owned_session, monkeypatch):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from core.config import get_config
+    from cron.types import CronScheduleAt
+    from tests.unit.test_cron_timer import _fetch, _member
+
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
+    user_id = "u_" + uuid.uuid4().hex[:6]
+    tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+    created = await svc.add(user_id, _create(session_id=None, schedule=CronScheduleAt(at=tomorrow.isoformat())),
+                            workspace_id="ws_cron_tests")
+    await _member(user_id, "ws_cron_tests")
+
+    async def execute(job):
+        return {"status": "ok", "summary_text": "done"}
+
+    svc.set_executor(execute)
+    assert await svc.run(created["id"], user_id) == {"ok": True, "status": "triggered"}
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if (await _fetch(created["id"])).total_runs:
+            break
+    await asyncio.gather(*svc._state.jobs.values())
+
+    job = await _fetch(created["id"])
+    assert (job.total_runs, job.last_status, job.running_at) == (1, "ok", None)
+    assert job.enabled is True and job.is_deleted is False and job.delete_after_run is True
+    assert job.next_run_at.replace(tzinfo=timezone.utc) == datetime.fromisoformat(created["next_run_at"])

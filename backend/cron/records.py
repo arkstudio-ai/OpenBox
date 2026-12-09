@@ -1,7 +1,7 @@
 """Transaction-local cron writes shared by REST and private assistant commands."""
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, exists, func, or_, select, text
 
 from core.identifier import ascending
 from cron.schedule import apply_stagger, compute_next_run_at, schedule_from_dict
@@ -18,14 +18,41 @@ async def lock_run_admission(db):
         await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 0x43524F4E434150})
 
 
+def executing(now):
+    """Jobs whose run is really executing now, the ones the shared caps count.
+
+    A legacy run holds its slot until it reports, at most STUCK_RUN_MS. A
+    private schedule's run lives in its Task conversation: it counts while
+    queued for a bounded time or while a live Driver run holds that
+    conversation. A run waiting on the user, paused, or whose conversation
+    was deleted or archived keeps its own schedule from overlapping
+    (running_at) but holds no shared slot.
+    """
+    from cron.types import STUCK_RUN_MS
+    from db.models.agent_driver import AgentDriverState
+    from db.models.assistant import AssistantTask
+    from db.models.cron import CronRun
+    from db.models.session import Session
+
+    fresh = now - timedelta(milliseconds=STUCK_RUN_MS)
+    live_driver = exists(select(AgentDriverState.session_id).where(
+        AgentDriverState.session_id == AssistantTask.execution_session_id,
+        AgentDriverState.phase != "idle", AgentDriverState.lease_expires_at > now))
+    private_run = exists(select(CronRun.id).join(AssistantTask, AssistantTask.id == CronRun.assistant_task_id)
+        .join(Session, Session.id == AssistantTask.execution_session_id).where(
+            CronRun.job_id == CronJob.id, CronRun.ended_at.is_(None),
+            AssistantTask.archived_at.is_(None), Session.is_deleted.is_(False),
+            or_(and_(CronRun.status == "queued", CronRun.started_at >= fresh), live_driver)))
+    return and_(CronJob.is_deleted.is_(False), CronJob.running_at.isnot(None), or_(
+        and_(CronJob.assistant_session_id.is_(None), CronJob.running_at >= fresh),
+        and_(CronJob.assistant_session_id.isnot(None), private_run)))
+
+
 async def has_run_capacity_locked(db, user_id, now):
     from core.config import get_config
-    from cron.timer import STUCK_RUN_MS
 
     config = get_config()
-    active = select(func.count(), func.count().filter(CronJob.user_id == user_id)).where(CronJob.is_deleted.is_(False),
-        CronJob.running_at.isnot(None), or_(CronJob.assistant_session_id.isnot(None),
-            CronJob.running_at >= now - timedelta(milliseconds=STUCK_RUN_MS)))
+    active = select(func.count(), func.count().filter(CronJob.user_id == user_id)).where(executing(now))
     total, owned = (await db.execute(active)).one()
     return (total < max(1, config.cron_max_concurrent_jobs)
             and owned < max(1, config.cron_max_concurrent_per_user))

@@ -27,7 +27,7 @@ async def submission_applied_locked(db, submission):
         run.status = "running"
 
 
-async def _finish_locked(db, run, *, status, result_id, now):
+async def _finish_locked(db, run, *, status, result_id, now, reason=None):
     if run.ended_at is not None:
         return
     job = await db.scalar(select(CronJob).where(CronJob.id == run.job_id).with_for_update())
@@ -37,7 +37,7 @@ async def _finish_locked(db, run, *, status, result_id, now):
     submission = await db.get(TaskSubmission, run.assistant_submission_id)
     command = await db.get(AssistantCommand, submission.command_id)
     result = {"status": status, "duration_ms": elapsed,
-              "error": "ASSISTANT_SCHEDULE_EXECUTION_FAILED" if status == "error" else None}
+              "error": "ASSISTANT_SCHEDULE_EXECUTION_FAILED" if status == "error" else reason}
     values, _ = job_result_values(job, result, now)
     # An older execution must not undo a concurrently accepted reconfiguration
     # or restart a disabled schedule. Never apply legacy delete-after-run here.
@@ -86,6 +86,41 @@ async def task_canceled_locked(db, task, now):
         CronRun.ended_at.is_(None)).with_for_update())
     if run is not None:
         await _finish_locked(db, run, status="skipped", result_id=None, now=now)
+
+
+async def close_abandoned_runs(*, now=None):
+    """End runs whose Task conversation was deleted or archived; returns how many.
+
+    Neither reaches settlement: deleting a conversation settles none of its
+    input, and an archived Task records no result. Their runs hold no shared
+    slot (cron.records.executing); this frees the schedule's next slot.
+    """
+    from sqlalchemy import case, or_
+    from db.models.assistant import AssistantTask
+    from db.models.session import Session
+
+    now = now or datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        abandoned = (await db.execute(select(CronRun.id, case(
+                (Session.is_deleted.is_(True), "ASSISTANT_TASK_CONVERSATION_DELETED"),
+                else_="ASSISTANT_TASK_ARCHIVED"))
+            .join(AssistantTask, AssistantTask.id == CronRun.assistant_task_id)
+            .join(Session, Session.id == AssistantTask.execution_session_id)
+            .where(CronRun.ended_at.is_(None),
+                   or_(AssistantTask.archived_at.isnot(None), Session.is_deleted.is_(True))))).all()
+    closed = 0
+    for run_id, reason in abandoned:
+        try:
+            async with get_db_session() as db:
+                await begin_session_write(db)
+                run = await db.scalar(select(CronRun).where(CronRun.id == run_id,
+                                                           CronRun.ended_at.is_(None)).with_for_update())
+                if run is not None:
+                    await _finish_locked(db, run, status="skipped", result_id=None, now=now, reason=reason)
+                    closed += 1
+        except Exception:
+            log.exception("Abandoned schedule run close deferred run_id=%s", run_id)
+    return closed
 
 
 async def _dispatch_one(job_id, *, now):

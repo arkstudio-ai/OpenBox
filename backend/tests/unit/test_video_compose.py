@@ -945,6 +945,9 @@ async def test_due_watermark_does_not_hold_the_cron_timer(env, monkeypatch):
         monkeypatch.setattr(name, _noop_none)
     monkeypatch.setattr(timer, "arm_timer", lambda _: None)
     monkeypatch.setattr(timer, "_arm_watchdog", lambda _: None)
+    # Jobs other tests left running in this database must not take the shared cap.
+    from core.config import get_config
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
     async with get_db_session() as db:
         row = await db.get(VideoJob, job.id)
         # The fresh updated_at would have excluded this job from the old sweep.

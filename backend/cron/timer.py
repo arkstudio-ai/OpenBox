@@ -226,8 +226,7 @@ async def _find_next_wake_ms(state: TimerState) -> int | None:
 
 
 async def _collect_runnable_jobs(state: TimerState) -> list[dict]:
-    """Query DB for due jobs that should be executed."""
-    from core.config import get_config
+    """Due jobs outside their backoff window; each claim then applies the shared caps."""
     from db.base import get_db_session
     from db.models.cron import CronJob
     from sqlalchemy import or_, select
@@ -254,32 +253,7 @@ async def _collect_runnable_jobs(state: TimerState) -> list[dict]:
             .order_by(CronJob.next_run_at.asc())
         )
         rows = result.scalars().all()
-
-    max_per_user = max(1, get_config().cron_max_concurrent_per_user)
-    user_running_count: dict[str, int] = {}
-
-    # Count already-running (non-stuck) jobs per user
-    async with get_db_session() as db:
-        running_result = await db.execute(
-            select(CronJob.user_id)
-            .where(CronJob.running_at.isnot(None), CronJob.running_at >= stuck_cutoff)
-        )
-        for r in running_result.all():
-            user_running_count[r[0]] = user_running_count.get(r[0], 0) + 1
-
-    due = []
-    for row in rows:
-        # Check backoff window
-        if _is_in_backoff(row):
-            continue
-        # Per-user concurrency check
-        user_running = user_running_count.get(row.user_id, 0)
-        if user_running >= max_per_user:
-            continue
-        user_running_count[row.user_id] = user_running + 1
-        due.append(job_payload(row))
-
-    return due
+    return [job_payload(row) for row in rows if not _is_in_backoff(row)]
 
 
 def job_payload(job) -> dict:

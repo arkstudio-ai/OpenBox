@@ -109,16 +109,17 @@ async def test_claim_refuses_disabled_and_deleted():
     assert await _claim_job(await _insert_job(is_deleted=True)) is False
 
 
-async def test_collect_respects_per_user_concurrency():
+async def test_claim_respects_per_user_concurrency(monkeypatch):
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
     user = "u_" + uuid.uuid4().hex[:8]
     cap = get_config().cron_max_concurrent_per_user
     for _ in range(cap):
         await _insert_job(user_id=user, running_at=NOW())
     due_id = await _insert_job(user_id=user)
 
-    state = TimerState()
-    due = await _collect_runnable_jobs(state)
-    assert due_id not in [j["id"] for j in due]
+    assert due_id in [j["id"] for j in await _collect_runnable_jobs(TimerState())]
+    assert await _claim_job(due_id) is False
+    assert await _claim_job(await _insert_job()) is True  # another user's job still runs
 
 
 async def test_apply_ok_resets_errors_and_advances_schedule():

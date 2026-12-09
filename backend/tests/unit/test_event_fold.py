@@ -98,6 +98,38 @@ async def test_every_prefix_and_every_resume_point_equals_a_full_replay(state):
         assert resumed.public_surface() == oracle_public(events[:start])
 
 
+async def test_an_extended_fold_projects_only_the_messages_its_events_changed(state, monkeypatch):
+    """A load per step copied and revalidated the whole history: the surface is shared, read only."""
+    from memory.tool_projection import revalidate_memory_tool_messages
+
+    for index in range(3):
+        await turn(f"turn {index}")
+    head = len(await stored_events())
+    await turn("later")
+    events = await stored_events()
+    fold = EventFold.replay(events[:head])
+    surface = fold.model_surface()
+    assert fold.model_surface() is surface
+    fold.shared = True
+    copy = fold.clone()
+    projected = []
+    original = EventFold._project_message
+    monkeypatch.setattr(EventFold, "_project_message",
+                        lambda self, state: projected.append(state["id"]) or original(self, state))
+    for item in events[head:]:
+        copy.apply(item)
+    later = copy.model_surface()
+    assert later == oracle_model(events)
+    # Only the later turn's two Messages are projected; the earlier ones are the same objects.
+    earlier = {message.id: message for message in surface.messages}
+    assert projected == [message.id for message in later.messages if message.id not in earlier]
+    assert len(projected) == 2
+    assert all(message is earlier[message.id] for message in later.messages if message.id in earlier)
+    # Nothing to replace for memory: the history is handed on, not copied.
+    history = list(later.messages)
+    assert await revalidate_memory_tool_messages(history, user_id="u1", session_id="s1") is history
+
+
 async def test_a_published_fold_cannot_change_and_its_copy_does_not_leak(state):
     await turn("first")
     events = await stored_events()

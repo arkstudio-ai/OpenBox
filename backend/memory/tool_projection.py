@@ -134,15 +134,29 @@ def _part_dict(part):
     return result
 
 
+def _tool_part_value(part) -> dict | None:
+    """A tool part in the form ``_is_transient`` reads; None for any other part."""
+    if isinstance(part, dict):
+        return part if part.get("type") == "tool" else None
+    return _part_dict(part) if getattr(part, "type", None) == "tool" else None
+
+
 async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: str | None = None,
                                            workspace_id: str | None = None, project_id: str | None = None,
                                            session_id: str | None = None, logical_turn_id: str | None = None,
                                            for_compaction: bool = False) -> list:
-    """Return detached MessageWithParts; never update canonical events/Parts."""
+    """Return detached MessageWithParts; never update canonical events/Parts.
+
+    A history without a temporary memory result is handed on as it came: it
+    is the shared read-only model surface, and nothing in it is replaced.
+    """
     from core.config import get_config
     from memory.retrieval import authorized_documents, read_task_state
     from memory.service import read_source_in_scope
 
+    if not any(_is_transient(value) for message in messages for part in message.parts or ()
+               if (value := _tool_part_value(part)) is not None):
+        return messages
     detached = deepcopy(messages)
     for message in detached:
         message.parts = [_part_dict(part) for part in message.parts or []]

@@ -390,6 +390,20 @@ def _state_sort_key(state: Mapping[str, Any]) -> tuple[str, str]:
     return str(state.get("created_at") or ""), str(state.get("id") or "")
 
 
+@dataclass(frozen=True, slots=True)
+class _ProjectedMessage:
+    """One Message's model projection and the stored objects it was projected from."""
+
+    state: dict[str, Any]
+    parts: tuple[Any, ...]
+    identities: tuple[dict[str, Any] | None, ...]
+    model: MessageWithParts
+
+
+def _same_objects(left: tuple[Any, ...], right: tuple[Any, ...]) -> bool:
+    return len(left) == len(right) and all(a is b for a, b in zip(left, right))
+
+
 class EventFold:
     """The canonical projections of one Event prefix, built one event at a time.
 
@@ -415,6 +429,7 @@ class EventFold:
         "model_error", "turns_by_run", "turn_refs", "last_turn_ref",
         "last_started_ref", "first_turn_sequence", "parent_turn_refs",
         "last_turn_event", "last_removal_event_id", "shared",
+        "_surface", "_projected", "_replayed",
     )
 
     def __init__(self, *, user_id: str | None = None, model: bool = True) -> None:
@@ -454,6 +469,10 @@ class EventFold:
         self.last_turn_event: dict[str, tuple[int, bool]] = {}
         self.last_removal_event_id: str | None = None
         self.shared = False
+        # Caches of model_surface (see there); never part of the fold's state.
+        self._surface: CanonicalModelSurface | None = None
+        self._projected: dict[str, _ProjectedMessage] = {}
+        self._replayed: dict[str, tuple[dict[str, Any], ProviderReplayRecord]] = {}
 
     @classmethod
     def replay(cls, events: Iterable[AgentEvent | Mapping[str, Any]], *, model: bool = True) -> "EventFold":
@@ -496,6 +515,10 @@ class EventFold:
         copy.last_turn_event = dict(self.last_turn_event)
         copy.last_removal_event_id = self.last_removal_event_id
         copy.shared = False
+        # Shared, not copied: model_surface replaces a fold's caches whole.
+        copy._surface = None
+        copy._projected = self._projected
+        copy._replayed = self._replayed
         return copy
 
     def digest_at(self, sequence: int) -> str | None:
@@ -518,6 +541,7 @@ class EventFold:
         elif session_id != self.session_id:
             raise AgentEventProjectionError("Agent event stream crosses Session ids")
         kind = str(_event_value(event, "kind"))
+        self._surface = None
         stored = _json_copy(_event_value(event, "payload"))
         payload = _current_format("event", kind, stored)
         if payload is None:
@@ -749,9 +773,12 @@ class EventFold:
 
     def public_messages(self) -> list[dict[str, Any]]:
         """The public Surface Messages in order, sharing this fold's states (read only)."""
+        return [{**message, "parts": parts} for message, parts in self._ordered_messages()]
+
+    def _ordered_messages(self) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+        """Each stored Message state with its stored Part states, both in Surface order."""
         return [
-            {**message, "parts": sorted((self.parts.get(str(message["id"])) or {}).values(),
-                                        key=_state_sort_key)}
+            (message, sorted((self.parts.get(str(message["id"])) or {}).values(), key=_state_sort_key))
             for message in sorted(self.messages.values(), key=_state_sort_key)
         ]
 
@@ -766,7 +793,18 @@ class EventFold:
         }
 
     def model_surface(self) -> CanonicalModelSurface:
-        """Exactly ``project_model_agent_events`` of this prefix."""
+        """Exactly ``project_model_agent_events`` of this prefix, shared and read only.
+
+        A fold returns the same surface until it applies another event. Its
+        Messages and replay records are reused, not copied: a fold extended
+        from this one reprojects only a Message whose stored state, Parts or
+        tool identities changed (stored states are never mutated, so the same
+        objects mean the same projection). A caller that changes a Message
+        works on its own copy (``memory.tool_projection``,
+        ``assistant.projection``, ``agent.context.compaction``).
+        """
+        if self._surface is not None:
+            return self._surface
         if not self.model:
             raise RuntimeError("This EventFold was built for the public Surface only")
         if not self.sequence:
@@ -785,7 +823,12 @@ class EventFold:
 
         # Replacement/exclusion only select and reorder whole messages. Detach
         # their contents once below, after discarded messages have been removed.
-        model_states = self.public_messages()
+        ordered = self._ordered_messages()
+        # ``initial`` lives to the end of the call, so no other object takes
+        # one of its ids while ``stored_of`` maps them to stored states.
+        initial = [{**message, "parts": parts} for message, parts in ordered]
+        stored_of = {id(state): message for state, (message, _parts) in zip(initial, ordered)}
+        model_states = initial
         for replacement in self.replacements:
             model_states = _apply_replacement_projection(model_states, replacement)
 
@@ -796,54 +839,80 @@ class EventFold:
         ]
 
         models: list[MessageWithParts] = []
-        projected_message_ids = {str(item.get("id")) for item in model_states}
+        projected: dict[str, _ProjectedMessage] = {}
         for state in model_states:
-            value = deepcopy(dict(state))
-            model_parts: list[dict[str, Any]] = []
-            for part in value.get("parts") or []:
-                if not isinstance(part, Mapping):
-                    raise AgentEventProjectionError("invalid projected Part")
-                part_id = str(part.get("id") or "")
-                # ``value`` already owns a deep copy of this Part's full data.
-                data = dict(part.get("data") or {})
-                identity = self.identities.get(part_id)
-                if identity is not None and identity.get("provider_dialect") == "nested":
-                    # Nested invocations are durable UI/audit evidence. The model
-                    # requested only their parent batch, whose result includes
-                    # their output; never invent additional provider tool calls.
-                    continue
-                if identity is not None:
-                    data.update(identity)
-                model_parts.append(data)
-            value["parts"] = model_parts
-            try:
-                models.append(MessageWithParts.model_validate(value))
-            except Exception as exc:
-                raise AgentEventProjectionError(
-                    f"invalid model Surface Message {value.get('id')}"
-                ) from exc
-
-        replay = tuple(
-            ProviderReplayRecord(**deepcopy(item))
-            for item in sorted(
-                self.provider_items.values(),
-                key=lambda item: (
-                    str(item.get("created_at") or ""),
-                    int(item.get("stream_seq") or 0),
-                    int(item.get("origin_seq") or 0),
-                    str(item.get("id") or ""),
-                ),
+            message_id = str(state.get("id") or "")
+            parts = tuple(state.get("parts") or ())
+            identities = tuple(
+                self.identities.get(str(part.get("id") or "")) if isinstance(part, Mapping) else None
+                for part in parts
             )
-            if str(item.get("message_id")) in projected_message_ids
-        )
-        return CanonicalModelSurface(
+            stored = stored_of.get(id(state))
+            known = self._projected.get(message_id)
+            if (known is not None and known.state is stored and _same_objects(known.parts, parts)
+                    and _same_objects(known.identities, identities)):
+                model = known.model
+            else:
+                model = self._project_message(state)
+            if stored is not None:
+                projected[message_id] = _ProjectedMessage(stored, parts, identities, model)
+            models.append(model)
+
+        projected_message_ids = {str(item.get("id")) for item in model_states}
+        replayed: dict[str, tuple[dict[str, Any], ProviderReplayRecord]] = {}
+        for item in sorted(
+            self.provider_items.values(),
+            key=lambda item: (
+                str(item.get("created_at") or ""),
+                int(item.get("stream_seq") or 0),
+                int(item.get("origin_seq") or 0),
+                str(item.get("id") or ""),
+            ),
+        ):
+            if str(item.get("message_id")) not in projected_message_ids:
+                continue
+            known_replay = self._replayed.get(str(item["id"]))
+            record = (known_replay[1] if known_replay is not None and known_replay[0] is item
+                      else ProviderReplayRecord(**deepcopy(item)))
+            replayed[str(item["id"])] = (item, record)
+        surface = CanonicalModelSurface(
             session_id=str(self.session_id),
             event_sequence=self.sequence,
             event_digest=str(self.digest),
             replacement_generation=len(self.replacements),
             messages=tuple(models),
-            provider_replay=replay,
+            provider_replay=tuple(record for _item, record in replayed.values()),
         )
+        # Replaced whole, never updated in place: a clone shares these until
+        # its own call, and another thread may be reading them.
+        self._projected, self._replayed, self._surface = projected, replayed, surface
+        return surface
+
+    def _project_message(self, state: Mapping[str, Any]) -> MessageWithParts:
+        value = deepcopy(dict(state))
+        model_parts: list[dict[str, Any]] = []
+        for part in value.get("parts") or []:
+            if not isinstance(part, Mapping):
+                raise AgentEventProjectionError("invalid projected Part")
+            part_id = str(part.get("id") or "")
+            # ``value`` already owns a deep copy of this Part's full data.
+            data = dict(part.get("data") or {})
+            identity = self.identities.get(part_id)
+            if identity is not None and identity.get("provider_dialect") == "nested":
+                # Nested invocations are durable UI/audit evidence. The model
+                # requested only their parent batch, whose result includes
+                # their output; never invent additional provider tool calls.
+                continue
+            if identity is not None:
+                data.update(identity)
+            model_parts.append(data)
+        value["parts"] = model_parts
+        try:
+            return MessageWithParts.model_validate(value)
+        except Exception as exc:
+            raise AgentEventProjectionError(
+                f"invalid model Surface Message {value.get('id')}"
+            ) from exc
 
     def _raise_model_error(self) -> None:
         if self.model_error is not None:

@@ -114,9 +114,10 @@ async def test_closed_history_is_fetched_once_and_later_commits_are_visible(stat
     assert len(before.messages) == 16
     assert before.messages[-1].id == answers[-1].id
 
-    # Reuse ends at the transaction boundary: the next read must include new
-    # input and cannot inherit a caller's mutation of its returned objects.
-    before.messages[-1].parts[0].text = "caller mutation"
+    # The next read must include new input. The surface a read returns is
+    # shared and read only (EventFold.model_surface): a caller that changes a
+    # Message copies it, and the fold verifier (OPENBOX_VERIFY_EVENT_FOLD=1)
+    # finds one that does not.
     latest = await closed_turn("new turn")
     with history_reads() as reads:
         after = await load_canonical_model_surface("s1", user_id="u1")

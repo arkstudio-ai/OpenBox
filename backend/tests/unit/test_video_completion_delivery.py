@@ -98,16 +98,21 @@ async def test_completion_scan_retries_accept_failure_and_deduplicates(monkeypat
         await active.release(session_status="idle")
 
 
-async def test_accepted_completion_survives_wake_failure(monkeypatch):
+@pytest.mark.parametrize("wake_inbox", [True, False])
+async def test_accepted_completion_survives_without_a_local_wake(monkeypatch, wake_inbox):
     _, _, active, _ = await running()
     job_id = await completed_job(active)
+    wakes = []
 
     async def unavailable(*args):
+        wakes.append(args)
         raise OSError("wake interrupted")
 
     try:
         monkeypatch.setattr(inbox, "wake_inbox_session", unavailable)
-        assert not await job_recovery.resume_conversation(await _fetch(job_id))
+        accepted = await job_recovery.resume_conversation(await _fetch(job_id), wake_inbox=wake_inbox)
+        assert accepted is not wake_inbox
+        assert wakes == ([(active.session_id, active.user_id)] if wake_inbox else [])
         assert len(await queued(job_id)) == 1
         assert (active.session_id, active.user_id) in await inbox.claimable_inbox_sessions()
         await job_recovery.resume_unattached_completions()

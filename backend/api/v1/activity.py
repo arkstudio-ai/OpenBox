@@ -17,7 +17,7 @@ from db.models.video_job import VideoJob
 
 #: Every non-terminal state of a paid generation or render, transfer included.
 VIDEO_JOB_IN_FLIGHT = frozenset({
-    "submitting", "dispatching", "transcribing", "queued", "in_progress",
+    "waiting_dispatch", "submitting", "dispatching", "transcribing", "queued", "in_progress",
     "generating", "finalizing", "transfer_failed",
 })
 

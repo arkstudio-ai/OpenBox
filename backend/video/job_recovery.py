@@ -88,16 +88,21 @@ async def sweep() -> int:
 
     from db.base import get_db_session
     from db.models.video_job import VideoJob
+    from video.h3_queue import unmanaged
 
     now = datetime.now(timezone.utc)
     stale_cutoff = now - timedelta(seconds=STALE_AFTER_SECONDS)
     lookback_cutoff = now - timedelta(days=LOOKBACK_DAYS)
 
+    # Queue workers own the provider lifecycle; the regular recovery loop can
+    # still finish deferred uploads once the provider has reached its terminal state.
+    local_transfer = VideoJob.status.in_(("finalizing", "transfer_failed"))
     conditions = [
         VideoJob.kind == "segment",
         VideoJob.status.in_(
             ("queued", "in_progress", "finalizing", "transfer_failed")
         ),
+        or_(local_transfer, unmanaged(VideoJob.request_data)),
         VideoJob.provider_task_id.isnot(None),
         VideoJob.updated_at < stale_cutoff,
         VideoJob.updated_at >= lookback_cutoff,
@@ -224,7 +229,7 @@ async def resume_unattached_completions() -> None:
             await resume_conversation(job)
 
 
-async def _recover_job(job) -> bool:
+async def _recover_job(job, *, wake_inbox: bool = True) -> bool:
     global _route_mismatch_overflow_warned
 
     from tool import video_production as vp
@@ -293,7 +298,7 @@ async def _recover_job(job) -> bool:
                 if first_video.is_first_video_job(refreshed):
                     await first_video.on_job_settled(refreshed)
                 else:
-                    await resume_conversation(refreshed)
+                    await resume_conversation(refreshed, wake_inbox=wake_inbox)
             elif first_video.is_first_video_job(refreshed):
                 await first_video.on_job_settled(refreshed)
         return done
@@ -315,7 +320,7 @@ async def _recover_job(job) -> bool:
         elif state == "failed" and video_ready.managed(job):
             settled = await _load(job.id)
             if settled:
-                await resume_conversation(settled, SEGMENT_FAILED_PROMPT)
+                await resume_conversation(settled, SEGMENT_FAILED_PROMPT, wake_inbox=wake_inbox)
         return True
 
     # Provider still working: refresh status/updated_at so staleness stays honest.
@@ -351,7 +356,7 @@ COMPOSE_FAILED_PROMPT = (
 )
 
 
-async def resume_conversation(job, prompt: str = RESUME_PROMPT) -> bool:
+async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: bool = True) -> bool:
     """Wake the conversation that a recovered job belongs to.
 
     The tool tells the model to end its run once a generation outlives the
@@ -407,7 +412,8 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT) -> bool:
                 return False
         else:
             receipt = await accept_inbox_item(session_id=session_id, user_id=user_id, **request)
-        if receipt.state == "accepted":
+        # Standalone workers leave accepted inbox items for the API's recovery service.
+        if receipt.state == "accepted" and wake_inbox:
             await wake_inbox_session(session_id, user_id)
         return bool(receipt.created)
     except Exception as exc:

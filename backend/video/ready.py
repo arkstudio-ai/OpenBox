@@ -33,6 +33,10 @@ def managed(job: VideoJob) -> bool:
 
 
 def watch(job: VideoJob) -> None:
+    from video.h3_queue import owns as owns_h3_job
+
+    if owns_h3_job(job):
+        return
     if not job.provider_task_id or job.status in TERMINAL:
         return
     if job.kind == "compose":
@@ -64,6 +68,8 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
                          ctx: ToolContext) -> list[VideoJob] | ToolResult:
     """Return all currently actionable receipts as soon as any requested job settles."""
     ids = list(dict.fromkeys(ids))
+    from video.h3_queue import owns as owns_h3_job
+
     query = select(VideoJob).where(VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
                                    VideoJob.kind == kind, VideoJob.id.in_(ids))
     deadline = asyncio.get_running_loop().time() + WAIT_SECONDS
@@ -79,7 +85,9 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
         ready = []
         for key in ids:
             job = rows[key]
-            if job.status in TERMINAL or (job.status == "submitting" and not job.provider_task_id):
+            uncertain = (job.status == "submitting" and not job.provider_task_id
+                         and (not owns_h3_job(job) or bool(job.error)))
+            if job.status in TERMINAL or uncertain:
                 ready.append(job)
             else:
                 watch(job)

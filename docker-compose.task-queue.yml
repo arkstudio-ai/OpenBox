@@ -1,0 +1,51 @@
+name: openbox-task-queue
+
+x-task-runtime: &task-runtime
+  image: ${OPENBOX_TASK_WORKER_IMAGE:-openbox-task-worker:local}
+  environment: &task-environment
+    OPENBOX_TASK_DATABASE_URL: ${OPENBOX_TASK_DATABASE_URL:-postgresql+asyncpg://task_queue:task_queue@postgres:5432/task_queue}
+    OPENBOX_TASK_MODULES: ${OPENBOX_TASK_MODULES:-task_queue.demo}
+    OPENBOX_TASK_VERSION: ${OPENBOX_TASK_VERSION:-1}
+    OPENBOX_METASO_QUEUE_CONCURRENCY: ${OPENBOX_METASO_QUEUE_CONCURRENCY:-15}
+    OPENBOX_JUSUANHUB_QUEUE_CONCURRENCY: ${OPENBOX_JUSUANHUB_QUEUE_CONCURRENCY:-15}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: task_queue
+      POSTGRES_PASSWORD: task_queue
+      POSTGRES_DB: task_queue
+    volumes:
+      - task-queue-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U task_queue -d task_queue"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+
+  task-queue-init:
+    <<: *task-runtime
+    command: ["python", "-m", "task_queue", "init"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  task-worker:
+    <<: *task-runtime
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      <<: *task-environment
+      OPENBOX_TASK_EXECUTOR_ID: ${OPENBOX_TASK_EXECUTOR_ID:-task-worker-1}
+    command: ["python", "-m", "task_queue", "worker"]
+    depends_on:
+      task-queue-init:
+        condition: service_completed_successfully
+    stop_grace_period: 35s
+    restart: unless-stopped
+
+volumes:
+  task-queue-data:

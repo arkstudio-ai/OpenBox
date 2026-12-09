@@ -40,6 +40,7 @@ _SEGMENT_TERMINAL = {"completed", "failed", "cancelled"}
 #: Everything that is not terminal for a paid generation. A duplicate submit
 #: must be refused across this whole window, the OSS transfer included.
 _IN_FLIGHT_STATUSES = {
+    "waiting_dispatch",
     "submitting",
     "queued",
     "in_progress",
@@ -629,6 +630,7 @@ async def _create_pending_job(
     transient: bool = False,
     prompt_hash: str | None = None,
     reserve_output: bool = True,
+    queue_h3: bool = False,
 ) -> tuple[Any, Any, bool]:
     """Reserve job+asset before a paid/remote call; return existing on a race."""
     from assets.watermark import delivery_link, requires_delivery_watermark
@@ -762,6 +764,10 @@ async def _create_pending_job(
         db.add(asset)
         db.add(job)
         try:
+            if queue_h3:
+                from video.h3_queue import enqueue
+
+                await enqueue(db, job, ctx)
             from trajectory.jobs import record_job_in_tx
             await record_job_in_tx(db, job, submitted=True)
             await db.commit()
@@ -856,7 +862,7 @@ async def _guided_retry_source(job_id: str, ctx: ToolContext):
     return job if job.id in (run.get("retry_rejected_jobs") or ()) else None
 
 
-async def _claim_guided_retry(job, ctx: ToolContext) -> bool:
+async def _claim_guided_retry(job, ctx: ToolContext, *, queue_h3: bool = False) -> bool:
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
     from db.models.video_job import VideoJob
@@ -874,8 +880,13 @@ async def _claim_guided_retry(job, ctx: ToolContext) -> bool:
         if job.output_asset_id:
             await db.execute(update(FileAsset).where(FileAsset.id == job.output_asset_id,
                 FileAsset.user_id == ctx.user_id, FileAsset.status == "failed").values(status="pending"))
+        claimed = await db.get(VideoJob, job.id)
+        if queue_h3:
+            from video.h3_queue import enqueue
+
+            await enqueue(db, claimed, ctx, retry_key=job.updated_at.isoformat())
         from trajectory.jobs import record_job_in_tx
-        await record_job_in_tx(db, await db.get(VideoJob, job.id))
+        await record_job_in_tx(db, claimed)
         return True
 
 
@@ -3183,6 +3194,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             if approved.get("model"):
                 # Per-segment model override routes to its own channel.
                 target, settings = _configured_target(approved["model"])
+            from video import h3_queue
+
+            queue_h3 = h3_queue.configured_for(target)
             # A marketing-autopilot run fixes model/resolution and owns the budget:
             # enforce both here so a paid submit can never drift from the template.
             from autopilot import ledger as _autopilot
@@ -3232,7 +3246,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             _autopilot.guard_paid_step(ctx.session_id, kind="generation", credits=_quote.credits if _quote.credits is not None else 0,
                                        note=f"{target.model} {resolution} {duration}s")
             channel = getattr(target, "channel", "ark")
-            refs = _presigned_provider_refs(
+            refs = [] if queue_h3 else _presigned_provider_refs(
                 inputs,
                 input_url_ttl_seconds=settings.provider_input_url_ttl_seconds,
                 roles=roles,
@@ -3382,11 +3396,19 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     request_hash=request_hash,
                     prompt_hash=prompt_hash,
                     transient=ctx.transient_output,
+                    queue_h3=queue_h3,
                 )
                 if retry_source and not created:
-                    created = await _claim_guided_retry(retry_source, ctx)
+                    created = await _claim_guided_retry(retry_source, ctx, queue_h3=queue_h3)
                     job = await _owned_job(job.id, ctx, "segment")
                     asset = await _job_asset(job)
+            if created and h3_queue.owns(job):
+                lines = _job_lines(job, asset)
+                if approved.get("dropped"):
+                    lines.append(f"dropped={'; '.join(approved['dropped'])}")
+                lines.append("Submit the other shots, then wait on these job IDs.")
+                return ToolResult(title="Video generation queued", output="\n".join(lines),
+                                  metadata={"job_id": job.id, "status": job.status, "retry_after_seconds": 5})
             if not created:
                 if job.status == "completed":
                     await _attach_completed(job, ctx)
@@ -3708,6 +3730,15 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             output="The provider task has completed and its output is being secured in OSS; it can no longer be cancelled.",
             metadata={"job_id": job.id, "status": job.status},
         )
+    from video import h3_queue
+
+    queued_h3 = h3_queue.owns(job)
+    if args.action == "cancel" and queued_h3:
+        if not await h3_queue.cancel_waiting(job.id, ctx):
+            return ToolResult.failure("Video cancellation unavailable", "The worker has started submitting this shot.",
+                                      "video_dispatch_started")
+        return ToolResult(title="Video generation cancelled", output=f"job_id={job.id}\nstatus=cancelled",
+                          metadata={"job_id": job.id, "status": "cancelled"})
 
     provider_route_required = job.status not in _SEGMENT_TERMINAL | {"finalizing"}
     recover_stale_finalization = (
@@ -3776,6 +3807,17 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 break
         if is_wait and args.after_version and version > args.after_version:
             break
+        if queued_h3:
+            if not is_wait:
+                break
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                timed_out = True
+                break
+            await asyncio.sleep(min(poll_interval_seconds, remaining))
+            job = await _owned_job(job.id, ctx, "segment")
+            version = _job_snapshot_version(job)
+            continue
         if job.status == "finalizing":
             finalization = _SEGMENT_FINALIZATION_TASKS.get(job.id)
             # This decision is frozen before the route guard. Do not promote a

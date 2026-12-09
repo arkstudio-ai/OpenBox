@@ -37,8 +37,7 @@ class CronService:
         from cron.recovery import recover_on_startup
         await recover_on_startup()
 
-        # Recompute next_run_at for all enabled jobs
-        await self._recompute_all()
+        await self._schedule_unscheduled()
 
         # Started only once recovery succeeded: a failed start stays retryable
         # and reports the scheduler as not running.
@@ -438,43 +437,31 @@ class CronService:
 
     # ── Internal ──
 
-    async def _recompute_all(self) -> None:
-        """Recompute next_run_at for all enabled jobs."""
+    async def _schedule_unscheduled(self) -> None:
+        """Give enabled jobs that have no next fire time one.
+
+        A stored next_run_at is left as it is: it may be a staggered slot
+        still ahead in this hour, a one-shot's retry, or an error backoff,
+        none of which a fresh computation from now reproduces.
+        """
         from db.base import get_db_session
         from db.models.cron import CronJob
-        from sqlalchemy import select, update
+        from sqlalchemy import select
         from cron.schedule import apply_stagger, compute_next_run_at, schedule_from_dict
 
         now = datetime.now(timezone.utc)
-
         async with get_db_session() as db:
-            result = await db.execute(
-                select(CronJob).where(
-                    CronJob.enabled == True,
-                    CronJob.assistant_session_id.is_(None),
-                    CronJob.is_deleted == False,
-                )
-            )
-            jobs = result.scalars().all()
-
-            from cron.schedule import as_aware_utc
-
+            jobs = (await db.scalars(select(CronJob).where(
+                CronJob.enabled.is_(True),
+                CronJob.assistant_session_id.is_(None),
+                CronJob.is_deleted.is_(False),
+                CronJob.next_run_at.is_(None),
+            ))).all()
             for job in jobs:
                 sobj = schedule_from_dict(job.schedule)
-                if sobj:
-                    next_run = apply_stagger(compute_next_run_at(sobj, now), sobj, job.id)
-                    # A job already due keeps its overdue next_run_at: recovery
-                    # decided whether it replays, and recomputing here would
-                    # silently skip the slot.
-                    stored_next = as_aware_utc(job.next_run_at)
-                    if stored_next and stored_next <= now:
-                        continue
-                    if next_run != job.next_run_at:
-                        await db.execute(
-                            update(CronJob)
-                            .where(CronJob.id == job.id)
-                            .values(next_run_at=next_run, updated_at=now)
-                        )
+                next_run = apply_stagger(compute_next_run_at(sobj, now), sobj, job.id) if sobj else None
+                if next_run is not None:
+                    job.next_run_at, job.updated_at = next_run, now
 
 
 def _job_to_dict(job) -> dict:

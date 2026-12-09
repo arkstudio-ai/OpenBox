@@ -93,7 +93,7 @@ async def test_a_failed_start_is_not_reported_as_running_and_can_be_retried(svc,
             raise RuntimeError("database not ready")
 
     monkeypatch.setattr(recovery, "recover_on_startup", failing_recovery)
-    monkeypatch.setattr(svc, "_recompute_all", lambda: _done())
+    monkeypatch.setattr(svc, "_schedule_unscheduled", lambda: _done())
     with pytest.raises(RuntimeError):
         await svc.start()
     assert (await svc.status())["running"] is False
@@ -170,3 +170,59 @@ async def test_run_now_on_a_future_one_shot_keeps_the_scheduled_run(svc, owned_s
     assert (job.total_runs, job.last_status, job.running_at) == (1, "ok", None)
     assert job.enabled is True and job.is_deleted is False and job.delete_after_run is True
     assert job.next_run_at.replace(tzinfo=timezone.utc) == datetime.fromisoformat(created["next_run_at"])
+
+
+async def test_a_restart_keeps_a_staggered_slot_still_ahead_in_this_hour(svc, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from cron.schedule import stagger_ms_for
+    from tests.unit.test_cron_timer import _fetch, _insert_job
+
+    restart = datetime(2026, 12, 9, 10, 1, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return restart if tz else restart.replace(tzinfo=None)
+
+    monkeypatch.setattr(service_mod, "datetime", Clock)
+    job_id = next(candidate for candidate in ("cron_" + uuid.uuid4().hex[:12] for _ in range(1000))
+                  if stagger_ms_for(candidate) > 3 * 60 * 1000)
+    slot = datetime(2026, 12, 9, 10, tzinfo=timezone.utc) + timedelta(milliseconds=stagger_ms_for(job_id))
+    await _insert_job(id=job_id, schedule={"kind": "cron", "expr": "0 * * * *", "tz": "UTC"}, next_run_at=slot)
+    retry = await _insert_job(schedule={"kind": "at", "at": (restart - timedelta(minutes=2)).isoformat()},
+                              next_run_at=restart + timedelta(minutes=5), consecutive_errors=1)
+
+    await svc._schedule_unscheduled()
+
+    assert (await _fetch(job_id)).next_run_at.replace(tzinfo=timezone.utc) == slot
+    one_shot = await _fetch(retry)  # a one-shot's retry is not a zombie after the restart
+    assert one_shot.enabled and one_shot.next_run_at.replace(tzinfo=timezone.utc) == restart + timedelta(minutes=5)
+
+
+async def test_a_restart_writes_only_jobs_without_a_next_run(svc):
+    from datetime import datetime, timezone
+    from sqlalchemy import event
+    from cron.schedule import compute_next_run_at, schedule_from_dict
+    from db.base import get_engine
+    from tests.unit.test_cron_timer import _fetch, _insert_job
+
+    await svc._schedule_unscheduled()  # what other tests left unscheduled in this database
+    now = datetime.now(timezone.utc)
+    schedule = {"kind": "every", "every_ms": 3_600_000, "anchor_ms": int(now.timestamp() * 1000) - 60_000}
+    for _ in range(5):
+        await _insert_job(schedule=schedule, next_run_at=compute_next_run_at(schedule_from_dict(schedule), now))
+    unscheduled = await _insert_job(schedule=schedule, next_run_at=None)
+    writes = []
+
+    def count(_c, _cur, statement, _p, _ctx, _m):
+        if statement.lstrip().upper().startswith("UPDATE CRON_JOBS"):
+            writes.append(statement)
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        await svc._schedule_unscheduled()
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert len(writes) == 1
+    assert (await _fetch(unscheduled)).next_run_at is not None

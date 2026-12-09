@@ -17,6 +17,13 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
 5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
 
+## 2026-12-09 19:16 gw2 → `20261209-h3-dual-8a406587`（backend / task-worker）
+
+- `8a406587` 接入秘塔和星海云的 MiniMax H3 独立队列。两条队列当前各 15 路，可用 `docker compose exec -T task-worker python -m task_queue queue-limit <队列名> [并发值]` 分别查看或调整。业务后端和独立 Worker 共用 RDS，队列和配置保存在 `openbox_tasks` schema。业务库 Alembic 版本仍为 `ct01a1b2c3d4`。
+- 基于线上 `20261209-reopen-19facdff` 镜像更新已校验的源码文件和锁定依赖。`video_generate` 仍是 Skill 的入口。语言切换 Skill `production-language` 随镜像保留，已核对文件校验和以及泰语、越南语的产出规则。前端和轨迹 Worker 保持原容器。
+- 持发布锁备份并校验 RDS 后，先启动 `task-worker`，再在活跃执行租约和语音通话为 0 时切换 backend。两条队列的线上入队探针均在事务内验证后回滚。登录配置接口在 19:15:49 至 19:16:12 的采样返回 502，19:16:15 恢复 200。期间首页采样均为 200。
+- Compose 配置和 RDS 备份在 `/opt/openbox/releases/20261209-h3-dual-8a406587/before-20261209T111345Z.8IlOrD/`。回退 API 时持有发布锁，恢复备份中的 `.env.worker-only`，再单独重建 backend。保留 `task-worker` 和队列表，以便处理已入队的任务。
+
 ## 2026-12-08 11:18 gw2 → `20261208-template-attachments-d28487fb`（backend / Android）
 
 - `main@d28487fb` 包含两项修复。固定视频模板由后端解析镜头、任务和切点，并记录工具失败。移动端试做的高级自定义会话支持只发送附件。发布前通过 188 项后端和 8 项 Flutter 定向测试。

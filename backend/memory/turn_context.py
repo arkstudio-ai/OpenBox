@@ -12,7 +12,8 @@ itself, in the same order and with the same arguments:
   packet (read policy ``uncertain``, so the kernel cuts the history, and an
   "unavailable" status the model must tell the user about); the legacy path
   gets a recall block with the same notice and keeps its history
-  (``memory.orchestrator.LEGACY_UNAVAILABLE``). A turn with nothing to recall
+  (``memory.orchestrator.LEGACY_UNAVAILABLE``). The turn's later steps get the
+  same disclosure without running the recall again. A turn with nothing to recall
   (``memory.recall_ahead.nothing_to_recall``) is not a failure and says nothing.
 - ``MemoryContribution``: the recall block on the newest user message (never
   saved, never shown to compaction), the account settings in the system
@@ -122,6 +123,9 @@ class MemoryRecallRun:
         # instead of preceding the provider request.
         self.prefetches: dict = {}
         self.turn_contexts: dict = {}
+        #: Turns whose recall failed: their later steps get the same notice
+        #: without running the recall (routing included) again.
+        self.failed_turns: set = set()
         #: Earlier turns' memory tool results, re-read once in this run
         #: (memory.tool_projection, for MemoryToolProjection).
         self.earlier_turn_reads: dict = {}
@@ -131,7 +135,7 @@ class MemoryRecallRun:
         standard, assistant_scope = _flags(turn)
         user_message = turn.user_message
         if (not (standard or assistant_scope) or user_message.id in self.turn_contexts
-                or user_message.id in self.prefetches):
+                or user_message.id in self.prefetches or user_message.id in self.failed_turns):
             return
         from memory import recall_ahead
         # Captured now: the step model is resolved later in the step.
@@ -172,6 +176,9 @@ class MemoryRecallRun:
         from memory import recall_ahead
         if recall_ahead.nothing_to_recall(_visible_text(last_user), turn.user_id, memory_config):
             # The contribution its failed recall gave: no recall, and no legacy user context.
+            return contribution
+        if last_user.id in self.failed_turns:
+            self._fail_closed(contribution, step, assistant_memory)
             return contribution
         try:
             from db.base import get_db_session
@@ -240,6 +247,8 @@ class MemoryRecallRun:
         except Exception as memory_exc:
             _loop_log.warning("Memory prefetch unavailable (%s: %s)", type(memory_exc).__name__,
                               str(memory_exc)[:200].replace("\n", " "))
+            if last_user.id not in self.turn_contexts:
+                self.failed_turns.add(last_user.id)
             self._fail_closed(contribution, step, assistant_memory)
         return contribution
 

@@ -21,6 +21,10 @@ async def _close(clients: dict[str, SandboxClient]) -> None:
     await asyncio.gather(*(client.aclose() for client in clients.values()))
 
 
+#: Prefix of the synthetic session id management calls acquire under.
+_MANAGEMENT_SESSION = "__management__:"
+
+
 def _map_key(user_id: str, project_id: str = "default") -> str:
     """Build a stable in-memory mapping key for a user's sandbox."""
     return user_id
@@ -210,7 +214,9 @@ class SandboxManager:
     ) -> SandboxInfo:
         """Acquire a sandbox for a session. Reuses the user's existing container if available."""
         from sandbox.privacy import require_shared_runtime
-        await require_shared_runtime(session_id)
+        # A synthetic management id names no Session row, so only a bound
+        # Driver's own Session is left to check.
+        await require_shared_runtime(None if session_id.startswith(_MANAGEMENT_SESSION) else session_id)
         if owner is None:
             from sandbox.ownership import owner_for_session
 
@@ -505,16 +511,6 @@ class SandboxManager:
 
         raise RuntimeError(f"No sandbox client for session {session_id}")
 
-    async def get_only_client(self) -> SandboxClient | None:
-        """The one sandbox, when this deployment has exactly one.
-
-        For maintenance that cannot choose a sandbox based on a user identity.
-        """
-        async with self._lock:
-            if len(self._clients) != 1:
-                return None
-            return next(iter(next(iter(self._clients.values())).values()), None)
-
     async def get_workspace_clients(self) -> list[tuple[str, SandboxClient]]:
         """Snapshot connected desktops for maintenance without acquiring any."""
         runtimes = []
@@ -557,14 +553,18 @@ class SandboxManager:
                 from sandbox.ownership import owner_for
 
                 workspace_id = await owner_for(user_id)
-            management_session = "__management__:" + hashlib.sha256(
+            management_session = _MANAGEMENT_SESSION + hashlib.sha256(
                 f"{workspace_id}:{user_id}".encode("utf-8")
             ).hexdigest()[:16]
+            # Skills, MCP and project maintenance address absolute paths and
+            # never run in a session directory, so a warm call makes no mkdir
+            # and, on an externally managed desktop, no /alive probe.
             await self._acquire_for_user(
                 management_session,
                 "default",
                 user_id=user_id,
                 owner=workspace_id,
+                prepare=False,
             )
             async with self._lock:
                 key = self._session_project.get(management_session)

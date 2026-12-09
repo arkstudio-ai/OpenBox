@@ -6,15 +6,17 @@ import asyncio
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
+from ulid import ULID
 
 from api.v1.activity import has_pending_work, session_activity
 from api.v1.deps import load_session_row, require_scope
 from api.v1.errors import ApiError
 from api.v1.ids import assistant_turn_id, internal_id, public_id
-from api.v1.public import ACTIVE_STATUSES, public_messages
+from api.v1.public import ACTIVE_STATUSES, is_carrier, public_messages
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
+from db.models.message import Message as MessageRow
 from db.models.question import QuestionCheckpoint
 from db.models.session import Session as SessionRow
 from session import session as session_mod
@@ -237,6 +239,59 @@ def _presigner():
     return lambda key, name: oss.presign_get(key, expires_sec=24 * 3600, download_name=name)
 
 
+#: Stored messages read per query while a page collects its turns.
+PAGE_READ_BATCH = 200
+
+
+async def _page_offset(row, after: str | None) -> int:
+    """How many stored messages precede the turn the public item ``after`` belongs to.
+
+    ``after`` names a user item (its message id) or an assistant item (the
+    user message id plus one, ``assistant_turn_id``). Of the two user messages
+    it can name, the page starts at the earlier; the fold then finds ``after``
+    in its first turn.
+    """
+    if not after:
+        return 0
+    prefix, _, rest = after.partition("_")
+    try:
+        ulid = ULID.from_str(rest) if prefix == "msg" else None
+    except ValueError:
+        ulid = None
+    if ulid is None:
+        raise ApiError(404, "NOT_FOUND", "Message not found in this session")
+    candidates = [f"message_{ulid}", f"message_{ULID.from_int(max(int(ulid) - 1, 0))}"]
+    async with get_db_session(read_only=True) as db:
+        start = (await db.execute(select(MessageRow.id, MessageRow.created_at).where(
+            MessageRow.session_id == row.id, MessageRow.role == "user", MessageRow.id.in_(candidates),
+        ).order_by(MessageRow.created_at, MessageRow.id).limit(1))).first()
+        if start is None:
+            raise ApiError(404, "NOT_FOUND", "Message not found in this session")
+        # get_messages orders by (created_at, id).
+        return await db.scalar(select(func.count()).select_from(MessageRow).where(
+            MessageRow.session_id == row.id, or_(
+                MessageRow.created_at < start.created_at,
+                and_(MessageRow.created_at == start.created_at, MessageRow.id < start.id))))
+
+
+async def _page_messages(row, offset: int, limit: int) -> list:
+    """The stored messages from ``offset`` that fold into ``limit`` items and the one after them.
+
+    Reading stops at the user message that opens the turn after those: the
+    turns before it then have every assistant step, and none of them is
+    taken for the newest turn unless the transcript ends there.
+    """
+    turns_needed, turns = limit // 2 + 2, 0
+    messages: list = []
+    while True:
+        batch = await session_mod.get_messages(row.id, offset=offset + len(messages), limit=PAGE_READ_BATCH,
+                                               user_id=row.user_id)
+        messages.extend(batch)
+        turns += sum(1 for message in batch if message.role == "user" and not is_carrier(message))
+        if len(batch) < PAGE_READ_BATCH or turns >= turns_needed:
+            return messages
+
+
 @router.get("")
 async def list_messages(
     session_id: str,
@@ -245,7 +300,7 @@ async def list_messages(
     identity: dict = Depends(require_scope("sessions:read")),
 ):
     row = await load_session_row(session_id, identity, write=False)
-    messages = await session_mod.get_messages(row.id, user_id=row.user_id)
+    messages = await _page_messages(row, await _page_offset(row, after), limit)
     activity = await session_activity(row.id)
     async with get_db_session() as db:
         checkpoints = {

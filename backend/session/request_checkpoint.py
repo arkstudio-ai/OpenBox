@@ -359,15 +359,16 @@ async def prune_model_request_contents(retention_days: int | None = None) -> int
     """Delete the bodies no request has cited for ``retention_days``; the number deleted.
 
     The default is the configured ``model_request_retention_days``. A checkpoint
-    refreshes a body it cites once a day (``_store_bodies_locked``), so a body is
-    kept for at least ``retention_days - 1`` days after the last request citing it;
-    an older request keeps its digests and rebuilds with those bodies missing.
+    refreshes a body it cites once a day (``_store_bodies_locked``), so a request
+    may cite a body up to ``CITED_REFRESH`` after its time: the cutoff allows for
+    that, and a body is kept for ``retention_days`` after the last request citing
+    it. An older request keeps its digests and rebuilds with those bodies missing.
     Run by the internal maintenance task ``model_request_contents_prune``.
     """
     if retention_days is None:
         from core.config import get_config
         retention_days = get_config().model_request_retention_days
-    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days) - CITED_REFRESH
     async with get_db_session() as db:
         result = await db.execute(delete(ModelRequestContent).where(ModelRequestContent.created_at < cutoff))
         return result.rowcount or 0

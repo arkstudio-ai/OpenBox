@@ -1,4 +1,4 @@
-"""PostgreSQL implementation of IPermissionRepo."""
+"""Remembered permission grants (``permission_rules``)."""
 from datetime import datetime, timezone
 
 from sqlalchemy import select, delete

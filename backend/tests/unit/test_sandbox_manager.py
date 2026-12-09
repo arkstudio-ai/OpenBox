@@ -397,3 +397,58 @@ async def test_a_docker_run_makes_its_session_directory_once(manager, sandbox_in
     assert manager._verify_sandbox_alive.await_count == (1 if running else 0)
     assert provider.create_container.await_count == (0 if running else 1)
     await manager.release_all(destroy=False)
+
+
+# ── management calls ──
+
+@pytest.mark.parametrize("owns_containers", [False, True], ids=["external desktop", "owned container"])
+async def test_a_warm_management_call_costs_no_directory_setup(manager, monkeypatch, owns_containers):
+    """Each skills or MCP page call paid an /alive probe, a mkdir and three SQL reads for a synthetic session."""
+    from collections import Counter
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from models.container import ContainerInfo, ContainerStatus
+
+    calls = Counter()
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.workspace_id = kwargs.get("workspace_id")
+
+        async def alive(self):
+            calls["alive"] += 1
+            return True
+
+        async def execute(self, command, timeout=120, workdir="/workspace"):
+            calls["execute"] += 1
+            return SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+        async def aclose(self):
+            pass
+
+    @asynccontextmanager
+    async def db_session():
+        calls["sql session"] += 1
+        yield SimpleNamespace(scalar=AsyncMock(return_value=None))
+
+    async def project_id_for(_session_id):
+        calls["project_id_for"] += 1
+        return None
+
+    monkeypatch.setattr("sandbox.manager.SandboxClient", Client)
+    monkeypatch.setattr("sandbox.privacy.get_db_session", db_session)
+    monkeypatch.setattr("session.session.project_id_for", project_id_for)
+    provider = MagicMock(spec=SandboxProvider, owns_containers=owns_containers, routes_per_user=False)
+    provider.get_user_container = MagicMock(return_value=ContainerInfo(
+        id="box", name="box", status=ContainerStatus.RUNNING, image="img",
+        created_at=datetime.now(timezone.utc), host="127.0.0.1", port=8000, api_key="k"))
+    provider.client_base_url = None
+    with patch("sandbox.provider", provider):
+        first = await manager.get_client_any(user_id="u1", workspace_id="w1")
+        calls.clear()
+        for _ in range(3):
+            assert await manager.get_client_any(user_id="u1", workspace_id="w1") is first
+
+    # An owned container is still checked so that a dead one is replaced.
+    assert calls == Counter({"alive": 3} if owns_containers else {})

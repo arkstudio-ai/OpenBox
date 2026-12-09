@@ -130,7 +130,11 @@ class MemoryIndexState(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     indexed_at: Mapped[datetime | None] = mapped_column(nullable=True)
     updated_at: Mapped[datetime] = mapped_column(nullable=False)
-    __table_args__ = (UniqueConstraint("object_kind", "object_id", "index_generation", name="uq_memory_index_object"),)
+    __table_args__ = (
+        UniqueConstraint("object_kind", "object_id", "index_generation", name="uq_memory_index_object"),
+        # One person's index lag (memory.retrieval.index_lag).
+        Index("ix_memory_index_state_scope", "user_id", "workspace_id", "index_generation"),
+    )
 
 
 class MemoryTombstone(Base):

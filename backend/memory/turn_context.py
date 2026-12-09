@@ -122,6 +122,9 @@ class MemoryRecallRun:
         # instead of preceding the provider request.
         self.prefetches: dict = {}
         self.turn_contexts: dict = {}
+        #: Earlier turns' memory tool results, re-read once in this run
+        #: (memory.tool_projection, for MemoryToolProjection).
+        self.earlier_turn_reads: dict = {}
 
     def prefetch(self, turn) -> None:
         """Start a turn's recall as soon as its user message is known, once per turn."""
@@ -149,6 +152,9 @@ class MemoryRecallRun:
     async def contribute(self, step) -> MemoryContribution | None:
         """Prepare this turn's memory recall and its read scope."""
         turn, ctx = step.turn, step.ctx
+        # Each step has its own ctx; the run's re-reads outlive it.
+        from memory.tool_projection import bind_earlier_turn_reads
+        bind_earlier_turn_reads(ctx, self.earlier_turn_reads)
         from memory.session_policy import memory_isolated
         memory_config = turn.config.memory
         standard = bool(not memory_isolated(turn.session) and turn.user_id
@@ -270,6 +276,7 @@ class MemoryRecallRun:
             "degraded_reasons": ["read_preparation_failed"], "budget": {}, "known_gaps": []}
 
     def close(self) -> None:
+        self.earlier_turn_reads.clear()
         for pending in self.prefetches.values():
             pending.cancel()
         from memory import recall_ahead

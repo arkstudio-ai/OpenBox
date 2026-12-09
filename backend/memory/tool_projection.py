@@ -13,6 +13,7 @@ import json
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from agent.extensions import plugin_state, set_plugin_state
 from db.base import get_db_session
 from db.models.agent_driver import AgentDriverState
 from db.models.session import Session
@@ -25,6 +26,28 @@ from memory.transient_tools import TRANSIENT_TOOL_IDS, memory_operation  # noqa:
 
 def _dump(value):
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+#: ``plugin_state`` key: the run's earlier-turn results, re-read once per run
+#: (``bind_earlier_turn_reads``). An earlier turn's result keeps only
+#: citations; a later request of the same run reuses the first re-read.
+EARLIER_TURN_READS = "memory.tool_projection.earlier_turns"
+#: ``plugin_state`` key: the step's latest projection re-read this turn's memory text.
+TURN_TEXT = "memory.tool_projection.turn_text"
+
+
+def bind_earlier_turn_reads(ctx, reads: dict) -> None:
+    """Give a step the run's re-reads of earlier turns' results (memory.turn_context.MemoryRecallRun)."""
+    set_plugin_state(ctx, EARLIER_TURN_READS, reads)
+
+
+def carries_turn_text(ctx) -> bool:
+    """Whether the step's latest projection re-read memory text of the current turn.
+
+    Only such a result carries text the model reads; one of an earlier turn
+    keeps citations. ``MemoryToolProjection.needs_refresh`` asks this.
+    """
+    return bool(plugin_state(ctx, TURN_TEXT, False))
 
 
 def _trusted_operation(part: dict) -> str | None:
@@ -123,6 +146,29 @@ async def _fresh_legacy_read(marker: dict, metadata: dict, *, user_id, workspace
     return fresh["references"]
 
 
+def _earlier_key(part: dict):
+    """The identity of one saved result: its part and the references it recorded."""
+    metadata = part.get("metadata")
+    refs = metadata.get("transient_memory_refs") if isinstance(metadata, dict) else None
+    return (part["id"], _dump(refs)) if isinstance(part.get("id"), str) and isinstance(refs, dict) else None
+
+
+def _earlier_read(earlier: dict | None, part: dict) -> dict | None:
+    """This run's re-read of an earlier turn's result, if it made one."""
+    key = _earlier_key(part) if earlier else None
+    return earlier.get(key) if key is not None else None
+
+
+def _remember_earlier(earlier: dict | None, part: dict, marker: dict, logical_turn_id: str | None) -> None:
+    """Keep an earlier turn's re-read for the rest of the run.
+
+    It stays an earlier turn's: the run's Driver only moves on to newer
+    input. Without the Driver's current turn, nothing is known to be earlier.
+    """
+    if earlier is not None and logical_turn_id and (key := _earlier_key(part)) is not None:
+        earlier[key] = marker
+
+
 def _part_dict(part):
     if isinstance(part, dict):
         return deepcopy(part)
@@ -149,11 +195,19 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
 
     A history without a temporary memory result is handed on as it came: it
     is the shared read-only model surface, and nothing in it is replaced.
+
+    With a run's ``ctx``, an earlier turn's result (citations only) is
+    re-read once per run (``EARLIER_TURN_READS``); this turn's results are
+    re-read for every request, and ``TURN_TEXT`` records that the request
+    carries them, so the kernel rebuilds it once more close to dispatch.
     """
     from core.config import get_config
     from memory.retrieval import authorized_documents, read_task_state
     from memory.service import read_source_in_scope
 
+    if ctx is not None and not for_compaction:
+        # A compaction projection never carries text; the request's answer stands.
+        set_plugin_state(ctx, TURN_TEXT, False)
     if not any(_is_transient(value) for message in messages for part in message.parts or ()
                if (value := _tool_part_value(part)) is not None):
         return messages
@@ -168,28 +222,38 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
         user_id, workspace_id, project_id, session_id = ctx.user_id, ctx.workspace_id, ctx.project_id or None, ctx.session_id
     turn, budget = memory_turn(ctx), memory_read_budget(ctx)
     settings = get_config().memory
-    access = None
-    try:
-        if not user_id or not workspace_id or not session_id:
-            raise MemoryAccessDenied("Projection identity is not available")
-        async with get_db_session() as db:
-            session = await db.scalar(select(Session).where(Session.id == session_id, Session.user_id == user_id,
-                Session.workspace_id == workspace_id, Session.is_deleted.is_(False)))
-            if session is None or session.project_id != project_id:
+    # Only a run knows which turn is current: its Driver names it.
+    earlier = (plugin_state(ctx, EARLIER_TURN_READS) if ctx is not None and getattr(ctx, "run_id", None)
+               and not for_compaction else None)
+    # A request whose every result this run already re-read reads nothing again.
+    needs_identity = earlier is None or any(_earlier_read(earlier, part) is None for _m, _i, part in targets)
+    access = current_scope = None
+    if needs_identity:
+        try:
+            if not user_id or not workspace_id or not session_id:
                 raise MemoryAccessDenied("Projection identity is not available")
-            from memory.session_policy import memory_isolated
-            if memory_isolated(session) and not (session.kind == "assistant" and turn):
-                raise MemoryAccessDenied("Persistent memory isolation is enabled")
-            access = await resolve_access_scope(db, user_id=user_id, workspace_id=workspace_id, project_id=project_id,
-                include_all_projects=bool(turn and turn.include_all_projects))
-            if ctx is not None and getattr(ctx, "run_id", None):
-                driver = await db.get(AgentDriverState, session_id)
-                if (driver is None or driver.user_id != user_id or driver.run_id != ctx.run_id
-                        or driver.generation != ctx.run_generation or driver.phase == "idle"):
+            async with get_db_session() as db:
+                session = await db.scalar(select(Session).where(Session.id == session_id, Session.user_id == user_id,
+                    Session.workspace_id == workspace_id, Session.is_deleted.is_(False)))
+                if session is None or session.project_id != project_id:
                     raise MemoryAccessDenied("Projection identity is not available")
-                logical_turn_id = driver.trigger_message_id
-    except (MemoryAccessDenied, SQLAlchemyError):
-        access = None
+                from memory.session_policy import memory_isolated
+                if memory_isolated(session) and not (session.kind == "assistant" and turn):
+                    raise MemoryAccessDenied("Persistent memory isolation is enabled")
+                access = await resolve_access_scope(db, user_id=user_id, workspace_id=workspace_id, project_id=project_id,
+                    include_all_projects=bool(turn and turn.include_all_projects))
+                if ctx is not None and getattr(ctx, "run_id", None):
+                    driver = await db.get(AgentDriverState, session_id)
+                    if (driver is None or driver.user_id != user_id or driver.run_id != ctx.run_id
+                            or driver.generation != ctx.run_generation or driver.phase == "idle"):
+                        raise MemoryAccessDenied("Projection identity is not available")
+                    logical_turn_id = driver.trigger_message_id
+        except (MemoryAccessDenied, SQLAlchemyError):
+            access = None
+        else:
+            # Each result is re-read in the session's own project scope: the same
+            # scope unless the turn reads across projects (resolved below then).
+            current_scope = None if access.include_all_projects else access
 
     for message, index, part in targets:
         metadata = part.get("metadata") or {}
@@ -201,7 +265,7 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
                   "references": [], "instruction": "Memory tool text is temporary. Use a fresh read for facts; citations alone do not establish a fact."}
         legacy = operation == "creator_context"
         # creator_context is the memory read that also serves accounts without retrieval v2.
-        if access is None or (not legacy and not settings.enabled("retrieval_v2", user_id)):
+        if (needs_identity and access is None) or (not legacy and not settings.enabled("retrieval_v2", user_id)):
             marker["reason_code"] = "scope_unavailable"
             message.parts[index] = _replace_output(part, marker, verified=True, citations_only=True)
             continue
@@ -227,6 +291,11 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
             message.parts[index] = _replace_output(part, marker, verified=True, citations_only=True)
             continue
         same_turn = bool(logical_turn_id and metadata.get("logical_turn_id") == logical_turn_id)
+        if same_turn and not for_compaction and ctx is not None:
+            set_plugin_state(ctx, TURN_TEXT, True)
+        if not same_turn and (cached := _earlier_read(earlier, part)) is not None:
+            message.parts[index] = _replace_output(part, cached, verified=True, citations_only=True)
+            continue
         if metadata.get("packet_read"):
             if same_turn and not for_compaction and turn is not None:
                 from memory.readers import revalidate_result
@@ -239,13 +308,17 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
                     except (MemoryAccessDenied, SQLAlchemyError, ValueError):
                         pass
             marker["reason_code"] = "packet_read_requires_fresh_evidence"
+            if not same_turn:
+                _remember_earlier(earlier, part, marker, logical_turn_id)
             message.parts[index] = _replace_output(part, marker, verified=True, citations_only=True)
             continue
         references = []
         items = []
         try:
             async with get_db_session() as db:
-                current_scope = await resolve_access_scope(db, user_id=user_id, workspace_id=workspace_id, project_id=project_id)
+                if current_scope is None:
+                    current_scope = await resolve_access_scope(db, user_id=user_id, workspace_id=workspace_id,
+                                                               project_id=project_id)
                 if operation == "memory_read_sources":
                     remaining = max(0, min(8000, int(metadata.get("max_chars", 4000))))
                     offset = max(0, min(32000, int(metadata.get("offset", 0))))
@@ -303,6 +376,9 @@ async def revalidate_memory_tool_messages(messages: list, *, ctx=None, user_id: 
             marker["references"] = references
         except (MemoryAccessDenied, SQLAlchemyError, ValueError, KeyError, TypeError):
             marker["reason_code"] = "reference_unavailable"
+        else:
+            if not same_turn:
+                _remember_earlier(earlier, part, marker, logical_turn_id)
         message.parts[index] = _replace_output(part, marker, verified=True,
             citations_only=for_compaction or not same_turn or marker["status"] == "unavailable")
     return detached

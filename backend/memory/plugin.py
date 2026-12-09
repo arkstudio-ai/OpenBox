@@ -308,7 +308,11 @@ def _metadata(part):
 
 
 class MemoryToolProjection:
-    """Same-turn memory tool results re-read under current permissions; later turns keep citations only."""
+    """Same-turn memory tool results re-read under current permissions; later turns keep citations only.
+
+    A run re-reads an earlier turn's citations once (``MemoryRecallRun`` holds
+    them); the current turn's results are re-read for every request.
+    """
 
     name = "memory.tool_projection"
 
@@ -328,6 +332,12 @@ class MemoryToolProjection:
         )
 
     def needs_refresh(self, messages, *, ctx=None) -> bool:
+        # With the step's ctx: whether its latest projection re-read memory text
+        # of the current turn. An earlier turn's result keeps citations only,
+        # re-read once per run, and needs no second rebuild before dispatch.
+        if ctx is not None:
+            from memory.tool_projection import carries_turn_text
+            return carries_turn_text(ctx)
         return any(
             isinstance(_metadata(part), dict) and "transient_memory_refs" in _metadata(part)
             for message in messages for part in message.parts

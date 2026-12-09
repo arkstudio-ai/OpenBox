@@ -311,6 +311,8 @@ export interface DiffEntry {
   deletions: number
   status: "added" | "modified" | "deleted"
   hunks?: DiffHunk[]
+  /** The hunks stop early (the diff is too large); additions and deletions stay whole. */
+  truncated?: boolean
 }
 
 export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled"

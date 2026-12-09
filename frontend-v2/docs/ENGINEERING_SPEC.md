@@ -856,7 +856,7 @@ v2 不是白手起家。v1 有一批经过生产验证的实现，**应当**移�
 | 思考折叠条 | `reasoning` part | 完整实现 |
 | 过程日志（8 类调用） | `tool` part（bash/read/glob/grep/edit/write/skill/mcp/web_*） | 完整实现；kind/glyph/tone 映射表在 chat 特性 |
 | 计划清单卡 | `GET /session/{id}/todo` + `todo.updated` | **只读**：后端无用户增删步骤端点，「加一步 / 删步骤」不做 |
-| 改动卡片 → 审阅 | `patch` part + `GET /session/{id}/diff` | 完整实现；审阅面板「全部通过/退回」**省略**（后端无 changeset approve API） |
+| 改动卡片 → 审阅 | `patch` part + `GET /session/{id}/diff` | 完整实现；审阅面板「全部通过/退回」**省略**（后端无 changeset approve API）。hunks 有上限（`snapshot.FILE_LINES` / `TOTAL_LINES` / `DIFF_BYTES`），行被截掉的文件带 `truncated: true`，增删计数仍是全量，审阅卡片在行后提示到文件里看全部 |
 | 积分 / 订阅 | `session.token_usage`（tokens / cost 聚合） | 设置页改为「用量与消耗」；充值/套餐/发票 UI 省略 |
 | 附件 / 语音输入 | 无上传端点 | composer 中省略这两个按钮 |
 | 邮箱链接登录 + 微信/Google | 后端为 账号密码 + Logto OIDC | 登录卡改为 账号密码 + 单个 SSO 按钮（logto enabled 时显示） |

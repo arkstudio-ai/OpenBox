@@ -337,7 +337,8 @@ async def _suspend(row_id: str, ticket: runtime.RunTicket) -> bool:
 
 
 async def _park_locked(db, session, row) -> None:
-    """A durable card outlives its run: its countdown goes, and its running call waits for input.
+    """A durable card outlives its run: its countdown goes (``question.updated`` once committed),
+    and its running call waits for input.
 
     Under the Session lock, after ``transcript_writer.prepare``.
     """
@@ -348,6 +349,12 @@ async def _park_locked(db, session, row) -> None:
         row.questions = questions
         row.continuation = {**row.continuation, "live_deadline": None}
         row.updated_at = runtime.now()
+        if row.status == "pending":
+            # Clients still showing the card drop its countdown; its options and binding stay.
+            from question.question import _request
+            view = _request(row)
+            runtime.after_commit(db, lambda: bus.publish("question.updated",
+                                                         {**view.model_dump(), "userId": view.user_id}))
     part = await db.get(Part, row.part_id) if row.part_id else None
     if part is None or part.session_id != session.id:
         return

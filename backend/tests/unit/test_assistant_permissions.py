@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from agent.hooks import ToolHooks
 from assistant.policy import AssistantError
+from bus import bus
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.assistant import AssistantCommand, AssistantTask
@@ -145,7 +146,7 @@ async def outcome(call, request_id):
     return SimpleNamespace(card=(row.status, row.applied), grant=row.continuation.get("grant"),
                            deadline=(row.continuation["live_deadline"], row.questions[0]["detail"]["live_deadline"]),
                            session=session.status, resume_error=execution.resume_error,
-                           command=(command.state, command.receipt.get("error_code")),
+                           command=command and (command.state, command.receipt.get("error_code")),
                            part=(part.data["status"], part.data.get("title")))
 
 
@@ -156,6 +157,29 @@ def allowed(state):
     assert state.part == ("completed", approvals.ALLOWED_TITLE)
     assert state.grant["consumed_by"] is None and state.grant["input"] == ARGS
     assert state.session != "error" and state.resume_error is None
+
+
+async def test_a_card_whose_run_died_before_the_answer_waits_and_then_applies(call):
+    """Recovery parks the card and tells the clients; an answer on the card as first shown still applies."""
+    updates = []
+    unsubscribe = bus.subscribe("question.updated", lambda event: updates.append(event["data"]))
+    try:
+        waiting = authorize(call)
+        request = await card(call, waiting)
+        await die(call, waiting)
+        await runs.recover_expired()
+    finally:
+        unsubscribe()
+    parked = await outcome(call, request.id)
+    assert (parked.card, parked.deadline, parked.session) == (("pending", False), (None, None), "waiting_input")
+    assert parked.part == ("waiting_input", "Waiting for your answer")
+    # The clients' copy loses its countdown and keeps its binding (and with it the reply a client may send).
+    [shown] = [update for update in updates if update["id"] == request.id]
+    assert (shown["status"], shown["questions"][0]["detail"]["live_deadline"]) == ("pending", None)
+    assert shown["assistant"] == request.assistant
+    await q.reply(request.id, [["允许一次"]], call.lease.user_id, **on_card(request))
+    assert await apply_answers(call.lease.session_id, call.lease.user_id) is not None
+    allowed(await outcome(call, request.id))
 
 
 async def test_an_answer_given_while_the_run_is_dead_applies_after_recovery(call):

@@ -118,7 +118,7 @@
 
 - 卡片的 `expires_at` 为 NULL，期限记在 `continuation.live_deadline`，由活着的等待者执行：到点时它在写入防护下把卡片标为 `expired`，片段写「Permission unavailable」，与今天相同。`expire_questions` 不碰这些卡片，避免两个写入方争同一个片段。
 - 运行先死了，卡片没有期限，和提问一样等到被回答，或者被新消息、停止、删除取代（`invalidate_locked`）。
-- 客户端倒计时读 `detail.live_deadline`。运行已死时，服务端在恢复事务里把 `detail.live_deadline` 清空，倒计时消失。倒计时属于运行的等待，不属于要决定的请求：助理 Task 的绑定修订（`request_revision`）不含它，运行死后、恢复前在卡片上给出的回答，恢复后照常应用（[`_decided`](../../backend/assistant/requests.py)）。
+- 客户端倒计时读 `detail.live_deadline`。运行已死时，服务端在恢复事务里把 `detail.live_deadline` 清空，提交后对待答的卡片发布 `question.updated`，倒计时消失（两端的待答列表接受草稿修订号相同的更新）。倒计时属于运行的等待，不属于要决定的请求：助理 Task 的绑定修订（`request_revision`）不含它，运行死后、恢复前在卡片上给出的回答，恢复后照常应用（[`_decided`](../../backend/assistant/requests.py)）。
 
 ### 只能活着等待的情形
 

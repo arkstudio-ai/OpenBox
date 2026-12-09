@@ -21,6 +21,19 @@ describe("durable question events", () => {
     expect(usePendingStore.getState().questions.get("s")?.[0].draft_revision).toBe(2)
   })
 
+  it("takes a same-revision update: an approval card whose run died loses its countdown", () => {
+    const store = usePendingStore.getState()
+    const card = (deadline: string | null): QuestionRequest => ({
+      ...question,
+      draft_revision: 0,
+      questions: [{ question: "允许 bash 访问 ls 吗？", detail: { kind: "approval", live_deadline: deadline } }],
+    })
+    store.addQuestion(card("2026-12-09T12:05:00+00:00"))
+    store.addQuestion(card(null))
+    expect(usePendingStore.getState().questions.get("s")?.[0].questions[0].detail).toEqual(
+      { kind: "approval", live_deadline: null })
+  })
+
   it("does not revive a resolved question when asked and list events arrive late", () => {
     const store = usePendingStore.getState()
     store.removeQuestion("q")

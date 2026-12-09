@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import select, text
 
 from core.identifier import ascending
-from db.base import get_db_session
+from db.base import Base, close_engine, get_db_session, init_engine
 from db.models.message import Message as MessageORM
 from db.models.part import Part as PartORM
 from db.repository.user_repo import PgUserRepo
@@ -143,18 +143,43 @@ async def test_prune_reaches_outputs_past_the_first_200_messages():
     assert not cleared & set(ids[2 * 108:])
 
 
+@pytest.fixture
+async def own_connections(tmp_path, ensure_test_db):
+    """A database file, as desktop mode uses, where each transaction has its own connection.
+
+    A run's lease monitor polls its Driver row every ``ABORT_POLL_SECONDS``
+    in a transaction of its own while the loop writes. The shared in-memory
+    test database hands every session the one connection, so a poll that
+    commits while the loop's flush has a statement open fails ("cannot commit
+    transaction - SQL statements in progress"); the monitor counts that as a
+    lost lease and stops the run before its model request. It happened
+    whenever a slow machine let a poll land inside the loop.
+    """
+    await close_engine()
+    engine = init_engine(f"sqlite+aiosqlite:///{tmp_path / 'history.db'}")
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+            # kv_store is migration-owned, not part of the ORM's create_all.
+            await connection.execute(text(
+                "CREATE TABLE kv_store (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)"))
+        yield
+    finally:
+        await close_engine()
+
+
+@pytest.mark.usefixtures("own_connections")
 async def test_the_loop_answers_a_message_past_the_first_page(monkeypatch):
     from agent import loop, processor
     from sandbox import sandbox_manager
     from sandbox.entitlement import SandboxSubscriptionRequired
 
-    # kv_store is migration-owned, not part of ORM create_all in the fixture.
-    async with get_db_session() as db:
-        await db.execute(text("CREATE TABLE IF NOT EXISTS kv_store (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)"))
     user_id, session = await _account()
     await _seed(session.id, user_id, turns=120)
     await create_user_message(session_id=session.id, text="字幕重新配一下", agent="build",
                               model=session.model, user_id=user_id)
+    # The lease monitor's polls land inside the loop's transactions on every run, not only on a slow machine.
+    monkeypatch.setattr("agent.driver.ABORT_POLL_SECONDS", 0.005)
     monkeypatch.setattr(sandbox_manager, "get_client", AsyncMock(side_effect=SandboxSubscriptionRequired()))
     monkeypatch.setattr(loop, "_ensure_title", AsyncMock())
     monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())

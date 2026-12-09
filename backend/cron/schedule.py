@@ -51,6 +51,12 @@ def compute_next_run_at(schedule: CronSchedule, after: datetime) -> datetime | N
             after_local = after.astimezone(tz)
             cron = croniter(schedule.expr, after_local)
             next_dt = cron.get_next(datetime)
+            fields = schedule.expr.split()
+            while len(fields) > 1 and fields[1] != "*" and _second_occurrence(next_dt, tz):
+                # The clock fell back and this wall time already fired an hour
+                # ago. Like cron, a fixed time runs once; an every-hour job
+                # still runs in the repeated hour.
+                next_dt = cron.get_next(datetime)
             # Convert back to UTC
             return next_dt.astimezone(timezone.utc)
         except Exception as e:
@@ -58,6 +64,12 @@ def compute_next_run_at(schedule: CronSchedule, after: datetime) -> datetime | N
             return None
 
     return None
+
+
+def _second_occurrence(local: datetime, tz) -> bool:
+    """Whether ``local`` is the later of two instants with the same wall time."""
+    first = local.replace(tzinfo=None).replace(tzinfo=tz, fold=0)
+    return first.astimezone(timezone.utc) < local.astimezone(timezone.utc)
 
 
 def compute_previous_run_at(schedule: CronSchedule, before: datetime) -> datetime | None:

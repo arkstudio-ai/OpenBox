@@ -276,6 +276,8 @@ async def remove_member(
             raise _error(409, "WORKSPACE_OWNER_IMMUTABLE", "Owner cannot be removed")
         member.status = "removed"
         member.updated_at = datetime.now(timezone.utc)
+        from cron.records import disable_jobs_without_membership
+        await disable_jobs_without_membership(db, user_id, workspace_id, member.updated_at)
     await record(
         current_user["user_id"], workspace_id, "workspace.remove_member",
         "workspace_member", user_id, None, request,

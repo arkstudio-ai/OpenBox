@@ -1,7 +1,10 @@
 """Explicit business signals and fixed bilingual lock-screen templates.
 
 No stream text, arbitrary tool output, credentials or provider errors enter a
-push. Call transactional helpers from the transaction that commits the result.
+push. Call transactional helpers from the transaction that commits the result,
+or, where a failed notification must not undo the result (cron's run
+outcome), from a transaction right after it; a crash in between loses that
+notification.
 """
 from sqlalchemy import select, update
 

@@ -1,7 +1,7 @@
 """Transaction-local cron writes shared by REST and private assistant commands."""
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, exists, func, or_, select, text
 
 from core.identifier import ascending
 from cron.schedule import apply_stagger, compute_next_run_at, schedule_from_dict
@@ -18,17 +18,91 @@ async def lock_run_admission(db):
         await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 0x43524F4E434150})
 
 
+def executing(now):
+    """Jobs whose run is really executing now, the ones the shared caps count.
+
+    A legacy run holds its slot while its process renews the lease. A
+    private schedule's run lives in its Task conversation: it counts while
+    queued for a bounded time or while a live Driver run holds that
+    conversation. A run waiting on the user, paused, or whose conversation
+    was deleted or archived keeps its own schedule from overlapping
+    (running_at) but holds no shared slot.
+    """
+    from cron.types import RUNNING_LEASE_MS, STUCK_RUN_MS
+    from db.models.agent_driver import AgentDriverState
+    from db.models.assistant import AssistantTask
+    from db.models.cron import CronRun
+    from db.models.session import Session
+
+    fresh = now - timedelta(milliseconds=STUCK_RUN_MS)
+    live_driver = exists(select(AgentDriverState.session_id).where(
+        AgentDriverState.session_id == AssistantTask.execution_session_id,
+        AgentDriverState.phase != "idle", AgentDriverState.lease_expires_at > now))
+    private_run = exists(select(CronRun.id).join(AssistantTask, AssistantTask.id == CronRun.assistant_task_id)
+        .join(Session, Session.id == AssistantTask.execution_session_id).where(
+            CronRun.job_id == CronJob.id, CronRun.ended_at.is_(None),
+            AssistantTask.archived_at.is_(None), Session.is_deleted.is_(False),
+            or_(and_(CronRun.status == "queued", CronRun.started_at >= fresh), live_driver)))
+    return and_(CronJob.is_deleted.is_(False), CronJob.running_at.isnot(None), or_(
+        and_(CronJob.assistant_session_id.is_(None),
+             CronJob.running_at >= now - timedelta(milliseconds=RUNNING_LEASE_MS)),
+        and_(CronJob.assistant_session_id.isnot(None), private_run)))
+
+
+class RunCapacity:
+    """An unlocked snapshot of the shared caps, read once per dispatch pass.
+
+    Admission re-checks under lock_run_admission; the snapshot only spares a
+    schedule the caps would refuse its locked transaction on every tick.
+    """
+
+    def __init__(self, per_user):
+        from core.config import get_config
+
+        config = get_config()
+        self._per_user = dict(per_user)
+        self._total = sum(self._per_user.values())
+        self._cap, self._user_cap = max(1, config.cron_max_concurrent_jobs), max(1, config.cron_max_concurrent_per_user)
+
+    @classmethod
+    async def read(cls, db, now):
+        return cls((await db.execute(select(CronJob.user_id, func.count()).where(executing(now))
+                                     .group_by(CronJob.user_id))).all())
+
+    def has_room(self, user_id):
+        return self._total < self._cap and self._per_user.get(user_id, 0) < self._user_cap
+
+    def took(self, user_id):
+        self._total += 1
+        self._per_user[user_id] = self._per_user.get(user_id, 0) + 1
+
+
 async def has_run_capacity_locked(db, user_id, now):
     from core.config import get_config
-    from cron.timer import STUCK_RUN_MS
 
     config = get_config()
-    active = select(func.count(), func.count().filter(CronJob.user_id == user_id)).where(CronJob.is_deleted.is_(False),
-        CronJob.running_at.isnot(None), or_(CronJob.assistant_session_id.isnot(None),
-            CronJob.running_at >= now - timedelta(milliseconds=STUCK_RUN_MS)))
+    active = select(func.count(), func.count().filter(CronJob.user_id == user_id)).where(executing(now))
     total, owned = (await db.execute(active)).one()
     return (total < max(1, config.cron_max_concurrent_jobs)
             and owned < max(1, config.cron_max_concurrent_per_user))
+
+
+MEMBERSHIP_ENDED = "WORKSPACE_MEMBERSHIP_ENDED: the owner is no longer an active member of this workspace"
+
+
+async def disable_jobs_without_membership(db, user_id, workspace_id, now):
+    """Stop a former member's schedules in one workspace, in the caller's transaction.
+
+    Legacy and private schedules alike; the revision bump makes a command
+    prepared against the old revision fail instead of re-enabling the job.
+    """
+    from sqlalchemy import update
+
+    await db.execute(update(CronJob).where(
+        CronJob.user_id == user_id, CronJob.workspace_id == workspace_id,
+        CronJob.is_deleted.is_(False), CronJob.enabled.is_(True),
+    ).values(enabled=False, next_run_at=None, last_error=MEMBERSHIP_ENDED,
+             revision=CronJob.revision + 1, updated_at=now))
 
 
 async def check_quota_locked(db, user_id, project_id):

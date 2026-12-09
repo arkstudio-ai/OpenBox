@@ -4,7 +4,17 @@ Cron run transcripts are real (kind='cron') sessions the user can open from
 run history, so retention is generous but bounded: the newest
 cron_transcript_keep_per_job transcripts per job survive, everything is capped
 at RETENTION_DAYS, and cron_runs rows die with the cap. Also finishes staged
-directory removals for projects the user deleted.
+directory removals for projects the user deleted, and ends private schedule
+runs whose Task conversation was deleted or archived.
+
+A reaped transcript is soft-deleted like any deleted session; its messages
+are not purged here. Three rules stand in the way of a cron-local purge:
+message and part rows have one writer (session/transcript_writer.py);
+delete_session keeps a deleted session's messages for history; and
+external_effects and video_shot_reviews reference the session without
+cascade as the record of what a run did and paid for. Purging transcripts
+needs a retention rule for deleted sessions of every kind, decided once for
+the platform, not a sweep that only cron sessions get.
 """
 from __future__ import annotations
 
@@ -36,8 +46,10 @@ async def sweep_if_due() -> None:
 
     # Each step is isolated: a sandbox that is unreachable must not stop the
     # database-side cleanup, which is the part that always works.
+    from assistant.schedule_runs import close_abandoned_runs
     from sandbox.cache_recovery import sweep as sweep_cache_recovery
-    for step in (_sweep_temp_sessions, _sweep_old_runs, _sweep_workspace, sweep_cache_recovery):
+    for step in (close_abandoned_runs, _sweep_temp_sessions, _sweep_old_runs, _sweep_workspace,
+                 sweep_cache_recovery):
         try:
             await step()
         except Exception as e:

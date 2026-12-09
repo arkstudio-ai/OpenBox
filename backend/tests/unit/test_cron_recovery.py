@@ -44,26 +44,62 @@ async def _fetch(job_id: str):
         return (await db.execute(select(CronJob).where(CronJob.id == job_id))).scalar_one()
 
 
-async def test_stuck_markers_cleared_and_running_runs_marked():
+async def _running_run(job_id: str) -> str:
     from db.base import get_db_session
     from db.models.cron import CronRun
-    from sqlalchemy import select
 
-    job_id = await _insert_job(running_at=NOW() - timedelta(hours=1))
     run_id = "cron_run_" + uuid.uuid4().hex[:10]
     async with get_db_session() as db:
-        db.add(CronRun(
-            id=run_id, job_id=job_id, user_id="u", session_id="s",
-            status="running", started_at=NOW() - timedelta(hours=1),
-        ))
+        db.add(CronRun(id=run_id, job_id=job_id, user_id="u", session_id="s",
+                       status="running", started_at=NOW() - timedelta(minutes=10)))
+    return run_id
+
+
+async def _run(run_id: str):
+    from db.base import get_db_session
+    from db.models.cron import CronRun
+
+    async with get_db_session() as db:
+        return await db.get(CronRun, run_id)
+
+
+async def test_a_boot_leaves_another_processes_live_run_alone(monkeypatch):
+    """A second replica (or a rolling deploy) boots while the first is running a job."""
+    from cron.timer import _claim_job
+    from tests.unit.test_cron_timer import _insert_job as insert_member_job
+
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_per_user", 100)
+    job_id = await insert_member_job()
+    assert await _claim_job(job_id)
+    run_id = await _running_run(job_id)
 
     await recover_on_startup()
 
-    assert (await _fetch(job_id)).running_at is None
-    async with get_db_session() as db:
-        run = (await db.execute(select(CronRun).where(CronRun.id == run_id))).scalar_one()
-    assert run.status == "error"
-    assert "restarted" in (run.error_message or "")
+    assert (await _fetch(job_id)).running_at is not None
+    assert (await _run(run_id)).status == "running"
+    assert not await _claim_job(job_id)
+
+
+async def test_a_lapsed_lease_is_taken_over_and_its_run_closed(monkeypatch):
+    from cron.timer import _claim_job
+    from cron.types import RUNNING_LEASE_MS
+    from tests.unit.test_cron_timer import _insert_job as insert_member_job
+
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_per_user", 100)
+    lapsed = NOW() - timedelta(milliseconds=RUNNING_LEASE_MS + 60_000)
+    at_boot = await insert_member_job(running_at=lapsed)
+    boot_run = await _running_run(at_boot)
+    await recover_on_startup()
+    closed = await _run(boot_run)
+    assert closed.status == "error" and "restarted" in (closed.error_message or "")
+
+    later = await insert_member_job(running_at=lapsed)  # the process died after this boot
+    later_run = await _running_run(later)
+    assert await _claim_job(later)
+    assert (await _run(later_run)).status == "error"
+    assert aware((await _fetch(later)).running_at) > lapsed
 
 
 async def test_fresh_missed_run_stays_due_for_replay():

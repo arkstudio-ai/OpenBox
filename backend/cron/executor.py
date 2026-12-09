@@ -36,19 +36,6 @@ async def _execute_cron_job(job: dict) -> dict:
         private_main = await db.scalar(select(CronJob.assistant_session_id).where(CronJob.id == job_id))
     if private_main is not None:
         return {"status": "skipped", "error": "ASSISTANT_SCHEDULE_COMMAND_REQUIRED"}
-    if not job.get("workspace_id"):
-        from db.base import get_db_session
-        from db.models.cron import CronJob
-        from sqlalchemy import select
-
-        async with get_db_session() as db:
-            workspace_id = (
-                await db.execute(
-                    select(CronJob.workspace_id).where(CronJob.id == job_id)
-                )
-            ).scalar_one_or_none()
-        if workspace_id:
-            job = {**job, "workspace_id": workspace_id}
     user_id = job["user_id"]
     session_id = job.get("session_id")
     job_name = job.get("name", "unnamed")
@@ -84,6 +71,8 @@ async def _execute_cron_job(job: dict) -> dict:
 
     started_at = datetime.now(timezone.utc)
     run_id = ascending("cron_run")
+    from cron.timer import shutting_down
+    from cron.types import SERVER_SHUTDOWN
 
     from cron.i18n import is_silent, resolve_locale
     from trajectory import bind, enabled
@@ -133,12 +122,17 @@ async def _execute_cron_job(job: dict) -> dict:
         # 2. Create temporary session
         if temp_session_id is None:
             temp_session_id = await _create_temp_session(job, locale)
+        # The person's per-run limit, enforced by the paid tools themselves
+        # from the run's first step, whatever the model does first. The
+        # session cap is in CNY; a marketing template stores video credits.
+        from billing.credit_cap import set_cap
         if light_autopilot.is_light_autopilot(job):
-            # The person's per-run limit, enforced by the paid tools themselves.
-            from billing.credit_cap import set_cap
-            template = light_autopilot.LightAutopilotTemplate.model_validate(job["template"])
-            await set_cap(temp_session_id, template.credits_cap_per_run)
-            job = {**job, "task_prompt": light_autopilot.task_prompt(template)}
+            light_template = light_autopilot.LightAutopilotTemplate.model_validate(job["template"])
+            await set_cap(temp_session_id, light_template.credits_cap_per_run)
+            job = {**job, "task_prompt": light_autopilot.task_prompt(light_template)}
+        elif template is not None:
+            from billing.denomination import video_ratio
+            await set_cap(temp_session_id, template.credits_cap_per_run / video_ratio())
         temp_trace = trace.derive(source_session_id=temp_session_id) if trace is not None else None
         await _attach_temp_session(run_id, temp_session_id, temp_trace, job)
 
@@ -208,7 +202,7 @@ async def _execute_cron_job(job: dict) -> dict:
         # one; page-created jobs live entirely in run history + the daily log.
         if job.get("session_id"):
             from cron.injector import try_inject_result
-            await try_inject_result(run_id, job, result_text)
+            await try_inject_result(run_id, job)
         else:
             await _update_run_entry(
                 run_id, job_id, temp_session_id, status="ok", injected=True,
@@ -227,6 +221,10 @@ async def _execute_cron_job(job: dict) -> dict:
         # which used to leave the row in status=running until the next restart.
         ended_at = datetime.now(timezone.utc)
         duration_ms = int((ended_at - started_at).total_seconds() * 1000)
+        if shutting_down():
+            await _update_run_entry(run_id, job_id, temp_session_id, status="skipped",
+                                    error_message=SERVER_SHUTDOWN, ended_at=ended_at, duration_ms=duration_ms)
+            raise
         await _update_run_entry(
             run_id, job_id, temp_session_id,
             status="error",
@@ -250,6 +248,14 @@ async def _execute_cron_job(job: dict) -> dict:
             # Never turn a revoked run into a best-effort summary, webhook
             # delivery or another external execution path.
             raise
+        if shutting_down():
+            # The restart aborted the agent loop: not a failure to deliver,
+            # log or count. The scheduler retries the slot after the restart.
+            ended_at = datetime.now(timezone.utc)
+            duration_ms = int((ended_at - started_at).total_seconds() * 1000)
+            await _update_run_entry(run_id, job_id, temp_session_id, status="skipped",
+                                    error_message=SERVER_SHUTDOWN, ended_at=ended_at, duration_ms=duration_ms)
+            return {"status": "interrupted", "error": SERVER_SHUTDOWN, "run_id": run_id}
         from sandbox.wuying_desktop_service import DesktopNotReady
 
         ended_at = datetime.now(timezone.utc)

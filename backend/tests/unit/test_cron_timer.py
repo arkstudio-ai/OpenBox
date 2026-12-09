@@ -10,6 +10,12 @@ from cron.timer import TimerState, _apply_job_result, _claim_job, _collect_runna
 NOW = lambda: datetime.now(timezone.utc)  # noqa: E731
 
 
+@pytest.fixture(autouse=True)
+def shared_cap(monkeypatch):
+    """Jobs other tests leave running in this database must not take the global cap."""
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
+
+
 def aware(dt):
     """sqlite hands back naive datetimes; production writes are all UTC."""
     return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
@@ -30,6 +36,24 @@ def test_transient_error_classification():
     assert not _is_transient_error(None)
 
 
+async def _member(user_id: str, workspace_id: str, status: str = "active") -> None:
+    """A job fires only for an active member of its workspace."""
+    from db.base import get_db_session
+    from db.models.workspace import Workspace, WorkspaceMember
+
+    now = NOW()
+    async with get_db_session() as db:
+        if await db.get(Workspace, workspace_id) is None:
+            db.add(Workspace(id=workspace_id, name="cron tests", owner_user_id=user_id,
+                             created_at=now, updated_at=now))
+        member = await db.get(WorkspaceMember, (workspace_id, user_id))
+        if member is None:
+            db.add(WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role="member", status=status,
+                                   created_at=now, updated_at=now))
+        else:
+            member.status = status
+
+
 async def _insert_job(**overrides) -> str:
     from db.base import get_db_session
     from db.models.cron import CronJob
@@ -39,6 +63,7 @@ async def _insert_job(**overrides) -> str:
     fields = dict(
         id=job_id,
         user_id="u_" + uuid.uuid4().hex[:8],
+        workspace_id="ws_cron_tests",
         session_id="sess_" + uuid.uuid4().hex[:8],
         name="job",
         enabled=True,
@@ -55,6 +80,8 @@ async def _insert_job(**overrides) -> str:
         updated_at=now,
     )
     fields.update(overrides)
+    if fields["workspace_id"] is not None:
+        await _member(fields["user_id"], fields["workspace_id"])
     async with get_db_session() as db:
         db.add(CronJob(**fields))
     return job_id
@@ -89,16 +116,18 @@ async def test_claim_refuses_disabled_and_deleted():
     assert await _claim_job(await _insert_job(is_deleted=True)) is False
 
 
-async def test_collect_respects_per_user_concurrency():
+async def test_claim_respects_per_user_concurrency(monkeypatch):
     user = "u_" + uuid.uuid4().hex[:8]
     cap = get_config().cron_max_concurrent_per_user
     for _ in range(cap):
         await _insert_job(user_id=user, running_at=NOW())
     due_id = await _insert_job(user_id=user)
+    other = await _insert_job()
 
-    state = TimerState()
-    due = await _collect_runnable_jobs(state)
-    assert due_id not in [j["id"] for j in due]
+    collected = [j["id"] for j in await _collect_runnable_jobs(TimerState())]
+    assert due_id not in collected and other in collected  # the snapshot skips a user at the cap
+    assert await _claim_job(due_id) is False  # and the locked claim refuses it
+    assert await _claim_job(other) is True  # another user's job still runs
 
 
 async def test_apply_ok_resets_errors_and_advances_schedule():
@@ -162,3 +191,160 @@ async def test_one_shot_transient_error_retries_then_permanent_disables():
     row2 = await _fetch(job_id2)
     assert row2.enabled is False        # permanent: disabled for inspection
     assert row2.next_run_at is None
+
+
+async def _noop(*_a, **_k):
+    return None
+
+
+@pytest.fixture
+def quiet_tick(monkeypatch):
+    """Only the legacy job path of a tick runs; maintenance and re-arming are inert."""
+    from cron import timer
+
+    for name in ("video.job_recovery.sweep_if_due", "cron.reaper.sweep_if_due", "cron.warmup.check_warmup",
+                 "assistant.schedule_runs.dispatch_due_schedules", "assistant.briefing.dispatch_due_briefings",
+                 "cron.internal_tasks.tick"):
+        monkeypatch.setattr(name, _noop)
+    monkeypatch.setattr(timer, "arm_timer", lambda _: None)
+    monkeypatch.setattr(timer, "_schedule_tick", lambda *_: None)
+    monkeypatch.setattr(timer, "_arm_watchdog", lambda _: None)
+    return timer
+
+
+async def run_tick(state):
+    """One tick and the jobs it started, to their applied results."""
+    import asyncio
+    from cron import timer
+
+    await timer.on_timer(state)
+    await asyncio.gather(*state.jobs.values())
+
+
+async def test_timer_hands_the_executor_the_same_job_as_a_manual_run(quiet_tick, monkeypatch):
+    """A scheduled make-only Light autopilot takes its fixed pipeline in the job's own project."""
+    from cron.executor import execute_cron_job
+    from light import autopilot
+
+    template = {"kind": autopilot.TEMPLATE_KIND, "version": 1, "task": "video", "credits_cap_per_run": "10",
+                "session_id": "light_s", "recipe": {"prompt": "red-braised pork close-up"}}
+    job_id = await _insert_job(workspace_id="ws_" + uuid.uuid4().hex[:6], project_id="proj_" + uuid.uuid4().hex[:6],
+                               session_id=None, template=template)
+    seen = []
+
+    async def pipeline(job):
+        seen.append(job)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(autopilot, "run", pipeline)
+
+    async def execute(job):  # jobs left due by other tests in this database are not under test
+        return await execute_cron_job(job) if job["id"] == job_id else {"status": "skipped"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await run_tick(state)
+
+    row = await _fetch(job_id)
+    assert len(seen) == 1
+    assert seen[0] == quiet_tick.job_payload(row)
+    assert seen[0]["template"] == template
+    assert (seen[0]["project_id"], seen[0]["workspace_id"]) == (row.project_id, row.workspace_id)
+    assert row.last_status == "ok"
+
+
+async def test_a_running_job_does_not_hold_the_next_tick(quiet_tick, monkeypatch):
+    import asyncio
+
+    maintenance = []
+
+    async def maintained():
+        maintenance.append(1)
+
+    monkeypatch.setattr("cron.internal_tasks.tick", maintained)
+    long_id = await _insert_job()
+    release, started = asyncio.Event(), []
+
+    async def execute(job):
+        started.append(job["id"])
+        if job["id"] == long_id:
+            await release.wait()
+        return {"status": "ok"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await asyncio.wait_for(quiet_tick.on_timer(state), 5)
+    await asyncio.sleep(0)
+    assert long_id in started and long_id in state.jobs and not state.running
+    later_id = await _insert_job()
+    await asyncio.wait_for(quiet_tick.on_timer(state), 5)  # the next tick, while the long job runs
+    # This database shares one connection: let the other runs apply their results before reading.
+    await asyncio.gather(*(task for job_id, task in list(state.jobs.items()) if job_id != long_id))
+    assert later_id in started and len(maintenance) == 2
+    assert (await _fetch(long_id)).running_at is not None
+
+    release.set()
+    await asyncio.gather(*state.jobs.values())
+    long_row = await _fetch(long_id)
+    assert long_row.running_at is None and long_row.last_status == "ok" and not state.jobs
+
+
+async def test_a_restart_during_a_run_retries_the_slot_instead_of_failing(quiet_tick):
+    at = (NOW() - timedelta(minutes=1)).isoformat()
+    job_id = await _insert_job(schedule={"kind": "at", "at": at}, delete_after_run=True)
+    due = (await _fetch(job_id)).next_run_at
+    state = TimerState()
+
+    async def execute(job):
+        if job["id"] != job_id:
+            return {"status": "skipped"}
+        quiet_tick.stop_timer(state)  # the deploy stops the scheduler, then aborts agent loops
+        return {"status": "error", "error": "Agent stopped without a completed result"}
+
+    state.execute_job = execute
+    await run_tick(state)
+
+    row = await _fetch(job_id)
+    assert (row.enabled, row.is_deleted, row.running_at) == (True, False, None)
+    assert (row.consecutive_errors, row.total_failures, row.total_runs) == (0, 0, 0)
+    assert row.next_run_at == due  # the same slot runs again after the restart
+
+
+async def test_a_running_job_renews_its_claim(quiet_tick, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(quiet_tick, "RUNNING_RENEW_MS", 20)
+    job_id = await _insert_job()
+    seen = []
+
+    async def execute(job):
+        if job["id"] == job_id:
+            seen.append((await _fetch(job_id)).running_at)
+            await asyncio.sleep(0.2)
+            seen.append((await _fetch(job_id)).running_at)
+        return {"status": "ok"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await run_tick(state)
+    claimed, renewed = seen
+    assert renewed > claimed and (await _fetch(job_id)).running_at is None
+
+
+async def test_a_failing_notification_does_not_undo_the_run_result(quiet_tick, monkeypatch):
+    job_id = await _insert_job()
+
+    async def failing_notification(*_a, **_k):
+        raise RuntimeError("push store unavailable")
+
+    monkeypatch.setattr("notifications.events.cron_result", failing_notification)
+
+    async def execute(job):
+        return {"status": "ok", "summary_text": "report ready"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await run_tick(state)
+
+    row = await _fetch(job_id)
+    assert (row.running_at, row.last_status, row.total_runs, row.total_successes) == (None, "ok", 1, 1)

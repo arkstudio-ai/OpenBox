@@ -25,6 +25,10 @@ class RegisteredTask:
 
 
 _tasks: dict[str, RegisteredTask] = {}
+# Earliest time each task can next be due, from this process's last read of
+# its state. Other replicas only move a task later (they run it, back it off
+# or hold it), so until then a tick need not read the table at all.
+_not_before: dict[str, datetime] = {}
 
 
 def register(
@@ -99,7 +103,7 @@ async def _finish_ok(task: RegisteredTask, now: datetime) -> None:
         )
 
 
-async def _finish_error(task: RegisteredTask, now: datetime, error: Exception) -> None:
+async def _finish_error(task: RegisteredTask, now: datetime, error: Exception) -> int:
     async with get_db_session() as db:
         failures = (
             await db.execute(
@@ -123,33 +127,62 @@ async def _finish_error(task: RegisteredTask, now: datetime, error: Exception) -
                 updated_at=now,
             )
         )
+    return failures
+
+
+def _earliest_due(task: RegisteredTask, state: InternalTaskState) -> datetime:
+    """When every condition of _claim can hold again for this state."""
+    from cron.schedule import as_aware_utc
+
+    times = [as_aware_utc(state.last_run_at) + timedelta(seconds=task.interval_sec) if state.last_run_at else None,
+             as_aware_utc(state.backoff_until),
+             as_aware_utc(state.running_at) + timedelta(seconds=STUCK_SEC) if state.running_at else None]
+    return max((t for t in times if t is not None), default=datetime.min.replace(tzinfo=timezone.utc))
 
 
 async def tick() -> None:
     """Claim and execute every due registered task at most once per interval."""
-    for task in tuple(_tasks.values()):
+    now = datetime.now(timezone.utc)
+    pending = [task for task in _tasks.values() if _not_before.get(task.name, now) <= now]
+    if not pending:
+        return
+    try:
+        async with get_db_session() as db:
+            states = {state.name: state for state in (await db.scalars(select(InternalTaskState).where(
+                InternalTaskState.name.in_([task.name for task in pending])))).all()}
+    except Exception as exc:
+        log.warning("Internal task state read failed error_type=%s", type(exc).__name__)
+        return
+    for task in pending:
         now = datetime.now(timezone.utc)
         try:
-            await _ensure_state(task, now)
+            state = states.get(task.name)
+            if state is None:
+                await _ensure_state(task, now)
+            elif _earliest_due(task, state) > now:
+                _not_before[task.name] = _earliest_due(task, state)
+                continue
             if not await _claim(task, now):
+                # Another replica holds or just ran it: read again after one
+                # interval, or once its claim could count as stuck.
+                _not_before[task.name] = now + timedelta(seconds=min(task.interval_sec, STUCK_SEC))
                 continue
             try:
                 await task.fn()
             except Exception as exc:
-                await _finish_error(task, datetime.now(timezone.utc), exc)
+                failures = await _finish_error(task, datetime.now(timezone.utc), exc)
                 log.warning("Internal task failed name=%s error=%s", task.name, exc)
             else:
                 await _finish_ok(task, datetime.now(timezone.utc))
+                failures = 0
+            _not_before[task.name] = datetime.now(timezone.utc) + timedelta(
+                seconds=min(task.interval_sec * (2 ** failures), MAX_BACKOFF_SEC) if failures else task.interval_sec)
         except Exception as exc:
             log.warning(
                 "Internal task tick failed name=%s error_type=%s",
                 task.name,
                 type(exc).__name__,
             )
-
-
-async def _noop() -> None:
-    return None
 
 
 async def _prune_model_request_contents() -> None:
@@ -162,12 +195,11 @@ async def _prune_model_request_contents() -> None:
 
 
 def register_builtin_tasks() -> None:
-    """Register the smoke-test task and future maintenance tasks centrally."""
+    """Register the maintenance tasks centrally."""
     from core.config import get_config
     from sandbox.fleet import run_snapshot_task
     from sandbox.pool import run_ensure_prewarm_task, run_renew_expiring_task
 
-    register("noop", 30, _noop)
     register(
         "fleet_snapshot",
         get_config().fleet_snapshot_interval_sec,

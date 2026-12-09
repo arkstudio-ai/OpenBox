@@ -281,16 +281,16 @@ async def test_cron_injection_commits_messages_and_consumption_together_with_rec
             raise RuntimeError("injected failure after the first message")
         return await real(db, session_id, user_id, event_type, data, **kwargs)
     monkeypatch.setattr(sessions, "record_projection_in_tx", failing_midway)
-    assert await injector.try_inject_result(run_id, job, "The dashboard is green") is False
+    assert await injector.try_inject_result(run_id, job) is False
     assert await _injected_rows(run_id) == []
     assert not (await read(CronRun, run_id)).injected
 
     monkeypatch.setattr(sessions, "record_projection_in_tx", real)
-    assert await injector.try_inject_result(run_id, job, "The dashboard is green") is True
+    assert await injector.try_inject_result(run_id, job) is True
     assert len(await _injected_rows(run_id)) == 4
     assert (await read(CronRun, run_id)).injected
     # A repeated delivery consumes nothing twice.
-    assert await injector.try_inject_result(run_id, job, "The dashboard is green") is True
+    assert await injector.try_inject_result(run_id, job) is True
     assert len(await _injected_rows(run_id)) == 4
 
 

@@ -332,7 +332,7 @@ async def test_legacy_recovery_retention_and_warmup_leave_private_runs_alone(mon
     assert not await _claim_job(created["job_id"])
     assert created["job_id"] not in [job["id"] for job in await _collect_runnable_jobs(TimerState())]
     assert await flush_pending_cron_results(scope["main_id"], scope["user_id"]) == 0
-    assert not await try_inject_result(receipt["cron_run_id"], {"session_id": scope["main_id"], "user_id": scope["user_id"]}, "forged output")
+    assert not await try_inject_result(receipt["cron_run_id"], {"session_id": scope["main_id"], "user_id": scope["user_id"]})
     with pytest.raises(ValueError, match="ASSISTANT_SCHEDULE_COMMAND_REQUIRED"):
         await _commit_injection(scope["main_id"], scope["user_id"], created["job_id"], "schedule", "forged input", "forged output", "en")
     async with get_db_session() as db:

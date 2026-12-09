@@ -15,7 +15,7 @@ from core.log import create_logger
 log = create_logger("cron.injector")
 
 
-async def try_inject_result(run_id: str, job: dict, result_text: str) -> bool:
+async def try_inject_result(run_id: str, job: dict) -> bool:
     """Try to inject a cron result into the main session.
 
     While a turn is open (a run holds the session, or a card waits for its
@@ -23,8 +23,8 @@ async def try_inject_result(run_id: str, job: dict, result_text: str) -> bool:
     injected=False. Whatever closes the turn appends it (cron/plugin.py
     ``PendingResults``). Otherwise the session's queue goes now, in queue
     order: a result queued behind the turn before this one is appended first,
-    and this one waits behind any that cannot go yet. ``result_text`` is the
-    summary the executor stored on the run, which is what is appended.
+    and this one waits behind any that cannot go yet. What is appended is the
+    summary the executor stored on the run.
 
     Returns True once this run's result is in the session, False if queued.
     """

@@ -18,7 +18,7 @@ from core.log import create_logger
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
-from session.agent_event_log import append_agent_event_locked, prepare_agent_event_write
+from session.event_append import append_agent_event_locked, prepare_agent_event_write
 
 CODE = "ASSISTANT_TURN_BUDGET"
 log = create_logger("assistant.budget")
@@ -188,7 +188,8 @@ async def _report_candidate_identity(db, budget, view) -> str | None:
 
 async def _matches_request_receipt(db, receipt: AgentEvent, *, budget: TurnBudget, report, binding) -> bool:
     """Check the budget, claimed input and any report binding in one snapshot."""
-    from session.agent_event_log import EVENT_SCHEMA_VERSION, _event_key
+    from session.event_fold import EVENT_SCHEMA_VERSION
+    from session.event_append import _event_key
 
     lease = budget.lease
     if (receipt.kind != "assistant.budget.request" or receipt.turn_id != budget.turn_id

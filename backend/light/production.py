@@ -30,7 +30,7 @@ from light import examples, h3_recipes, product_story_plan, production_music, re
 from light.commercial import plan as commercial_plan
 from light.mode import LightError
 from light.production_title import production_title
-from session.agent_event_log import prepare_agent_event_write
+from session.event_append import prepare_agent_event_write
 from session.internal_parts import lock_fenced
 from video.storyboard_template import GALLERY_WISHES, GALLERY_WISHES_VERSION
 from video.tools import guided_video_render

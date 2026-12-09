@@ -155,7 +155,8 @@ async def _canonical(db, session: Session):
     Returns the fold, its Messages by id (shared, read only) and the branch.
     A long-lived Session is not replayed from its first event for every turn.
     """
-    from session.agent_event_log import AgentEventProjectionError, load_event_fold_locked
+    from session.event_fold import AgentEventProjectionError
+    from session.fold_cache import load_event_fold_locked
     if not await db.scalar(select(AgentEvent.id).where(
             AgentEvent.session_id == session.id, AgentEvent.user_id == session.user_id).limit(1)):
         raise ExtractionSourceInvalid("canonical_evidence_missing")
@@ -215,7 +216,7 @@ def _user_sources(events: list[AgentEvent], messages: dict[str, dict], *,
     """``events`` needs these Messages' creation and Parts' revisions; pass
     ``excluded`` when they are not the whole history."""
     if excluded is None:
-        from session.agent_event_log import model_excluded_message_ids
+        from session.event_fold import model_excluded_message_ids
         excluded = model_excluded_message_ids(events)
     sources = []
     for message_id in sorted(message_ids):

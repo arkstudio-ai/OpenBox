@@ -224,7 +224,7 @@ async def test_an_answer_given_live_applies_after_the_run_lost_its_lease(call, m
 
 async def test_permission_requests_of_the_previous_release_are_closed_once(call, monkeypatch):
     from assistant import events
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     monkeypatch.setattr(events, "_legacy_permissions_closed", False)
     asked = {}
     async with runtime.transaction(call.lease.session_id, call.lease.user_id, fence=False) as (db, session, _):

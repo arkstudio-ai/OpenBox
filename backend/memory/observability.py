@@ -187,7 +187,7 @@ async def debug_input_is_current(db, row, scope):
     if not row.session_id:
         return False
     from db.models.agent_event import AgentEvent
-    from session.agent_event_log import AgentEventProjectionError
+    from session.event_fold import AgentEventProjectionError
     original = row
     seen = set()
     for _ in range(16):
@@ -205,7 +205,7 @@ async def debug_input_is_current(db, row, scope):
     if original.session_id != row.session_id or original.turn_id != row.turn_id:
         return False
     from types import SimpleNamespace
-    from session.agent_event_log import load_event_fold_locked
+    from session.fold_cache import load_event_fold_locked
     if not await db.scalar(select(AgentEvent.id).where(AgentEvent.session_id == row.session_id,
             AgentEvent.user_id == scope.user_id).limit(1)):
         return False

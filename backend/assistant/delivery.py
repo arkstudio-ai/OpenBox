@@ -10,7 +10,7 @@ from core.log import create_logger
 from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantTask, TaskResult
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import lock_fenced, begin_session_write
 
 log = create_logger("assistant.delivery")

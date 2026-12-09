@@ -107,7 +107,7 @@ async def runtime_context(sandbox, lease):
     from db.base import get_db_session
     from db.models.agent_event import AgentEvent
     from db.models.session import Session
-    from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+    from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
     from session.internal_parts import begin_session_write
     from assistant.scheduling import require_runnable_locked
 

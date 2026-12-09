@@ -34,7 +34,7 @@ from db.models.part import Part
 from db.models.project import Project
 from db.models.session import Session
 from light.work_types import WORKFLOWS as LIGHT_WORKFLOWS
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import begin_session_write
 from session.session import _new_session_record, _publish_session_created
 

@@ -16,7 +16,7 @@ from cron.validation import validate_create_fields, validate_update_fields
 from db.base import get_db_session
 from db.models.assistant import AssistantCommand, TaskSubmission
 from db.models.cron import CronJob, CronRun
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import begin_session_write
 from session.session import _publish_session_created
 

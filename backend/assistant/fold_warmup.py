@@ -14,7 +14,8 @@ from assistant.transactions import source_snapshot
 from core.log import create_logger
 from db.base import get_db_session
 from db.models.session import Session
-from session import agent_event_log
+from session import fold_cache
+from session.event_fold import AgentEventProjectionError
 
 log = create_logger("assistant.fold_warmup")
 
@@ -28,7 +29,7 @@ async def warm_assistant_folds(limit: int = WARM_LIMIT) -> int:
     Returns how many ended up in the cache. Each fold is read in its own
     read-only snapshot; one that cannot be folded is skipped.
     """
-    limit = min(limit, agent_event_log.FOLD_CACHE_SIZE)
+    limit = min(limit, fold_cache.FOLD_CACHE_SIZE)
     if limit <= 0:
         return 0
     async with get_db_session() as db:
@@ -43,13 +44,13 @@ async def warm_assistant_folds(limit: int = WARM_LIMIT) -> int:
     for session_id, user_id in reversed(rows):
         try:
             async with source_snapshot() as (db, _checks):
-                await agent_event_log.load_event_fold_locked(db, SimpleNamespace(id=session_id, user_id=user_id))
-        except agent_event_log.AgentEventProjectionError:
+                await fold_cache.load_event_fold_locked(db, SimpleNamespace(id=session_id, user_id=user_id))
+        except AgentEventProjectionError:
             continue
         except Exception as exc:  # a cache only; the turn folds it anyway
             log.debug("assistant fold not warmed (%s)", type(exc).__name__)
             continue
-        warmed += (session_id, user_id) in agent_event_log._FOLD_CACHE
+        warmed += (session_id, user_id) in fold_cache._FOLD_CACHE
     return warmed
 
 

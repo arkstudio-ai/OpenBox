@@ -261,7 +261,7 @@ async def _accept_prompt(session, body: PromptBody, user_id: str, *, check_quota
     from db.base import get_db_session
     from db.models.agent_inbox import AgentInboxItem
     from db.models.message import Message
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
     from session.status import discard_pending_abort
 
     replace_active = body.delivery is None and body.voice_asset_id is None

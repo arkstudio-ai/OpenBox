@@ -916,6 +916,15 @@ async def set_message_reaction(
     return {"ok": True, "reaction": body.reaction, "reason": body.reason}
 
 
+def _transcript_conflict(exc: TranscriptConflictError) -> HTTPException:
+    """The 409 for a removal the transcript cannot take.
+
+    The code lets clients say why in their own words and reload; the message
+    stays for older clients, which show it or their generic conflict copy.
+    """
+    return HTTPException(409, detail={"code": "TRANSCRIPT_CONFLICT", "message": str(exc)})
+
+
 @router.delete("/session/{session_id}/message/{message_id}")
 async def dismiss_failed_turn(
     session_id: str,
@@ -933,7 +942,7 @@ async def dismiss_failed_turn(
     try:
         removed = await session_mod.delete_failed_turn(session_id, message_id, user_id=user_id)
     except TranscriptConflictError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise _transcript_conflict(exc) from exc
     if not removed:
         raise HTTPException(404, "No failed turn to dismiss at that message")
     return {"ok": True, "removed": removed}
@@ -1004,7 +1013,7 @@ async def regenerate_message(
     except BaseException as exc:
         await lease.release(session_status="idle")
         if isinstance(exc, TranscriptConflictError):
-            raise HTTPException(409, str(exc)) from exc
+            raise _transcript_conflict(exc) from exc
         raise
 
     # No explicit "messages were deleted" event: the loop is about to emit a

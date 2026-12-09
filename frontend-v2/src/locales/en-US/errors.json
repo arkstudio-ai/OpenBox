@@ -15,6 +15,7 @@
   "MEDIA_TEMPLATE_AUDIO_REQUIRED": "This template needs the original dialogue. Select the original video with its soundtrack.",
   "MEDIA_TEMPLATE_REVIEW_SCRIPT": "The template timing has been restored. Review the existing script or prepare a new one.",
   "HTTP_409": "That conflicted with another change. Refresh and retry.",
+  "TRANSCRIPT_CONFLICT": "This turn can't be removed or regenerated on its own: the rest of the conversation depends on it.",
   "HTTP_422": "The request was malformed.",
   "HTTP_500": "The server hit an error. Please try again shortly.",
   "SANDBOX_NOT_READY": "The sandbox isn't ready yet — create one first.",

@@ -15,6 +15,7 @@
   "MEDIA_TEMPLATE_AUDIO_REQUIRED": "这份模板需要原片对白，请选择带原声的完整原片。",
   "MEDIA_TEMPLATE_REVIEW_SCRIPT": "成片规格已恢复。请核对旧剧本，选择保留或重新编剧。",
   "HTTP_409": "操作冲突，请刷新后重试。",
+  "TRANSCRIPT_CONFLICT": "这一轮与对话的其他部分相互关联，不能单独删除或重新生成。",
   "HTTP_422": "请求参数有误。",
   "HTTP_500": "服务器出错了，请稍后重试。",
   "SANDBOX_NOT_READY": "沙箱环境尚未就绪，请先创建沙箱。",

@@ -83,7 +83,7 @@
     }
     // Add this provider and the matching model below when JUSP_API_KEY is set:
     // , "jusuanhub": { "api_key": "{env:JUSP_API_KEY}", "base_url": "https://api.jusuanhub.com" }
-    // 秘塔 resells the same H3 V2 endpoints; the 省钱档 standard quality prefers it when declared:
+    // 秘塔 resells the same H3 V2 endpoints; the 快速档 (768p / 1080p / 2k) prefers it when declared:
     // , "metaso": { "api_key": "{env:METASO_API_KEY}", "base_url": "https://metaso.cn/api/minimax" }
     // Custom / self-hosted example:
     // "custom": {
@@ -221,9 +221,10 @@
       //     "duration_range": [5, 15], "max_duration_seconds": 15, "supports_smart_duration": false,
       //     "supports_first_last_frame": true, "supports_reference_audio": true }
       // , { "id": "Metaso-MiniMax-H3", "name": "秘塔 MiniMax H3", "channel": "jusuanhub",
-      //     "provider": "metaso", "resolutions": ["768p"],
+      //     "provider": "metaso", "resolutions": ["480p", "768p", "1080p", "2k"],
       //     "ratios": ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
-      //     "duration_range": [5, 15], "max_duration_seconds": 15, "supports_smart_duration": false,
+      //     // 480p/768p/1080p take 4–30 s, 2k at most 15 s (tool/video_jusuanhub.py enforces it per resolution).
+      //     "duration_range": [4, 30], "max_duration_seconds": 30, "supports_smart_duration": false,
       //     "supports_first_last_frame": true, "supports_reference_audio": true }
       // Seedance 2.5 (Volcano upstream via TokenSpace): 4-30s or -1, 480p/720p/
       // 1080p, 21:9 and adaptive ratios, up to 30 reference images + 10 videos

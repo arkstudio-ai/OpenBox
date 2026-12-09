@@ -872,7 +872,7 @@ def validate_request(
         from tool.video_jusuanhub import validate
 
         validate(resolution=resolution, ratio=ratio, duration=duration, generate_audio=generate_audio,
-                 watermark=watermark, input_mimes=input_mimes, roles=roles, prompt=prompt)
+                 watermark=watermark, input_mimes=input_mimes, roles=roles, prompt=prompt, model=route.model)
         return
     if channel == "sd2" and sd2_native_resolution(route.model) is not None:
         # Only the name-encoded tiers are stuck with the flat body. Everything
@@ -1098,7 +1098,8 @@ def build_payload(
         from tool.video_jusuanhub import build_payload as build_jusuanhub_payload
 
         return build_jusuanhub_payload(prompt=prompt, refs=refs, resolution=resolution, ratio=ratio,
-                                       duration=duration, generate_audio=generate_audio, watermark=watermark)
+                                       duration=duration, generate_audio=generate_audio, watermark=watermark,
+                                       model=route.model)
     if channel == "runninghub":
         from tool.video_runninghub import build_payload as build_runninghub_payload
         return build_runninghub_payload(route, prompt=prompt, refs=refs, resolution=resolution,

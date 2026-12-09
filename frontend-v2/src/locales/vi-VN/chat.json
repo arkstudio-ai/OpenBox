@@ -237,7 +237,8 @@
       },
       "quality": {
         "standard": "Tiêu chuẩn",
-        "hd": "HD"
+        "hd": "HD",
+        "uhd": "2K"
       },
       "perSecond": "{{price}} điểm/giây"
     },

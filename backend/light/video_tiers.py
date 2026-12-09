@@ -169,9 +169,11 @@ def saved_selection(config: OpenBoxConfig, form: dict, model: str | None, resolu
             if row.offers(model, res) and res in _available_resolutions(row, config, template):
                 return row.tier, res
     if not model and selected:
-        if tier == "fast" and selected == "1080p":
-            tier = "low"
         row = next((row for row in config.model_tiers.video if row.tier == tier), None)
+        if tier == "fast" and selected == "1080p" and not (row and selected in row.resolutions):
+            # Saved while the fast tier had no HD quality and the UI filed it here.
+            tier = "low"
+            row = next((row for row in config.model_tiers.video if row.tier == tier), None)
         if row and selected in _available_resolutions(row, config, template):
             return tier, selected
     return default_selection(config, available_tiers(config, template=template), template=template)

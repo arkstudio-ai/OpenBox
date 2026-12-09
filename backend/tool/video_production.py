@@ -3213,6 +3213,22 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             provider_image_keys = await _prepare_provider_inputs(
                 target, approved, inputs, roles, ctx, save_copies=True,
             )
+            if _quote.credits is not None and inputs:
+                # A vendor that bills reference material adds it to this take's price.
+                from billing.media import with_input_fees
+                from video.media_probe import ensure_meta
+
+                reference_seconds = 0.0
+                for row, role in zip(inputs, roles, strict=True):
+                    if role == "reference_video":
+                        facts = getattr(row, "meta", None) or {}
+                        if not facts.get("duration_sec"):
+                            facts = await ensure_meta(row.id, user_id=ctx.user_id) or {}
+                        reference_seconds += float(facts.get("duration_sec") or 0)
+                _quote = with_input_fees(
+                    _quote, images=sum(role != "reference_video" and row.mime.startswith("image/")
+                                       for row, role in zip(inputs, roles, strict=True)),
+                    video_seconds=reference_seconds)
             _autopilot.guard_paid_step(ctx.session_id, kind="generation", credits=_quote.credits if _quote.credits is not None else 0,
                                        note=f"{target.model} {resolution} {duration}s")
             channel = getattr(target, "channel", "ark")

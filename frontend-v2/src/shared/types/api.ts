@@ -384,7 +384,7 @@ export interface ChatTierRow {
 export interface VideoTierRow {
   replaces_models?: string[]
   tier: VideoTier
-  qualities?: Record<string, "standard" | "hd">
+  qualities?: Record<string, "standard" | "hd" | "uhd">
   model: string
   /** Where a quality uses a different route from the tier default. */
   models_by_resolution?: Record<string, string>

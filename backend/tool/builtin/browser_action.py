@@ -107,8 +107,8 @@ console.log("OBX_BROWSER_RESULT " + JSON.stringify(outcome));
     # A quoted heredoc keeps its JS/backticks/$() out of shell interpolation.
     while delimiter in program:
         delimiter += "_"
-    # Bash's idle supervisor may intentionally run longer than its timeout
-    # hint. Bound this browser process itself so it cannot outlive the lease.
+    # bash stops its command at the same timeout. Bound the browser process
+    # itself as well, so it cannot outlive the lease.
     return (f"cd /opt/openbox/skills/dev-browser && "
             f"timeout --signal=TERM --kill-after=3s {args.timeout}s "
             f"./node_modules/.bin/tsx <<'{delimiter}'\n"

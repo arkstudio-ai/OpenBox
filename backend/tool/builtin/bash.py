@@ -163,7 +163,7 @@ class BashArgs(BaseModel):
 MAX_STREAM_OUTPUT = 100_000  # Max characters to stream (prevent memory overflow)
 IDLE_TIMEOUT = 60   # Seconds without output before triggering idle check
 MAX_IDLE_JUDGES = 5  # Max LLM judgment calls before force kill (~5 min total idle)
-MAX_TIMEOUT = 600   # Absolute safety cap sent to action server (10 min)
+MAX_TIMEOUT = 600   # Longest timeout a call may ask for (10 min)
 JUDGE_OUTPUT_TOKENS = 4000  # Reasoning plus a one-word answer
 
 # Protected commands: they would cut the backend off from the sandbox, whose
@@ -305,7 +305,7 @@ Reply with one word only: wait, kill, or success"""
         return "wait"
 
 
-async def _stop(processes, pid: int) -> str:
+async def _stop(processes, pid: int, timeout: int) -> str:
     """Kill an idle command; "" once done, else a note saying it may still be running."""
     try:
         await processes.kill_command(pid)
@@ -317,7 +317,7 @@ async def _stop(processes, pid: int) -> str:
             raise
         log.warning(f"Failed to kill process {pid}: {type(exc).__name__}: {exc}")
         return (f"\n[Could not stop the idle process ({type(exc).__name__}); it may still be running "
-                f"until the {MAX_TIMEOUT}s limit]\n")
+                f"until its {timeout}s timeout]\n")
 
 
 async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
@@ -369,10 +369,10 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
             browser_note += "The user's own Chrome, with their login sessions."
         await ctx.assert_run_current()
 
-    # The action server gets MAX_TIMEOUT as the hard safety cap.
-    # Actual timeout decisions are made by the idle detection + LLM judgment system.
-    # Timeline: idle check at IDLE_TIMEOUT intervals → LLM decides wait/kill/success
-    #           MAX_TIMEOUT is only the absolute backstop.
+    # The Action Server ends the command at the call's timeout (at most
+    # MAX_TIMEOUT). Before that, a command silent for IDLE_TIMEOUT seconds is
+    # shown to the idle judge, which may stop it early.
+    timeout = min(max(args.timeout, 1), MAX_TIMEOUT)
     try:
         collected_output = ""
         exit_code = 0
@@ -391,7 +391,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
 
         stream = processes.execute_stream(
             command=args.command,
-            timeout=MAX_TIMEOUT,
+            timeout=timeout,
             idle_timeout=IDLE_TIMEOUT,
             workdir=ctx.workdir,
         )
@@ -401,13 +401,13 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                     notice, decision = chunk.notice, chunk.decision
                     if chunk.forced:
                         log.info(f"Force killing idle process (pid={notice.pid}): {args.command[:80]}")
-                        collected_output += await _stop(processes, notice.pid) or (
+                        collected_output += await _stop(processes, notice.pid, timeout) or (
                             f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n")
                         await ctx.update_output(collected_output)
                     elif decision in ("kill", "success"):
                         log.info(f"LLM idle judgment: {decision}")
                         suffix = "completed successfully" if decision == "success" else "killed (idle)"
-                        collected_output += await _stop(processes, notice.pid) or (
+                        collected_output += await _stop(processes, notice.pid, timeout) or (
                             f"\n[Process {suffix} after {notice.total_seconds}s]\n")
                         await ctx.update_output(collected_output)
                     else:

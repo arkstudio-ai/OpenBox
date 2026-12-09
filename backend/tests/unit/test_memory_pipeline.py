@@ -270,7 +270,7 @@ async def test_a_turn_settled_after_its_scope_was_revoked_is_recorded_never_to_e
 
 
 @pytest.mark.asyncio
-async def test_idle_worker_bounds_recovery_without_delaying_queue_claims(monkeypatch):
+async def test_idle_worker_only_claims_and_leaves_recovery_to_the_recovery_pass(monkeypatch):
     from types import SimpleNamespace
     from memory import extraction
     now, recovered, claimed = [0.0], [], []
@@ -279,13 +279,15 @@ async def test_idle_worker_bounds_recovery_without_delaying_queue_claims(monkeyp
     async def claim(*args, **kwargs):
         claimed.append(now[0])
     monkeypatch.setattr(extraction, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    monkeypatch.setattr(extraction, "recover_extraction_jobs", recover)
+    # One schedule: memory.plugin.ExtractionJobRecovery on the kernel's recovery pass.
+    monkeypatch.setattr(jobs, "recover_extraction_jobs", recover)
+    monkeypatch.setattr(extraction, "recover_extraction_jobs", recover, raising=False)
     monkeypatch.setattr(extraction, "claim_job", claim)
     worker = extraction.MemoryExtractionWorker(enabled=True, extractor=lambda _: None)
     for instant in (0.0, 1.0, 29.0, 30.0):
         now[0] = instant
         assert await worker.run_once() is None
-    assert recovered == [0.0, 30.0]
+    assert recovered == []
     assert claimed == [0.0, 1.0, 29.0, 30.0]
 
 

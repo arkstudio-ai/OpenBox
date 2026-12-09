@@ -261,41 +261,77 @@ async def restore(
         return False
 
 
-async def save_revert_point(session_id: str, tree: str, sandbox) -> bool:
-    """Remember the tree a revert of this session left, for its undo."""
+#: Message ids go into a shell command too.
+_MESSAGE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+@dataclass(frozen=True)
+class RevertPoint:
+    """The files a revert of a session replaced, and the session's newest message at the time."""
+
+    #: What the ref names: a commit of ``tree``, or ``tree`` itself for a
+    #: point saved before the message was recorded with it.
+    target: str
+    tree: str
+    #: None for such an older point: whether the session moved on since is unknown.
+    last_message_id: str | None
+
+
+async def save_revert_point(session_id: str, tree: str, sandbox, *, last_message_id: str) -> bool:
+    """Remember the tree a revert of this session left, for its undo.
+
+    The ref names a commit of the tree whose message is the session's newest
+    message id, so the undo can tell whether the conversation moved on, and
+    both are kept or replaced together.
+    """
     ref = _revert_ref(session_id)
-    if ref is None or not _is_tree_id(tree):
+    if ref is None or not _is_tree_id(tree) or not _MESSAGE_ID.fullmatch(last_message_id or ""):
         return False
     store = await _store(session_id)
     async with _lock(store.gitdir):
         if not await _ensure_store(sandbox, store):
             return False
-        result = await sandbox.execute(store.git(f"update-ref {ref} {tree}"), workdir=store.workdir)
+        made = await sandbox.execute(store.git(
+            "-c user.name=OpenBox -c user.email=snapshot@openbox.invalid "
+            f"commit-tree --no-gpg-sign {tree} -m {last_message_id}"), workdir=store.workdir)
+        commit = (made.stdout or "").strip()
+        if made.exit_code != 0 or not _is_tree_id(commit):
+            log.warning(f"Could not save the revert point of {session_id}: {made.stderr}")
+            return False
+        result = await sandbox.execute(store.git(f"update-ref {ref} {commit}"), workdir=store.workdir)
     if result.exit_code != 0:
         log.warning(f"Could not save the revert point of {session_id}: {result.stderr}")
         return False
     return True
 
 
-async def revert_point(session_id: str, sandbox) -> str | None:
-    """The tree the last revert of this session left, until its undo succeeds."""
+async def revert_point(session_id: str, sandbox) -> RevertPoint | None:
+    """What the last revert of this session left, until its undo succeeds."""
     ref = _revert_ref(session_id)
     if ref is None:
         return None
     store = await _store(session_id)
-    result = await sandbox.execute(store.git(f"rev-parse --verify --quiet {ref}"), workdir=store.workdir)
-    tree = (result.stdout or "").strip()
-    return tree if result.exit_code == 0 and _is_tree_id(tree) else None
+    fields = shlex.quote("%(objectname) %(objecttype) %(tree) %(contents:subject)")
+    result = await sandbox.execute(store.git(f"for-each-ref --format={fields} {ref}"), workdir=store.workdir)
+    parts = (result.stdout or "").split()
+    if result.exit_code != 0 or not parts or not _is_tree_id(parts[0]):
+        return None
+    if parts[1:] == ["tree"]:
+        return RevertPoint(target=parts[0], tree=parts[0], last_message_id=None)
+    if (len(parts) == 4 and parts[1] == "commit" and _is_tree_id(parts[2])
+            and _MESSAGE_ID.fullmatch(parts[3])):
+        return RevertPoint(target=parts[0], tree=parts[2], last_message_id=parts[3])
+    return None
 
 
-async def clear_revert_point(session_id: str, tree: str, sandbox) -> None:
+async def clear_revert_point(session_id: str, point: RevertPoint, sandbox) -> None:
     """Forget a spent revert point; a newer revert's point is left alone."""
     ref = _revert_ref(session_id)
-    if ref is None or not _is_tree_id(tree):
+    if ref is None or not _is_tree_id(point.target):
         return
     store = await _store(session_id)
     async with _lock(store.gitdir):
-        await sandbox.execute(store.git(f"update-ref -d {ref} {tree}"), workdir=store.workdir)
+        await sandbox.execute(store.git(f"update-ref -d {ref} {point.target}"), workdir=store.workdir)
 
 
 async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[FileDiff]:

@@ -606,6 +606,26 @@ async def admission_blocked_locked(db, session_id: str, *, execution: SessionExe
     return await pending_question_locked(db, execution) is not None
 
 
+async def turn_closed_locked(db, execution: SessionExecution, *, own_run: bool = False) -> bool:
+    """Whether no turn is open in the session, so an exchange outside every turn may be appended.
+
+    A scheduled result is such an exchange (cron/injector.py). A card waiting
+    for its answer, or an answer saved to resume, keeps the turn open
+    (:func:`admission_blocked_locked`): an exchange appended after the card
+    would become the newest User of the turn its answer resumes. Any run that
+    holds the Driver row keeps it open too, except with ``own_run``: the
+    caller is that run, appending in its own name after its last step
+    (``turn.stopping``), and checked its fence in this transaction
+    (``agent.driver.assert_run_fence_locked``). The caller holds the Session lock.
+    """
+    if await admission_blocked_locked(db, execution.session_id, execution=execution):
+        return False
+    if own_run:
+        return True
+    from agent.driver import driver_hold_locked
+    return await driver_hold_locked(db, execution.session_id) is None
+
+
 async def start_run(session_id: str, user_id: str, *, driver_lease,
                     expected_generation: int | None = None) -> RunTicket | None:
     """Admit ``driver_lease``'s run to the session's current turn, or return None.

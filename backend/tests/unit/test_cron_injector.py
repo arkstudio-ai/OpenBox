@@ -119,6 +119,7 @@ async def test_flush_consumes_silent_results_without_messages(monkeypatch):
 
     async def fake_inject_messages(sid, uid, job_id, job_name, task_prompt, result_text):
         injected_messages.append(result_text)
+        return True
 
     async def no_compact(*a, **kw):
         return None

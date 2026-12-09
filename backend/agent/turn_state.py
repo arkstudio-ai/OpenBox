@@ -152,7 +152,9 @@ def turn_input(msgs: list, previous=None):
     the recall key) is read from it; the newest user message itself stays the
     anchor of termination and parent links. A compaction can fold the input
     into its summary, so the run passes the input it resolved before; a steer
-    claimed later replaces it as any newer input does.
+    claimed later replaces it as any newer input does. A later run of that
+    turn has none to pass: the loop then looks the input up by the turn
+    (``agent.loop._folded_turn_input``).
     """
     for msg in reversed(msgs):
         role = msg.role if isinstance(msg.role, str) else msg.role.value

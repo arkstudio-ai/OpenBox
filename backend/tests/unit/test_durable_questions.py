@@ -257,6 +257,26 @@ async def test_cancelled_and_old_generation_cannot_resume(state):
         await q.reply(request_id, [["Yes"]], "u1")
 
 
+async def test_a_resume_refused_after_stop_leaves_the_session_idle(state):
+    """Stop on the queued answer, then the worker's continuation: its reservation's "busy" must not stay.
+
+    A Session left busy beside an idle Driver row counts against the user's
+    run quota and keeps scheduled results queued.
+    """
+    from agent.loop import run_loop
+    from db.models.agent_driver import AgentDriverState
+    request_id = await checkpoint()
+    await q.reply(request_id, [["Yes"]], "u1")
+    generation = await apply_answers("s1", "u1")
+    assert (await read(Session, "s1")).status == "queued"
+    await runtime.cancel_session("s1", "u1")
+
+    assert await run_loop("s1", "u1", expected_generation=generation) is None
+    assert (await read(AgentDriverState, "s1")).phase == "idle"
+    assert (await read(Session, "s1")).status == "idle"
+    assert [data["status"] for kind, data in state if kind == "session.status"][-1] == "idle"
+
+
 async def test_old_run_cannot_create_questions_or_clear_new_run(state):
     from db.models.agent_driver import AgentDriverState
     first = await runs.start_run("s1", "u1")
@@ -707,6 +727,9 @@ async def test_complete_loop_releases_wait_and_new_worker_continues_with_answer(
             yield {"type": "text_delta", "text": "Continuing with your 30s answer."}
             yield {"type": "finish", "reason": "stop", "usage": {}}
     monkeypatch.setattr(processor, "stream_llm", stream)
+    # The finished turn's suggestions call the model too.
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
     await create_user_message("s1", "Prepare a video; ask me for duration first", user_id="u1")
     await asyncio.wait_for(loop.run_loop("s1", user_id="u1"), timeout=5)
     assert (await read(Session, "s1")).status == "waiting_input", state

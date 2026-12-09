@@ -400,6 +400,20 @@ _TRANSIENT_MESSAGES: tuple[tuple[str, re.Pattern], ...] = (
 )
 
 
+def _refused_credentials(error: BaseException) -> bool:
+    """The provider refused the key or the permission, whatever status the SDK gave the error.
+
+    LiteLLM raises a missing or unusable key as an ``AuthenticationError``
+    with status 500 (no response arrived), which read as an unavailable
+    provider: the call was retried five times over about 50 s before failing.
+    """
+    try:
+        from openai import AuthenticationError, PermissionDeniedError
+    except ImportError:
+        return False
+    return isinstance(error, (AuthenticationError, PermissionDeniedError))
+
+
 def _status_code(error: BaseException) -> int | None:
     """Best-effort HTTP status extraction across SDK exception shapes."""
     value = getattr(error, "status_code", None)
@@ -439,6 +453,8 @@ def classify_model_error(error: BaseException) -> str:
         return "timeout"
     if isinstance(error, (httpx.NetworkError, httpx.RemoteProtocolError)):
         return "network"
+    if _refused_credentials(error):
+        return "auth"
     status = _status_code(error)
     if status == 429:
         return "rate_limit"

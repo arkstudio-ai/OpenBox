@@ -57,6 +57,7 @@ from agent.turn_state import (  # noqa: F401 - re-exported for callers and tests
     MessageScan,
     _part_as_dict,
     has_live_tool_calls,
+    is_compaction_control,
     is_orphaned_interrupted_tool,
     resolve_agent_name,
     scan_messages,
@@ -560,9 +561,10 @@ async def _open_run(r: _Run, expected_generation: int | None) -> bool:
         except BaseException:
             await r.lease.preserve_for_recovery(session_status=None)
             raise
-        # The reservation showed "busy": a session waiting on its card shows that again.
+        # The reservation wrote "busy": the session shows its resting status again
+        # (waiting on its card, queued to resume, or idle after a Stop).
         resting = await question_runtime.resting_status(r.session_id, r.user_id)
-        await r.lease.release(session_status=resting if resting != "idle" else None)
+        await r.lease.release(session_status=resting)
         await question_runtime.publish_status(r.session_id, r.user_id, resting)
         return False
     from agent.recording import bind as bind_trace
@@ -749,6 +751,20 @@ async def _load_rolling_messages(r: _Run) -> list:
     return list(surface.messages)
 
 
+async def _folded_turn_input(r: _Run):
+    """The input of a turn whose compaction folded it into the summary, for a later run of the turn.
+
+    The run that compacted keeps the input it resolved before (``turn_input``).
+    A run that resumes the turn (a question's answer, recovery) sees only the
+    compaction's note: it finds the input by the turn the note belongs to.
+    """
+    from session.session import turn_opening_message
+    opened = await turn_opening_message(r.session_id, r.inputs.last_user.id, user_id=r.user_id)
+    if opened is None or opened.role != "user" or is_compaction_control(opened):
+        return None
+    return opened
+
+
 async def _claim_step_inputs(r: _Run) -> "_StepInputs | _StepFlow":
     """Fence the step, claim Inbox input and load the canonical surface; stop when the turn is over."""
     from question import runtime as question_runtime
@@ -840,7 +856,8 @@ async def _claim_step_inputs(r: _Run) -> "_StepInputs | _StepFlow":
                           if msg.role == "user" and msg.agent != "compaction"), r.inputs.last_user)
     if not r.inputs.last_user:
         return _StepFlow.BREAK
-    r.inputs.turn_input = turn_input(inputs.msgs, r.inputs.turn_input) or r.inputs.last_user
+    r.inputs.turn_input = (turn_input(inputs.msgs, r.inputs.turn_input) or await _folded_turn_input(r)
+                           or r.inputs.last_user)
 
     # A reply that promised later work nothing will do was just given one more step.
     follow_through_due = r.follow_through_nudge is not None and r.follow_through_nudge[0] == r.step
@@ -2397,7 +2414,8 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
     from agent.extensions import run_stopping
     from question import runtime as question_runtime
     # Before the Session goes idle, so a racing prompt never meets it
-    # (cron/plugin.py appends the scheduled results queued while it was busy).
+    # (cron/plugin.py appends the scheduled results queued while a turn was
+    # open, unless this run leaves its turn waiting for an answer).
     try:
         # A revoked run must not consume callbacks into a turn it no longer owns.
         await question_runtime.assert_current("flush")
@@ -2473,12 +2491,6 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
     # lease, then publishes that status (agent.driver.RunLease.release).
     if not await r.lease.release(ending=await _run_end(r)):
         raise LeaseLostError(f"agent lease lost while settling {r.session_id} generation {r.lease.generation}")
-    # Release first; the dispatcher can then reserve the next generation.
-    # The periodic recovery scan provides the durable fallback if this
-    # process exits in the small release-to-schedule window.
-    from agent.inbox import schedule_inbox_wake
-
-    schedule_inbox_wake(r.session_id, r.user_id)
     return r.last_assistant_msg
 
 
@@ -2655,12 +2667,23 @@ async def _close_run(r: _Run):
     A run that ended without settling its turn (an error before its handler
     ran, a lost lease) settles it with this release; a release that matches
     nothing leaves it to its new owner or to recovery.
+
+    Then, however it ended, input queued behind the run (a follow-up, a
+    steer) is woken now rather than at the next recovery pass. The release
+    comes first, so the wake can reserve the next generation; the periodic
+    recovery scan is the durable fallback if this process exits in between,
+    and the one path for a run left as a recovery marker, whose wake
+    finds that marker and leaves it. An interrupted run's process is
+    shutting down and wakes nothing.
     """
     ending = await _run_end(r)
     try:
         await _close_run_ticket(r)
     finally:
         await _close_run_lease(r, ending)
+        if not r.interrupted:
+            from agent.inbox import schedule_inbox_wake
+            schedule_inbox_wake(r.session_id, r.user_id)
 
 
 async def _close_run_ticket(r: _Run) -> None:

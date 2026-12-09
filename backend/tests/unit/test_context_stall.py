@@ -200,6 +200,7 @@ async def test_loop_persists_terminal_reason_and_continues_while_progressing(mon
                               model=session.model, user_id=user["id"])
     monkeypatch.setattr(sandbox_manager, "get_client", AsyncMock(side_effect=SandboxSubscriptionRequired()))
     monkeypatch.setattr(loop, "_ensure_title", AsyncMock())
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
     events = []
     monkeypatch.setattr("bus.bus.publish", lambda event, data: events.append((event, data)))
     calls = 0

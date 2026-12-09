@@ -70,12 +70,14 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # own transaction (finish_run's transaction, its status read, and the
 # finalizer's session read are gone), each step and model request checks the
 # lease and the turn in one statement instead of two, and the request boundary
-# no longer marks progress on the execution row as well.
+# no longer marks progress on the execution row as well. Lowered 2026-12-09
+# by one commit per model request: the context bar's refresh reads and writes
+# the token counters in one transaction (it lost tokens added in between).
 BUDGET = {
-    ("baseline", "text"): (184, 46),
-    ("baseline", "tool"): (291, 81),
-    ("production", "text"): (223, 54),
-    ("production", "tool"): (331, 90),
+    ("baseline", "text"): (184, 45),
+    ("baseline", "tool"): (291, 79),
+    ("production", "text"): (223, 53),
+    ("production", "tool"): (331, 88),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

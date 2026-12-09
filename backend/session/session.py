@@ -851,20 +851,33 @@ async def update_session_context(
 ) -> TokenUsage | None:
     """Set only the context/limit fields of session token_usage and broadcast.
 
-    The cumulative input/output/cache/total/cost fields are read fresh from the
-    database and written back untouched.  Callers must not write a stale
-    ``token_usage`` snapshot they loaded earlier — that used to wipe out the
-    totals accumulated by ``update_session_tokens`` on previous steps.
+    The cumulative input/output/cache/total/cost fields are written back
+    untouched. They are read and written in one transaction whose first
+    statement is a write: it takes the Session row lock (SQLite's write lock)
+    and returns the counters as committed, so tokens another writer adds
+    (``update_session_tokens``) cannot land in between and be overwritten.
+    Callers must not write a stale ``token_usage`` snapshot they loaded
+    earlier either.
     """
-    session = await get_session(session_id, user_id=user_id)
-    if not session:
-        return None
-
-    cu = session.token_usage or TokenUsage()
-    cu.context = context
-    cu.limit = limit
-
-    await _write_session_fields(session_id, user_id, token_usage=cu)
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        stored = (await db.execute(
+            update(SessionORM).where(
+                SessionORM.id == session_id,
+                SessionORM.user_id == user_id,
+                SessionORM.is_deleted == False,  # noqa: E712
+            ).values(updated_at=now).returning(SessionORM.token_usage)
+            .execution_options(synchronize_session=False)
+        )).one_or_none()
+        if stored is None:
+            return None
+        cu = _stored_token_usage(stored.token_usage) or TokenUsage()
+        cu.context = context
+        cu.limit = limit
+        await db.execute(update(SessionORM).where(
+            SessionORM.id == session_id,
+            SessionORM.user_id == user_id,
+        ).values(token_usage=cu.model_dump()).execution_options(synchronize_session=False))
 
     from bus.events import SESSION_UPDATED
     bus.publish(SESSION_UPDATED, {
@@ -1579,6 +1592,30 @@ async def get_messages(
         all_parts = parts_result.scalars().all()
 
     return _assemble(session_id, messages, all_parts)
+
+
+async def turn_opening_message(session_id: str, message_id: str, *, user_id: str) -> MessageWithParts | None:
+    """The message that opened the logical turn ``message_id`` belongs to, if another one did.
+
+    A compaction can fold that input out of the model's view. Its row stays,
+    and so do the turn's events: every message names its turn, and the turn's
+    first ``turn.started`` names the message that opened it.
+    """
+    from db.models.agent_event import AgentEvent
+    async with get_db_session(read_only=True) as db:
+        turn = select(AgentEvent.turn_id).where(
+            AgentEvent.session_id == session_id, AgentEvent.user_id == user_id,
+            AgentEvent.message_id == message_id, AgentEvent.turn_id.is_not(None),
+        ).order_by(AgentEvent.sequence).limit(1).scalar_subquery()
+        opened = await db.scalar(select(AgentEvent.message_id).where(
+            AgentEvent.session_id == session_id, AgentEvent.user_id == user_id,
+            AgentEvent.kind == "turn.started", AgentEvent.turn_id == turn,
+            AgentEvent.message_id.is_not(None),
+        ).order_by(AgentEvent.sequence).limit(1))
+    if opened is None or opened == message_id:
+        return None
+    found = await get_messages(session_id, user_id=user_id, message_id=opened)
+    return found[0] if found else None
 
 
 def _assemble(session_id: str, messages, parts) -> list[MessageWithParts]:

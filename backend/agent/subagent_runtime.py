@@ -700,6 +700,10 @@ async def accept_follow_up(
             )
         if descriptor.active_activation_id is not None:
             raise SubagentBusyError("subagent already has an active activation")
+        # A follow-up puts a finished child back to work: it counts against
+        # the tree like a spawn (the parent Session row is locked above).
+        await _require_tree_capacity(db, root_session_id=descriptor.root_session_id, user_id=user_id,
+                                     project_id=parent.project_id)
         child = (
             await db.execute(
                 select(Session).where(

@@ -114,7 +114,7 @@ async def light_mode_fragment(user_id: str | None, session, *, lang: str | None 
             language = artwork_instruction(entry_id, form, lang)
         else:
             language = output_language_line(lang)
-        return "\n".join(filter(None, [language, system_fragment(session), reference, result_context]))
+        return "\n".join(filter(None, [language, system_fragment(session, app_language=lang), reference, result_context]))
     parts = [LIGHT_MODE_TEXT, output_language_line(lang)]
     fragment = entry_fragment(entry_id, lang)
     if fragment:

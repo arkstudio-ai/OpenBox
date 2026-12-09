@@ -1488,6 +1488,8 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                         prepared = None
                 saved_plan = preserved or prepared
                 output_language = video_language.output_name(form, lang)
+                legacy_language = (video_language.for_form(form, lang)
+                                   if row.light_entry in {"video", "footage_edit"} else None)
                 if prior.get("job_prefix") == prefix and prior.get("action") == body.action:
                     output_language = prior.get("output_language") or output_language
                 jobs = (await db.scalars(select(VideoJob).where(
@@ -1581,8 +1583,7 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
                                             "target_duration": target_duration,
                                             **({"template_video_spec": run_video_spec} if run_video_spec else {})}
                                            if row.light_entry == "video" else {}),
-                                        **({"video_language": video_language.for_form(form, lang)}
-                                           if row.light_entry in {"video", "footage_edit"} else {}),
+                                        **({"video_language": legacy_language} if legacy_language else {}),
                                         **({"artwork_language": forms.artwork_language(form, lang)}
                                            if row.light_entry in forms.IMAGE_ENTRIES else {}),
                                         **({"confirmed_narration": {"shots": form["narration_draft"]["shots"],

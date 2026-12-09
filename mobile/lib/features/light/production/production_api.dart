@@ -500,9 +500,10 @@ class LightProductionApi {
     receiveTimeout: const Duration(seconds: 150),
   );
 
-  Future<Map<String, dynamic>> voices() async =>
+  Future<Map<String, dynamic>> voices({String? outputLanguage}) async =>
       (await _dio.get<Map<String, dynamic>>(
         _voices,
+        queryParameters: {'output_language': ?outputLanguage},
         options: _mediaWait,
       )).data!;
 
@@ -521,10 +522,10 @@ class LightProductionApi {
     options: _mediaWait,
   )).data!;
 
-  Future<String> auditionVoice(String id) async =>
+  Future<String> auditionVoice(String id, {String? outputLanguage}) async =>
       (await _dio.post<Map<String, dynamic>>(
             '$_voices/audition',
-            data: {'voice_id': id},
+            data: {'voice_id': id, 'output_language': ?outputLanguage},
             options: _mediaWait,
           )).data!['url']
           as String;

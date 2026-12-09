@@ -17,6 +17,16 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
 5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
 
+## 2026-12-09 15:27 gw2 → `20261209-fastmetaso-e9fa44c9`（backend / frontend）
+
+- `main@e9fa44c9` 干净归档全量构建。包含 #383（快速档走秘塔 H3、省钱档走星海云、超 15 秒翻倍与素材费）、#381（积分显示最多两位小数）以及此前已合未发的 #371、#372（Light 制作语言本地化）。无数据库迁移，Alembic 仍为 `ct01a1b2c3d4`。轨迹 worker 未动。
+- 档位：省钱档 = `JusuanHub-MiniMax-H3` 768p / 1080p，快速档 = `Metaso-MiniMax-H3` 768p / 1080p（默认）/ 2K，质量档不变。gw2 配置把 `Metaso-MiniMax-H3` 声明为 480p / 768p / 1080p / 2k、4–30 秒，并在 `video_generation.hidden_models` 加入 `ComfyUI-MiniMax-H3`（机上 H3 池仍会自动声明它，不隐藏时省钱档会回到 ComfyUI 720p）。
+- 价目（挂载文件，元/秒）：秘塔 480p 0.10、768p 0.15、1080p 0.35、2K 1.00，单镜超过 15 秒整单两倍，参考视频按输入秒数同价，参考图第 6 张起 0.08 元/张；星海云 768p 0.10、1080p 0.30。
+- 构建：本机 `docker buildx --platform linux/amd64 --load`（backend 上下文仓库根，frontend `VITE_BUILD_ID`=tag、`NGINX_IMAGE=nginx:1.31.5-alpine`）。压缩包 SHA-256：backend `18cb0dca…80c87b9e`（582,056,225 B），frontend `bcd03532…b5c14c87`（31,983,713 B）。经 `oss://bossip/_deploy-tmp/<tag>/` 内网端点中转，gw2 `sha256sum -c` 后 `docker load`，中转对象已删。
+- 候选容器验证：三档映射与报价正确；秘塔 1080p 和 2K 各提交一条 4 秒真实任务，均成功并可从 `files.metaso.cn` 下载。秘塔 16–30 秒、参考视频和超额图片的真实扣费未实测。
+- 切换：持发布锁，在 `.env` 的 `COMPOSE_FILE` 末尾追加本次 `backend.yml` 与 `frontend.yml`。按直接发布指令，等待空闲 5 分钟后在仍有 2 个执行租约时切换。15:26:01 重建 backend，15:27:20 healthy；15:27:43 frontend healthy，`app-build` 为本次 tag，`/api/environment` 与登录配置接口返回 200。
+- 备份位于 `/opt/openbox/releases/20261209-fastmetaso-e9fa44c9/before-*`（路径见同目录 `backup-path`）。未做业务库备份（无迁移）。回退时持发布锁，恢复备份的 `.env` 后单独重建 backend 与 frontend。
+
 ## 2026-12-08 11:18 gw2 → `20261208-template-attachments-d28487fb`（backend / Android）
 
 - `main@d28487fb` 包含两项修复。固定视频模板由后端解析镜头、任务和切点，并记录工具失败。移动端试做的高级自定义会话支持只发送附件。发布前通过 188 项后端和 8 项 Flutter 定向测试。

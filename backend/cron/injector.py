@@ -18,8 +18,10 @@ log = create_logger("cron.injector")
 async def try_inject_result(run_id: str, job: dict, result_text: str) -> bool:
     """Try to inject a cron result into the main session.
 
-    If session is BUSY, the result stays in cron_runs with injected=False.
-    It will be flushed when the session becomes IDLE (via flush_pending_cron_results).
+    While a turn is open (a run holds the session, or a card waits for its
+    answer or to resume it), the result stays in cron_runs with
+    injected=False. The run that closes the turn appends it before the
+    session goes idle (flush_pending_cron_results, ``turn.stopping``).
 
     Returns True if injected immediately, False if queued.
     """
@@ -36,11 +38,12 @@ async def try_inject_result(run_id: str, job: dict, result_text: str) -> bool:
         return False
 
     status = session.status if isinstance(session.status, str) else session.status.value
-    if status == "busy":
-        log.info(f"Session {session_id} is BUSY, queueing cron result {run_id}")
+    # A hint that spares an open turn the compaction an injection may run
+    # first; the injection's own transaction decides (_commit_injection).
+    if status not in ("idle", "error"):
+        log.info(f"Session {session_id} is {status}, queueing cron result {run_id}")
         return False
 
-    # Session is IDLE, inject directly
     async with _result_trace(run_id, session_id, user_id):
         return await _do_inject(run_id, job, result_text, session_id, user_id)
 
@@ -48,13 +51,16 @@ async def try_inject_result(run_id: str, job: dict, result_text: str) -> bool:
 async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
     """Flush all pending cron results into the session.
 
-    Called from run_loop's finally block, BEFORE setting session to IDLE.
-    Returns number of results injected.
+    Called by the run holding the session after its last step, before the
+    session goes idle (cron/plugin.py, ``turn.stopping``). A run that ends
+    waiting for an answer leaves them queued: the run that closes its turn
+    appends them. Returns number of results injected.
     """
     from db.base import get_db_session
     from db.models.cron import CronRun, CronJob
     from sqlalchemy import select
     from db.models.session import Session
+    from question.runtime import admission_blocked_locked
 
     async with get_db_session() as db:
         target = await db.get(Session, session_id)
@@ -71,6 +77,10 @@ async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
             .order_by(CronRun.started_at.asc())
         )
         pending = result.scalars().all()
+        # A hint that spares an open turn the compaction below; each
+        # injection's own transaction decides (_commit_injection).
+        if pending and await admission_blocked_locked(db, session_id):
+            return 0
 
     if not pending:
         return 0
@@ -102,8 +112,10 @@ async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
                 # Check overflow before injection
                 await _check_and_compact_if_needed(session_id, user_id, job_name, summary)
 
-                # Inject the messages
-                await _inject_messages(session_id, user_id, run.job_id, job_name, run.task_prompt or "", summary)
+                if not await _inject_messages(session_id, user_id, run.job_id, job_name,
+                                              run.task_prompt or "", summary):
+                    # A turn opened since: the rest wait for it to close, in order.
+                    break
 
                 # Mark as injected
                 await _mark_injected(run.id)
@@ -142,8 +154,9 @@ async def _do_inject(run_id: str, job: dict, result_text: str, session_id: str, 
         # Check overflow
         await _check_and_compact_if_needed(session_id, user_id, job_name, result_text)
 
-        # Inject messages
-        await _inject_messages(session_id, user_id, job["id"], job_name, task_prompt, result_text)
+        if not await _inject_messages(session_id, user_id, job["id"], job_name, task_prompt, result_text):
+            log.info(f"Session {session_id} has an open turn, queueing cron result {run_id}")
+            return False
 
         # Mark as injected
         await _mark_injected(run_id)
@@ -216,12 +229,12 @@ async def _check_and_compact_if_needed(
 async def _inject_messages(
     session_id: str, user_id: str, job_id: str,
     job_name: str, task_prompt: str, result_text: str
-) -> None:
-    """Create the synthetic user + assistant message pair in the session."""
+) -> bool:
+    """Create the synthetic user + assistant message pair in the session; False while a turn is open."""
     from cron.i18n import resolve_locale
 
     locale = await resolve_locale(user_id)
-    await _commit_injection(session_id, user_id, job_id, job_name, task_prompt, result_text, locale)
+    return await _commit_injection(session_id, user_id, job_id, job_name, task_prompt, result_text, locale)
 
 
 async def _mark_injected(run_id: str) -> None:
@@ -281,11 +294,14 @@ async def _result_trace(run_id: str, session_id: str, user_id: str):
             _injection_run.reset(token)
 
 
-async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, result_text, locale):
-    """Commit callback consumption, both chat messages and facts atomically.
+async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, result_text, locale) -> bool:
+    """Commit callback consumption, both chat messages and facts atomically; False while a turn is open.
 
     One transaction whether recording is on or off: a failure leaves no half
     pair behind, and the session fence refuses a revoked run's in-run flush.
+    The pair is appended only once no turn is open, decided under the same
+    Session lock: appended after a waiting card, it became the newest User of
+    the turn the answer resumes, and that continuation failed in tail repair.
     """
     from cron.i18n import text
     from core.identifier import ascending
@@ -304,7 +320,7 @@ async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, 
     assistant_message_id = ascending("message")
     user_part = TextPart(text=user_text, synthetic=True, session_id=session_id, message_id=user_message_id)
     answer_part = TextPart(text=result_text, channel="final", session_id=session_id, message_id=assistant_message_id)
-    async with runtime.transaction(session_id, user_id) as (db, owner, _execution):
+    async with runtime.transaction(session_id, user_id) as (db, owner, execution):
         run = await db.get(CronRun, run_id) if run_id else None
         from db.models.cron import CronJob
         job = await db.get(CronJob, job_id)
@@ -315,15 +331,17 @@ async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, 
         if run_id and (run is None or run.user_id != user_id or run.session_id != session_id):
             raise ValueError("Cron callback owner changed")
         if run is not None and run.injected:
-            return
+            return True
         from agent.driver import assert_run_fence_locked, current_run_fence
         from session import transcript_writer
         fence = current_run_fence()
+        flushing = fence if fence and fence[0] == session_id else None
         # runtime.transaction already owns the Session write transaction and
         # holds the owned Session row: validate a flushing Agent's fence in it,
         # without starting another transaction or locking the Session again.
-        await assert_run_fence_locked(db, fence if fence and fence[0] == session_id else None,
-                                      session_id=session_id, user_id=user_id, session_locked=True)
+        await assert_run_fence_locked(db, flushing, session_id=session_id, user_id=user_id, session_locked=True)
+        if not await runtime.turn_closed_locked(db, execution, own_run=flushing is not None):
+            return False
         # A callback is its own completed synthetic exchange, independent of
         # the human turn whose finally block may be flushing it (no run fence).
         # Its facts follow input.injected below; it is announced after commit.
@@ -358,3 +376,4 @@ async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, 
             created_at=id_to_iso(message_id), parent_id=parent_id, agent="cron" if role == "assistant" else None,
             finish="stop" if role == "assistant" else None)
         bus.publish(MESSAGE_CREATED, {"userId": user_id, "sessionId": session_id, "message": message.model_dump()})
+    return True

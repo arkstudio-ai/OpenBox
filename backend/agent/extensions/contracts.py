@@ -1116,7 +1116,9 @@ class TurnHook(Protocol):
       last step is done and it still owns the Session, before its finalizing
       phase and before the Session goes idle, so a prompt racing the idle
       Session never meets what it appends (cron/plugin.py: scheduled results
-      queued while the Session was busy). It opens its own transactions. A
+      queued while a turn was open; a run that ends waiting for an answer has
+      not closed its turn, and what it would append stays queued). It opens
+      its own transactions. A
       revoked run calls none; ``RunRevoked`` stops the run, a lost lease
       reaches its caller, and any other exception is logged and skips the
       hooks after it: what they would have appended waits for the next run.

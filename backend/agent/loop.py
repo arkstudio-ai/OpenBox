@@ -2397,7 +2397,8 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
     from agent.extensions import run_stopping
     from question import runtime as question_runtime
     # Before the Session goes idle, so a racing prompt never meets it
-    # (cron/plugin.py appends the scheduled results queued while it was busy).
+    # (cron/plugin.py appends the scheduled results queued while a turn was
+    # open, unless this run leaves its turn waiting for an answer).
     try:
         # A revoked run must not consume callbacks into a turn it no longer owns.
         await question_runtime.assert_current("flush")

@@ -1,8 +1,8 @@
 """Scheduled tasks' kernel registrations and lifecycle (docs/kernel-refactor/plugin-interfaces.md).
 
 The chat-created schedule's confirmation card (cron/confirmation.py), the
-results queued while their Session was busy (appended when the run that held
-it stops, ``turn.stopping``), and the scheduler. The scheduler starts in
+results queued while a turn was open in their Session (appended when the run
+that closes it stops, ``turn.stopping``), and the scheduler. The scheduler starts in
 ``startup``: its first pass replays jobs a stopped process missed, so it
 starts after the deployment checks and the sandbox reconcile (plugins
 registered before this one in backend/kernel_plugins.py) and before the
@@ -19,10 +19,11 @@ log = create_logger("cron.plugin")
 
 
 class PendingResults:
-    """Scheduled results that finished while their Session was busy (``turn.stopping``).
+    """Scheduled results that finished while a turn was open in their Session (``turn.stopping``).
 
     ``try_inject_result`` leaves them queued in ``cron_runs``; the run that
-    held the Session appends them before it goes idle (cron/injector.py).
+    closes the turn appends them before the Session goes idle. A run that
+    ends waiting for an answer leaves them queued (cron/injector.py).
     """
 
     name = "cron.pending_results"

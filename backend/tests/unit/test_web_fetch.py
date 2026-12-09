@@ -826,3 +826,32 @@ async def test_a_host_that_was_not_checked_is_never_connected_to():
     from tool.builtin.web_fetch import _VettedNetwork
     with pytest.raises(PrivateAddressError):
         await _VettedNetwork().connect_tcp("unchecked.example.test", 80)
+
+
+async def test_the_connect_timeout_covers_every_address_of_a_host():
+    """A name with eight addresses that never answer took the timeout eight times."""
+    import asyncio
+    import time
+    import httpcore
+    from tool.builtin.web_fetch import _VettedNetwork
+
+    class Network:
+        def __init__(self):
+            self.attempts = []
+
+        async def connect_tcp(self, host, port, timeout=None, **kwargs):
+            self.attempts.append((host, timeout))
+            if host == "93.184.216.1":
+                raise httpcore.ConnectError("refused")  # The next address is tried at once.
+            await asyncio.sleep(timeout)
+            raise httpcore.ConnectTimeout("no answer")
+
+    network = _VettedNetwork()
+    network._backend = Network()
+    network.vetted["slow.example.test"] = [f"93.184.216.{i}" for i in range(1, 9)]
+    started = time.monotonic()
+    with pytest.raises(httpcore.ConnectTimeout):
+        await network.connect_tcp("slow.example.test", 443, timeout=0.3)
+    assert time.monotonic() - started < 0.5
+    assert [host for host, _ in network._backend.attempts] == ["93.184.216.1", "93.184.216.2"]
+    assert sum(timeout for _, timeout in network._backend.attempts) <= 0.6

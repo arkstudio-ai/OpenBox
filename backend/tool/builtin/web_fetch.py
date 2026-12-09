@@ -6,6 +6,7 @@ Cloudflare challenge retry, size limits, and proper HTML stripping.
 import codecs
 import json
 import re
+import time
 import zlib
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
@@ -353,14 +354,20 @@ class _VettedNetwork(httpcore.AsyncNetworkBackend):
         addresses = self.vetted.get(host)
         if not addresses:
             raise PrivateAddressError("The address of this host was not checked")
+        # The connect timeout covers the host, not each of its addresses: a
+        # name with many addresses that never answer would take it many times.
+        deadline = None if timeout is None else time.monotonic() + timeout
         error = None
         for address in addresses:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                break
             try:
-                return await self._backend.connect_tcp(address, port, timeout=timeout,
+                return await self._backend.connect_tcp(address, port, timeout=remaining,
                                                        local_address=local_address, socket_options=socket_options)
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 error = exc
-        raise error
+        raise error or httpcore.ConnectTimeout("Timed out connecting to the host")
 
     async def connect_unix_socket(self, path, timeout=None, socket_options=None):
         raise PrivateAddressError("web_fetch connects only to internet addresses")

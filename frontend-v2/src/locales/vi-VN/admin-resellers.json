@@ -107,6 +107,16 @@
     "PAYMENT_ORDER_NOT_FOUND": "Không tìm thấy đơn hàng.",
     "PAYMENT_REFUND_UNCONFIRMED": "Alipay chưa xác nhận hoàn tiền. Hãy kiểm tra lại yêu cầu hiện tại.",
     "REFUND_PROVIDER_UNSUPPORTED": "Kênh thanh toán này không hỗ trợ hoàn tiền.",
-    "RESELLER_COUPON_DATES_INVALID": "Thời điểm hết hạn của phiếu phải ở trong tương lai."
+    "RESELLER_COUPON_DATES_INVALID": "Thời điểm hết hạn của phiếu phải ở trong tương lai.",
+    "REFUND_REQUEST_CHANGED": "Yêu cầu hoàn tiền đã thay đổi. Hãy xem trạng thái hiện tại.",
+    "REFUND_ALREADY_PAID": "Alipay đã hoàn tiền cho yêu cầu này nên không thể hủy.",
+    "REFUND_NOTHING_REMAINING": "Không còn số tiền nào để hoàn.",
+    "REFUND_NOT_PAID": "Chỉ đơn gói đã thanh toán mới có thể hoàn tiền.",
+    "REFUND_NO_SUBSCRIPTION": "Không tìm thấy gói đã mua bằng đơn này.",
+    "REFUND_USAGE_PENDING": "Mức sử dụng của không gian làm việc vẫn đang được quyết toán. Hãy hoàn tiền sau.",
+    "PAYMENT_UNAVAILABLE": "Kênh thanh toán tạm thời không khả dụng. Hãy thử lại sau.",
+    "PAYMENT_QUERY_FAILED": "Không thể truy vấn Alipay. Hãy thử lại sau.",
+    "PAYMENT_INVALID_RECEIPT": "Không thể xác minh phản hồi của Alipay. Hãy thử lại sau.",
+    "PAYMENT_INVALID_SIGNATURE": "Phản hồi của Alipay có chữ ký không hợp lệ. Hãy thử lại sau."
   }
 }

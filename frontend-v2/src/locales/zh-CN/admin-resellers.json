@@ -107,6 +107,16 @@
     "PAYMENT_ORDER_NOT_FOUND": "找不到订单。",
     "PAYMENT_REFUND_UNCONFIRMED": "支付宝尚未确认退款，可继续核对原请求。",
     "REFUND_PROVIDER_UNSUPPORTED": "此支付渠道暂不支持退款。",
-    "RESELLER_COUPON_DATES_INVALID": "券到期时间须在当前时间之后。"
+    "RESELLER_COUPON_DATES_INVALID": "券到期时间须在当前时间之后。",
+    "REFUND_REQUEST_CHANGED": "退款请求已变化，请查看当前状态。",
+    "REFUND_ALREADY_PAID": "支付宝已退款，此请求不能作废。",
+    "REFUND_NOTHING_REMAINING": "没有可退的金额。",
+    "REFUND_NOT_PAID": "只有已支付的套餐订单可以退款。",
+    "REFUND_NO_SUBSCRIPTION": "找不到此订单购买的套餐。",
+    "REFUND_USAGE_PENDING": "工作区还有用量正在结算，请稍后再退款。",
+    "PAYMENT_UNAVAILABLE": "支付渠道暂不可用，请稍后重试。",
+    "PAYMENT_QUERY_FAILED": "暂时无法查询支付宝，请稍后重试。",
+    "PAYMENT_INVALID_RECEIPT": "支付宝返回的结果无法核对，请稍后重试。",
+    "PAYMENT_INVALID_SIGNATURE": "支付宝返回的签名无效，请稍后重试。"
   }
 }

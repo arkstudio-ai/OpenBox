@@ -11,6 +11,12 @@ def owned_ready_query(user_id, workspace_id=None):
         FileAsset.status == "ready", FileAsset.is_deleted.is_(False))
 
 
+def readable_ready_query(user_id, workspace_id):
+    """Ready files of the workspace this person may read: theirs, and peers' outside private conversations."""
+    return select(FileAsset).where(FileAsset.workspace_id == workspace_id, FileAsset.is_deleted.is_(False),
+        FileAsset.status == "ready", asset_audience(user_id, FileAsset))
+
+
 def resource_query(user_id, workspace_id, *, owned_only=False, include_recoverable=False):
     from db.models.session import Session
     from db.models.video_job import VideoJob

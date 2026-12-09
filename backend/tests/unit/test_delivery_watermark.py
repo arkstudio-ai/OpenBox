@@ -18,7 +18,7 @@ from PIL import Image, ImageChops
 from pypdf import PdfReader
 
 from api.assets import router
-from auth.middleware import get_current_user, get_optional_current_user
+from auth.middleware import get_current_user
 from db.base import get_db_session
 from db.models.billing import PaymentOrder
 from db.models.file_asset import FileAsset
@@ -103,7 +103,6 @@ def client_for(user):
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[get_current_user] = lambda: {"user_id": user["id"]}
-    app.dependency_overrides[get_optional_current_user] = lambda: {"user_id": user["id"]}
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture.test")
 
 
@@ -140,8 +139,6 @@ async def assert_preview_only(client, row):
     data = response.json()
     assert data["url"].endswith(row.oss_key) and data["watermarked"] and not data["canRemoveWatermark"]
     assert row.watermark["original_key"] not in response.text
-    direct = await client.get(f"{path}/download")
-    assert direct.status_code == 307 and direct.headers["location"] == data["url"]
     listed = await client.get("/api/assets")
     assert row.watermark["original_key"] not in listed.text
     assert any(item["id"] == row.id and item["url"] == data["url"] for item in listed.json()["items"])

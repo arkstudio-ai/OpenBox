@@ -27,6 +27,7 @@
   "SESSION_QUOTA_EXCEEDED": "对话已满（{{used}}/{{limit}}），请删除旧对话。",
   "CONCURRENT_AGENT_QUOTA_EXCEEDED": "任务并发已满（{{used}}/{{limit}}），请稍候。",
   "CONTAINER_QUOTA_EXCEEDED": "沙箱已满（{{used}}/{{limit}}），请释放一个。",
+  "STORAGE_QUOTA_EXCEEDED": "存储空间已满，请删除不需要的文件后再上传。",
   "DESKTOP_NOT_READY": "无影云尚未就绪，请查看开通进度。普通对话可继续。",
   "SANDBOX_SUBSCRIPTION_REQUIRED": "当前没有有效的付费套餐，无法使用云桌面执行任务。积分余额不能代替套餐权限；请在账单中开通或续订套餐后继续原任务。普通文字对话仍可使用。",
   "runFailed": "这轮回复失败了，请重试。",

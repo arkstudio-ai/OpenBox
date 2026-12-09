@@ -641,6 +641,33 @@ async def test_file_upload_and_content_redirect(default_config, monkeypatch):
         assert (await http.get(f"/files/{body['id']}/content")).status_code == 404
 
 
+async def test_file_content_keeps_files_of_private_conversations_from_workspace_peers(default_config, monkeypatch):
+    from api.v1.ids import public_id
+    from session.session import create_session
+
+    owner, wid = await seed_scope()
+    peer, _ = await seed_scope()
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(WorkspaceMember(workspace_id=wid, user_id=peer, role="member", status="active",
+                               created_at=now, updated_at=now))
+    files = {}
+    for visibility in ("private", "workspace"):
+        session = await create_session(user_id=owner, workspace_id=wid, visibility=visibility)
+        files[visibility] = ascending("asset")
+        async with get_db_session() as db:
+            db.add(FileAsset(id=files[visibility], user_id=owner, workspace_id=wid, session_id=session.id,
+                             name="cut.mp4", oss_key=f"assets/{owner}/{files[visibility]}/cut.mp4",
+                             mime="video/mp4", size=1, status="ready", source="agent", created_at=now))
+    monkeypatch.setattr(files_api, "_oss_or_503", lambda: FakeOss())
+    async with client(key_identity(peer, wid, workspace_role="member")) as http:
+        assert (await http.get(f"/files/{public_id(files['workspace'])}/content")).status_code == 302
+        private = await http.get(f"/files/{public_id(files['private'])}/content")
+        assert private.status_code == 404 and private.json()["error"]["code"] == "NOT_FOUND"
+    async with client(key_identity(owner, wid)) as http:
+        assert (await http.get(f"/files/{public_id(files['private'])}/content")).status_code == 302
+
+
 async def test_jwt_callers_are_not_rate_limited_and_keep_workspace_header(default_config):
     uid, wid = await seed_scope()
     set_cache(MemoryCache())

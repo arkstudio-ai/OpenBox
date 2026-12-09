@@ -116,12 +116,22 @@ def test_the_migration_builds_the_model_indexes_and_drops_them(tmp_path, monkeyp
     assert model == INDEXES
 
     database_path = tmp_path / "indexes.db"
+    # A body a build before the prune stored 40 days ago and never refreshed, however often cited.
     _store_before_the_indexes(database_path, "CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)",
-                              f"INSERT INTO alembic_version VALUES ('{PREVIOUS}')")
+                              f"INSERT INTO alembic_version VALUES ('{PREVIOUS}')",
+                              "INSERT INTO model_request_contents VALUES ('user-1', 'digest', 'system', '\"x\"', "
+                              "datetime('now', '-40 days'))")
     config = _config(database_path, monkeypatch)
 
     command.upgrade(config, REVISION)
     assert _indexes(database_path) == INDEXES
+    engine = sa.create_engine(f"sqlite:///{database_path}")
+    try:
+        with engine.connect() as connection:
+            age = connection.scalar(sa.text("SELECT julianday('now') - julianday(created_at) FROM model_request_contents"))
+    finally:
+        engine.dispose()
+    assert abs(age) < 1 / 24  # its retention period starts at the upgrade
     command.downgrade(config, PREVIOUS)
     assert _indexes(database_path) == {}
 
@@ -130,6 +140,7 @@ def test_postgresql_builds_the_indexes_concurrently(tmp_path, monkeypatch):
     config = _config(tmp_path / "unused.db", monkeypatch, "postgresql+asyncpg://offline/openbox")
     command.upgrade(config, f"{PREVIOUS}:{REVISION}", sql=True)
     script = config.output_buffer.getvalue()
+    assert script.index("UPDATE model_request_contents SET created_at = CURRENT_TIMESTAMP") < script.index("COMMIT")
     assert script.index("COMMIT") < script.index("CREATE INDEX CONCURRENTLY")
     for name, (table, columns) in INDEXES.items():
         assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {table} ({', '.join(columns)})" in script

@@ -511,16 +511,6 @@ class SandboxManager:
 
         raise RuntimeError(f"No sandbox client for session {session_id}")
 
-    async def get_only_client(self) -> SandboxClient | None:
-        """The one sandbox, when this deployment has exactly one.
-
-        For maintenance that cannot choose a sandbox based on a user identity.
-        """
-        async with self._lock:
-            if len(self._clients) != 1:
-                return None
-            return next(iter(next(iter(self._clients.values())).values()), None)
-
     async def get_workspace_clients(self) -> list[tuple[str, SandboxClient]]:
         """Snapshot connected desktops for maintenance without acquiring any."""
         runtimes = []

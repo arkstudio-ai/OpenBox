@@ -1,5 +1,8 @@
-"""Step and session diffs: only object ids reach a shell (review 7, E5)."""
+"""Session and step diffs: one bounded request, a linear parse off the event loop, and only object ids reach a shell (review 7, E1/E5)."""
 import asyncio
+import json
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,6 +21,126 @@ async def _execute(command, *, workdir, **kwargs):
     stdout, stderr = await process.communicate()
     return SimpleNamespace(exit_code=process.returncode, stdout=stdout.decode(errors="replace"),
                            stderr=stderr.decode(errors="replace"))
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    store = snapshot.Store(str(tmp_path / "snapshots"), str(workdir))
+    monkeypatch.setattr(snapshot, "_store", AsyncMock(return_value=store))
+    calls = []
+
+    async def execute(command, *, workdir, **kwargs):
+        calls.append(command)
+        return await _execute(command, workdir=workdir)
+
+    return SimpleNamespace(dir=workdir, store=store, sandbox=SimpleNamespace(execute=execute), calls=calls)
+
+
+def _lines(count: int, tag: str = "row") -> str:
+    return "".join(f"{tag} {index},value,{index * 7}\n" for index in range(count))
+
+
+async def test_a_large_diff_is_read_in_time_and_capped_per_file_and_in_total(project):
+    """32k changed lines took 10.7 s on the event loop; the parse is linear and the payload bounded."""
+    (project.dir / "data.csv").write_text("")
+    first = await snapshot.track("s", project.sandbox)
+    (project.dir / "data.csv").write_text(_lines(40_000))
+    second = await snapshot.track("s", project.sandbox)
+
+    started = time.perf_counter()
+    entries = await snapshot.diff_full(first, second, project.sandbox, "s")
+    assert time.perf_counter() - started < 3
+
+    [entry] = entries
+    assert (entry["path"], entry["status"], entry["additions"], entry["deletions"]) == (
+        "data.csv", "modified", 40_000, 0)
+    lines = [line for hunk in entry["hunks"] for line in hunk["lines"]]
+    assert len(lines) == snapshot.FILE_LINES and entry["truncated"] is True
+    assert lines[0] == {"type": "add", "content": "row 0,value,0", "old_line": None, "new_line": 1}
+    assert lines[-1]["new_line"] == snapshot.FILE_LINES
+    assert len(json.dumps(entries)) < 300_000
+
+
+async def test_the_total_budget_cuts_later_files_and_flags_each_one(project, monkeypatch):
+    monkeypatch.setattr(snapshot, "FILE_LINES", 100)
+    monkeypatch.setattr(snapshot, "TOTAL_LINES", 120)
+    (project.dir / "kept.txt").write_text("one\ntwo\nthree\n")
+    (project.dir / "gone.txt").write_text("bye\n")
+    first = await snapshot.track("s", project.sandbox)
+    (project.dir / "a.txt").write_text(_lines(30))
+    (project.dir / "big.txt").write_text(_lines(200))
+    (project.dir / "gone.txt").unlink()
+    (project.dir / "kept.txt").write_text("one\n2\nthree\n")
+    (project.dir / "z.bin").write_bytes(b"\0\1\2binary")
+    second = await snapshot.track("s", project.sandbox)
+
+    entries = await snapshot.diff_full(first, second, project.sandbox, "s")
+
+    by_path = {entry["path"]: entry for entry in entries}
+    assert [entry["path"] for entry in entries] == ["a.txt", "big.txt", "gone.txt", "kept.txt", "z.bin"]
+    kept_lines = {path: sum(len(h["lines"]) for h in entry["hunks"]) for path, entry in by_path.items()}
+    assert kept_lines == {"a.txt": 30, "big.txt": 90, "gone.txt": 0, "kept.txt": 0, "z.bin": 0}
+    assert {path: entry["truncated"] for path, entry in by_path.items()} == {
+        "a.txt": False, "big.txt": True, "gone.txt": True, "kept.txt": True, "z.bin": False}
+    assert {path: (entry["status"], entry["additions"], entry["deletions"]) for path, entry in by_path.items()} == {
+        "a.txt": ("added", 30, 0), "big.txt": ("added", 200, 0), "gone.txt": ("deleted", 0, 1),
+        "kept.txt": ("modified", 1, 1), "z.bin": ("added", 0, 0)}
+
+
+async def test_the_byte_cap_keeps_every_file_listed_and_flags_what_it_cut(project, monkeypatch):
+    monkeypatch.setattr(snapshot, "DIFF_BYTES", 600)
+    first = await snapshot.track("s", project.sandbox)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (project.dir / name).write_text(_lines(40, name))
+    second = await snapshot.track("s", project.sandbox)
+
+    entries = await snapshot.diff_full(first, second, project.sandbox, "s")
+
+    assert [(entry["path"], entry["additions"]) for entry in entries] == [
+        ("a.txt", 40), ("b.txt", 40), ("c.txt", 40)]
+    assert all(entry["truncated"] for entry in entries)
+    lines = [line["content"] for entry in entries for hunk in entry["hunks"] for line in hunk["lines"]]
+    assert 0 < len(lines) < 40 and all(content.startswith("a.txt ") for content in lines)
+
+
+async def test_hunk_line_numbers_follow_context_deletions_and_additions(project):
+    (project.dir / "app.py").write_text("".join(f"line {n}\n" for n in range(1, 21)))
+    first = await snapshot.track("s", project.sandbox)
+    text = [f"line {n}\n" for n in range(1, 21)]
+    text[4] = "changed 5\n"
+    del text[14]
+    text.insert(17, "inserted\n")
+    (project.dir / "app.py").write_text("".join(text))
+    second = await snapshot.track("s", project.sandbox)
+
+    [entry] = await snapshot.diff_full(first, second, project.sandbox, "s")
+
+    rows = [(line["type"], line["old_line"], line["new_line"], line["content"])
+            for hunk in entry["hunks"] for line in hunk["lines"] if line["type"] != "context"]
+    assert rows == [("del", 5, None, "line 5"), ("add", None, 5, "changed 5"),
+                    ("del", 15, None, "line 15"), ("add", None, 18, "inserted")]
+    assert (entry["additions"], entry["deletions"], entry["truncated"]) == (2, 2, False)
+    first_hunk = entry["hunks"][0]
+    assert (first_hunk["old_start"], first_hunk["new_start"]) == (2, 2)
+    assert first_hunk["lines"][0] == {"type": "context", "content": "line 2", "old_line": 2, "new_line": 2}
+
+
+async def test_the_full_diff_is_parsed_off_the_event_loop(project, monkeypatch):
+    first = await snapshot.track("s", project.sandbox)
+    (project.dir / "a.txt").write_text("a\n")
+    second = await snapshot.track("s", project.sandbox)
+    threads = []
+    parse = snapshot._read_full_diff
+
+    def spy(text):
+        threads.append(threading.current_thread())
+        return parse(text)
+
+    monkeypatch.setattr(snapshot, "_read_full_diff", spy)
+    assert [entry["path"] for entry in await snapshot.diff_full(first, second, project.sandbox, "s")] == ["a.txt"]
+    assert threads and threads[0] is not threading.main_thread()
 
 
 @pytest.mark.parametrize("bad", ["HEAD; touch /tmp/pwned #", "--output=/workspace/default/x", "abc123",

@@ -40,6 +40,16 @@ EXCLUDE = [
     "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.zip", "*.tar", "*.gz",
 ]
 
+#: The full diff reads at most this much patch text from the space and keeps at
+#: most this many hunk lines of one file and of all files. Counts and statuses
+#: stay whole; an entry that lost lines says ``truncated``.
+DIFF_BYTES = 2 * 1024 * 1024
+FILE_LINES = 2000
+TOTAL_LINES = 10_000
+#: The line the space's filter ends a patch with when it stopped at DIFF_BYTES.
+#: No line of a unified diff starts with "#".
+_CUT = "#openbox-diff-truncated"
+
 #: A full SHA-1 or SHA-256 object id, as write-tree prints it. Ids are put into
 #: shell commands, so nothing else is accepted.
 _TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -337,11 +347,150 @@ async def clear_revert_point(session_id: str, point: RevertPoint, sandbox) -> No
         await sandbox.execute(store.git("update-ref", "-d", ref, point.target), workdir=store.workdir)
 
 
-async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[FileDiff]:
-    """Compute diff between two snapshots using git diff-tree.
+def _changes_command(store: Store, from_snapshot: str, to_snapshot: str) -> str:
+    """Every changed file's raw record (its status), then its line counts, NUL-separated."""
+    return store.git("diff-tree", "-r", "-z", "--no-renames", "--raw", "--numstat", from_snapshot, to_snapshot)
 
-    Returns a list of FileDiff objects describing the changes.
+
+def _full_diff_command(store: Store, from_snapshot: str, to_snapshot: str) -> str:
+    """The changed files, an empty field, then the unified diff cut at DIFF_BYTES.
+
+    The patch ignores the space's git configuration where it would change the
+    text (colour, external diff and textconv drivers, prefixes). awk passes it
+    through by whole lines and ends it with ``_CUT`` when it stopped early.
     """
+    patch = store.git("diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                      "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", from_snapshot, to_snapshot)
+    cut = shlex.quote(f'{{ n += length($0) + 1; if (n > {int(DIFF_BYTES)}) {{ print "{_CUT}"; exit }} print }}')
+    return f"{_changes_command(store, from_snapshot, to_snapshot)} && printf '\\0' && {patch} | LC_ALL=C awk {cut}"
+
+
+_STATUS = {"A": "added", "D": "deleted"}
+
+
+def _read_changes(text: str) -> tuple[list[FileDiff], int]:
+    """The files of ``diff-tree -z --raw --numstat`` output, and where that output ends.
+
+    git prints every file's raw record (``:modes ids status``, then its path),
+    then every file's counts (``added<TAB>deleted<TAB>path``; ``-`` for a binary
+    file). An empty field ends the list before a patch.
+    """
+    statuses: dict[str, str] = {}
+    changes: list[FileDiff] = []
+    position = 0
+    while (end := text.find("\0", position)) >= 0:
+        field, position = text[position:end], end + 1
+        if not field:
+            break
+        if field.startswith(":"):
+            end = text.find("\0", position)
+            if end < 0:
+                break
+            statuses[text[position:end]] = field.rsplit(" ", 1)[-1][:1]
+            position = end + 1
+            continue
+        parts = field.split("\t", 2)
+        if len(parts) == 3:
+            added, deleted, path = parts
+            changes.append(FileDiff(path=path, additions=int(added) if added != "-" else 0,
+                                    deletions=int(deleted) if deleted != "-" else 0))
+    for change in changes:
+        change.status = _STATUS.get(statuses.get(change.path, ""), "modified")
+    return changes, position
+
+
+_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _header_path(line: str) -> str | None:
+    """The path a ``diff --git a/P b/P`` header names; without renames both sides name the same one."""
+    rest = line[len("diff --git "):]
+    if rest.startswith('"'):
+        end = 1
+        while end < len(rest) and rest[end] != '"':
+            end += 2 if rest[end] == "\\" else 1
+        side = unquote_git_path(rest[:end + 1])
+    else:
+        side = rest[:(len(rest) - 1) // 2]
+        if rest[len(side) + 1:][2:] != side[2:]:
+            return None
+    return side[2:] if side.startswith("a/") else None
+
+
+def _read_patch(patch: str, file_lines: int, total_lines: int) -> tuple[dict[str, list[dict]], set[str], str | None]:
+    """The hunks of a unified diff by path, at most ``file_lines`` lines of a file and ``total_lines`` in all.
+
+    One pass: a line's numbers come from counters the hunk header starts, and a
+    hunk ends when its header's line counts are used up. Returns the hunks, the
+    paths that lost lines to a budget, and the path the patch ended in.
+    """
+    files: dict[str, list[dict]] = {}
+    short: set[str] = set()
+    path: str | None = None
+    hunk: dict | None = None
+    old_left = new_left = old_no = new_no = kept = 0
+    left = total_lines
+    for line in patch.removesuffix("\n").split("\n"):
+        if old_left > 0 or new_left > 0:
+            kind = line[:1]
+            if kind == "\\":
+                continue  # "\ No newline at end of file"
+            if kind == "+":
+                row = {"type": "add", "content": line[1:], "old_line": None, "new_line": new_no}
+                new_no, new_left = new_no + 1, new_left - 1
+            elif kind == "-":
+                row = {"type": "del", "content": line[1:], "old_line": old_no, "new_line": None}
+                old_no, old_left = old_no + 1, old_left - 1
+            elif kind == " " or not line:  # diff.suppressBlankEmpty prints a blank context line empty
+                row = {"type": "context", "content": line[1:], "old_line": old_no, "new_line": new_no}
+                old_no, new_no, old_left, new_left = old_no + 1, new_no + 1, old_left - 1, new_left - 1
+            else:
+                old_left = new_left = 0  # A short hunk: read the line as a header.
+                row = None
+            if row is not None:
+                if hunk is not None and kept < file_lines and left > 0:
+                    hunk["lines"].append(row)
+                    kept, left = kept + 1, left - 1
+                elif path is not None:
+                    short.add(path)
+                continue
+        if line.startswith("diff --git "):
+            path, hunk, kept = _header_path(line), None, 0
+            if path is not None:
+                files.setdefault(path, [])
+            continue
+        match = _HUNK.match(line) if path is not None else None
+        if match is None:
+            continue
+        old_no, old_left = int(match.group(1)), int(match.group(2) or 1)
+        new_no, new_left = int(match.group(3)), int(match.group(4) or 1)
+        hunk = None
+        if kept < file_lines and left > 0:
+            hunk = {"old_start": old_no, "old_count": old_left, "new_start": new_no, "new_count": new_left,
+                    "lines": []}
+            files[path].append(hunk)
+    return files, short, path
+
+
+def _read_full_diff(text: str) -> list[dict]:
+    """DiffEntry dicts from a ``_full_diff_command`` result; runs off the event loop."""
+    changes, end = _read_changes(text)
+    patch = text[end:]
+    cut = patch.endswith(_CUT + "\n")
+    hunks, short, last = _read_patch(patch[:-len(_CUT) - 1] if cut else patch, FILE_LINES, TOTAL_LINES)
+    if cut and last is not None:
+        short.add(last)
+    return [{
+        "path": change.path, "additions": change.additions, "deletions": change.deletions,
+        "status": change.status, "hunks": hunks.get(change.path) or [],
+        # A file the cut patch never reached lost all of its lines, if it had any.
+        "truncated": change.path in short or (cut and change.path not in hunks
+                                              and bool(change.additions or change.deletions)),
+    } for change in changes]
+
+
+async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[FileDiff]:
+    """The files changed between two snapshots, with line counts and status, in one request."""
     if not is_snapshot_id(from_snapshot) or not is_snapshot_id(to_snapshot) or from_snapshot == to_snapshot:
         return []
 
@@ -350,60 +499,12 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
 
     store = await _store(session_id)
     try:
-        # Get diff stats between two tree objects
-        result = await sandbox.execute(
-            store.git("diff-tree", "--no-renames", "--numstat", "-z", "-r", from_snapshot, to_snapshot),
-            workdir=store.workdir,
-        )
+        result = await sandbox.execute(_changes_command(store, from_snapshot, to_snapshot), workdir=store.workdir)
         if result.exit_code != 0:
             log.warning(f"git diff-tree failed: {result.stderr}")
             return []
-
-        diffs = []
-        for line in result.stdout.split("\0"):
-            if not line:
-                continue
-            parts = line.split("\t", 2)
-            if len(parts) < 3:
-                continue
-
-            additions_str, deletions_str, path = parts
-            additions = int(additions_str) if additions_str != "-" else 0
-            deletions = int(deletions_str) if deletions_str != "-" else 0
-
-            # Determine status
-            if additions > 0 and deletions == 0:
-                status = "added"
-            elif additions == 0 and deletions > 0:
-                status = "deleted"
-            else:
-                status = "modified"
-
-            diffs.append(FileDiff(
-                path=path,
-                additions=additions,
-                deletions=deletions,
-                status=status,
-            ))
-
-        # Also get file status (A/M/D) for more accurate status info
-        status_result = await sandbox.execute(
-            store.git("diff-tree", "--no-renames", "--name-status", "-z", "-r", from_snapshot, to_snapshot),
-            workdir=store.workdir,
-        )
-        if status_result.exit_code == 0:
-            status_map = {}
-            fields = status_result.stdout.split("\0")
-            for index in range(0, len(fields) - 1, 2):
-                status_char, path = fields[index:index + 2]
-                status_map[path] = ("added" if status_char.startswith("A") else
-                                    "deleted" if status_char.startswith("D") else "modified")
-
-            for d in diffs:
-                if d.path in status_map:
-                    d.status = status_map[d.path]
-
-        return diffs
+        changes, _ = await asyncio.to_thread(_read_changes, result.stdout)
+        return changes
 
     except Exception as e:
         log.warning(f"Failed to compute diff: {e}")
@@ -411,9 +512,11 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
 
 
 async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[dict]:
-    """Compute full diff with hunks between two snapshots.
+    """Every changed file between two snapshots with its hunks, bounded, in one request.
 
-    Returns a list of DiffEntry-compatible dicts including hunks.
+    Returns DiffEntry-compatible dicts. Hunk lines stop at FILE_LINES per file
+    and TOTAL_LINES in all, and the patch read from the space at DIFF_BYTES; a
+    file that lost lines has ``truncated`` set, its counts and status stay whole.
     """
     if not is_snapshot_id(from_snapshot) or not is_snapshot_id(to_snapshot) or from_snapshot == to_snapshot:
         return []
@@ -423,117 +526,12 @@ async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_
 
     store = await _store(session_id)
     try:
-        # Get unified diff
-        result = await sandbox.execute(
-            store.git("diff", "--no-renames", "--unified=3", from_snapshot, to_snapshot),
-            workdir=store.workdir,
-        )
+        result = await sandbox.execute(_full_diff_command(store, from_snapshot, to_snapshot), workdir=store.workdir)
         if result.exit_code != 0:
-            # Fallback to basic diff
-            basic = await diff(from_snapshot, to_snapshot, sandbox, session_id)
-            return [
-                {"path": d.path, "additions": d.additions,
-                 "deletions": d.deletions, "status": d.status, "hunks": []}
-                for d in basic
-            ]
-
-        return _parse_unified_diff(result.stdout)
+            log.warning(f"git diff failed: {result.stderr}")
+            return []
+        return await asyncio.to_thread(_read_full_diff, result.stdout)
 
     except Exception as e:
         log.warning(f"Failed to compute full diff: {e}")
         return []
-
-
-def _parse_unified_diff(diff_text: str) -> list[dict]:
-    """Parse unified diff output into DiffEntry-compatible dicts."""
-    import re
-
-    entries = []
-    current_entry = None
-    current_hunk = None
-
-    for line in diff_text.split("\n"):
-        # New file diff header
-        if line.startswith("diff --git"):
-            if current_entry:
-                if current_hunk:
-                    current_entry["hunks"].append(current_hunk)
-                entries.append(current_entry)
-            current_entry = {
-                "path": "", "additions": 0, "deletions": 0,
-                "status": "modified", "hunks": [],
-            }
-            current_hunk = None
-            continue
-
-        if not current_entry:
-            continue
-
-        # File path from --- / +++ lines
-        if current_hunk is None and line.startswith(("--- ", "+++ ")):
-            # Git may append a tab separator after a path containing spaces;
-            # an actual tab in the filename itself is C-quoted as \\t.
-            marker, encoded = line[:3], line[4:].removesuffix("\t")
-            path = unquote_git_path(encoded)
-            if path == "/dev/null":
-                current_entry["status"] = "added" if marker == "---" else "deleted"
-            elif path.startswith(("a/", "b/")):
-                if marker == "+++" or not current_entry["path"]:
-                    current_entry["path"] = path[2:]
-            continue
-
-        # Hunk header
-        hunk_match = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
-        if hunk_match:
-            if current_hunk:
-                current_entry["hunks"].append(current_hunk)
-            current_hunk = {
-                "old_start": int(hunk_match.group(1)),
-                "old_count": int(hunk_match.group(2) or 1),
-                "new_start": int(hunk_match.group(3)),
-                "new_count": int(hunk_match.group(4) or 1),
-                "lines": [],
-            }
-            continue
-
-        if current_hunk is None:
-            continue
-
-        # Diff lines
-        if line.startswith("+"):
-            current_hunk["lines"].append({
-                "type": "add", "content": line[1:],
-                "old_line": None,
-                "new_line": current_hunk["new_start"] + sum(
-                    1 for l in current_hunk["lines"] if l["type"] in ("add", "context")
-                ),
-            })
-            current_entry["additions"] += 1
-        elif line.startswith("-"):
-            current_hunk["lines"].append({
-                "type": "del", "content": line[1:],
-                "old_line": current_hunk["old_start"] + sum(
-                    1 for l in current_hunk["lines"] if l["type"] in ("del", "context")
-                ),
-                "new_line": None,
-            })
-            current_entry["deletions"] += 1
-        elif line.startswith(" "):
-            old_line = current_hunk["old_start"] + sum(
-                1 for l in current_hunk["lines"] if l["type"] in ("del", "context")
-            )
-            new_line = current_hunk["new_start"] + sum(
-                1 for l in current_hunk["lines"] if l["type"] in ("add", "context")
-            )
-            current_hunk["lines"].append({
-                "type": "context", "content": line[1:],
-                "old_line": old_line, "new_line": new_line,
-            })
-
-    # Don't forget the last entry
-    if current_entry:
-        if current_hunk:
-            current_entry["hunks"].append(current_hunk)
-        entries.append(current_entry)
-
-    return entries

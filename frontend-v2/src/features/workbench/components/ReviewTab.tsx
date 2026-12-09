@@ -98,6 +98,7 @@ function ReviewCard({ entry, open }: { entry: DiffEntry; open: boolean }) {
               )}
             </div>
           </div>
+          {entry.truncated && <div className="px-4 pt-2 text-xs text-n600">{t("review.truncated")}</div>}
           <div className="flex gap-4 px-4 py-3">
             <button
               type="button"

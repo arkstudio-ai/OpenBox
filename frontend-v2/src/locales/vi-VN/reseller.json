@@ -41,7 +41,7 @@
   "discountLimitInput": "Giới hạn giảm giá (%)",
   "status": "Trạng thái",
   "save": "Lưu",
-  "salesAccount": "Tên đăng nhập hoặc ID tài khoản hiện có",
+  "salesAccount": "Tên đăng nhập, số điện thoại hoặc ID tài khoản hiện có",
   "addSales": "Mời nhân viên bán hàng",
   "salesInvitationLink": "Liên kết mời để chia sẻ",
   "pendingSalesInvitations": "Lời mời đang chờ chấp nhận",

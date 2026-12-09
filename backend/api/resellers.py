@@ -23,7 +23,9 @@ from db.models.reseller import (
     ResellerSalesInvitation, ResellerStatement,
 )
 from db.models.user import User
-from reseller.attribution import AttributionError, active_reseller, report_customer, require_member, utc
+from reseller.attribution import (
+    AttributionError, active_reseller, find_accounts, report_customer, require_member, utc,
+)
 from reseller.commissions import commission_view
 from reseller.portal import coupon_scope, coupon_used, coupon_view, customer_orders, customer_rows
 from reseller.statements import parse_month, require_statement, statement_csv, statement_items, statement_view
@@ -205,17 +207,16 @@ async def invite_sales(body: SalesCreate, request: Request, user: dict = Depends
         ))
         if count >= MAX_PENDING_SALES_INVITATIONS:
             raise HTTPException(409, detail={"code": "RESELLER_INVITATION_LIMIT"})
-        target_id = await db.scalar(select(User.id).where(
-            or_(User.id == body.user, User.username == body.user),
-            User.is_deleted.is_(False), User.is_active.is_(True),
-        ).order_by((User.id == body.user).desc()).limit(1))
+        # A phone number shared by several accounts names nobody in particular.
+        matches = await find_accounts(db, body.user, active_only=True)
+        target_id = matches[0] if len(matches) == 1 else None
         if target_id and await db.scalar(select(ResellerMember.id).where(
             ResellerMember.user_id == target_id,
             or_(ResellerMember.reseller_id == actor.reseller_id, ResellerMember.status == "active"),
         )):
             target_id = None
         if target_id is not None:
-            # An ID and a username may refer to the same target. Disable old
+            # An ID, a username and a phone number may refer to the same target. Disable old
             # aliases without exposing that they resolved to a real account.
             await db.execute(update(ResellerSalesInvitation).where(*pending,
                 ResellerSalesInvitation.target_user_id == target_id).values(target_user_id=None))

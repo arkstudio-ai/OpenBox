@@ -41,7 +41,7 @@
   "discountLimitInput": "让利上限（%）",
   "status": "状态",
   "save": "保存",
-  "salesAccount": "已有账号的用户名或 ID",
+  "salesAccount": "已有账号的用户名、手机号或 ID",
   "addSales": "邀请销售",
   "salesInvitationLink": "邀请链接，请转发给对方",
   "pendingSalesInvitations": "待接受的邀请",

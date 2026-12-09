@@ -1,11 +1,12 @@
 """Exercise tenant and salesperson scope with the actual reseller routes."""
 from datetime import timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from api.resellers import invitation_router, router
 from auth.middleware import get_current_user
@@ -14,6 +15,7 @@ from db.base import get_db_session
 from db.models.audit_log import AuditLog
 from db.models.billing import PaymentOrder
 from db.models.reseller import Reseller, ResellerMember, ResellerSalesInvitation
+from db.models.user import User
 from tests.unit.test_admin_resellers import account
 from tests.unit.test_reseller_attribution import new_reseller, seed_customer
 from tests.unit.test_reseller_checkout import offer
@@ -341,3 +343,24 @@ async def test_disabled_sales_cannot_accept_another_invitation(portal_fixture):
     async with get_db_session() as db:
         row = await db.get(ResellerMember, member_id)
         assert (row.status, row.max_discount_bps) == ("disabled", 600)
+
+
+async def test_sales_invitation_reaches_account_by_phone_number(portal_fixture):
+    fixture = portal_fixture
+    fixture.auth["user_id"] = fixture.manager
+    target, twin = await account(), await account()
+    digits = f"{uuid4().int % 10**8:08d}"
+    async with get_db_session() as db:
+        await db.execute(update(User).where(User.id == target["id"]).values(phone_number=f"+86138{digits}"))
+    body = {"user": f"138-{digits[:4]}-{digits[4:]}", "max_discount_bps": 500}
+    invite = (await fixture.client.post("/api/reseller/members", json=body)).json()["invitation_id"]
+    fixture.auth["user_id"] = target["id"]
+    assert (await fixture.client.get(f"/api/reseller-invitations/{invite}")).status_code == 200
+    # Once two accounts share the number, a fresh invitation names neither.
+    async with get_db_session() as db:
+        await db.execute(update(User).where(User.id == twin["id"]).values(phone_number=f"+86138{digits}"))
+    fixture.auth["user_id"] = fixture.manager
+    again = await fixture.client.post("/api/reseller/members", json=body)
+    assert again.status_code == 201
+    fixture.auth["user_id"] = target["id"]
+    assert (await fixture.client.get(f"/api/reseller-invitations/{again.json()['invitation_id']}")).status_code == 404

@@ -118,7 +118,7 @@ it("recovers the invitation after editing or reloading, and allows revocation", 
     return { status: "pending", invitation_id: invitation.id }
   })
   show("/app/reseller/members")
-  fireEvent.change(await screen.findByLabelText("已有账号的用户名或 ID"), { target: { value: "new.sales" } })
+  fireEvent.change(await screen.findByLabelText("已有账号的用户名、手机号或 ID"), { target: { value: "new.sales" } })
   fireEvent.change(screen.getAllByLabelText("让利上限（%）")[0], { target: { value: "10.25" } })
   fireEvent.click(screen.getByRole("button", { name: "邀请销售" }))
   await waitFor(() =>

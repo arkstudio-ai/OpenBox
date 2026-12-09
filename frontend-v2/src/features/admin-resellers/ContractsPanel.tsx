@@ -69,7 +69,7 @@ export function CreateReseller({ onCreated }: { onCreated: (reseller: AdminResel
 
 function MemberForm({ resellerId }: { resellerId: string }) {
   const { t } = useTranslation("admin-resellers")
-  const command = useAdminResellerCommand<{ id: string }>()
+  const command = useAdminResellerCommand<{ id: string; username: string }>()
   return (
     <SectionCard title={t("addMember")}>
       <form
@@ -80,7 +80,7 @@ function MemberForm({ resellerId }: { resellerId: string }) {
           command.mutate({
             path: `${resellerAdminPath(resellerId)}/members`,
             body: {
-              user_id: String(data.get("user")).trim(),
+              user: String(data.get("user")).trim(),
               role: data.get("role"),
               max_discount_bps: Math.round(Number(data.get("discount")) * 100),
             },
@@ -120,7 +120,7 @@ function MemberForm({ resellerId }: { resellerId: string }) {
         </div>
         {command.data && (
           <p role="status" className="text-sm break-all">
-            {t("memberAdded", { id: command.data.id })}
+            {t("memberAdded", { name: command.data.username, id: command.data.id })}
           </p>
         )}
         <OperatorError error={command.error} />

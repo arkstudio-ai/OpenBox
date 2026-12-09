@@ -84,18 +84,20 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # admission wrote, a run-end notice checks its recipient once, a Task hold
 # reads a Session without a Task in one statement, and plain reads (the
 # Session, kv_store, the next-step Inbox check, the publication check, the
-# Task hold) release their snapshot without a commit. Lowered 2026-12-10 for
-# the production turns by 7 statements and 1 commit (docs/plans/v2-review7-fixes.md,
-# R4): the recall and its lasting background use the scope the recall resolved
-# instead of resolving it twice more (one in a transaction of its own), the
-# extraction receipt reads the authority it hashes in its scope check's
-# statement (1 instead of 5), and the receipt, its job and cursor share one
-# reading of the database clock.
+# Task hold) release their snapshot without a commit. Lowered 2026-12-09 by 3
+# statements (N1): the run-end notice checks a session recipient in one
+# statement instead of four (notifications.store.receivable). Lowered
+# 2026-12-10 for the production turns by 7 statements and 1 commit
+# (docs/plans/v2-review7-fixes.md, R4): the recall and its lasting background
+# use the scope the recall resolved instead of resolving it twice more (one in
+# a transaction of its own), the extraction receipt reads the authority it
+# hashes in its scope check's statement (1 instead of 5), and the receipt, its
+# job and cursor share one reading of the database clock.
 BUDGET = {
-    ("baseline", "text"): (160, 28),
-    ("baseline", "tool"): (254, 50),
-    ("production", "text"): (192, 35),
-    ("production", "tool"): (287, 58),
+    ("baseline", "text"): (157, 28),
+    ("baseline", "tool"): (251, 50),
+    ("production", "text"): (189, 35),
+    ("production", "tool"): (284, 58),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2
@@ -315,8 +317,8 @@ async def test_turn_sql_within_budget(scenario, kind, counted, no_network, monke
 # that (two builds per request, each re-reading the result); now the production
 # text turn plus the run's one re-read: the Session, scope and Driver check in
 # one transaction and the result's citations in another
-# (docs/plans/v2-review7-fixes.md, R2). Lowered 2026-12-10 with BUDGET (R4).
-AFTER_MEMORY_READ_BUDGET = (196, 37)
+# (docs/plans/v2-review7-fixes.md, R2). Lowered 2026-12-10 with BUDGET (R4, N1).
+AFTER_MEMORY_READ_BUDGET = (193, 37)
 
 
 async def test_turn_after_an_earlier_memory_read(counted, no_network, monkeypatch):

@@ -1,4 +1,4 @@
-"""PostgreSQL implementation of IAuditRepo."""
+"""Audit log rows."""
 from datetime import datetime, timezone
 
 from sqlalchemy import select

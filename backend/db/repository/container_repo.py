@@ -1,4 +1,4 @@
-"""PostgreSQL implementation of IContainerRepo."""
+"""Container rows and the per-user container count."""
 from datetime import datetime, timezone
 
 from sqlalchemy import select, update, func

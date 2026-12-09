@@ -221,3 +221,52 @@ async def test_presend_revalidation_ignores_source_edits_but_cancels_after_main_
     async with get_db_session() as db:
         row = await db.get(PushDelivery, claim.id)
         assert row.status == 'cancelled' and row.error == 'state_changed_before_send'
+
+
+async def test_inbox_reads_cost_fixed_statements_however_many_rows_are_checked():
+    """Every finished chat run leaves an unread session-linked row, and the badge
+    is recounted on each run end and every 15 s. The source checks used to run
+    row by row: about 4 statements per row, 4013 for 1000 rows."""
+    from sqlalchemy import event
+    from api import inbox as inbox_api
+    from db.base import get_engine
+    from session import session as sessions
+    owner, workspace, main, _, lease, _ = await result_ready()
+    await lease.release(session_status='idle')
+    chat = await sessions.create_session(user_id=owner, workspace_id=workspace, title='chat')
+    removed = await sessions.create_session(user_id=owner, workspace_id=workspace, title='removed chat')
+    async with get_db_session() as db:
+        (await db.get(Session, removed.id)).is_deleted = True
+        for index in range(1000):
+            target = removed.id if index % 10 == 0 else chat.id  # 100 rows point at a deleted chat
+            await inbox.add_inbox(db, user_id=owner, workspace_id=workspace, kind='task_completed',
+                title=f'done {index}', source_key=f'task:run{index}:terminal',
+                link=inbox.link_for('task_completed', workspace_id=workspace, session_id=target))
+        # Hidden as well: a link into another workspace, a result kind without its Task link.
+        await inbox.add_inbox(db, user_id=owner, workspace_id=workspace, kind='task_completed', title='moved',
+            link={'kind': 'session', 'workspaceId': 'elsewhere', 'sessionId': chat.id})
+        await inbox.add_inbox(db, user_id=owner, workspace_id=workspace, kind='assistant_result_ready',
+            title='unbound', link=inbox.link_for('task_completed', workspace_id=workspace, session_id=chat.id))
+    statements = []
+    def count(*_):
+        statements.append(1)
+    engine = get_engine().sync_engine
+    event.listen(engine, 'before_cursor_execute', count)
+    try:
+        async with get_db_session() as db:
+            # 900 readable chat rows and the assistant result notification.
+            assert await inbox.unread_counts(db, owner, workspace) == {
+                'total': 901, 'session': 901, 'system': 0, 'notice': 0}
+            assert len(statements) == 1
+            page, cursor = await inbox.list_inbox(db, owner, workspace, limit=30)
+            assert len(page) == 30 and cursor and len(statements) == 2
+        statements.clear()
+        unread = await inbox_api.unread(current_user={'user_id': owner, 'workspace_id': workspace})
+        assert unread['total'] == 901 and len(statements) <= 2  # the snapshot, then one count
+        statements.clear()
+        async with get_db_session() as db:
+            assert await inbox.mark_all_read(db, owner, workspace) == 901
+            assert len(statements) == 1
+            assert (await inbox.unread_counts(db, owner, workspace))['total'] == 0
+    finally:
+        event.remove(engine, 'before_cursor_execute', count)

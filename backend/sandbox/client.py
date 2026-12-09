@@ -49,6 +49,19 @@ class ResolvedPath:
     instruction_paths: tuple[str, ...] = ()
 
 
+def mcp_path_segment(name: str) -> str:
+    """One MCP server or tool name as a single Action Server URL path segment.
+
+    Remote MCP servers choose their own tool names. Spliced in raw, a tool
+    name made of dot segments and slashes addressed another Action Server
+    endpoint (``/dev-browser/stop``). The routes cannot carry ``/`` inside a
+    name, and the HTTP client resolves dot segments before sending.
+    """
+    if not name or "/" in name or name in {".", ".."}:
+        raise ValueError(f"MCP name {name[:80]!r} cannot be sent to the sandbox")
+    return quote(name, safe="")
+
+
 def user_scope_for(user_id: str) -> str:
     """Derive the opaque tenant namespace required by hardened action servers."""
     if not isinstance(user_id, str) or not user_id:
@@ -1599,21 +1612,21 @@ print(json.dumps(out))
 
     async def remove_mcp_server(self, name: str) -> dict:
         """Remove an MCP server configuration."""
-        removed = await self._delete(f"/mcp/servers/{name}")
+        removed = await self._delete(f"/mcp/servers/{mcp_path_segment(name)}")
         self._invalidate_catalogue_cache()
         return removed
 
     async def connect_mcp(self, name: str) -> dict:
         """Connect to an MCP server."""
         try:
-            return await self._post(f"/mcp/servers/{name}/connect")
+            return await self._post(f"/mcp/servers/{mcp_path_segment(name)}/connect")
         finally:
             self._invalidate_catalogue_cache()
 
     async def disconnect_mcp(self, name: str) -> dict:
         """Disconnect from an MCP server."""
         try:
-            return await self._post(f"/mcp/servers/{name}/disconnect")
+            return await self._post(f"/mcp/servers/{mcp_path_segment(name)}/disconnect")
         finally:
             self._invalidate_catalogue_cache()
 
@@ -1636,7 +1649,7 @@ print(json.dumps(out))
         (initialize, then the call), so 60s was not even the real ceiling.
         """
         return await self._post(
-            f"/mcp/tools/{server}/{tool}",
+            f"/mcp/tools/{mcp_path_segment(server)}/{mcp_path_segment(tool)}",
             timeout=MCP_CALL_TIMEOUT_SECONDS,
             json={"arguments": arguments},
         )
@@ -1660,6 +1673,6 @@ print(json.dumps(out))
     async def refresh_mcp_server(self, name: str) -> dict:
         """Refresh tools/resources/prompts for a connected MCP server."""
         try:
-            return await self._post(f"/mcp/servers/{name}/refresh", timeout=30.0)
+            return await self._post(f"/mcp/servers/{mcp_path_segment(name)}/refresh", timeout=30.0)
         finally:
             self._invalidate_catalogue_cache()

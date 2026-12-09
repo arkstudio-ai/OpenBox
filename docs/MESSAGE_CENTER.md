@@ -10,7 +10,7 @@
 
 `notifications` 新列：`category`（`session` / `system` / `notice`）、`link`（JSON）、`source_key`（与 `push_messages.event_key` 同值，`(user_id, source_key)` 唯一）、`announcement_id`、`resolved_at`、`expires_at`；`workspace_id` 改可空。新表 `announcements`、`topics`，字段见 `backend/db/models/notification.py`。
 
-保留策略（`InboxJanitor` 每 24h 跑一次 `inbox.sweep`）：`session` 类 90 天后删除；带 `expires_at` 的记录过期 30 天后删除；`system` 类不清理。
+保留策略（`InboxJanitor` 每 24h 跑一次 `inbox.sweep`）：`session` 类 90 天后删除；带 `expires_at` 的记录过期 30 天后删除；`system` 类不清理。推送 outbox 的 `push_messages` 及其 `push_deliveries` 在消息过期 30 天后删除，由内部维护任务 `push_prune`（`notifications.runtime.run_prune_task`，在 `cron/internal_tasks.py` 登记）每天分批执行，每批 1000 条、一个事务。
 
 ## 记录从哪里来
 
@@ -75,7 +75,7 @@
 
 旧接口 `GET /api/notifications` / `POST /api/notifications/{id}/read` 保留一个 App 发版周期（授权中心条幅在用），已额外返回 `category` 与 `link`，并过滤过期记录；它只看当前工作空间，不含账号级公告。
 
-新旧列表、未读计数和标已读共用当前来源检查。会话链接必须仍可读；助理结果通知还必须保留原 Task/Result 绑定和有效来源。失效项在分页和计数前过滤，读取不删除存量通知。服务端列表/计数使用一致快照，按 100 行游标批次处理需验证的记录，普通系统公告计数仍使用 SQL 聚合。Web 和 Flutter 打开的消息列表每 15 秒刷新，Flutter 在前台恢复时也刷新；完整保留期的大规模来源检查性能仍需验收。
+新旧列表、未读计数和标已读共用当前来源检查。会话链接必须仍可读；助理结果通知还必须保留原 Task/Result 绑定和有效来源。失效项在分页和计数前过滤，读取不删除存量通知。服务端列表/计数使用一致快照。来源检查是一条 SQL 条件 `inbox.source_visible`：会话链接沿用推送收件人规则 `store.receivable`，助理结果沿用推送守卫规则 `assistant.notifications.target_visible`。列表、计数、全部已读各用一条语句，与待检查的记录数无关（本机 SQLite 1000 条未读：计数由 4013 条语句、889 ms 降为 1 条、约 6 ms）。Web 和 Flutter 打开的消息列表每 15 秒刷新，Flutter 在前台恢复时也刷新。
 
 ## 推送
 
@@ -106,7 +106,7 @@
  "audience": {"kind": "all"}, "push": false, "publishAt": null, "expiresAt": "2026-10-01T00:00:00Z"}
 ```
 
-`audience`：`{"kind":"all"}` / `{"kind":"users","ids":[…]}`（1–5000）/ `{"kind":"workspace","id":…}`（成员；记录挂在该空间下）/ `{"kind":"role","role":"admin"|"user"}`。扇出按用户 id 顺序每批 500 人，`source_key` 唯一约束保证重跑幂等；`fanoutCount` 是库里实际记录数（不含预览）。发布后注册的用户不补发。
+`audience`：`{"kind":"all"}` / `{"kind":"users","ids":[…]}`（1–5000）/ `{"kind":"workspace","id":…}`（成员；记录挂在该空间下）/ `{"kind":"role","role":"admin"|"user"}`。扇出按用户 id 顺序每批 500 人，`source_key` 唯一约束保证重跑幂等；已写入的记录就是扇出进度，进程中途退出后，已发布、未记 `fanoutAt` 且 5 分钟没有批次推进的公告由 janitor 认领续跑，每批先一次查出已有记录的人并跳过；`fanoutCount` 是库里实际记录数（不含预览）。发布后注册的用户不补发。
 
 专题：
 
@@ -123,7 +123,7 @@
 
 - `uv run alembic upgrade head` 到 `a1c2e3b4d5f6`；backend Dockerfile 启动时自动跑。已在本机 PostgreSQL 16 从空库升到 head、降回 `e4f6a8b0c2d4`、再升，三步均通过。
 - 可选环境变量 `ANNOUNCEMENT_LINK_HOSTS=bossip.example,www.bossip.example`；不设时只允许 `cors_origins` 里的主机。
-- 新增后台任务 `InboxJanitor`（每 60s：发布到点的定时公告；每 24h：清理）。多实例同时跑是安全的：发布与扇出都幂等。
+- 新增后台任务 `InboxJanitor`（每 60s：发布到点的定时公告，续跑中断的扇出；每 24h：清理）。多实例同时跑是安全的：发布与扇出都幂等，续跑由条件更新认领，每个中断的扇出只有一个实例接手。
 
 ## 验证
 

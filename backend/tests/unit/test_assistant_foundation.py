@@ -254,7 +254,9 @@ async def test_resource_and_billing_lists_hide_private_metadata_and_counts(monke
             limit=60, offset=0, current_user=actor, _workspace={"id": workspace})
         assert {item["sessionId"] for item in files["items"]} == expected
         assert files["total"] == len(expected)
-        assert (await assets.asset_usage(actor, {"id": workspace}))["count"] == len(expected)
+        # Storage usage is what the person's quota counts: their own files only.
+        assert (await assets.asset_usage(actor, {"id": workspace}))["count"] == (
+            len(expected) if actor_id == owner else 0)
         usage = await billing.usage(page=1, page_size=20, workspace={"id": workspace},
             dates=billing.UsageDateRange(None, None), kind=None, user=actor)
         assert {item["session_id"] for item in usage["items"]} == expected

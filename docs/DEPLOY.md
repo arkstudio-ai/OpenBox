@@ -102,7 +102,7 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 python -c 'from core.config import get_config; from agent.model.llm import request_output_tokens; print(*[(m.id, request_output_tokens(m.id)) for m in get_config().models], sep="\n")'
 ```
 
-v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-review6-fixes.md)的修复计划）随 v2 一起发布，另按下面几项准备。
+v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-review6-fixes.md)、[第七次](plans/v2-review7-fixes.md)的修复计划）随 v2 一起发布，另按下面几项准备。
 
 - **迁移。** 相对 main，v2 多 10 个修订，`alembic upgrade head` 一次升到位：
   - `va719d3c82ef`、`im24a7c9e31f`、`cb24e8a7d319`、`fx07a3b562cd`，媒体计费；
@@ -112,13 +112,27 @@ v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-r
   - `rl7c4e1a9d35`，Driver 行记下运行服务的回合与进展；
   - `ix791c1803e3`，给 `video_jobs`、`memory_index_state`、`model_request_contents` 各加一个查询索引，并把 `model_request_contents` 已有行的保留期从升级时刻重新算起。PostgreSQL 上并发建立索引，不阻塞写入，建索引前先提交此前修订的事务。
 
+  两个已有修订的注意事项（只记在这里，不改迁移）：
+  - `cb24e8a7d319` 加列时对 `usage_events` 持排他锁，直到它的两次回填和一次非并发建索引所在的事务提交。期间所有计费读写等待，时长随 `usage_events`、`video_jobs`、`external_effects` 的大小增长。`ix791c1803e3` 建索引前先提交，这把锁在该修订提交时就释放。
+  - `im24a7c9e31f` 的降级直接删除 `image_charge_reservations`，未结算的预留随之丢失：正在生成的图片不再扣费，预留额度也不再计入余额和上限。只在该表为空时降级。
+
   按[发布可用性要求](#发布可用性要求)停机切换，活跃执行租约为 0 时新旧进程不重叠。改用蓝绿之前，先读[单租约的新旧版本混用](plans/run-single-lease.md#新旧版本混用)和[持久审批的发布与迁移](plans/durable-approvals.md#发布与迁移)。
-- **桌面镜像。** Action Server 升到 `2026.12.09-linear-command-guard`，含 `2026.12.08-exact-read-cancel-kill` 的改动，需重建镜像。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名两节。
+- **桌面镜像。** Action Server 升到 `2026.12.10-bounded-installs-mcp-deadline`，含 `2026.12.09-linear-command-guard` 和 `2026.12.08-exact-read-cancel-kill` 的改动，需重建镜像。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名三节。快照脚本要用桌面上的 `pgrep`、`awk`、`find`。
 - **客户端。**
   - 新 Web 随后端发布。
   - 权限审批改成提问卡片。新 App 上架前，旧 App 照样能按选项文字回答，只是看不到工具和范围。
   - 被拒绝的重新生成和忽略返回 409。详情现在是 `{code: "TRANSCRIPT_CONFLICT", message}`，新 Web 和新 App 据此提示并重新加载记录，旧 App 照旧显示通用文案。撤销被新消息取代时返回 409 `REVERT_SUPERSEDED`。
   - 第六次审查的 App 修复要等新 App 上架才生效，包括：发送时清空输入框（K1）、管理员试用模板（K2）、审核队列与用量卡片（K8–K11）、暂停卡片的倒计时（A3）。审批标题改成纯文本显示（A6）是安全修复，因为标题是模型写的 bash 命令。新 App 上架前，旧 App 仍按 Markdown 渲染它。
+- **第七次审查修复带来的变化**，发布前逐项核对：
+  - **API 密钥只在 `/v1` 接受。** `/api` 上带密钥（`Authorization: Bearer obx_sk_…`）的请求返回 401「API keys are accepted only by the /v1 API」。发布前和持有密钥的合作方确认他们只调用 `/v1`。
+  - **刷新 Cookie。** 每次刷新都会轮换，旧 Cookie 30 秒后失效。`PUBLIC_BASE_URL` 是 https 的部署 Cookie 才带 `Secure`：gw2 已设置，AWS 发布前确认。`RATE_LIMIT_LOGIN` 不再读取，可以删除。
+  - **存储配额生效。** 每人每工作区默认 5 GiB（`OSS_USER_QUOTA_BYTES`，设为 0 关闭），按 OSS 实际大小统计本人已就绪、非临时的文件，超出返回 413 `STORAGE_QUOTA_EXCEEDED`。发布前在生产库统计超过配额的用户，他们发布后无法再上传。确认上传多一次桶内复制，OSS 单次复制上限约 1 GB，接近 1 GB 的文件可能在确认时返回 409。新 Web 和新 App 有配额文案，旧 App 显示通用错误。
+  - **删除的路由。** 容器预览代理、预览令牌和 `/api/assets/{id}/download` 都已删除，没有客户端调用它们。
+  - **定时任务。** 运行中的标记改为租约，每 60 秒续期，5 分钟失效；启动时不再清除标记。旧进程不续租，所以先停旧进程再启新进程，否则旧进程运行超过 5 分钟的任务可能被新进程重跑。被重启打断的运行记为 skipped（`SERVER_SHUTDOWN`），重启后重跑同一槽位。
+  - **推送清理。** 每日内部任务 `push_prune` 第一次运行时，会删除过期 30 天以上的全部推送积压。
+  - **语音通话（计费强制模式）。** 通话期间预留最多 1 元。滚动发布时，旧进程上超过 5 分钟没有进度的通话会被标记失败，按最后保存的用量计费，不会重复扣费。
+  - **快照。** 默认快照仓库每天清理 7 天前的对象，超过约 7 天的快照不能再回退或查看差异。项目里任一会话有运行时，回退返回 409。
+  - **项目删除。** 删除项目会一并删除其中的会话和定时任务；有运行中的会话或助手会话时拒绝删除。
 - **平台插件。** 工具模块的旧路径 `tool.<旧名>` 已删除（[ADR-0003](decisions/0003-import-moved-modules-by-owner.md)）。在每台主机后端工作目录的 `.openbox/plugins/`、`.openbox/tools/`、`.openagent/tools/` 里查 `from tool.`、`import tool.`，按旧路径导入的改成所属包的路径，例如 `tool.tool` 改为 `tool.framework.tool`。漏改的插件加载失败并记警告，其余插件照常加载。
 - **发布时数两个数**，写进本页的发布记录：
   - gw2 上 `permission_rules` 里 `project_id IS NULL` 的规则数，以后是否清理以它为依据；

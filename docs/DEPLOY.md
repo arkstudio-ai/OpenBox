@@ -112,7 +112,7 @@ v2 审查修复（[修复计划](plans/v2-review-fixes.md)）随 v2 一起发布
   - `rl7c4e1a9d35`，Driver 行记下运行服务的回合与进展。
 
   按[发布可用性要求](#发布可用性要求)停机切换，活跃执行租约为 0 时新旧进程不重叠。改用蓝绿之前，先读[单租约的新旧版本混用](plans/run-single-lease.md#新旧版本混用)和[持久审批的发布与迁移](plans/durable-approvals.md#发布与迁移)。
-- **桌面镜像。** Action Server 升到 `2026.12.08-exact-read-cancel-kill`。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名一节。
+- **桌面镜像。** Action Server 升到 `2026.12.09-linear-command-guard`，含 `2026.12.08-exact-read-cancel-kill` 的改动，需重建镜像。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名两节。
 - **客户端。**
   - 新 Web 随后端发布。
   - 权限审批改成提问卡片。新 App 上架前，旧 App 照样能按选项文字回答，只是看不到工具和范围。

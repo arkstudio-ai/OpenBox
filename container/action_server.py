@@ -82,7 +82,7 @@ _cache_store = configured_store(executor_identity(execution_user()) if execution
 
 # --- 启动时间记录 ---
 START_TIME = time.time()
-ACTION_SERVER_VERSION = "2026.12.08-exact-read-cancel-kill"
+ACTION_SERVER_VERSION = "2026.12.09-linear-command-guard"
 CATALOGUE_PROTOCOL_VERSION = 1
 _ACTION_SERVER_BOOT_ID = hashlib.sha256(
     f"{platform.node()}:{START_TIME:.9f}".encode("utf-8")
@@ -184,44 +184,103 @@ class GrepRequest(BaseModel):
 # The action_server is the ONLY communication channel between the backend and the
 # container. If it gets killed, all subsequent tool calls fail with 503. These
 # patterns detect commands that would damage this communication channel.
+#
+# The check runs on the server's event loop before every command. Each rule
+# takes the first command word of a segment (the text between two "|" or ";")
+# and searches forward from it, so a long command costs linear time; one
+# regular expression per rule backtracked quadratically, and a 48K-character
+# command held every request for seconds. The verdicts are those expressions'.
+# The backend's bash tool checks the same way before sending
+# (backend/tool/builtin/bash.py); this copy stays because the Action Server
+# ships as its own files to images and desktops, and it has rules of its own.
 import re as _re
+from collections.abc import Callable as _Callable
 
 ACTION_SERVER_PORT = int(os.environ.get("PORT", "8000"))
 
-_PROTECTED_PATTERNS: list[tuple[str, str]] = [
+_SEGMENT = _re.compile(r"[|;]")
+
+
+def _in_a_segment(*chain: str) -> _Callable[[str, list[str]], bool]:
+    """Within one segment, each pattern matches after the previous one, the first at its first match.
+
+    The earliest match leaves the most room for the rest, so one forward pass
+    finds a match whenever any order of matches exists.
+    """
+    patterns = [_re.compile(pattern, _re.IGNORECASE) for pattern in chain]
+
+    def check(command: str, segments: list[str]) -> bool:
+        for segment in segments:
+            position = 0
+            for pattern in patterns:
+                match = pattern.search(segment, position)
+                if match is None:
+                    break
+                position = match.end()
+            else:
+                return True
+        return False
+    return check
+
+
+_LSOF = _re.compile(r"\blsof\b", _re.IGNORECASE)
+_PORT = _re.compile(r"\b8000\b", _re.IGNORECASE)
+_PIPED_KILL = _re.compile(r"\s*(xargs\s+)?kill", _re.IGNORECASE)
+
+
+def _lsof_port_kill(command: str, segments: list[str]) -> bool:
+    """``lsof ... 8000`` in one pipeline stage, piped on that line into kill (``| xargs kill``)."""
+    reaches_pipe = False  # an `lsof ... 8000` reaches, on its line, the "|" before this stage
+    for stage in command.split("|"):
+        if reaches_pipe and _PIPED_KILL.match(stage):
+            return True
+        lsof, port = _LSOF.search(stage), None
+        if lsof is not None:
+            for port in _PORT.finditer(stage, lsof.end()):
+                pass
+        reaches_pipe = ((port is not None and "\n" not in stage[port.end():])
+                        or (reaches_pipe and "\n" not in stage))
+    return False
+
+
+def _anywhere(pattern: str) -> _Callable[[str, list[str]], bool]:
+    """``pattern`` anywhere in the command, for a pattern that cannot backtrack across it."""
+    compiled = _re.compile(pattern, _re.IGNORECASE)
+    return lambda command, segments: compiled.search(command) is not None
+
+
+_PROTECTED_CHECKS: list[tuple[_Callable[[str, list[str]], bool], str]] = [
     # kill PID 1 (init/tini) or -1 (all processes)
-    (r'\bkill\b[^|;]*\s+(-\w+\s+)*1\b', "Cannot kill PID 1 (container init)"),
-    (r'\bkill\b[^|;]*\s+-1\b', "Cannot signal all processes"),
+    (_in_a_segment(r"\bkill\b", r"\s1\b"), "Cannot kill PID 1 (container init)"),
+    (_in_a_segment(r"\bkill\b", r"\s-1\b"), "Cannot signal all processes"),
     # pkill/killall targeting action_server runtime
-    (r'\b(pkill|killall)\b[^|;]*\b(python[23]?|uvicorn|action_server)\b',
+    (_in_a_segment(r"\b(pkill|killall)\b", r"\b(python[23]?|uvicorn|action_server)\b"),
      "Cannot kill python/uvicorn/action_server — this would destroy the execution interface"),
     # fuser -k on port 8000
-    (r'\bfuser\b[^|;]*-k[^|;]*\b8000\b',
+    (_in_a_segment(r"\bfuser\b", r"-k", r"\b8000\b"),
      f"Cannot kill processes on port {ACTION_SERVER_PORT}"),
-    (r'\bfuser\b[^|;]*\b8000\b[^|;]*-k',
+    (_in_a_segment(r"\bfuser\b", r"\b8000\b", r"-k"),
      f"Cannot kill processes on port {ACTION_SERVER_PORT}"),
     # lsof piped to kill for port 8000
-    (r'\blsof\b[^|]*\b8000\b.*\|\s*(xargs\s+)?kill',
-     f"Cannot kill processes on port {ACTION_SERVER_PORT}"),
+    (_lsof_port_kill, f"Cannot kill processes on port {ACTION_SERVER_PORT}"),
     # iptables/ufw blocking port 8000
-    (r'\biptables\b[^|;]*(DROP|REJECT)[^|;]*\b8000\b',
+    (_in_a_segment(r"\biptables\b", r"(DROP|REJECT)", r"\b8000\b"),
      f"Cannot block port {ACTION_SERVER_PORT} with iptables"),
-    (r'\bufw\b[^|;]*(deny|reject)[^|;]*\b8000\b',
+    (_in_a_segment(r"\bufw\b", r"(deny|reject)", r"\b8000\b"),
      f"Cannot block port {ACTION_SERVER_PORT} with ufw"),
     # Modify/delete action_server files
-    (r'\b(rm|mv|chmod|chown|truncate)\b[^|;]*/opt/action_server',
+    (_in_a_segment(r"\b(rm|mv|chmod|chown|truncate)\b", r"/opt/action_server"),
      "Cannot modify /opt/action_server — it contains the execution interface"),
     # System halt
-    (r'\b(shutdown|poweroff|halt)\b', "Cannot shut down the container"),
-    (r'\binit\s+[06]\b', "Cannot change runlevel"),
+    (_anywhere(r"\b(shutdown|poweroff|halt)\b"), "Cannot shut down the container"),
+    (_anywhere(r"\binit\s+[06]\b"), "Cannot change runlevel"),
 ]
+
 
 def _is_protected_command(command: str) -> str | None:
     """Return error message if command would damage the action_server, None if safe."""
-    for pattern, msg in _PROTECTED_PATTERNS:
-        if _re.search(pattern, command, _re.IGNORECASE):
-            return msg
-    return None
+    segments = _SEGMENT.split(command)
+    return next((message for check, message in _PROTECTED_CHECKS if check(command, segments)), None)
 
 def _initialize_skill_paths():
     # /workspace/skills → /data/skills/ convenience symlink for agent scripts

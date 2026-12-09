@@ -703,6 +703,13 @@ def _ensure_single_user_legacy_tables(connection) -> None:
             "CREATE INDEX IF NOT EXISTS ix_parts_canonical_tool "
             "ON parts (session_id, canonical_tool_id)"
         )
+    # Alembic revision ix791c1803e3, built from the model declarations.
+    for table, name in (("video_jobs", "ix_video_jobs_session_status"),
+                        ("memory_index_state", "ix_memory_index_state_scope"),
+                        ("model_request_contents", "ix_model_request_contents_created")):
+        if table in tables:
+            index = next(index for index in Base.metadata.tables[table].indexes if index.name == name)
+            index.create(connection, checkfirst=True)
 
 
 def _seed_single_user_scope(connection) -> None:

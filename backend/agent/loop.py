@@ -385,9 +385,10 @@ class _Run:
         "config", "chat_route", "model_id",
         "inputs",  # _TurnInputs: what the step boundaries claimed for the turn
         "turn_tools",  # agent.tools.step_catalogue.TurnToolState: tool material carried across steps
-        "context_stall", "run_id",
+        "context_stall",
         "pressure",  # agent.context.pressure.ContextPressure: compaction counters and band
         "last_step_info",
+        "system_prompt",  # (its inputs, the parts): the system prompt the run's steps share
         # first set in _on_run_error
         "preserved",
     )
@@ -687,8 +688,8 @@ async def _start_run(r: _Run) -> bool:
     r.chat_route = await chat_route(r.session)
     r.model_id = PRODUCT_CHAT_MODEL if r.chat_route is None else r.chat_route.model_id
     r.turn_tools = TurnToolState()
+    r.system_prompt = None
     r.context_stall = ContextStallDetector()
-    r.run_id = r.lease.run_id
     # Cleanup is scoped to this generation.  A legacy overlapping worker
     # must never mark another generation's pending tool cards as aborted.
     r.run_message_ids = set()
@@ -713,7 +714,7 @@ async def _start_run(r: _Run) -> bool:
 def _context_turn(r: _Run, user_message, history):
     """The turn as context providers see it (agent.extensions.ContextTurn)."""
     from agent.extensions import ContextTurn
-    return ContextTurn(session=r.session, session_id=r.session_id, user_id=r.user_id, run_id=r.run_id,
+    return ContextTurn(session=r.session, session_id=r.session_id, user_id=r.user_id, run_id=r.lease.run_id,
                        model_id=r.model_id, user_message=user_message, history=history, config=r.config)
 
 
@@ -1157,7 +1158,7 @@ async def _bind_step_context(r: _Run, request: _StepRequest, catalogue: StepCata
 
     r.ctx = ToolContext(
         session_id=r.session_id,
-        run_id=r.run_id,
+        run_id=r.lease.run_id,
         run_generation=r.lease.generation,
         user_id=r.user_id,
         timezone=request.tools.device_locale.timezone,
@@ -1258,9 +1259,7 @@ async def _build_step_system(r: _Run, request: _StepRequest) -> "_StepFlow | Non
     """
     catalogue = request.tools.catalogue
     isolated = context_isolated(r.session)
-    request.system = await _build_system_prompt(
-        request.agent.definition,
-        r.model_id,
+    inputs = dict(
         workdir=request.tools.hooks.workdir,
         user_id=r.user_id,
         project_id=r.session.project_id or "",
@@ -1273,6 +1272,15 @@ async def _build_step_system(r: _Run, request: _StepRequest) -> "_StepFlow | Non
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
         model_invocable_skills=r.turn_tools.skills_for_prompt(catalogue.runtime),
     )
+    # Rendered once per run: the sections read the brief, the persona and the
+    # memories from the database, and an edit to them during the run must not
+    # rewrite the message that heads every cached prefix. A step whose inputs
+    # differ (another agent or model, a plan mode switch, a step contribution
+    # that carries the user's context) renders it again.
+    key = (request.agent.definition, r.model_id, *inputs.items())
+    if r.system_prompt is None or r.system_prompt[0] != key:
+        r.system_prompt = key, tuple(await _build_system_prompt(request.agent.definition, r.model_id, **inputs))
+    request.system = list(r.system_prompt[1])
     workflow_fragment, workflow_data = await catalogue.scope.workflow.prompt(
         user_id=r.user_id, language=request.tools.device_locale.language, ctx=r.ctx, first_step=r.step == 1,
         stable=True, include_language=agent_session_kind(request.agent.definition.name) is None,

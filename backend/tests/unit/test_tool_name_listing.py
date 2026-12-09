@@ -504,7 +504,8 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     first, narrowed = steps
     assert narrowed["tools"] == {"bash", "read", "capability_search"}
     assert first["tools"] != narrowed["tools"]
-    assert prompt_tool_ids[0] == prompt_tool_ids[1]
+    # The narrowed step asked for the same prompt: the run rendered it once.
+    assert len(prompt_tool_ids) == 1
     assert {"cron", "web_search", "video_generate"} <= prompt_tool_ids[0]
     assert "light_wan_story" not in prompt_tool_ids[0]
     if tier == "full":

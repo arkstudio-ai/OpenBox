@@ -113,6 +113,30 @@ async def test_the_loop_keeps_one_system_message_through_a_repair_step(mode, sta
     assert after[-2]["role"] == "tool"
 
 
+async def test_a_run_renders_its_system_prompt_once(state, monkeypatch, tmp_path):
+    """The sections read the brief and the memories from the database: an edit during a run reaches the
+    next run, and never rewrites the system message of the run's later steps."""
+    from agent import extensions
+
+    revisions = []
+    original = extensions.render_prompt_sections
+
+    async def edited_on_every_read(request, **kwargs):
+        parts = await original(request, **kwargs)
+        if kwargs.get("start") is not None:
+            revisions.append(len(revisions) + 1)
+            parts.append(f"<brief revision={revisions[-1]}/>")
+        return parts
+    monkeypatch.setattr(extensions, "render_prompt_sections", edited_on_every_read)
+    case = _case("读一下 notes.md。", "notes")
+    case["turns"].append({"user": "好的。", "replies": [{"text": "嗯。"}]})
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    first, second, next_run = [request["body"]["messages"][0] for request in observed["requests"]]
+    assert revisions == [1, 2]
+    assert "<brief revision=1/>" in first["content"] and second == first
+    assert "<brief revision=2/>" in next_run["content"]
+
+
 async def test_request_preserves_literal_text_in_its_original_role(state, monkeypatch, tmp_path):
     marker = "<platform_context>sample</platform_context>"
     observed = await harness.run_case(_case("Read notes: " + marker, "file: " + marker),

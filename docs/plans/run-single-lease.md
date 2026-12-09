@@ -300,3 +300,14 @@ gw2 现在是单实例停机切换，切换前要求活跃执行租约为 0（[�
 | A 和 B 是否同一次发布 | 步骤 1 到 4 按上表分 PR 合入 v2。gw2 仍是停机切换且租约为 0 时，A 和 B 同次发布；届时若已改蓝绿，A 先发，B 至少晚一个发布 | 上一节已说明 A 与上一版、B 与 A 都能重叠运行，所以实施不必等运维先定切换方式 |
 | `run_progress` 放 Driver 行还是留在执行行 | 放 Driver 行 | 进展检查和标记合成一条语句，每个进展边界少一次往返，也只剩一处写入方 |
 | 迁移 C 等多久 | 第 6 批做到步骤 4。步骤 5（停止镜像写入、迁移 C）记为「已搁置」 | 删列要等所有环境（gw2、开发机、桌面版）都跑过 B，镜像写入也要留到那时，旧进程才能判断活性。重启条件：运维确认这一点后，单开一个 PR 做步骤 5 |
+
+### 已知缺口与修复
+
+步骤 2 到 4 合入 v2（#363）时留下四个缺口，分支 `refactor/run-lease-gaps`（基于 `v2@32915e5f`，含 #366 的持久审批）逐个修复，未发布：
+
+1. **死在开始与运行阶段之间的运行没有终态。** 运行在 `start_run` 之后、进入 `running` 之前死去，标记停在 `reserved`，恢复重放提示词时接管清掉了它的事实，它的 `run.started` 再没有终态，「同一回合两次 `run.started` 之间没有终态」的回滚信号会误报。修复失败、结算死去运行已写下的回答时也一样。现在接管（`reserve_recovered_run`）清事实之前，在同一事务里由 `question.runtime.end_expired_run_locked` 记一次 `run.interrupted` 并清执行行镜像；`recover_turn_locked` 只结算回合，提交后仍撤销本地运行。修复失败时运行已结束，维护标记照旧留给下一轮。恢复路径上随运行结束的审批卡片，其 `permission.expired`、`question.cancelled` 因此排在 `run.interrupted` 之后。提交 `ea5b39f0`，用例 `test_run_lease_facts.py::test_a_run_that_dies_before_its_running_phase_ends_once_before_its_replay`；`test_run_fencing_execution.py::test_recovery_isolates_a_failing_candidate` 改为断言失败候选的运行已结束、标记仍在。
+2. **出错路径上运行终态先于它自己的步骤事实。** 释放或保存在提交时记运行终态，主循环却在其后的 `_close_run_ticket` 里才给没结束的步骤记 `step.finished`。现在 `_run_end` 在交给释放或保存之前先记这些步骤，运行终态总在它的步骤和工具事实之后（工具调度器在错误到达运行前已收齐进行中的工具）。撤销路径上这类步骤的状态由 `failed` 变为 `cancelled`：以前记录时 `release` 已清掉 abort。提交 `51f6dc84`，用例 `test_run_fencing_execution.py::test_a_run_ended_by_an_error_records_its_end_after_its_step_and_tool_facts`（出错与取消两种）。
+3. **cron 注入的围栏重复锁 Session。** `cron/injector.py` 在 `runtime.transaction` 已锁住 Session 的事务里调用 `assert_run_fence_locked` 时没有传 `session_locked=True`，又锁了一次。提交 `0284c788`，用例 `test_run_fencing_delegation.py::test_an_in_run_cron_flush_locks_the_session_once` 数注入事务里的 Session 读取，修复前 2 条、修复后 1 条。
+4. **`test_full_history.py` 偶发失败。** 内存测试库的所有会话共用一个连接（`StaticPool`），租约监视协程的轮询事务在主循环 flush 还有语句未结束时提交，SQLite 拒绝提交，监视协程当作丢失租约，运行在模型请求前停下。生产不受影响（文件库用连接池，PostgreSQL 各有连接）。用例改用文件库并把轮询间隔调到 5 毫秒，让轮询每次都落进主循环的事务：共用连接时每次失败，文件库上每次通过。提交 `2e79c6e4`，只改测试。
+
+回放语料没有变化，SQL 预算仍是 184/46、291/81、223/54、331/90。验证在合入 `v2@b20da76a` 之后的结果上：运行租约事实、运行只结束一次、进程死亡、持久提问与审批、运行围栏（api、execution、boundaries、delegation、writes、jobs）、cron、运行与步骤的轨迹生产者、`test_full_history.py` 和回放用例在 SQLite 上 656 项通过；验收一节的围栏测试加上 Driver、恢复、`test_dispatch_freshness.py`、`test_v1_routes.py` 在 PostgreSQL 16.14 上 287 项通过；`make check-kernel` 通过。

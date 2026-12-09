@@ -166,34 +166,82 @@ MAX_IDLE_JUDGES = 5  # Max LLM judgment calls before force kill (~5 min total id
 MAX_TIMEOUT = 600   # Absolute safety cap sent to action server (10 min)
 JUDGE_OUTPUT_TOKENS = 4000  # Reasoning plus a one-word answer
 
-# Protected command patterns — prevent agents from killing the action_server
-# (the only communication channel between backend and container).
-_PROTECTED_CMD_PATTERNS: list[tuple[str, str]] = [
-    (r'\bkill\b[^|;]*\s+(-\w+\s+)*1\b',
+# Protected commands: they would cut the backend off from the sandbox, whose
+# Action Server is the only channel between them. Each check takes the first
+# command word of a segment (the text between two "|" or ";") and searches
+# forward from it, so a long command costs linear time; one regular expression
+# per check backtracked quadratically (48K characters took seconds on the
+# backend's event loop) and judged the same commands.
+_SEGMENT = re.compile(r"[|;]")
+
+
+def _in_a_segment(*chain: str) -> Callable[[str, list[str]], bool]:
+    """Within one segment, each pattern matches after the previous one, the first at its first match.
+
+    The earliest match leaves the most room for the rest, so one forward pass
+    finds a match whenever any order of matches exists.
+    """
+    patterns = [re.compile(pattern, re.IGNORECASE) for pattern in chain]
+
+    def check(command: str, segments: list[str]) -> bool:
+        for segment in segments:
+            position = 0
+            for pattern in patterns:
+                match = pattern.search(segment, position)
+                if match is None:
+                    break
+                position = match.end()
+            else:
+                return True
+        return False
+    return check
+
+
+_LSOF = re.compile(r"\blsof\b", re.IGNORECASE)
+_PORT = re.compile(r"\b8000\b", re.IGNORECASE)
+_PIPED_KILL = re.compile(r"\s*(xargs\s+)?kill", re.IGNORECASE)
+
+
+def _lsof_port_kill(command: str, segments: list[str]) -> bool:
+    """``lsof ... 8000`` in one pipeline stage, piped on that line into kill (``| xargs kill``)."""
+    reaches_pipe = False  # an `lsof ... 8000` reaches, on its line, the "|" before this stage
+    for stage in command.split("|"):
+        if reaches_pipe and _PIPED_KILL.match(stage):
+            return True
+        lsof, port = _LSOF.search(stage), None
+        if lsof is not None:
+            for port in _PORT.finditer(stage, lsof.end()):
+                pass
+        reaches_pipe = ((port is not None and "\n" not in stage[port.end():])
+                        or (reaches_pipe and "\n" not in stage))
+    return False
+
+
+_SHUTDOWN = re.compile(r"\b(shutdown|poweroff|halt)\b", re.IGNORECASE)
+_PROTECTED_COMMANDS: list[tuple[Callable[[str, list[str]], bool], str]] = [
+    (_in_a_segment(r"\bkill\b", r"\s1\b"),
      "Blocked: cannot kill PID 1 (container init process)"),
-    (r'\bkill\b[^|;]*\s+-1\b',
+    (_in_a_segment(r"\bkill\b", r"\s-1\b"),
      "Blocked: cannot send signals to all processes"),
-    (r'\b(pkill|killall)\b[^|;]*\b(python[23]?|uvicorn|action_server)\b',
+    (_in_a_segment(r"\b(pkill|killall)\b", r"\b(python[23]?|uvicorn|action_server)\b"),
      "Blocked: killing python/uvicorn/action_server would destroy the sandbox execution interface"),
-    (r'\bfuser\b[^|;]*-k[^|;]*\b8000\b',
+    (_in_a_segment(r"\bfuser\b", r"-k", r"\b8000\b"),
      "Blocked: cannot kill processes on port 8000 (sandbox communication port)"),
-    (r'\bfuser\b[^|;]*\b8000\b[^|;]*-k',
+    (_in_a_segment(r"\bfuser\b", r"\b8000\b", r"-k"),
      "Blocked: cannot kill processes on port 8000 (sandbox communication port)"),
-    (r'\blsof\b[^|]*\b8000\b.*\|\s*(xargs\s+)?kill',
+    (_lsof_port_kill,
      "Blocked: cannot kill processes on port 8000 (sandbox communication port)"),
-    (r'\b(rm|mv)\b[^|;]*/opt/action_server',
+    (_in_a_segment(r"\b(rm|mv)\b", r"/opt/action_server"),
      "Blocked: cannot modify /opt/action_server (sandbox execution interface)"),
-    (r'\b(shutdown|poweroff|halt)\b',
+    (lambda command, segments: _SHUTDOWN.search(command) is not None,
      "Blocked: cannot shut down the container"),
 ]
 
 
 def _check_protected_command(command: str) -> str | None:
     """Return error message if command would damage sandbox communication, None if safe."""
-    for pattern, msg in _PROTECTED_CMD_PATTERNS:
-        if re.search(pattern, command, re.IGNORECASE):
-            return msg
-    return None
+    segments = _SEGMENT.split(command)
+    return next((message for check, message in _PROTECTED_COMMANDS if check(command, segments)), None)
 
 
 async def _judge_idle_command(

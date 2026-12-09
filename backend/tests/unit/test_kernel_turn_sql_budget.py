@@ -87,12 +87,17 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # Task hold) release their snapshot without a commit. Lowered 2026-12-09 by one
 # statement and one commit per recorded run: the run binds the recording
 # identity its admission stored instead of reading it back
-# (docs/plans/v2-review7-fixes.md, Q3).
+# (docs/plans/v2-review7-fixes.md, Q3). Lowered 2026-12-10 by 3 statements on a
+# text turn and 4 on a tool turn, no commit: a transaction reads which Task
+# executes its conversation once (an input claim's steering expiry and hold
+# check, a release's steering expiry and convergence), and the run-end notice
+# reads the Task link and the video jobs in one statement (Q2,
+# tests/unit/test_assistant_task_lookups.py).
 BUDGET = {
-    ("baseline", "text"): (160, 28),
-    ("baseline", "tool"): (254, 50),
-    ("production", "text"): (198, 35),
-    ("production", "tool"): (293, 58),
+    ("baseline", "text"): (157, 28),
+    ("baseline", "tool"): (250, 50),
+    ("production", "text"): (195, 35),
+    ("production", "tool"): (289, 58),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

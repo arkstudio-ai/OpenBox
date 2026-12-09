@@ -303,7 +303,7 @@ gw2 现在是单实例停机切换，切换前要求活跃执行租约为 0（[�
 
 ### 已知缺口与修复
 
-步骤 2 到 4 合入 v2（#363）时留下四个缺口，分支 `refactor/run-lease-gaps`（基于 `v2@32915e5f`，含 #366 的持久审批）逐个修复，未发布：
+步骤 2 到 4 合入 v2（#363）时留下四个缺口，在分支 `refactor/run-lease-gaps`（基于 `v2@32915e5f`，含 #366 的持久审批）逐个修复，经 PR #369 合入 v2，未发布：
 
 1. **死在开始与运行阶段之间的运行没有终态。** 运行在 `start_run` 之后、进入 `running` 之前死去，标记停在 `reserved`，恢复重放提示词时接管清掉了它的事实，它的 `run.started` 再没有终态，「同一回合两次 `run.started` 之间没有终态」的回滚信号会误报。修复失败、结算死去运行已写下的回答时也一样。现在接管（`reserve_recovered_run`）清事实之前，在同一事务里由 `question.runtime.end_expired_run_locked` 记一次 `run.interrupted` 并清执行行镜像；`recover_turn_locked` 只结算回合，提交后仍撤销本地运行。修复失败时运行已结束，维护标记照旧留给下一轮。恢复路径上随运行结束的审批卡片，其 `permission.expired`、`question.cancelled` 因此排在 `run.interrupted` 之后。提交 `ea5b39f0`，用例 `test_run_lease_facts.py::test_a_run_that_dies_before_its_running_phase_ends_once_before_its_replay`；`test_run_fencing_execution.py::test_recovery_isolates_a_failing_candidate` 改为断言失败候选的运行已结束、标记仍在。
 2. **出错路径上运行终态先于它自己的步骤事实。** 释放或保存在提交时记运行终态，主循环却在其后的 `_close_run_ticket` 里才给没结束的步骤记 `step.finished`。现在 `_run_end` 在交给释放或保存之前先记这些步骤，运行终态总在它的步骤和工具事实之后（工具调度器在错误到达运行前已收齐进行中的工具）。撤销路径上这类步骤的状态由 `failed` 变为 `cancelled`：以前记录时 `release` 已清掉 abort。提交 `51f6dc84`，用例 `test_run_fencing_execution.py::test_a_run_ended_by_an_error_records_its_end_after_its_step_and_tool_facts`（出错与取消两种）。

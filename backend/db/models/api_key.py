@@ -28,8 +28,8 @@ class ApiKey(Base):
     key_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     #: ``sessions:read`` ``sessions:write`` ``files:read`` ``files:write``.
     scopes: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
-    #: Unattended-interaction policy plus per-key limits; see
-    #: ``auth.api_key.DEFAULT_POLICY`` for the keys and their defaults.
+    #: Per-key limits; see ``auth.api_key.DEFAULT_POLICY`` for the keys the
+    #: server enforces and their defaults.
     policy: Mapped[dict] = mapped_column(JSONType, nullable=False, default=dict)
     #: ``"60/minute"`` style; NULL uses ``config.rate_limit_api``.
     rate_limit: Mapped[str | None] = mapped_column(String(32), nullable=True)

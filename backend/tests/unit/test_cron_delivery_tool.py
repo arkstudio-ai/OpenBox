@@ -6,6 +6,7 @@ import pytest
 
 from cron.delivery import dispatch_delivery
 from tests.unit.test_durable_questions import state  # noqa: F401
+from tests.unit.test_web_fetch import servers  # noqa: F401
 
 
 async def test_dispatch_none_succeeds_quietly():
@@ -28,7 +29,27 @@ async def test_webhook_to_private_address_is_refused_at_send_time():
         job_name="n", job_id="j", status="ok", summary_text="s", duration_ms=1,
     )
     assert result.success is False
-    assert "private or local" in (result.error or "")
+    assert "private, local or reserved" in (result.error or "")
+
+
+async def test_a_webhook_name_that_rebinds_reaches_only_the_checked_address(monkeypatch, servers):
+    """The send-time check resolved the name, then the POST resolved it again and reached an internal service."""
+    import json
+    from tests.unit.test_web_fetch import _public_internet, _rebinding_dns
+    internal = servers(lambda path: (200, {}, b"internal"))
+    site = servers(lambda path: (200, {}, b"received"))
+    lookups = _rebinding_dns(monkeypatch, {"hooks.example.test"})
+    _public_internet(monkeypatch, site, set())
+
+    result = await dispatch_delivery(
+        {"mode": "webhook", "webhook_url": f"http://hooks.example.test:{internal.port}/hook"},
+        job_name="n", job_id="j", status="ok", summary_text="s", duration_ms=1,
+    )
+    assert result.success is True, result.error
+    assert internal.requests == []
+    assert site.requests == [("/hook", f"hooks.example.test:{internal.port}")]
+    assert json.loads(site.bodies[0])["job_id"] == "j"
+    assert lookups == {"hooks.example.test": 1}
 
 
 class FakeCtx:

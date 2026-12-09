@@ -5,7 +5,8 @@ Check again after waiting for a frame and before handing its bytes to either
 peer. The workspace never follows a later default-workspace change.
 """
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from time import monotonic
 
 import anyio
 from fastapi import HTTPException
@@ -15,6 +16,33 @@ from db.base import get_db_session
 from db.models.user import User
 from session.policy import active_membership
 
+#: How long one successful authority read covers the frames after it. Equal to
+#: the ``watch`` interval, so a removed member loses an active stream no later
+#: than an idle one.
+RECHECK_SECONDS = 5.0
+
+
+class Recheck:
+    """Reuse one successful check for ``RECHECK_SECONDS``.
+
+    Relays check before every frame; without reuse that was one SQL read per
+    frame per socket. The window counts from when the read started. A refusal
+    raises, is never reused, and closes the socket.
+    """
+
+    def __init__(self, check):
+        self._check = check
+        self._until = float("-inf")
+        self._value = None
+
+    async def __call__(self):
+        if monotonic() < self._until:
+            return self._value
+        started = monotonic()
+        value = await self._check()
+        self._value, self._until = value, started + RECHECK_SECONDS
+        return value
+
 
 @dataclass(frozen=True)
 class SocketAccess:
@@ -23,6 +51,12 @@ class SocketAccess:
     client: str | None
     mobile_session_id: str | None
     authenticated: bool
+    #: ``check`` for per-frame use: a role read within ``RECHECK_SECONDS``.
+    #: The handshake, HTTP status reads and ``watch`` always read afresh.
+    recent: Recheck = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "recent", Recheck(self.check))
 
     @classmethod
     def from_ticket(cls, identity: dict, *, authenticated: bool):

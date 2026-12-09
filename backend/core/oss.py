@@ -280,22 +280,23 @@ class OssClient:
             }
         return None
 
-    async def copy(self, src_key: str, dest_key: str) -> dict | None:
+    async def copy(self, src_key: str, dest_key: str, *, forbid_overwrite: bool = False) -> dict | None:
         """Server-side object copy within the bucket; head(dest) or None.
 
         Dedupe reuse path: bytes never leave OSS. Failure returns None so
         callers can fall back to a normal paid/streamed path — copy is an
-        optimization, never a blocker.
+        optimization, never a blocker. With forbid_overwrite an existing
+        dest_key is kept and the call returns None.
         """
         import httpx
 
-        copy_source = f"/{self.bucket}/{quote(src_key, safe='/')}"
-        url = self._presign(
-            "PUT", dest_key, 120, canonical_headers={"x-oss-copy-source": copy_source}
-        )
+        headers = {"x-oss-copy-source": f"/{self.bucket}/{quote(src_key, safe='/')}"}
+        if forbid_overwrite:
+            headers["x-oss-forbid-overwrite"] = "true"
+        url = self._presign("PUT", dest_key, 120, canonical_headers=headers)
         try:
             async with httpx.AsyncClient(timeout=60.0) as client:
-                resp = await client.put(url, headers={"x-oss-copy-source": copy_source})
+                resp = await client.put(url, headers=headers)
             if resp.status_code != 200:
                 return None
         except Exception:

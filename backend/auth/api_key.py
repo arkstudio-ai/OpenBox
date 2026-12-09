@@ -30,14 +30,13 @@ _VISIBLE_CHARS = 8
 SCOPES = frozenset({"sessions:read", "sessions:write", "files:read", "files:write"})
 DEFAULT_SCOPES = ("sessions:read", "sessions:write", "files:read", "files:write")
 
-#: Unattended-interaction policy and per-key limits. Task C reads
-#: ``permission`` / ``question`` / ``interaction_timeout_s`` /
-#: ``allowed_tools``; the ``/v1`` layer reads ``max_concurrent_sessions``.
+#: The per-key policy the server enforces. ``interaction_timeout_s`` closes a
+#: confirmation card in the key's sessions; the ``/v1`` layer reads
+#: ``max_concurrent_sessions``. Rows issued earlier may also hold
+#: ``permission`` / ``question`` / ``allowed_tools``, which nothing enforced;
+#: reads drop them.
 DEFAULT_POLICY: dict = {
-    "permission": "auto_allow",
-    "question": "auto_reject",
     "interaction_timeout_s": 600,
-    "allowed_tools": [],
     "max_concurrent_sessions": 5,
 }
 
@@ -69,10 +68,17 @@ def _utc(value: datetime | None) -> datetime | None:
 
 
 def normalize_policy(policy: dict | None) -> dict:
-    """Fill defaults so readers never branch on a missing key."""
+    """The enforced policy: defaults filled in, any other stored key dropped."""
     merged = dict(DEFAULT_POLICY)
-    merged.update({k: v for k, v in (policy or {}).items() if v is not None})
+    merged.update({k: v for k, v in (policy or {}).items() if k in DEFAULT_POLICY and v is not None})
     return merged
+
+
+def validate_policy(policy: dict | None) -> dict:
+    unknown = sorted(set(policy or {}) - set(DEFAULT_POLICY))
+    if unknown:
+        raise ValueError(f"unknown policy keys: {', '.join(unknown)}")
+    return normalize_policy(policy)
 
 
 def validate_scopes(scopes: list[str] | tuple[str, ...]) -> list[str]:
@@ -94,6 +100,7 @@ async def issue_key(
 ) -> tuple[ApiKey, str]:
     """Create a key. Returns the row and the one-time plaintext secret."""
     scopes = validate_scopes(scopes)
+    policy = validate_policy(policy)
     async with get_db_session() as db:
         member = await db.scalar(select(WorkspaceMember).where(
             WorkspaceMember.workspace_id == workspace_id,
@@ -112,7 +119,7 @@ async def issue_key(
             key_prefix=key_prefix_of(secret),
             key_hash=hash_secret(secret),
             scopes=scopes,
-            policy=normalize_policy(policy),
+            policy=policy,
             rate_limit=rate_limit,
             expires_at=expires_at,
             created_at=now,

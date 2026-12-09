@@ -353,15 +353,20 @@ async def test_a_silent_call_costs_nothing(monkeypatch):
 
 
 async def test_a_call_may_spend_the_balance_only_in_enforce(monkeypatch):
+    async def admit(workspace_id):
+        async def open_call(db):
+            return uuid.uuid4().hex
+        return (await media.admit_voice_call(workspace_id, user_id="u", session_id="s", model="m",
+                                             open_call=open_call))[1]
     monkeypatch.setenv("BILLING_MODE", "shadow")
     job, asset, wid = await _fixtures(balance=Decimal("-100"))
-    assert await media.voice_credit_room(wid) is None  # shadow never refuses or caps
+    assert (await admit(wid)).limit is None  # shadow never refuses or caps
     monkeypatch.setenv("BILLING_MODE", "enforce")
     with pytest.raises(BillingError) as info:
-        await media.voice_credit_room(wid)  # the free allowance does not cover a deep debt
+        await admit(wid)  # the free allowance does not cover a deep debt
     assert info.value.code == "INSUFFICIENT_CREDITS"
     job, asset, rich = await _fixtures(balance=Decimal("5"))
-    assert await media.voice_credit_room(rich) >= Decimal("5")
+    assert (await admit(rich)).limit == media.VOICE_HOLD_YUAN  # one window at a time, topped up as it talks
 
 
 async def test_ambiguous_legacy_image_debit_is_not_charged_twice(monkeypatch):

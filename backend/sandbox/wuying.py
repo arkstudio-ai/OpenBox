@@ -138,12 +138,17 @@ class WuyingProvider(SandboxProvider):
     async def get_container(self, container_id: str, user_id: str | None = None) -> ContainerInfo:
         if self.routing == "shared":
             return self._desktop()
+        # The result carries the desktop's route and Action Server key. Every
+        # caller names the workspace it acts for; a lookup without one is refused
+        # rather than resolving any desktop by its id.
+        if not user_id:
+            raise PermissionError(f"Desktop {container_id} lookup requires its workspace")
         from db.repository.cloud_desktop_repo import cloud_desktop_repo
 
         record = await cloud_desktop_repo.get_by_desktop_id(container_id)
         if not record:
             raise KeyError(container_id)
-        if user_id and record["workspace_id"] != user_id:
+        if record["workspace_id"] != user_id:
             raise PermissionError(f"Desktop {container_id} does not belong to {user_id}")
         from sandbox.entitlement import require_sandbox_subscription
         await require_sandbox_subscription(record["workspace_id"])

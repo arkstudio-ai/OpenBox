@@ -27,6 +27,26 @@ def test_copy_presign_includes_canonical_header_line(monkeypatch):
     assert "Signature=sig" in url
 
 
+async def test_copy_that_must_not_overwrite_signs_and_sends_the_header(monkeypatch):
+    import httpx
+
+    client = _client()
+    signed, sent = [], []
+    monkeypatch.setattr(client, "_sign", lambda sts: signed.append(sts) or "sig")
+
+    def oss(request):
+        sent.append(request)
+        return httpx.Response(409, content=b"<Error><Code>FileAlreadyExists</Code></Error>")
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(oss), **kw))
+    assert await client.copy("assets/u/a/upload/f.txt", "assets/u/a/f.txt", forbid_overwrite=True) is None
+    [put] = sent
+    assert put.method == "PUT" and put.headers["x-oss-forbid-overwrite"] == "true"
+    assert signed[0].endswith("x-oss-copy-source:/bucket/assets/u/a/upload/f.txt\n"
+                              "x-oss-forbid-overwrite:true\n/bucket/assets/u/a/f.txt")
+
+
 def test_presign_without_headers_is_unchanged(monkeypatch):
     client = _client()
     captured = {}

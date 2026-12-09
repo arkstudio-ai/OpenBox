@@ -17,6 +17,7 @@ from db.models.file_asset import FileAsset
 from db.models.notification import Notification
 from db.models.platform_account import PlatformAccount
 from db.models.publish_job import PublishJob
+from db.models.workspace import Workspace, WorkspaceMember
 from platforms import service
 from platforms.base import Profile, ProviderInfo, TokenGrant
 from platforms.douyin.client import DouyinClient, _check
@@ -174,6 +175,30 @@ def fake_platform(monkeypatch):
     set_cache(None)
 
 
+@pytest.fixture
+async def members():
+    """Active memberships, which publishing needs to read a file; removed afterwards."""
+    added = []
+
+    async def member(user_id="user-1", workspace_id="ws-1", role="owner"):
+        async with get_db_session() as db:
+            if await db.get(Workspace, workspace_id) is None:
+                db.add(Workspace(id=workspace_id, name="w", owner_user_id=user_id, created_at=NOW, updated_at=NOW))
+                await db.flush()
+                added.append((Workspace, workspace_id))
+            db.add(WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role=role, status="active",
+                                   created_at=NOW, updated_at=NOW))
+            added.append((WorkspaceMember, (workspace_id, user_id)))
+            await db.commit()
+
+    await member()
+    yield member
+    async with get_db_session() as db:
+        for model, key in reversed(added):
+            await db.delete(await db.get(model, key))
+        await db.commit()
+
+
 async def _bind(fake, workspace="ws-1", user="user-1"):
     started = await service.start_authorize(user_id=user, workspace_id=workspace, platform="douyin")
     state = started["state"]
@@ -329,7 +354,7 @@ class FakeClient:
 
 
 @pytest.mark.asyncio
-async def test_publish_stages_non_ascii_key_and_webhook_completes_job(fake_platform, monkeypatch):
+async def test_publish_stages_non_ascii_key_and_webhook_completes_job(fake_platform, members, monkeypatch):
     fake_platform.client = FakeClient(short_link_error=PlatformApiError(28001018, "应用未获得该能力"))
     async with get_db_session() as db:
         db.add(
@@ -397,7 +422,7 @@ async def test_publish_stages_non_ascii_key_and_webhook_completes_job(fake_platf
 
 
 @pytest.mark.asyncio
-async def test_publish_prefers_platform_short_link(fake_platform):
+async def test_publish_prefers_platform_short_link(fake_platform, members):
     fake_platform.client = FakeClient(short_link="snssdk1128://webview?url=https%3A%2F%2Fopen.douyin.com%2Fslink")
     async with get_db_session() as db:
         db.add(
@@ -412,6 +437,32 @@ async def test_publish_prefers_platform_short_link(fake_platform):
         oss=FakeOss(), user_id="user-1", workspace_id="ws-1", file_asset_id="asset-2", title="t"
     )
     assert schema.startswith("snssdk1128://webview?url=") and job.error is None
+
+
+@pytest.mark.asyncio
+async def test_publish_keeps_files_of_private_conversations_from_workspace_peers(fake_platform, members):
+    from db.models.session import Session
+
+    fake_platform.client = FakeClient()
+    await members("user-peer", "ws-1", role="member")
+    async with get_db_session() as db:
+        for visibility in ("private", "workspace"):
+            db.add(Session(id=f"s-{visibility}", user_id="user-1", workspace_id="ws-1", project_id="p",
+                           title=visibility, visibility=visibility, created_at=NOW, updated_at=NOW))
+            db.add(FileAsset(id=f"asset-{visibility}", user_id="user-1", workspace_id="ws-1",
+                             session_id=f"s-{visibility}", name="cut.mp4", oss_key=f"assets/user-1/{visibility}.mp4",
+                             mime="video/mp4", size=1024, status="ready", created_at=NOW))
+        await db.commit()
+    shared, _ = await service.create_publish_job(
+        oss=FakeOss(), user_id="user-peer", workspace_id="ws-1", file_asset_id="asset-workspace")
+    assert shared.file_asset_id == "asset-workspace"
+    with pytest.raises(PlatformError) as refused:
+        await service.create_publish_job(
+            oss=FakeOss(), user_id="user-peer", workspace_id="ws-1", file_asset_id="asset-private")
+    assert refused.value.code == "PUBLISH_FILE_NOT_FOUND"
+    own, _ = await service.create_publish_job(
+        oss=FakeOss(), user_id="user-1", workspace_id="ws-1", file_asset_id="asset-private")
+    assert own.file_asset_id == "asset-private"
 
 
 @pytest.mark.asyncio

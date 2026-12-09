@@ -27,6 +27,7 @@
   "SESSION_QUOTA_EXCEEDED": "Conversations full ({{used}}/{{limit}}). Delete some old ones.",
   "CONCURRENT_AGENT_QUOTA_EXCEEDED": "Too many tasks running ({{used}}/{{limit}}). Please wait.",
   "CONTAINER_QUOTA_EXCEEDED": "Sandboxes full ({{used}}/{{limit}}). Release one.",
+  "STORAGE_QUOTA_EXCEEDED": "Storage is full. Delete files you no longer need, then upload again.",
   "DESKTOP_NOT_READY": "Your cloud desktop is not ready. Check setup progress; ordinary conversations can continue.",
   "SANDBOX_SUBSCRIPTION_REQUIRED": "An active paid plan is required to run tasks in the cloud desktop. A credit balance does not grant this access. Subscribe or renew in Billing, then continue the original task. Ordinary text chat remains available.",
   "runFailed": "The reply failed. Please try again.",

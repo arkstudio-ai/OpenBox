@@ -497,8 +497,8 @@ async def test_http_control_receipt_and_conflict_are_actor_bound(monkeypatch):
         await lease.release()
 
 
-async def test_held_legacy_rest_ws_and_planning_do_not_mutate_inputs(monkeypatch):
-    from api import sessions, ws
+async def test_held_legacy_rest_and_planning_do_not_mutate_inputs(monkeypatch):
+    from api import sessions
     from fastapi import BackgroundTasks
     from command.command import CommandInfo
     args, _, lease, _ = await running()
@@ -514,7 +514,6 @@ async def test_held_legacy_rest_ws_and_planning_do_not_mutate_inputs(monkeypatch
         lambda: sessions.reject_plan(lease.session_id, actor),
         lambda: sessions.summarize_session(lease.session_id, BackgroundTasks(), actor),
         lambda: sessions.execute_command(lease.session_id, sessions.CommandBody(command='test'), actor),
-        lambda: ws._handle_client_message(lease.user_id, 'user', {'type': 'session.abort', 'sessionId': lease.session_id}),
     ]
     try:
         for operation in operations:

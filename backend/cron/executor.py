@@ -122,12 +122,17 @@ async def _execute_cron_job(job: dict) -> dict:
         # 2. Create temporary session
         if temp_session_id is None:
             temp_session_id = await _create_temp_session(job, locale)
+        # The person's per-run limit, enforced by the paid tools themselves
+        # from the run's first step, whatever the model does first. The
+        # session cap is in CNY; a marketing template stores video credits.
+        from billing.credit_cap import set_cap
         if light_autopilot.is_light_autopilot(job):
-            # The person's per-run limit, enforced by the paid tools themselves.
-            from billing.credit_cap import set_cap
-            template = light_autopilot.LightAutopilotTemplate.model_validate(job["template"])
-            await set_cap(temp_session_id, template.credits_cap_per_run)
-            job = {**job, "task_prompt": light_autopilot.task_prompt(template)}
+            light_template = light_autopilot.LightAutopilotTemplate.model_validate(job["template"])
+            await set_cap(temp_session_id, light_template.credits_cap_per_run)
+            job = {**job, "task_prompt": light_autopilot.task_prompt(light_template)}
+        elif template is not None:
+            from billing.denomination import video_ratio
+            await set_cap(temp_session_id, template.credits_cap_per_run / video_ratio())
         temp_trace = trace.derive(source_session_id=temp_session_id) if trace is not None else None
         await _attach_temp_session(run_id, temp_session_id, temp_trace, job)
 

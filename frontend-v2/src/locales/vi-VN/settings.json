@@ -67,8 +67,7 @@
     "skillsHint": "Đã cài {{count}}",
     "mcp": "Máy chủ MCP",
     "mcpHint": "Đã kết nối {{count}}",
-    "mcpNone": "Chưa kết nối máy chủ MCP nào",
-    "permissionNote": "Quyền dùng công cụ được xác nhận từng thao tác trong cuộc trò chuyện; việc chặn thực tế do máy chủ thực hiện."
+    "mcpNone": "Chưa kết nối máy chủ MCP nào"
   },
   "browser": {
     "mode": {

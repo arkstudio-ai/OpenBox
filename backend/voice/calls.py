@@ -44,18 +44,36 @@ def _lock_key(user_id: str) -> str:
     return f"voice:lock:{user_id}"
 
 
-async def acquire_lock(user_id: str) -> bool:
-    """One call per user across workers: only the first increment owns the call."""
-    return await _cache().incr(_lock_key(user_id), ttl=LOCK_TTL_SECONDS) == 1
+def _owner_key(user_id: str) -> str:
+    return f"voice:lock:{user_id}:owner"
 
 
-async def renew_lock(user_id: str) -> None:
-    # An integer, so a racing INCR on Redis still counts instead of failing.
-    await _cache().set(_lock_key(user_id), 1, ttl=LOCK_TTL_SECONDS)
+async def acquire_lock(user_id: str, owner: str) -> bool:
+    """One call per user across workers: only the first increment owns the call, under the caller's token."""
+    cache = _cache()
+    if await cache.incr(_lock_key(user_id), ttl=LOCK_TTL_SECONDS) != 1:
+        return False
+    await cache.set(_owner_key(user_id), owner, ttl=LOCK_TTL_SECONDS)
+    return True
 
 
-async def release_lock(user_id: str) -> None:
-    await _cache().delete(_lock_key(user_id))
+async def renew_lock(user_id: str, owner: str) -> bool:
+    """Keep the call's lock; False when it lapsed and another call of the user holds it now."""
+    cache = _cache()
+    if await cache.get(_owner_key(user_id)) != owner:
+        return await acquire_lock(user_id, owner)
+    # The counter stays an integer, so a racing INCR on Redis still counts instead of failing.
+    await cache.set(_lock_key(user_id), 1, ttl=LOCK_TTL_SECONDS)
+    await cache.set(_owner_key(user_id), owner, ttl=LOCK_TTL_SECONDS)
+    return True
+
+
+async def release_lock(user_id: str, owner: str) -> None:
+    """Release the lock only while this call owns it: one that lapsed and was taken stays with its new call."""
+    cache = _cache()
+    if await cache.get(_owner_key(user_id)) == owner:
+        await cache.delete(_lock_key(user_id))
+        await cache.delete(_owner_key(user_id))
 
 
 def _now() -> datetime:

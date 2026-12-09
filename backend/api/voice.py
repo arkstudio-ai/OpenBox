@@ -9,6 +9,7 @@ import dataclasses
 import json
 import time
 from decimal import Decimal
+from uuid import uuid4
 from contextlib import aclosing, suppress
 
 import anyio
@@ -77,16 +78,17 @@ async def voice_websocket(websocket: WebSocket, ticket: str = Query(default=""))
     workspace_id, main_id = await main_session(access.user_id, access.workspace_id)
     if not workspace_id or not main_id:
         return await _close(websocket, 4404 if workspace_id else 4003)
-    if not await calls.acquire_lock(access.user_id):
+    lock = uuid4().hex
+    if not await calls.acquire_lock(access.user_id, lock):
         return await _close(websocket, 4009)
     try:
         try:
-            await _call(websocket, access, config, workspace_id, main_id)
+            await _call(websocket, access, config, workspace_id, main_id, lock)
         except BillingError:
             return await _close(websocket, 4029)  # out of credits (docs/VOICE_CALL_SPEC.md §5.5)
     finally:
         with anyio.CancelScope(shield=True):
-            await calls.release_lock(access.user_id)
+            await calls.release_lock(access.user_id, lock)
 
 
 class VoiceChoice(BaseModel):
@@ -125,7 +127,7 @@ async def choose_voice(body: VoiceChoice, current_user: dict = Depends(get_curre
         raise HTTPException(422, {"code": "VOICE_UNKNOWN", "message": "Pick one of the listed voices"})
 
 
-async def _call(websocket, access, config, workspace_id, main_id):
+async def _call(websocket, access, config, workspace_id, main_id, lock):
     """Start and meter one admitted call."""
     from core.device_locale import for_user, mobile_request_locale
     from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
@@ -296,12 +298,13 @@ async def _call(websocket, access, config, workspace_id, main_id):
                 from voice.view_context import session_hint
                 bridge.scope = dataclasses.replace(bridge.scope,
                     viewed_session_id=session_hint(payload.get("session_id")))
-                focused = await task_of_session(bridge.scope.viewed_session_id, user_id)
+                focused = await task_of_session(bridge.scope.viewed_session_id, user_id, workspace_id)
                 if focused is not None:
                     bridge.set_focus_task(focused)
             elif kind == "room":
                 # The task card's 盯现场 switch (VOICE_SEAM_PLAN §12.5): bind the call to that task's room, or leave.
-                target = await task_by_id(payload.get("task_id"), user_id) if payload.get("task_id") else None
+                target = (await task_by_id(payload.get("task_id"), user_id, workspace_id)
+                          if payload.get("task_id") else None)
                 if target is not None:
                     await bridge.enter_room(target)
                 elif not payload.get("task_id"):
@@ -358,7 +361,8 @@ async def _call(websocket, access, config, workspace_id, main_id):
                 bridge.emit(events.heartbeat(now - started))
             if now - renew >= LOCK_RENEW_SECONDS:
                 renew = now
-                await calls.renew_lock(user_id)
+                if not await calls.renew_lock(user_id, lock):
+                    log.warning("voice call=%s lock lapsed and another call of the user holds it", call_id)
             if now - progress >= calls.PROGRESS_SECONDS:
                 # What a dead worker's call is billed from (voice.calls.finish_stale).
                 progress = now
@@ -516,8 +520,8 @@ def _ending(task: asyncio.Task, call_id: str) -> CallEnded:
     return CallEnded("error", close=1011, error="internal")
 
 
-async def task_by_id(task_id, user_id: str) -> dict | None:
-    """The user's own task by id, as a room binding; None for anything else."""
+async def task_by_id(task_id, user_id: str, workspace_id: str) -> dict | None:
+    """The user's own task of the call's workspace by id, as a room binding; None for anything else."""
     if not isinstance(task_id, str) or not task_id:
         return None
     from sqlalchemy import select
@@ -527,6 +531,7 @@ async def task_by_id(task_id, user_id: str) -> dict | None:
         async with get_db_session() as db:
             task = await db.scalar(select(AssistantTask).where(AssistantTask.id == task_id,
                                                                 AssistantTask.user_id == user_id,
+                                                                AssistantTask.workspace_id == workspace_id,
                                                                 AssistantTask.archived_at.is_(None)))
     except Exception as exc:
         log.warning("voice room lookup failed task=%s error=%s", task_id, type(exc).__name__)
@@ -534,8 +539,8 @@ async def task_by_id(task_id, user_id: str) -> dict | None:
     return {"task_id": task.id, "title": task.title, "session_id": task.execution_session_id} if task else None
 
 
-async def task_of_session(session_id: str | None, user_id: str) -> dict | None:
-    """The task whose room the user is looking at, if that page is a task's execution page."""
+async def task_of_session(session_id: str | None, user_id: str, workspace_id: str) -> dict | None:
+    """The task whose room the user is looking at, if that page is a task's execution page in this workspace."""
     if not session_id:
         return None
     from sqlalchemy import select
@@ -544,7 +549,8 @@ async def task_of_session(session_id: str | None, user_id: str) -> dict | None:
     try:
         async with get_db_session() as db:
             task = await db.scalar(select(AssistantTask).where(AssistantTask.execution_session_id == session_id,
-                                                                AssistantTask.user_id == user_id))
+                                                                AssistantTask.user_id == user_id,
+                                                                AssistantTask.workspace_id == workspace_id))
     except Exception as exc:  # a hint, never a reason to drop the call
         log.warning("voice focus lookup failed session=%s error=%s", session_id, type(exc).__name__)
         return None

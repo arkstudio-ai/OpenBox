@@ -689,6 +689,50 @@ async def test_a_task_tree_accepts_no_more_subagents_at_work_than_its_limit(monk
 
 
 @pytest.mark.asyncio
+async def test_a_follow_up_counts_against_the_tree_capacity_like_a_spawn(monkeypatch):
+    """Two finished children followed up from one step's parallel calls: the second would exceed the limit."""
+    from agent.subagent_runtime import SubagentCapacityError
+    from core.config import get_config
+
+    async def finish(parent, activation):
+        claim = await claim_activation(activation.id, user_id=parent["user_id"])
+        lease = await reserve_run(activation.child_session_id, parent["user_id"],
+                                  trigger_message_id=activation.child_trigger_message_id)
+        assert await bind_claimed_activation(claim, lease)
+        await _add_answer(parent, activation, "done")
+        await lease.release(session_status="idle")
+        await complete_activation_from_transcript(activation.id, child_run_id=lease.run_id,
+                                                  child_generation=lease.generation)
+
+    async def follow_up(parent, first, seq):
+        part = await _sibling_task_part(parent, seq)
+        return await accept_follow_up(
+            descriptor_id=first.descriptor_id, user_id=parent["user_id"],
+            parent_session_id=parent["session_id"], parent_message_id=part["message_id"],
+            parent_part_id=part["part_id"], parent_run_id=parent["lease"].run_id,
+            parent_generation=parent["lease"].generation, task_title="again", prompt="again",
+            authority_snapshot=_authority_snapshot())
+
+    monkeypatch.setattr(get_config(), "max_active_subagents_per_tree", 1)
+    parent = await _parent_tool(user_prefix="follow-capacity")
+    try:
+        a = await _accept(parent)
+        await finish(parent, a)
+        b = await _accept(await _sibling_task_part(parent, 2))
+        await finish(parent, b)
+        await follow_up(parent, a, 3)
+        with pytest.raises(SubagentCapacityError, match="already has 1 subagents at work"):
+            await follow_up(parent, b, 4)
+        async with get_db_session() as db:
+            at_work = await db.scalar(select(func.count()).select_from(SubagentDescriptor).where(
+                SubagentDescriptor.root_session_id == parent["session_id"],
+                SubagentDescriptor.active_activation_id.is_not(None)))
+        assert at_work == 1
+    finally:
+        await parent["lease"].release(session_status="idle")
+
+
+@pytest.mark.asyncio
 async def test_continuable_follow_up_monotonically_persists_current_parent_boundary():
     parent = await _parent_tool(user_prefix="follow")
     current_parent = parent

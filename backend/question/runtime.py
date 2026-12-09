@@ -71,6 +71,9 @@ current_run: ContextVar[RunTicket | None] = ContextVar("question_current_run", d
 auxiliary_run: ContextVar[AuxiliaryTicket | None] = ContextVar("question_auxiliary_run", default=None)
 _verified: ContextVar[tuple[str, float] | None] = ContextVar("question_run_verified", default=None)
 _trace_run_started: OrderedDict[str, float] = OrderedDict()
+#: The recording identity each run's admission in this process stored, until the run binds it
+#: (:func:`get_run_trace`); None when the admission recorded no start.
+_run_traces: OrderedDict[str, object] = OrderedDict()
 _terminal_runs = _Recent()
 _finished_turns = _Recent()
 
@@ -365,23 +368,27 @@ def _discard_after_rollback(session, previous_transaction) -> None:
 
 
 async def get_run_trace(ticket: RunTicket):
-    """Load the accepted task identity; never infer it from the latest message."""
-    from agent.recording import enabled, parse_identity
-    if not enabled(ticket.user_id):
-        return None
-    async with get_db_session() as db:
-        execution = await db.get(SessionExecution, ticket.session_id)
-        if (execution is None or execution.user_id != ticket.user_id
-                or not execution.trace_context):
-            return None
-        context = parse_identity(execution.trace_context)
-        if context is None or context.run_id != ticket.run_id or context.generation != ticket.generation:
-            return None
-        return context
+    """The task identity ``ticket``'s admission stored (:func:`start_run`); never inferred from the latest message.
+
+    The admission's transaction wrote it onto the execution row and kept it
+    for the run here once it committed, so binding it reads nothing.
+    """
+    from agent.recording import enabled
+    context = _run_traces.pop(ticket.run_id, None)
+    return context if enabled(ticket.user_id) else None
+
+
+def _remember_run_trace(run_id: str, context) -> None:
+    _run_traces[run_id] = context
+    _run_traces.move_to_end(run_id)
+    while len(_run_traces) > _RUN_STARTS_LIMIT:
+        # Admitted runs whose loop never bound its identity (a crash between the two).
+        _run_traces.popitem(last=False)
 
 
 async def _record_run_started(db, session, execution, ticket, *, origin: str):
-    from agent.recording import activity_identity as activity_context, current, markers, record
+    """Record the run's start; the identity it stored on ``execution``, or None when it recorded none."""
+    from agent.recording import activity_identity as activity_context, current, markers, parse_identity, record
     inherited = current()
     saved = execution.trace_context
     if inherited and inherited.user_id == ticket.user_id and (
@@ -391,7 +398,7 @@ async def _record_run_started(db, session, execution, ticket, *, origin: str):
         saved = {**markers(execution.trace_context), **inherited.to_dict()}
     context = await activity_context(db, ticket.user_id, ticket.session_id, saved=saved)
     if context is None:
-        return
+        return None
     old_run = context.run_id
     resumed = origin == "question"
     context = context.derive(run_id=ticket.run_id, generation=ticket.generation,
@@ -414,6 +421,7 @@ async def _record_run_started(db, session, execution, ticket, *, origin: str):
         "timing_source": "producer_monotonic",
     }, context=context, db=db, event_id=f"run_start:{ticket.run_id}")
     _remember_run_start(ticket.run_id)
+    return parse_identity(execution.trace_context)
 
 
 def _remember_run_start(run_id: str) -> None:
@@ -645,7 +653,8 @@ async def start_run(session_id: str, user_id: str, *, driver_lease,
         execution.next_attempt_at = None
         execution.updated_at = now()
         session.status = "busy"
-        await _record_run_started(db, session, execution, ticket, origin=origin)
+        trace = await _record_run_started(db, session, execution, ticket, origin=origin)
+        after_commit(db, lambda: _remember_run_trace(ticket.run_id, trace))
     await publish_status(session_id, user_id, "busy")
     return ticket
 

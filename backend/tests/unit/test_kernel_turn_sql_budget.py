@@ -84,12 +84,15 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # admission wrote, a run-end notice checks its recipient once, a Task hold
 # reads a Session without a Task in one statement, and plain reads (the
 # Session, kv_store, the next-step Inbox check, the publication check, the
-# Task hold) release their snapshot without a commit.
+# Task hold) release their snapshot without a commit. Lowered 2026-12-09 by one
+# statement and one commit per recorded run: the run binds the recording
+# identity its admission stored instead of reading it back
+# (docs/plans/v2-review7-fixes.md, Q3).
 BUDGET = {
     ("baseline", "text"): (160, 28),
     ("baseline", "tool"): (254, 50),
-    ("production", "text"): (199, 36),
-    ("production", "tool"): (294, 59),
+    ("production", "text"): (198, 35),
+    ("production", "tool"): (293, 58),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

@@ -63,7 +63,8 @@
     "skippedDeleted": "Đã xóa cả tệp",
     "unchanged_one": "{{count}} dòng không thay đổi",
     "unchanged_other": "{{count}} dòng không thay đổi",
-    "openInFiles": "Mở trong mục Tệp"
+    "openInFiles": "Mở trong mục Tệp",
+    "truncated": "Thay đổi quá lớn nên chỉ hiển thị một phần. Mở trong mục Tệp để xem toàn bộ."
   },
   "terminal": {
     "empty": "Không có sandbox đang chạy",

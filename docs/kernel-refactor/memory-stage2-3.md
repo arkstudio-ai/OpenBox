@@ -23,7 +23,7 @@
 | 本轮读取范围 `ReadScope` | `history: bool`、`reason: str`；`FULL_HISTORY`；`context_read_scope(contributions)` 取最窄的 | `loop._step_read_scope`，在 `_build_projected_llm_messages` 截历史的地方 | 硬门槛：有一个贡献不许带历史，这一步的每个请求都从最新的用户消息开始。读取失败时记忆给的是 `uncertain`，同样截断 | 无 | 记忆按 `read_policy` 给出 |
 | 隔离策略 `ContextIsolation` | `name`、`withheld: frozenset[str]`、`isolated(session) -> bool`；`context_isolated(session)`、`withheld_tools(session)` | `_assemble_step_tools`：去掉这一步和提示词名单里的 `withheld`，`_activate_tool_catalog` 同样去掉；`PromptRequest.memory_isolated` 和 `_build_system_prompt(memory_isolated=)` 取 `context_isolated`；`agent/suggestions.py` 决定建议要不要带账号身份 | 异常照原样到调用方 | 无 | `MemoryCleanup`：`memory.isolation` |
 | 临时输出 `TransientOutput` | `name`、`operation(tool, part)`（返回读取名或 None）、`guard(part, *, verified) -> dict`；`transient_operation`、`guard_transient_part` | `operation`：`session/event_append.py` 的 `strip_memory_text`（落库、读历史、SSE 都经过它）、`tool/batch.py` 和 `agent/nested_tool_runtime.py` 拒绝嵌套读取。`guard`：`loop._to_llm_messages` 的序列化守卫 | `operation` 抛异常按"是临时输出"处理（`"unknown"`，失败即关闭：剥离、拒绝）；`guard` 的异常照原样到调用方 | 无 | `MemoryCleanup`：`memory.transient_reads` |
-| 历史投影 `HistoryProjection` | `name`、`project(messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False)`、`needs_refresh(messages)`；`project_history`、`history_needs_refresh` | `project`：`_build_projected_llm_messages`（带本步的 `ctx`）、`agent/compaction.project_compaction_memory_view`（只带会话和用户）。`needs_refresh`：同一处，决定发送前要不要再重建一次 | 异常照原样到调用方。没有注册时消息原样返回，上一行的守卫照样把未复核的临时正文换成标记 | 投影自开事务 | `MemoryPlugin`：`memory.tool_projection` |
+| 历史投影 `HistoryProjection` | `name`、`project(messages, *, ctx=None, session_id=None, user_id=None, for_compaction=False)`、`needs_refresh(messages, *, ctx=None)`；`project_history`、`history_needs_refresh` | `project`：`_build_projected_llm_messages`（带本步的 `ctx`）、`agent/compaction.project_compaction_memory_view`（只带会话和用户）。`needs_refresh`：同一处，决定发送前要不要再重建一次。记忆投影只在请求带着本回合记忆工具读出的正文时要求重建；更早回合的结果只剩引用，一次运行只重读一次 | 异常照原样到调用方。没有注册时消息原样返回，上一行的守卫照样把未复核的临时正文换成标记 | 投影自开事务 | `MemoryPlugin`：`memory.tool_projection` |
 | 事务参与者 `SettlementParticipant` | `name`、`settled_locked(db, settlement: Settlement)`；`Settlement` 有 `session`（已锁的会话行）、`lease`、`result_message_id`、`inbox_rows`、`outcome`、`turn_completed`、`now`；`settle_participants_locked` | `agent/inbox.py` 的 `settle_claimed_inbox_items`，在它自己的事务里：Inbox 行已结算、助理的执行结果已记录之后，提交之前（原来调用 `record_completion_locked` 的位置） | 异常照原样到调用方，整个结算回滚（和原来一样） | 在调用方的事务里，只经 `db` 写 | `MemoryCleanup`：`memory.extraction_receipt` |
 
 `settle_claimed_inbox_items` 的关键字参数 `memory_success` 改名为 `turn_completed`（"一个完成了的逻辑回合"），内核的两处调用和三个测试文件跟着改。
@@ -70,6 +70,15 @@
 - 语义召回开的路径用 `test_memory_turn_context.py` 的三个真实循环用例覆盖，并在导出上对照过。
 
 不注册 `MemoryPlugin` 时的变化（插件边界本来的意思，不是开关）：第一段之后循环仍然直接做召回，现在召回跟着功能插件走；同一回合内对记忆工具结果的重新读取也跟着走，这时序列化守卫把这些结果换成"需要重新读取"的标记。
+
+### 哪些会话读记忆、哪些会话学（2026-12-10）
+
+规则在 [session_policy.py](../../backend/memory/session_policy.py)：
+
+- 读（召回、记忆工具、账号设置段）：`memory_isolated` 为假的会话，即标准记忆策略的会话；助理主会话按自己的范围读。隔离会话、助理执行会话和经 `/v1` 建的会话（`api_key_id`）不读。`/v1` 会话的输入由合作方的 API 调用方写，不是密钥所有人本人，所有人的个人记忆和设置不进那里（同[个人助理](../PERSONAL_ASSISTANT_DESIGN_V2.md) D4：个人记忆不自动进入别人看得到的会话）。
+- 学（抽取）：`memory_extraction_eligible`，只有本人输入的顶层会话：标准会话和助理主会话。Task 子会话、定时任务会话（有 `parent_id`）和 `/v1` 会话不学，结算时不写凭证。
+- "好的，我会记住"只在会学的会话里说：自动保存说明（提示词段落 410）只给顶层普通会话的 build、plan；`creator_context` 的 `write_memory` 在 Task 子会话和定时任务会话里回答"这里说的话不会存成记忆"（`status: not_saved`）。
+- 还没覆盖：`/v1` 会话派生的 Task 子会话和定时任务会话沿用父会话的 `memory_policy`（标准），仍会召回密钥所有人的记忆；所有人自己的会话也还能经语义召回的历史目录（`memory/readers.py`）和任务状态读取（`memory/retrieval.py` 的 `read_task_state`）看到 `/v1` 会话。前者要 `/v1` 建会话时用隔离策略或按会话谱系判断，后者要这两处和 `memory/policy.py` 读取会话的条件排除 `api_key_id`，分别归 API 和记忆读取策略决定。
 
 ## 迁移和游标表
 

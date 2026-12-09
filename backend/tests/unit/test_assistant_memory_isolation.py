@@ -95,3 +95,52 @@ def test_unknown_or_automated_role_user_text_is_not_human_extraction_evidence():
     assert jobs._user_sources([], messages, message_ids={message_id}, turn_id="t", branch_id="b", end_sequence=1) == []
     messages[message_id]["parts"][0]["origin"] = "assistant_delegation"
     assert jobs._user_sources([], messages, message_ids={message_id}, turn_id="t", branch_id="b", end_sequence=1) == []
+
+
+async def test_a_v1_session_neither_reads_nor_learns_the_key_owners_memory(monkeypatch):
+    from sqlalchemy import update
+    from memory.session_policy import memory_extraction_clause, memory_isolated
+    owner, _, workspace = await accounts()
+    partner = await create_session(user_id=owner, workspace_id=workspace)
+    async with get_db_session() as db:
+        await db.execute(update(Session).where(Session.id == partner.id).values(api_key_id="key-1"))
+    monkeypatch.setattr(jobs, "extraction_enabled", lambda *_: True)
+    ctx = ToolContext(session_id=partner.id, user_id=owner, workspace_id=workspace, project_id=partner.project_id)
+    # An API client writes its inputs, not the key's owner: no recall, no memory tools, no learning.
+    with pytest.raises(MemoryAccessDenied):
+        await require_context_memory(ctx)
+    assert (await execute_creator_context(CreatorContextArgs(action="get_user_context"), ctx)).metadata["blocked"]
+    async with get_db_session() as db:
+        row = await db.get(Session, partner.id)
+        assert memory_isolated(row) and not memory_extraction_eligible(row)
+        assert await db.scalar(select(func.count()).select_from(Session).where(
+            Session.id == partner.id, memory_extraction_clause())) == 0
+        assert await jobs.record_completion_locked(db, row, lease=SimpleNamespace(session_id=partner.id),
+                                                   result_message_id="missing", inbox_rows=[]) is None
+
+
+async def test_the_saving_promise_is_made_only_where_turns_are_learned_from(monkeypatch):
+    from agent.extensions import PromptRequest
+    from memory.plugin import AutomaticSavingGuidance
+    from memory.presentation import AUTOMATIC_SAVING_GUIDANCE
+    monkeypatch.setattr("memory.jobs.automatic_saving", lambda _user: True)
+    guidance = AutomaticSavingGuidance()
+
+    def request(**changes):
+        return PromptRequest(**{"agent_name": "build", "model_id": "test/model", "user_id": "u",
+                                "session_kind": "normal", "base_prompt": True, **changes})
+    assert await guidance.render(request()) == AUTOMATIC_SAVING_GUIDANCE
+    # A scheduled run, a frozen Task subagent and an isolated (or /v1) session learn nothing.
+    for changes in ({"session_kind": "cron"}, {"base_prompt": False}, {"memory_isolated": True}):
+        assert await guidance.render(request(**changes)) is None
+
+    owner, _, workspace = await accounts()
+    parent = await create_session(user_id=owner, workspace_id=workspace)
+    child = await create_session(user_id=owner, workspace_id=workspace, parent_id=parent.id)
+    replies = {}
+    for session in (parent, child):
+        ctx = ToolContext(session_id=session.id, user_id=owner, workspace_id=workspace, project_id=session.project_id)
+        result = await execute_creator_context(
+            CreatorContextArgs(action="write_memory", value={"summary": "我喜欢简短的中文回复"}), ctx)
+        replies[session.id] = (result.metadata["status"], "我会记住" in result.output)
+    assert replies == {parent.id: ("automatic_pending", True), child.id: ("not_saved", False)}

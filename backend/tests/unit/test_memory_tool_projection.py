@@ -196,6 +196,48 @@ async def test_forgotten_source_cannot_reenter_current_model_or_compaction(monke
         await lease.release(session_status="idle")
 
 
+async def test_a_run_rereads_an_earlier_turn_once_and_its_own_turn_for_every_request(monkeypatch):
+    from sqlalchemy import event
+    from db import base as database
+    from db.models.agent_driver import AgentDriverState
+    from memory.plugin import MemoryToolProjection
+    from memory.tool_projection import bind_earlier_turn_reads
+    seed = await seed_tools(monkeypatch)
+    _, source = await manual_memory(seed, BODY)
+    lease, ctx, messages, _, _ = await tool_history(seed, "memory_read_sources", tools.MemoryReadSourcesArgs(
+        sources=[{"source_id": source.id, "revision": source.source_revision}]))
+    statements = []
+
+    def count(*args):
+        statements.append(1)
+    projection = MemoryToolProjection()
+
+    async def request():
+        statements.clear()
+        view = await projection.project(messages, ctx=ctx)
+        return provider_input(view, verified=True), len(statements), projection.needs_refresh(view, ctx=ctx)
+    event.listen(database._engine.sync_engine, "before_cursor_execute", count)
+    try:
+        bind_earlier_turn_reads(ctx, {})  # what MemoryRecallRun does for each step of a run
+        for _ in range(2):
+            # This turn's text is re-read for every request, and again close to dispatch.
+            payload, reads, refresh = await request()
+            assert BODY in payload and reads and refresh
+        async with get_db_session() as db:
+            await db.execute(update(AgentDriverState).where(AgentDriverState.session_id == seed[3])
+                             .values(trigger_message_id="later-user-message"))
+        first, reads, refresh = await request()
+        assert BODY not in first and source.id in first and "previous_turn_citations_only" in first
+        assert reads and not refresh
+        # The rest of the run reuses the earlier turn's citations: no read at all.
+        assert await request() == (first, 0, False)
+        bind_earlier_turn_reads(ctx, {})  # the next run reads them once again
+        assert (await request())[1] == reads
+    finally:
+        event.remove(database._engine.sync_engine, "before_cursor_execute", count)
+        await lease.release(session_status="idle")
+
+
 async def test_corrected_memory_requires_new_exact_revision_read(monkeypatch):
     seed = await seed_tools(monkeypatch)
     memory, _ = await manual_memory(seed, BODY)

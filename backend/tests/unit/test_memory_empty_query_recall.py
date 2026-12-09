@@ -95,19 +95,21 @@ async def test_an_empty_query_skips_recall_and_sends_the_same_request(state, no_
         async with database.get_db_session() as db:
             return await db.scalar(select(func.count()).select_from(MemoryDebugRun))
 
-    # Before: the router is asked, the empty search fails the recall, on each of the two steps.
+    # Before: the router is asked and the empty search fails the recall. A
+    # failed recall is not run again for the rest of its turn, so the second
+    # step only repeats the notice.
     with monkeypatch.context() as before:
         before.setattr(recall_ahead, "nothing_to_recall", lambda *args: False, raising=False)
         failed = await _synthetic_turn(harness, "s3", monkeypatch)
     failures = [line for line in warnings if "Memory prefetch unavailable" in line]
-    assert len(failures) == 2 and "query must not be empty" in failures[0]
-    assert harness.routed == ["", ""] and await debug_runs() == 2
+    assert len(failures) == 1 and "query must not be empty" in failures[0]
+    assert harness.routed == [""] and await debug_runs() == 1
     warnings.clear()
 
     skipped = await _synthetic_turn(harness, "s1", monkeypatch)
     assert not [line for line in warnings if "Memory prefetch unavailable" in line]
-    assert harness.routed == ["", ""], "the router was asked again"
-    assert await debug_runs() == 2, "debug-run rows were written for the skipped recall"
+    assert harness.routed == [""], "the router was asked again"
+    assert await debug_runs() == 1, "debug-run rows were written for the skipped recall"
 
     assert len(skipped) == len(failed) == 2
     # A real failure is now disclosed (test_memory_legacy_read_failure); that block is all it adds.

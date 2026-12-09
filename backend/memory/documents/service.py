@@ -212,7 +212,7 @@ async def delete(*, user_id, workspace_id, document_id, store=None):
             await enqueue_source(db, source, config, operation="DELETE")
         from memory.wiki.service import invalidate_memory_dependencies
         # Any page citing these chunks stops serving their text immediately.
-        await invalidate_memory_dependencies(db, source_ids=source_ids, reason="document_deleted")
+        await invalidate_memory_dependencies(db, user_id=user_id, source_ids=source_ids, reason="document_deleted")
         pages = (await db.scalars(select(MemoryWikiPage).where(MemoryWikiPage.id.in_(page_ids)))).all() if page_ids else []
         for page in pages:
             published = page.status == "PUBLISHED"

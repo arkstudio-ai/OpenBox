@@ -75,13 +75,22 @@ class MemoryUseGuidance:
 
 
 class AutomaticSavingGuidance:
-    """Saving happens after every turn; a model "remember" call adds nothing."""
+    """Saving happens after every turn; a model "remember" call adds nothing.
+
+    It promises "我会记住" only where turns are learned from
+    (``memory.session_policy.memory_extraction_eligible``): a top-level normal
+    session. A scheduled run (``cron``) and a Task child (a frozen subagent or
+    a subagent preset, never the base prompt) are not; a ``/v1`` session is
+    memory-isolated.
+    """
 
     name = "memory.automatic_saving"
     order = 410
 
     async def render(self, request) -> str | None:
-        if request.memory_isolated or not request.user_id or request.agent_name not in PROMPT_AGENTS:
+        # The loop always states the kind; an assembly that does not is a plain chat's.
+        if (request.memory_isolated or not request.user_id or request.agent_name not in PROMPT_AGENTS
+                or request.session_kind not in (None, "normal") or not request.base_prompt):
             return None
         from memory.jobs import automatic_saving
         if not automatic_saving(request.user_id):
@@ -277,8 +286,9 @@ class MemorySettlement:
     """Records a completed turn's extraction receipt inside the settlement transaction (9.1 rule 3).
 
     ``memory.jobs.record_completion_locked`` marks a turn said while saving was
-    paused as never-to-extract in the same transaction, so a later recovery
-    pass never rebuilds it. Registered with the obligations: the receipt and
+    paused, or one that can never be extracted (no reply text, a revoked
+    scope), as never-to-extract in the same transaction, so a later recovery
+    pass never selects it again. Registered with the obligations: the receipt and
     its paused mark are written whether or not ``MemoryPlugin`` is registered,
     as before (the function checks the extraction flags itself).
     """
@@ -307,7 +317,11 @@ def _metadata(part):
 
 
 class MemoryToolProjection:
-    """Same-turn memory tool results re-read under current permissions; later turns keep citations only."""
+    """Same-turn memory tool results re-read under current permissions; later turns keep citations only.
+
+    A run re-reads an earlier turn's citations once (``MemoryRecallRun`` holds
+    them); the current turn's results are re-read for every request.
+    """
 
     name = "memory.tool_projection"
 
@@ -327,6 +341,12 @@ class MemoryToolProjection:
         )
 
     def needs_refresh(self, messages, *, ctx=None) -> bool:
+        # With the step's ctx: whether its latest projection re-read memory text
+        # of the current turn. An earlier turn's result keeps citations only,
+        # re-read once per run, and needs no second rebuild before dispatch.
+        if ctx is not None:
+            from memory.tool_projection import carries_turn_text
+            return carries_turn_text(ctx)
         return any(
             isinstance(_metadata(part), dict) and "transient_memory_refs" in _metadata(part)
             for message in messages for part in message.parts

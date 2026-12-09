@@ -182,8 +182,147 @@ async def test_recovery_still_recovers_a_successful_turn_without_a_receipt(monke
     assert (await _job(seed)).state == "PENDING"
 
 
+async def _finish_empty_turn(seed):
+    """A turn that settles successfully with "stop" but no reply text: never extractable."""
+    user_id, _workspace, _project, session_id = seed
+    await inbox.accept_inbox_item(session_id=session_id, user_id=user_id, delivery="followup",
+        prompt="我喜欢简短的中文回复", client_id=uuid4().hex, origin="human",
+        origin_ref={"actor_user_id": user_id, "entrypoint": "test_human_input"})
+    lease = await reserve_run(session_id, user_id)
+    fence = (session_id, lease.run_id, lease.generation)
+    batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+    assistant = await create_assistant_message(session_id, batch.receipts[0].message_id, model_id="test/model",
+                                               agent="build", user_id=user_id, run_fence=fence)
+    assistant.finish = "stop"
+    await update_message_info(assistant, user_id=user_id, run_fence=fence)
+    await inbox.settle_claimed_inbox_items(lease, result_message_id=assistant.id, outcome="succeeded",
+                                           turn_completed=True)
+    await lease.release(session_status="idle")
+
+
+async def _jobs_by_state(seed) -> dict:
+    async with get_db_session() as db:
+        rows = (await db.execute(select(MemoryExtractionJob.state, MemoryExtractionJob.last_error,
+                                        func.count()).where(MemoryExtractionJob.session_id == seed[3])
+                                 .group_by(MemoryExtractionJob.state, MemoryExtractionJob.last_error))).all()
+    return {(state, error): count for state, error, count in rows}
+
+
+async def _acl_hash_as_stored(db, session):
+    """How receipts stored before 2026-12-10 computed their authority hash, one read per row."""
+    from memory.policy import resolve_access_scope
+    from memory.session_policy import extraction_project_id
+    project_id = extraction_project_id(session)
+    await resolve_access_scope(db, user_id=session.user_id, workspace_id=session.workspace_id, project_id=project_id)
+    user = await db.get(User, session.user_id)
+    workspace = await db.get(Workspace, session.workspace_id)
+    member = await db.get(WorkspaceMember, (session.workspace_id, session.user_id))
+    authority = {"user": [user.id, user.is_active, user.is_deleted, user.updated_at],
+                 "workspace": [workspace.id, workspace.is_deleted, workspace.updated_at],
+                 "member": [member.role, member.status, member.updated_at]}
+    if project_id is None:
+        authority["session"] = [session.id, session.user_id, session.workspace_id, session.kind, session.parent_id]
+    else:
+        project = await db.get(Project, project_id)
+        authority["project"] = [project.id, project.user_id, project.workspace_id, project.is_deleted,
+                                project.updated_at]
+    return jobs._hash(authority)
+
+
 @pytest.mark.asyncio
-async def test_idle_worker_bounds_recovery_without_delaying_queue_claims(monkeypatch):
+@pytest.mark.parametrize("kind", ["normal", "assistant"])
+async def test_the_authority_hash_is_read_in_one_statement_and_matches_stored_receipts(monkeypatch, kind):
+    from sqlalchemy import event
+    from db import base as database
+    seed = await _seed(monkeypatch)
+    async with get_db_session() as db:
+        await db.execute(update(Session).where(Session.id == seed[3]).values(kind=kind))
+    statements = []
+
+    def count(*args):
+        statements.append(1)
+    async with get_db_session() as db:
+        session = await db.get(Session, seed[3])
+        stored = await _acl_hash_as_stored(db, session)
+    async with get_db_session() as db:
+        session = await db.get(Session, seed[3])
+        event.listen(database._engine.sync_engine, "before_cursor_execute", count)
+        try:
+            assert await jobs._acl_hash(db, session) == stored
+        finally:
+            event.remove(database._engine.sync_engine, "before_cursor_execute", count)
+    assert len(statements) == 1
+    async with get_db_session() as db:
+        await db.execute(update(WorkspaceMember).where(WorkspaceMember.user_id == seed[0]).values(role="member"))
+    async with get_db_session() as db:
+        # A changed authority row changes the hash, as before.
+        session = await db.get(Session, seed[3])
+        assert await jobs._acl_hash(db, session) == await _acl_hash_as_stored(db, session) != stored
+
+
+@pytest.mark.asyncio
+async def test_recovery_reaches_a_repair_behind_turns_that_cannot_be_extracted(monkeypatch):
+    seed = await _seed(monkeypatch)
+    async with get_db_session() as db:
+        await jobs._enroll_locked(db, seed[0], seed[1])
+    # Older than the repair: the scan reads settled turns oldest first, 100 at a time.
+    for _ in range(150):
+        await _finish_empty_turn(seed)
+    async def lost_receipt(*args, **kwargs):
+        return None
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "record_completion_locked", lost_receipt)
+        await _finish_turn(seed)
+    # Settlement recorded each empty turn as never-to-extract, so the first
+    # bounded pass goes straight to the turn whose receipt was lost.
+    assert await jobs.recover_extraction_jobs(limit=100) == 1
+    assert await _jobs_by_state(seed) == {("CANCELLED", "no_final_reply"): 150, ("PENDING", None): 1}
+    async with get_db_session() as db:
+        cursor = await db.get(MemoryExtractionCursor, (seed[3], "root", jobs.PIPELINE_VERSION))
+    assert cursor.completed_ordinal == 150
+
+
+@pytest.mark.asyncio
+async def test_a_turn_recovery_cannot_extract_is_recorded_once(monkeypatch):
+    seed = await _seed(monkeypatch)
+    async with get_db_session() as db:
+        await jobs._enroll_locked(db, seed[0], seed[1])
+    async def lost_receipt(*args, **kwargs):
+        return None
+    with monkeypatch.context() as patch:
+        # Settled before this fix: an unextractable turn left no receipt at all.
+        patch.setattr(jobs, "record_completion_locked", lost_receipt)
+        for _ in range(3):
+            await _finish_empty_turn(seed)
+    calls = []
+    original = jobs._create_completion_locked
+
+    async def counted(*args, **kwargs):
+        calls.append(kwargs["result_message_id"])
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(jobs, "_create_completion_locked", counted)
+    assert await jobs.recover_extraction_jobs() == 3
+    assert await jobs.recover_extraction_jobs() == 0
+    assert len(calls) == 3
+    assert await _jobs_by_state(seed) == {("CANCELLED", "no_final_reply"): 3}
+
+
+@pytest.mark.asyncio
+async def test_a_turn_settled_after_its_scope_was_revoked_is_recorded_never_to_extract(monkeypatch):
+    seed = await _seed(monkeypatch)
+    async with get_db_session() as db:
+        await db.execute(update(WorkspaceMember).where(WorkspaceMember.user_id == seed[0]).values(status="removed"))
+    await _finish_turn(seed)
+    assert await _jobs_by_state(seed) == {("CANCELLED", "scope_revoked"): 1}
+    async def forbidden(*args, **kwargs):
+        pytest.fail("A turn with a receipt is never selected by recovery again")
+    monkeypatch.setattr(jobs, "_create_completion_locked", forbidden)
+    assert await jobs.recover_extraction_jobs() == 0
+    assert await jobs.claim_job("worker", allowed_user_ids=[seed[0]]) is None
+
+
+@pytest.mark.asyncio
+async def test_idle_worker_only_claims_and_leaves_recovery_to_the_recovery_pass(monkeypatch):
     from types import SimpleNamespace
     from memory import extraction
     now, recovered, claimed = [0.0], [], []
@@ -192,13 +331,15 @@ async def test_idle_worker_bounds_recovery_without_delaying_queue_claims(monkeyp
     async def claim(*args, **kwargs):
         claimed.append(now[0])
     monkeypatch.setattr(extraction, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    monkeypatch.setattr(extraction, "recover_extraction_jobs", recover)
+    # One schedule: memory.plugin.ExtractionJobRecovery on the kernel's recovery pass.
+    monkeypatch.setattr(jobs, "recover_extraction_jobs", recover)
+    monkeypatch.setattr(extraction, "recover_extraction_jobs", recover, raising=False)
     monkeypatch.setattr(extraction, "claim_job", claim)
     worker = extraction.MemoryExtractionWorker(enabled=True, extractor=lambda _: None)
     for instant in (0.0, 1.0, 29.0, 30.0):
         now[0] = instant
         assert await worker.run_once() is None
-    assert recovered == [0.0, 30.0]
+    assert recovered == []
     assert claimed == [0.0, 1.0, 29.0, 30.0]
 
 

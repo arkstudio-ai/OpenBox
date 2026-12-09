@@ -288,8 +288,12 @@ async def enqueue_page_outbox(db, page, config, operation="UPSERT"):
         state.updated_at = instant
 
 
-async def invalidate_memory_dependencies(db, *, memory_ids=(), source_ids=(), reason="source_changed"):
-    """Called inside the source mutation transaction, before committing it."""
+async def invalidate_memory_dependencies(db, *, user_id: str, memory_ids=(), source_ids=(), reason="source_changed"):
+    """Called inside the source mutation transaction, before committing it.
+
+    ``user_id`` owns the memories and sources: only that user's pending
+    candidates can cite them.
+    """
     from memory.wiki.organization import invalidate_concepts
     await invalidate_concepts(db, memory_ids=memory_ids, source_ids=source_ids)
     clauses = []
@@ -309,7 +313,8 @@ async def invalidate_memory_dependencies(db, *, memory_ids=(), source_ids=(), re
         # Derived prose can contain the forgotten value; discard it immediately.
         page.body, page.paragraphs = None, []
         await enqueue_page_outbox(db, page, config, "DELETE")
-    candidates = list((await db.scalars(select(MemoryWikiCandidate).where(MemoryWikiCandidate.status == "PENDING"))).all())
+    candidates = list((await db.scalars(select(MemoryWikiCandidate).where(
+        MemoryWikiCandidate.user_id == user_id, MemoryWikiCandidate.status == "PENDING"))).all())
     for candidate in candidates:
         if ({item["id"] for item in candidate.memory_manifest} & set(memory_ids)
                 or {item["id"] for item in candidate.source_manifest} & set(source_ids)):

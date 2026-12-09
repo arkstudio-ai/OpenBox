@@ -94,12 +94,17 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # executes its conversation once (an input claim's steering expiry and hold
 # check, a release's steering expiry and convergence), and the run-end notice
 # reads the Task link and the video jobs in one statement (Q2,
-# tests/unit/test_assistant_task_lookups.py).
+# tests/unit/test_assistant_task_lookups.py). Lowered 2026-12-10 for the
+# production turns by 7 statements and 1 commit (R4): the recall and its
+# lasting background use the scope the recall resolved instead of resolving it
+# twice more (one in a transaction of its own), the extraction receipt reads
+# the authority it hashes in its scope check's statement (1 instead of 5), and
+# the receipt, its job and cursor share one reading of the database clock.
 BUDGET = {
     ("baseline", "text"): (154, 28),
     ("baseline", "tool"): (247, 50),
-    ("production", "text"): (192, 35),
-    ("production", "tool"): (286, 58),
+    ("production", "text"): (185, 34),
+    ("production", "tool"): (279, 57),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2
@@ -309,3 +314,73 @@ async def test_turn_sql_within_budget(scenario, kind, counted, no_network, monke
     if measured != budget:
         print(f"[kernel SQL budget] {scenario}/{kind} is below budget: lower BUDGET to {measured} "
               "in this change.")
+
+
+# A production text turn whose history holds a memory tool result of an
+# earlier turn (memory.plugin.MemoryToolProjection). The run re-reads that
+# result's citations once, then reuses them; only a result of the current
+# turn, which carries memory text, makes the kernel rebuild a request close
+# to dispatch (refresh_before_dispatch). Measured 2026-12-09 at 225/44 before
+# that (two builds per request, each re-reading the result); now the production
+# text turn plus the run's one re-read: the Session, scope and Driver check in
+# one transaction and the result's citations in another
+# (docs/plans/v2-review7-fixes.md, R2). Lowered 2026-12-10 with BUDGET (R4, N1, Q2, Q3).
+AFTER_MEMORY_READ_BUDGET = (189, 36)
+
+
+async def test_turn_after_an_earlier_memory_read(counted, no_network, monkeypatch):
+    from agent import loop
+    from memory.tools import _transient_boundary
+    from session.session import create_user_message, update_session
+    from tool.framework.tool import ToolResult, define_tool
+
+    harness = _harness(monkeypatch, "production")
+    await update_session("s1", user_id="u1", title="budget", model="openai/gpt-4o")
+
+    async def memory_search(args, ctx):
+        # Citations of records the user does not have: the re-read finds none.
+        references = [{"kind": "memory", "id": f"memory-{index}", "revision": 1} for index in range(3)]
+        refs = await _transient_boundary(ctx, "memory_search", references)
+        return ToolResult(title="memory_search", output="{}", metadata={"transient_memory_refs": refs})
+    harness.tools["memory_search"] = define_tool(
+        "memory_search", description="Search memory.", parameters=EchoArgs, execute=memory_search,
+        sandbox_required=False, persisted_metadata=frozenset({"transient_memory_refs"}))
+    calls = {"n": 0}
+
+    async def provider(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield {"type": "tool_call", "tool": "memory_search", "args": {"text": "偏好"}, "call_id": "call_memory"}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {}}
+        else:
+            yield {"type": "text_delta", "text": "好的，已收到。"}
+            yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(harness.processor, "stream_llm", provider)
+    builds = []
+    prepare = loop._prepare_provider_attempt
+
+    async def counted_prepare(*args, refresh_memory=True, **kwargs):
+        builds.append(refresh_memory)
+        return await prepare(*args, refresh_memory=refresh_memory, **kwargs)
+    monkeypatch.setattr(loop, "_prepare_provider_attempt", counted_prepare)
+
+    per_turn = []
+    for turn in range(1, WARMUP_TURNS + 2):
+        await create_user_message("s1", f"第 {turn} 轮：请简单回答。", model="openai/gpt-4o", user_id="u1")
+        statements, commits = counted.statements, counted.commits
+        builds.clear()
+        assert await harness.loop.run_loop("s1", user_id="u1") is not None
+        await settle_inbox_wake()
+        per_turn.append((counted.statements - statements, counted.commits - commits))
+    measured = per_turn[-1]
+    print(f"\n[kernel SQL budget] production/text after a memory read: per turn = {per_turn}; "
+          f"measured {measured}, budget {AFTER_MEMORY_READ_BUDGET}")
+    assert not no_network, f"the offline scenario tried to reach the network: {no_network}"
+    assert calls["n"] == WARMUP_TURNS + 2
+    # One request build for the turn's one model request: the earlier turn's
+    # citations need no second build before dispatch.
+    assert builds == [False], builds
+    assert measured[0] <= AFTER_MEMORY_READ_BUDGET[0] and measured[1] <= AFTER_MEMORY_READ_BUDGET[1], (
+        f"production text turn after a memory read: {measured}, budget {AFTER_MEMORY_READ_BUDGET}")
+    if measured != AFTER_MEMORY_READ_BUDGET:
+        print(f"[kernel SQL budget] lower AFTER_MEMORY_READ_BUDGET to {measured} in this change.")

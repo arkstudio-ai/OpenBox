@@ -331,6 +331,38 @@ async def test_a_failed_read_is_disclosed_and_fails_closed(semantic_loop):
     assert '"read_policy":"uncertain"' in _last_user(failed)
 
 
+@pytest.mark.parametrize("semantic", [False, True])
+async def test_a_failed_recall_is_not_run_again_for_the_rest_of_its_turn(monkeypatch, semantic):
+    from memory.turn_context import MemoryRecallRun
+    calls = []
+
+    async def failing_recall(inputs, *, session_id, turn_id, config):
+        calls.append(turn_id)
+        # e.g. routing answered (a model call), then a later read failed
+        raise RuntimeError("transient failure after routing")
+    monkeypatch.setattr("memory.recall_ahead.recall", failing_recall)
+    config = SimpleNamespace(memory=MemoryConfig(retrieval_v2=True, route_jev=True, semantic_recall=semantic))
+    session = SimpleNamespace(id="s1", kind="normal", memory_policy="standard", workspace_id="ws", project_id="p")
+
+    def turn_of(message_id):
+        message = SimpleNamespace(id=message_id, role="user", session_id="s1",
+                                  parts=[{"type": "text", "text": "我喜欢什么？"}])
+        return SimpleNamespace(config=config, session=session, user_message=message, history=[message],
+                               user_id="user", run_id="run", model_id="m", session_id="s1")
+    run = MemoryRecallRun("s1")
+    notices = []
+    for turn in (turn_of("turn-1"),) * 4 + (turn_of("turn-2"),):
+        run.prefetch(turn)
+        contribution = await run.contribute(SimpleNamespace(turn=turn, ctx=SimpleNamespace(_plugin_state={}), step=1))
+        contribution.render()
+        notices.append(contribution.bundle["status"] == "unavailable"
+                       and "The memory lookup was unavailable for this reply" in str(contribution.fragment))
+    run.close()
+    # Every step still tells the model the lookup failed; a new turn tries again.
+    assert calls == ["turn-1", "turn-2"]
+    assert notices == [True] * 5
+
+
 async def test_recall_rides_on_the_newest_message_and_is_never_replayed(semantic_loop):
     await semantic_loop("CANARY_THREE 第一句", "allowed")
     await semantic_loop("第二句", "allowed")

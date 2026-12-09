@@ -80,14 +80,12 @@ async def core_memory_candidates(db, scope, limit=CORE_CANDIDATE_POOL, *, includ
 
 
 async def _stable_background(scope, config, *, personal_only=False):
+    """The lasting background in ``scope``, which every caller has just resolved."""
     async with get_db_session() as db:
-        current = await resolve_access_scope(db, user_id=scope.user_id, workspace_id=scope.workspace_id,
-                                             project_id=scope.project_id,
-                                             include_all_projects=scope.include_all_projects)
-        ranked = await core_memory_candidates(db, current, include_style=config.enabled("semantic_recall", current.user_id),
+        ranked = await core_memory_candidates(db, scope, include_style=config.enabled("semantic_recall", scope.user_id),
                                              personal_only=personal_only)
         # Full authorization only for the ranked pool, never every memory.
-        docs = await authorized_documents(db, current, config, only={("memory", memory_id) for memory_id in ranked}) \
+        docs = await authorized_documents(db, scope, config, only={("memory", memory_id) for memory_id in ranked}) \
             if ranked else []
     return background_snapshot(ranked, docs, config)
 
@@ -131,11 +129,8 @@ async def run_memory_context(query, scope=None, config=None, *, user_id=None, wo
     if scope is None:
         async with get_db_session() as db:
             scope = await resolve_access_scope(db, user_id=user_id, workspace_id=workspace_id, project_id=project_id)
-    else:
-        async with get_db_session() as db:
-            scope = await resolve_access_scope(db, user_id=scope.user_id, workspace_id=scope.workspace_id,
-                                               project_id=scope.project_id,
-                                               include_all_projects=scope.include_all_projects)
+    # A given scope was resolved by the caller just before this call
+    # (memory.recall_ahead, the search and replay APIs); it is used as is.
     steps = steps or ["route", "retrieval"]
     if any(step not in {"route", "retrieval"} for step in steps):
         raise ValueError("Unsupported memory replay step")

@@ -19,7 +19,7 @@ from memory.jobs import (
     DEFAULT_LEASE_SECONDS, MAX_ATTEMPTS, PIPELINE_VERSION,
     ExtractionBaseRevisionChanged, ExtractionInput, ExtractionLeaseLost, ExtractionSourceInvalid,
     JobLease, claim_job, commit_extraction, extraction_enabled, fail_job,
-    read_extraction_input, recheck_extraction_input, recover_extraction_jobs, renew_job,
+    read_extraction_input, recheck_extraction_input, renew_job,
 )
 from memory.redaction import sensitive_kind
 
@@ -418,7 +418,6 @@ class MemoryExtractionWorker:
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._run_lock = asyncio.Lock()
-        self._next_recovery_at = 0.0
 
     @property
     def running(self) -> bool:
@@ -449,13 +448,9 @@ class MemoryExtractionWorker:
             return None
         async with self._run_lock:
             settings = self._settings()
-            # Crash recovery is a bounded maintenance pass, not a prerequisite
-            # for every pending extraction. Normal completed turns enqueue
-            # transactionally; scan for missing receipts
-            # at most once per interval, even when the work queue is empty.
-            if time.monotonic() >= self._next_recovery_at:
-                self._next_recovery_at = time.monotonic() + 30
-                await recover_extraction_jobs(limit=50)
+            # Completed turns enqueue in their settlement transaction; turns
+            # missing a receipt or job are repaired by the kernel's recovery
+            # pass (memory.plugin.ExtractionJobRecovery), not by this worker.
             lease_seconds = self.lease_seconds or getattr(settings, "worker_lease_seconds", DEFAULT_LEASE_SECONDS)
             max_attempts = self.max_attempts or getattr(settings, "max_attempts", MAX_ATTEMPTS)
             lease = await claim_job(self.owner, lease_seconds=lease_seconds, max_attempts=max_attempts,
@@ -572,7 +567,7 @@ class MemoryExtractionWorker:
                 raise
             except Exception as exc:
                 outcome = None
-                log.warning("Extraction recovery pass failed error_type=%s", type(exc).__name__)
+                log.warning("Extraction worker pass failed error_type=%s", type(exc).__name__)
             if outcome is not None:
                 continue
             interval = self.interval_seconds or getattr(self._settings(), "worker_interval_seconds", 2)

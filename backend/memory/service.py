@@ -691,7 +691,7 @@ async def enqueue_memory_outbox(db, row, operation="UPSERT"):
                 status="CANCELLED", last_error="memory_no_longer_eligible", updated_at=_now())
             .execution_options(synchronize_session=False))
     from memory.wiki.service import invalidate_memory_dependencies
-    await invalidate_memory_dependencies(db, memory_ids=[row.id], reason="memory_changed")
+    await invalidate_memory_dependencies(db, user_id=row.user_id, memory_ids=[row.id], reason="memory_changed")
     # A shared original can contain the forgotten/corrected fact alongside
     # other facts. Stop Wiki derivatives that cite that mixed original too.
     links = select(MemorySourceLink.source_id).where(MemorySourceLink.memory_id == row.id)
@@ -699,7 +699,8 @@ async def enqueue_memory_outbox(db, row, operation="UPSERT"):
         links = links.where(MemorySourceLink.revision == row.revision, MemorySourceLink.relation == "SUPERSEDED")
     unavailable_bodies = list((await db.scalars(links)).unique().all())
     if unavailable_bodies:
-        await invalidate_memory_dependencies(db, source_ids=unavailable_bodies, reason="source_body_suppressed")
+        await invalidate_memory_dependencies(db, user_id=row.user_id, source_ids=unavailable_bodies,
+                                             reason="source_body_suppressed")
     now = _now()
     generations = list((await db.scalars(select(MemoryIndexState.index_generation).where(
         MemoryIndexState.object_kind == "memory", MemoryIndexState.object_id == row.id,
@@ -1210,7 +1211,8 @@ async def forget_memory(*, user_id, workspace_id=None, memory_id, expected_revis
             source.source_metadata = {}
             source.acl_epoch += 1
             from memory.wiki.service import invalidate_memory_dependencies
-            await invalidate_memory_dependencies(db, source_ids=[source.id], reason="source_forgotten")
+            await invalidate_memory_dependencies(db, user_id=source.user_id, source_ids=[source.id],
+                                                 reason="source_forgotten")
             db.add(MemoryTombstone(id=ascending("source_tombstone"), object_kind="source", object_id=source.id,
                 revision=source.source_revision, user_id=source.user_id, workspace_id=source.workspace_id, project_id=source.project_id,
                 source_hash=source.content_hash, scope="SOURCE", purge_status="PENDING", deleted_at=_now()))

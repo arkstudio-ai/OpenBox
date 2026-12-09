@@ -180,16 +180,16 @@ async def test_stop_leaves_claimed_input_with_the_run_it_belongs_to(state, seen,
         await lease.release(session_status="idle")
 
 
-async def test_a_websocket_stop_cancels_queued_input_like_the_http_stop(state, seen, monkeypatch):
+async def test_stop_is_the_http_route_and_a_socket_message_cancels_nothing(state, monkeypatch):
     from agent import inbox
     from api.ws import _handle_client_message
 
     with monkeypatch.context() as held:
         held.setattr(inbox, "wake_inbox_session", AsyncMock(return_value=None))
         await api.send_message_async("s1", api.PromptBody(text="Make a poster", client_message_id="poster"), USER)
+    before = await _states()
 
+    # No client sends it; the socket's copy of Stop was removed.
     await _handle_client_message("u1", "user", {"type": "session.abort", "sessionId": "s1"})
 
-    assert await _states() == {"poster": "canceled"}
-    assert await inbox.resume_claimable_inbox_sessions() == []
-    assert not seen
+    assert await _states() == before and before["poster"] != "canceled"

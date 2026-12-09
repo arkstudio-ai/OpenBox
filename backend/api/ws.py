@@ -1,14 +1,16 @@
 """Main WebSocket endpoint — replaces SSE for real-time bidirectional communication.
 
 Server → Client: session events, message deltas, tool status, permission/question requests
-Client → Server: permission replies, question replies, abort, build trigger
+Client → Server: question replies, build trigger. Stop goes through the HTTP route.
 """
 import asyncio
 import json
 from asyncio import QueueEmpty
+from time import monotonic
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, Query
 
+from auth import socket_access
 from auth.ticket import consume_ticket
 from auth.middleware import is_auth_enabled
 from auth.socket_access import SocketAccess
@@ -22,6 +24,8 @@ router = APIRouter()
 CRITICAL_EVENT_TYPES = {"session.status", "session.finalizing", "session.error", "message.created"}
 BROADCAST_WHITELIST = {"build.progress", "build.complete", "build.error", "server.announcement"}
 ACTIVE_SESSION_STATUSES = {"busy", "retry", "compacting"}
+#: Session grants one socket keeps before expired ones are dropped.
+_READABLE_GRANTS = 256
 
 
 async def _has_active_agent_sessions(user_id: str) -> bool:
@@ -311,24 +315,6 @@ async def _handle_client_message(user_id: str, user_role: str, msg: dict):
         from question import question as q_mod
         await q_mod.reject(msg.get("id", ""), user_id=user_id)
 
-    elif msg_type == "session.abort":
-        session_id = msg.get("sessionId", "")
-        # The target's membership may differ from the socket's workspace.
-        # Ownership alone must not preserve control after target revocation.
-        from session.session import get_session
-        session = await get_session(session_id, user_id=user_id)
-        if session:
-            from session.session import get_session_in_workspace
-            session = await get_session_in_workspace(session_id, session.workspace_id, user_id=user_id)
-        if session:
-            # Same Stop as the HTTP route, so queued input is canceled here too.
-            # Nothing reads a reply on the socket: canceled echoes leave through
-            # agent.inbox.updated.
-            from api.sessions import stop_session
-            from assistant.session_control import StopBody
-            body = StopBody.model_validate({"task_control": msg.get("taskControl")})
-            await stop_session(session, user_id, body)
-
     elif msg_type == "build.start":
         if user_role != "admin":
             return
@@ -451,7 +437,7 @@ async def _receive_loop(ws: WebSocket, access: SocketAccess):
     try:
         while True:
             raw = await ws.receive_text()
-            user_role = await access.check()
+            user_role = await access.recent()
             try:
                 msg = json.loads(raw)
                 await _handle_client_message(access.user_id, user_role, msg)
@@ -465,17 +451,32 @@ async def _receive_loop(ws: WebSocket, access: SocketAccess):
 
 
 async def _send_loop(ws: WebSocket, send_queue: asyncio.Queue, *, access: SocketAccess):
-    """Serial send loop — takes events from queue and sends them one at a time."""
-    try:
-        while True:
-            event = await send_queue.get()
-            from session.public_events import public_event
-            projected = await public_event(access.user_id, event)
-            if projected is not None:
-                await access.check()
-                await ws.send_json(projected)
-    except Exception:
-        raise
+    """Serial send loop — takes events from queue and sends them one at a time.
+
+    Each event is authorized at egress, after any queueing delay: the socket's
+    membership and the readability of the session it names. A grant covers
+    ``RECHECK_SECONDS`` of later events, like ``SocketAccess.recent``; a session
+    the reader cannot open is read again for its next event.
+    """
+    from session.public_events import public_event
+
+    readable: dict[str, float] = {}  # session id -> end of its last grant
+    while True:
+        event = await send_queue.get()
+        data = event.get("data") or {}
+        session_id = data.get("sessionId") or data.get("session_id")
+        if session_id and readable.get(session_id, float("-inf")) <= monotonic():
+            started = monotonic()
+            # public_event filters and never rewrites, so a reused grant
+            # sends the event exactly as a fresh read would.
+            if await public_event(access.user_id, event) is None:
+                readable.pop(session_id, None)
+                continue
+            if len(readable) >= _READABLE_GRANTS:
+                readable = {key: until for key, until in readable.items() if until > started}
+            readable[session_id] = started + socket_access.RECHECK_SECONDS
+        await access.recent()
+        await ws.send_json(event)
 
 
 async def _heartbeat_loop(send_queue: asyncio.Queue):

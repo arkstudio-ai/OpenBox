@@ -13,6 +13,23 @@ from db.models.workspace import Workspace, WorkspaceMember
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 
 
+def freeze_frame_clock(monkeypatch):
+    """Hold the per-frame reuse window still; the returned call ends the current one.
+
+    Frames reuse an authority read for ``RECHECK_SECONDS``. Tests move this
+    clock instead of sleeping to show a revocation lands when the window ends.
+    """
+    from api import ws
+    from auth import socket_access
+    now = [1000.0]
+    for module in (socket_access, ws):
+        monkeypatch.setattr(module, "monotonic", lambda: now[0])
+
+    def expire():
+        now[0] += socket_access.RECHECK_SECONDS
+    return expire
+
+
 async def revoke(owner, workspace, change="membership"):
     async with get_db_session() as db:
         if change == "membership":
@@ -135,6 +152,7 @@ async def relay_fixture(monkeypatch, kind, *, before_resolve=None, authenticated
     browser, remote = BrowserSocket(), RemoteSocket()
     connected = asyncio.Event()
     resolutions = []
+    expire = freeze_frame_clock(monkeypatch)
     async def resolve(*args, **kwargs):
         resolutions.append((args, kwargs))
         if before_resolve:
@@ -158,7 +176,7 @@ async def relay_fixture(monkeypatch, kind, *, before_resolve=None, authenticated
         else:
             await module.dev_browser_ws_auto(browser, "test-ticket", "same-browser-client")
     return SimpleNamespace(owner=owner, workspace=workspace, browser=browser, remote=remote,
-                           connected=connected, resolutions=resolutions, route=route)
+                           connected=connected, resolutions=resolutions, route=route, expire=expire)
 
 
 @pytest.mark.parametrize("kind", ["terminal", "browser"])
@@ -175,6 +193,7 @@ async def test_open_relay_stops_next_frame_after_membership_revocation(monkeypat
         r.browser.inbound.put_nowait({"type": "websocket.receive", "text": "allowed-before"})
         assert await asyncio.wait_for(r.remote.sent.get(), 2) == "allowed-before"
         await revoke(r.owner, r.workspace)
+        r.expire()
         payload = b"SECRET-AFTER" if binary else "SECRET-AFTER"
         if direction == "ingress":
             r.browser.inbound.put_nowait({"type": "websocket.receive", "bytes" if binary else "text": payload})
@@ -216,6 +235,7 @@ async def test_outbound_relay_also_rechecks_subscription_before_sending_bytes(mo
         r.remote.inbound.put_nowait("before")
         assert await asyncio.wait_for(r.browser.outbound.get(), 2) == "before"
         paid = False
+        r.expire()
         r.remote.inbound.put_nowait("unpaid-output")
         await asyncio.wait_for(task, 2)
         assert r.browser.outbound.empty() and r.remote.closed.is_set()
@@ -226,6 +246,7 @@ async def test_outbound_relay_also_rechecks_subscription_before_sending_bytes(mo
 
 async def test_agent_ingress_uses_current_role_and_blocks_revoked_membership(monkeypatch):
     from api import ws
+    expire = freeze_frame_clock(monkeypatch)
     owner, _, workspace = await accounts()
     access = SocketAccess(owner, workspace, "web", None, True)
     received, sent = asyncio.Queue(), asyncio.Queue()
@@ -237,7 +258,8 @@ async def test_agent_ingress_uses_current_role_and_blocks_revoked_membership(mon
         sent.put_nowait('{"type":"build.start"}')
         assert await asyncio.wait_for(received.get(), 2) == (owner, "user", {"type": "build.start"})
         await revoke(owner, workspace)
-        sent.put_nowait('{"type":"session.abort"}')
+        expire()
+        sent.put_nowait('{"type":"build.start"}')
         with pytest.raises(HTTPException):
             await asyncio.wait_for(task, 2)
         assert received.empty()
@@ -302,6 +324,7 @@ async def test_extension_reconnect_keeps_the_new_socket_and_status_stays_in_its_
         await revoke(r.owner, r.workspace)
         with pytest.raises(HTTPException):
             await browser.get_status(actor)
+        r.expire()
         remote.inbound.put_nowait("do-not-forward")
         await asyncio.wait_for(second, 2)
         assert replacement.outbound.empty()
@@ -331,14 +354,50 @@ async def test_cancelled_relay_drains_its_pumps_and_closes_both_sides(monkeypatc
     assert r.remote.closed.is_set() and r.browser.closed
 
 
-async def test_revoked_session_workspace_cannot_be_aborted_via_another_valid_socket(monkeypatch):
-    from api.ws import _handle_client_message
+async def test_agent_egress_reads_authority_once_per_window_and_stops_when_it_ends(monkeypatch):
+    """Each event cost two SQL reads per connected socket; a window now costs two."""
+    from sqlalchemy import event as sql_event
+    from api.ws import _send_loop
+    from db.base import get_engine
     from session.session import create_session
-    from unittest.mock import AsyncMock
+    expire = freeze_frame_clock(monkeypatch)
     owner, _, workspace = await accounts()
-    session = await create_session(user_id=owner, workspace_id=workspace)
-    abort = AsyncMock()
-    monkeypatch.setattr("session.abort.abort_session_turn", abort)
-    await revoke(owner, workspace)
-    await _handle_client_message(owner, "user", {"type": "session.abort", "sessionId": session.id})
-    abort.assert_not_awaited()
+    chat = await create_session(user_id=owner, workspace_id=workspace)
+    access = SocketAccess(owner, workspace, "web", None, True)
+    queue, sent = asyncio.Queue(), asyncio.Queue()
+
+    class Socket:
+        async def send_json(self, data):
+            sent.put_nowait(data)
+
+    statements = []
+
+    def observe(_connection, _cursor, statement, *_):
+        statements.append(statement.split()[0].upper())
+
+    delta = {"type": "part.delta", "data": {"userId": owner, "sessionId": chat.id, "delta": "x"}}
+    engine = get_engine().sync_engine
+    sql_event.listen(engine, "before_cursor_execute", observe)
+    pump = asyncio.create_task(_send_loop(Socket(), queue, access=access))
+    try:
+        for _ in range(200):
+            queue.put_nowait(delta)
+        for _ in range(200):
+            assert await asyncio.wait_for(sent.get(), 2) == delta
+        assert statements == ["SELECT", "SELECT"]  # the session, then the socket's membership
+        expire()
+        queue.put_nowait(delta)
+        assert await asyncio.wait_for(sent.get(), 2) == delta
+        assert len(statements) == 4
+
+        await revoke(owner, workspace)
+        expire()
+        queue.put_nowait(delta)
+        queue.put_nowait({"type": "server.heartbeat", "data": {}})
+        with pytest.raises(HTTPException) as denied:
+            await asyncio.wait_for(pump, 2)
+        assert denied.value.status_code == 403 and sent.empty()
+    finally:
+        sql_event.remove(engine, "before_cursor_execute", observe)
+        pump.cancel()
+        await asyncio.gather(pump, return_exceptions=True)

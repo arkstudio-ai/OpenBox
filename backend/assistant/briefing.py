@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 
 from assistant.commands import _authority
 from assistant.policy import AssistantError
@@ -151,23 +151,49 @@ async def facts(*, user_id: str, workspace_id: str, main_id: str, hours: int = 2
     }
 
 
+def _due(zones, now):
+    """Rows whose local time has come and that have not had today's briefing.
+
+    Zones on the same local date and minute share one condition, so the SQL
+    stays as small as the set of distinct local clocks. A zone this host does
+    not know never matches. Returns the condition (None when no zone is
+    known) and each zone's local date.
+    """
+    clocks, today = {}, {}
+    for zone in zones:
+        try:
+            local = now.astimezone(ZoneInfo(zone))
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+        today[zone] = local.date().isoformat()
+        clocks.setdefault((today[zone], local.strftime("%H:%M")), []).append(zone)
+    if not clocks:
+        return None, today
+    return or_(*(and_(AssistantBriefing.time_zone.in_(group), AssistantBriefing.local_time <= minute,
+                      or_(AssistantBriefing.last_sent_on.is_(None), AssistantBriefing.last_sent_on != date))
+                 for (date, minute), group in clocks.items())), today
+
+
 async def dispatch_due_briefings(*, now=None, limit: int = 200) -> int:
-    """Queue today's briefing input for every user whose local time has come."""
+    """Queue today's briefing input for every user whose local time has come.
+
+    Due rows are chosen in SQL, at most ``limit`` a tick; a claimed row is no
+    longer due, so a backlog moves on one tick at a time.
+    """
     from agent.inbox import accept_inbox_item, schedule_inbox_wake
     from assistant import service
     now = now or _now()
     async with get_db_session() as db:
-        rows = list((await db.scalars(select(AssistantBriefing).where(AssistantBriefing.enabled.is_(True))
+        zones = (await db.scalars(select(AssistantBriefing.time_zone).where(
+            AssistantBriefing.enabled.is_(True)).distinct())).all()
+        due, today_in = _due(zones, now)
+        if due is None:
+            return 0
+        rows = list((await db.scalars(select(AssistantBriefing).where(AssistantBriefing.enabled.is_(True), due)
                                       .order_by(AssistantBriefing.id).limit(limit))).all())
     sent = 0
     for row in rows:
-        try:
-            local = now.astimezone(ZoneInfo(row.time_zone))
-        except (ZoneInfoNotFoundError, ValueError):
-            continue
-        today = local.date().isoformat()
-        if row.last_sent_on == today or local.strftime("%H:%M") < row.local_time:
-            continue
+        today = today_in[row.time_zone]
         async with get_db_session() as db:
             # One briefing per local day, even with several schedulers.
             claimed = await db.execute(update(AssistantBriefing).where(AssistantBriefing.id == row.id,

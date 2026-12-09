@@ -84,6 +84,37 @@ async def test_turning_it_on_after_todays_time_does_not_send_one_right_away():
     assert await briefing_inputs(main) == []
 
 
+async def test_every_due_briefing_is_queued_however_many_were_sent_before_it():
+    from db.models.user import User
+    from db.models.workspace import Workspace
+    today = MORNING.date().isoformat()
+    async with get_db_session() as db:
+        for index in range(450):
+            user, space = f"brief-user-{index:03d}", f"brief-space-{index:03d}"
+            db.add(User(id=user, username=user, role="user", is_active=True, failed_login_count=0,
+                        is_deleted=False, created_at=MORNING, updated_at=MORNING))
+            db.add(Workspace(id=space, name=space, owner_user_id=user, kind="personal", is_deleted=False,
+                             created_at=MORNING, updated_at=MORNING))
+            await db.flush()
+            # The first 200 by id were sent today; 250 still wait, one of them in another zone.
+            db.add(AssistantBriefing(id=f"briefing-{index:03d}", user_id=user, workspace_id=space,
+                enabled=True, local_time="08:30", time_zone="Europe/London" if index == 449 else "Asia/Shanghai",
+                last_sent_on=today if index < 200 else None, revision=1, created_at=MORNING, updated_at=MORNING))
+
+    async def waiting():
+        async with get_db_session() as db:
+            return {row.id for row in (await db.scalars(select(AssistantBriefing).where(
+                AssistantBriefing.last_sent_on.is_(None)))).all()}
+
+    # A tick takes at most 200 due rows; 08:30 has not come in London (02:00).
+    await briefing.dispatch_due_briefings(now=MORNING)
+    assert await waiting() == {"briefing-449"} | {f"briefing-{index:03d}" for index in range(400, 449)}
+    await briefing.dispatch_due_briefings(now=MORNING)
+    assert await waiting() == {"briefing-449"}
+    await briefing.dispatch_due_briefings(now=MORNING.replace(hour=8))  # 09:00 in London
+    assert await waiting() == set()
+
+
 async def test_the_briefing_reads_what_finished_waits_and_was_remembered():
     from tests.unit.test_assistant_results import result_ready
     from tests.unit.test_assistant_requests_v2 import ask_in

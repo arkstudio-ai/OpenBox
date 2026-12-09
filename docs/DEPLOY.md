@@ -17,6 +17,13 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
 5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
 
+## 2026-12-09 19:49 gw2 → `20261209-h3-queue-status-b1b27aeb`（backend）
+
+- `b1b27aeb` 修正制作页详情、历史列表和分镜卡的 H3 排队判断。制作接口返回 `status=working` 和 `queue_status=queued`，现有 App 继续轮询，分镜卡使用内置的「等待生成」文案。
+- 本次通过 107 项定向测试。基于当前生产镜像更新两个已校验的运行文件，前端与队列 Worker 保持原容器。生产候选和切换后的后端均通过排队、生成中和失败三个状态探针。
+- 持发布锁备份并校验 RDS 后，在活跃执行租约和语音通话为 0 时切换。登录配置接口在 19:49:29 至 19:49:46 的采样返回 502，19:49:49 恢复 200；首页采样均为 200。
+- 配置和 RDS 备份在 `/opt/openbox/releases/20261209-h3-queue-status-b1b27aeb/before-20261209T114738Z.v4PzDA/`。回退时持发布锁恢复备份的 `.env`，再单独重建 backend。
+
 ## 2026-12-09 19:16 gw2 → `20261209-h3-dual-8a406587`（backend / task-worker）
 
 - `8a406587` 接入秘塔和星海云的 MiniMax H3 独立队列。两条队列当前各 15 路，可用 `docker compose exec -T task-worker python -m task_queue queue-limit <队列名> [并发值]` 分别查看或调整。业务后端和独立 Worker 共用 RDS，队列和配置保存在 `openbox_tasks` schema。业务库 Alembic 版本仍为 `ct01a1b2c3d4`。

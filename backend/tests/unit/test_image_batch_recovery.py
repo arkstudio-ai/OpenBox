@@ -753,3 +753,162 @@ async def test_retry_reuses_unknown_receipt_until_a_new_human_input(fenced_image
         assert provider.await_count == 2
     finally:
         await lease.release(session_status="idle")
+
+
+async def test_seedream_unknown_outcome_settles_at_its_reserved_tier_on_reconcile(fenced_image_env, monkeypatch):
+    """The effect records the price tier at submit, so reconcile settles the hold instead of conflicting."""
+    from decimal import Decimal
+
+    import core.oss
+    from agent.effect_ledger import recover_effect_once
+    from billing import media
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.billing import ImageChargeReservation, UsageEvent
+
+    model = "doubao-seedream-5-0-pro-260628"
+    settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png", dedupe=False)
+    target = ProviderTarget("volcengine", model, "secret", "https://ark.test/api/v3", 60)
+    monkeypatch.setattr(fenced_image_env, "_configured_target", lambda: (target, settings))
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    user, lease, context = await _seed_image_run("seedream-tier")
+    ctx = context("part-seedream")
+    async with get_db_session() as db:
+        account = await lock_balance(db, ctx.workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = Decimal(100000)
+    data, uploaded = b"\x89PNG\r\n\x1a\nseedream", {}
+
+    class Oss:
+        async def get_object(self, key, **_kw):
+            return uploaded[key]
+
+    async def provider(*_args, **_kwargs):
+        return [data]
+
+    async def interrupted(_ctx, _oss, payload, *_args, reserved_asset):
+        uploaded[reserved_asset.oss_key] = payload
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(core.oss, "get_oss", Oss)
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    monkeypatch.setattr(fenced_image_env, "_store_output", interrupted)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await execute(ImageGenArgs(prompt="a poster", size="1024x1536"), ctx)
+        [effect], _ = await _effect_and_assets(user, [])
+    finally:
+        await lease.release(session_status="idle")
+    async with get_db_session() as db:
+        assert (await db.get(ImageChargeReservation, "image:part-seedream")).tier == "1k"
+
+    assert await recover_effect_once(effect.id) == "reconciled"
+    async with get_db_session() as db:
+        event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == "image:part-seedream"))
+        assert (event.status, event.credits) == ("charged", media.quote_image(model, 1, tier="1k").credits)
+        assert await db.get(ImageChargeReservation, "image:part-seedream") is None
+
+
+async def test_a_partly_delivered_call_charges_its_delivered_images_and_releases_the_rest(fenced_image_env, monkeypatch):
+    """The second upload fails, reconcile hands it to manual review, recovery charges only the first."""
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from agent.effect_ledger import recover_effect_once
+    from billing import media
+    from billing.image_charges import ImageChargeRecovery
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.billing import ImageChargeReservation, UsageEvent
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    user, lease, context = await _seed_image_run("image-partial")
+    ctx = context("part-partial")
+    async with get_db_session() as db:
+        account = await lock_balance(db, ctx.workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = Decimal(100000)
+    stored = fenced_image_env._store_output
+
+    async def second_upload_fails(*args, reserved_asset, **kwargs):
+        if args[7] == 2:  # the output's index
+            raise RuntimeError("OSS write failed")
+        return await stored(*args, reserved_asset=reserved_asset, **kwargs)
+
+    async def provider(*_args, **_kwargs):
+        return [b"\x89PNG\r\n\x1a\none", b"\x89PNG\r\n\x1a\ntwo"]
+
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    monkeypatch.setattr(fenced_image_env, "_store_output", second_upload_fails)
+    try:
+        result = await execute(ImageGenArgs(prompt="two chairs", n=2), ctx)
+        assert result.metadata["failure_code"] == "image_delivery_failed"
+        [effect], _ = await _effect_and_assets(user, [])
+    finally:
+        await lease.release(session_status="idle")
+    assert await recover_effect_once(effect.id) == "manual_review"
+    async with get_db_session() as db:
+        statuses = (await db.execute(select(FileAsset.status).where(FileAsset.user_id == user))).scalars().all()
+        assert sorted(statuses) == ["manual_review", "ready"]
+        hold = await db.get(ImageChargeReservation, "image:part-partial")
+        hold.check_after = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+    assert await ImageChargeRecovery().recover() == 1
+    assert await ImageChargeRecovery().recover() == 0
+    async with get_db_session() as db:
+        event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == "image:part-partial"))
+        assert (event.status, event.tokens["images"]) == ("charged", 1)
+        assert event.credits == media.quote_image("gpt-image-2", 1).credits
+        assert await db.get(ImageChargeReservation, "image:part-partial") is None
+        assert await media.workspace_in_flight(db, ctx.workspace_id) == 0
+
+
+@pytest.mark.parametrize("unresolved", ["transfer_failed", "outcome_unknown"])
+async def test_an_unresolved_output_holds_credits_only_until_the_hold_window(fenced_image_env, monkeypatch, unresolved):
+    """No reconcile settles the second output: within HOLD_WINDOW the hold counts, after it the first is charged."""
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from billing import credit_cap, media
+    from billing.denomination import video_ratio
+    from billing.image_charges import ImageChargeRecovery
+    from db.models.billing import ImageChargeReservation, UsageEvent
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    user, lease, context = await _seed_image_run(f"image-{unresolved}")
+    await lease.release(session_status="idle")
+    ctx = context("part-unresolved")
+    price = media.quote_image("gpt-image-2", 2)
+    await credit_cap.set_cap(ctx.session_id, Decimal(1000))
+    now = datetime.now(timezone.utc)
+    ids = [f"{unresolved}-1", f"{unresolved}-2"]
+    async with get_db_session() as db:
+        for asset_id, status in zip(ids, ("ready", unresolved)):
+            db.add(FileAsset(id=asset_id, user_id=user, workspace_id=ctx.workspace_id, session_id=ctx.session_id,
+                             name=f"{asset_id}.png", mime="image/png", size=100 if status == "ready" else 0,
+                             oss_key=f"assets/{user}/{asset_id}/{asset_id}.png", status=status, created_at=now))
+        db.add(ImageChargeReservation(
+            key="image:part-unresolved", workspace_id=ctx.workspace_id, user_id=user, session_id=ctx.session_id,
+            first_asset_id=ids[0], asset_ids=ids, model="gpt-image-2", tier=None, credits=price.credits,
+            credits_per_cny=video_ratio(), price={"model_id": price.model_id, "tier": price.tier,
+                                                  "snapshot": price.snapshot, "cost": None},
+            created_at=now - timedelta(minutes=5), check_after=now - timedelta(minutes=1)))
+
+    assert await ImageChargeRecovery().recover() == 0
+    async with get_db_session() as db:
+        assert await media.workspace_in_flight(db, ctx.workspace_id) == price.credits
+        assert await db.get(ImageChargeReservation, "image:part-unresolved") is not None
+    since = now - timedelta(hours=30)
+    assert (await credit_cap.spent_breakdown(ctx.session_id, since))[1] == price.credits / video_ratio()
+
+    async with get_db_session() as db:
+        hold = await db.get(ImageChargeReservation, "image:part-unresolved")
+        hold.created_at = now - media.HOLD_WINDOW - timedelta(hours=1)
+        hold.check_after = now - timedelta(minutes=1)
+    assert (await credit_cap.spent_breakdown(ctx.session_id, since))[1] == 0
+    assert await ImageChargeRecovery().recover() == 1
+    async with get_db_session() as db:
+        event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == "image:part-unresolved"))
+        assert (event.status, event.tokens["images"]) == ("charged", 1)
+        assert event.credits == media.quote_image("gpt-image-2", 1).credits
+        assert await db.get(ImageChargeReservation, "image:part-unresolved") is None

@@ -61,7 +61,9 @@ def parse_patch(patch: str) -> list[dict]:
     """
     if not isinstance(patch, str):
         raise ValueError("Patch must be text")
-    lines = patch.strip().splitlines()
+    # Lines end at "\n" (or "\r\n") only: str.splitlines also breaks at form
+    # feeds, U+2028 and other separators, which a file's lines may hold.
+    lines = [line.removesuffix("\r") for line in patch.strip().split("\n")]
     if not lines or lines[0] != "*** Begin Patch" or lines[-1] != "*** End Patch":
         raise ValueError("Patch requires Begin Patch and End Patch markers")
     operations = []

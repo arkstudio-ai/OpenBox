@@ -15,6 +15,11 @@ would collide with whatever repository the agent clones there itself.
 Sessions in one project share a directory, so they share a store, so they share
 one index file. Two concurrent `git add -A` runs against one index corrupt it;
 every command here is therefore serialised per store.
+
+Every operation is one shell request to the space. A snapshot's request also
+looks after the store: it creates the store (and its exclude file) when either
+is missing or stale, removes an index lock a killed command left behind, and,
+in the default store, prunes snapshots older than the revert window once a day.
 """
 import asyncio
 import re
@@ -40,6 +45,30 @@ EXCLUDE = [
     "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.zip", "*.tar", "*.gz",
 ]
 
+#: How long a snapshot of the default store stays restorable. Once a day a
+#: snapshot prunes objects older than this that no newer object, revert point
+#: or the store's index still uses. Bounded snapshots keep 7 days as well
+#: (snapshot/storage.py).
+REVERT_WINDOW_DAYS = 7
+
+#: Every command here runs with this timeout, and the Action Server kills a
+#: command's process group when it expires: a lock file older than that has
+#: no writer left.
+_COMMAND_TIMEOUT = 120
+_STALE_LOCK_MINUTES = _COMMAND_TIMEOUT // 60 + 1
+#: The daily prune is cut off after this; what it removed so far stays removed.
+_PRUNE_SECONDS = 20
+
+#: The full diff reads at most this much patch text from the space and keeps at
+#: most this many hunk lines of one file and of all files. Counts and statuses
+#: stay whole; an entry that lost lines says ``truncated``.
+DIFF_BYTES = 2 * 1024 * 1024
+FILE_LINES = 2000
+TOTAL_LINES = 10_000
+#: The line the space's filter ends a patch with when it stopped at DIFF_BYTES.
+#: No line of a unified diff starts with "#".
+_CUT = "#openbox-diff-truncated"
+
 #: A full SHA-1 or SHA-256 object id, as write-tree prints it. Ids are put into
 #: shell commands, so nothing else is accepted.
 _TREE_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -52,12 +81,10 @@ _REVERT_REFS = "refs/openbox-revert/"
 #: One lock per store, so two sessions in the same project cannot run git
 #: against the same index at once.
 _locks: dict[str, asyncio.Lock] = {}
-#: Stores already initialised this process; `git init` is idempotent but the
-#: round trip to the sandbox is not free.
-_ready: set[str] = set()
 
 
-def _is_tree_id(value: str | None) -> bool:
+def is_snapshot_id(value: str | None) -> bool:
+    """Whether ``value`` is a snapshot id: a full object id, nothing a shell could read otherwise."""
     return bool(value) and _TREE_ID.fullmatch(value) is not None
 
 
@@ -81,8 +108,9 @@ class Store:
     gitdir: str
     workdir: str
 
-    def git(self, args: str) -> str:
-        return f"git --git-dir={self.gitdir} --work-tree={self.workdir} {args}"
+    def git(self, *args: str) -> str:
+        """A git command against this store, every word quoted for the shell."""
+        return shlex.join(["git", f"--git-dir={self.gitdir}", f"--work-tree={self.workdir}", *args])
 
 
 async def _store(session_id: str) -> Store:
@@ -118,33 +146,61 @@ async def _open_space(session_id: str, user_id: str | None, what: str):
         return None
 
 
-async def _ensure_store(sandbox, store: Store) -> bool:
-    """Create the store and its exclude file. Idempotent."""
-    cache_key = (getattr(sandbox, "desktop_id", None) or getattr(sandbox, "base_url", None) or id(sandbox), store.gitdir)
-    if cache_key in _ready:
-        return True
-    # Migrated desktops grant the execution user directory ACLs; an inherited
-    # root-owned exclude file may only be readable. Replace the managed file
-    # atomically in its directory so old snapshot objects and ACLs stay intact.
-    excludes = shlex.quote("\n".join(EXCLUDE) + "\n")
+async def _run(sandbox, store: Store, script: str):
+    return await sandbox.execute(script, workdir=store.workdir, timeout=_COMMAND_TIMEOUT)
+
+
+def _create_script(store: Store) -> str:
+    """Shell that creates the store, or replaces its exclude file, when either is missing or stale.
+
+    It runs with every snapshot, so a store removed from the space (a disk
+    cleanup, a rebuilt desktop) comes back with the next one. Migrated desktops
+    grant the execution user directory ACLs; an inherited root-owned exclude
+    file may only be readable. The managed file is replaced atomically in its
+    directory so old snapshot objects and ACLs stay intact.
+    """
+    gitdir, workdir = shlex.quote(store.gitdir), shlex.quote(store.workdir)
     info = shlex.quote(store.gitdir + "/info")
-    script = (
-        f"mkdir -p {shlex.quote(store.gitdir)} {shlex.quote(store.workdir)} && "
-        f"git --git-dir={shlex.quote(store.gitdir)} init -q && mkdir -p {info} && "
-        f"cd {info} && if ! printf %s {excludes} | cmp -s - exclude; then "
-        f'tmp=$(mktemp .openbox-exclude.XXXXXX) && '
-        f'printf %s {excludes} > "$tmp" && mv -f "$tmp" exclude; fi'
-    )
-    try:
-        result = await sandbox.execute(script, workdir=store.workdir, timeout=60)
-    except Exception as e:
-        log.warning(f"Could not initialise snapshot store {store.gitdir}: {e}")
-        return False
-    if result.exit_code != 0:
-        log.warning(f"Snapshot store init failed: {result.stderr}")
-        return False
-    _ready.add(cache_key)
-    return True
+    excludes = shlex.quote("\n".join(EXCLUDE) + "\n")
+    current = f"[ -f {gitdir}/HEAD ] && printf %s {excludes} | cmp -s - {info}/exclude"
+    create = (f"mkdir -p {gitdir} {workdir} && git --git-dir={gitdir} init -q && mkdir -p {info} && "
+              f"cd {info} && tmp=$(mktemp .openbox-exclude.XXXXXX) && "
+              f'printf %s {excludes} > "$tmp" && mv -f "$tmp" exclude')
+    return f"if ! {{ {current}; }}; then ( {create} ) || exit 1; fi"
+
+
+def _ere(text: str) -> str:
+    return re.sub(r"([][.*+?^${}()|\\])", r"\\\1", text)
+
+
+def _unlock_script(store: Store) -> str:
+    """Shell that removes the store's index lock once no command can still hold it.
+
+    A command killed mid-write (its timeout, a cancelled request) leaves
+    index.lock, and every later snapshot of the project failed on it. The lock
+    goes only when no git process runs on this store and it is older than any
+    snapshot command may live; a missing pgrep keeps it.
+    """
+    lock = shlex.quote(store.gitdir + "/index.lock")
+    live = shlex.quote(f"^([^ ]*/)?git --git-dir={_ere(store.gitdir)}( |$)")
+    return (f"if [ -e {lock} ]; then pgrep -f -- {live} >/dev/null 2>&1; "
+            f"if [ $? -eq 1 ]; then find {lock} -mmin +{_STALE_LOCK_MINUTES} -exec rm -f {{}} +; fi; fi")
+
+
+def _prune_script(store: Store) -> str:
+    """Shell that prunes the default store once a day, before a snapshot.
+
+    The default store writes trees without refs, so nothing else ever removes
+    them. ``git prune`` keeps what refs (revert points), the index (the
+    project as last snapshotted) and objects newer than the window reach, and
+    removes the rest once it is older than the window. The marker is touched
+    first, so a prune cut off by its time limit is not retried until tomorrow.
+    """
+    marker = shlex.quote(store.gitdir + "/openbox-pruned")
+    prune = shlex.join(["git", f"--git-dir={store.gitdir}", "prune", f"--expire={REVERT_WINDOW_DAYS}.days.ago"])
+    return (f'if [ -z "$(find {marker} -mmin -1440 2>/dev/null)" ]; then touch {marker}; '
+            f"if command -v timeout >/dev/null 2>&1; then timeout {_PRUNE_SECONDS} {prune}; else {prune}; fi "
+            f">/dev/null 2>&1; fi")
 
 
 @dataclass
@@ -167,8 +223,6 @@ async def track(session_id: str, sandbox=None, user_id: str | None = None) -> st
     store = await _store(session_id)
     try:
         async with _lock(store.gitdir):
-            if not await _ensure_store(sandbox, store):
-                return None
             tree_hash = await _write_tree_locked(sandbox, store)
 
         if tree_hash:
@@ -186,15 +240,18 @@ async def _write_tree_locked(sandbox, store: Store) -> str | None:
     """Snapshot the work tree; the caller holds the store's lock."""
     # write-tree, not commit: the tree hash alone is enough to restore
     # from, and skipping the commit keeps the store free of a history
-    # nobody reads. Keep both commands in one remote request: a tunnel
+    # nobody reads. Keep every command in one remote request: a tunnel
     # can spend seconds establishing a new connection. && preserves
     # the rule that failed staging must not produce a snapshot. A space
     # whose storage is managed (``bounded_snapshots``, the sandbox's managed
-    # cache) keeps bounded code-only snapshots.
+    # cache) keeps bounded code-only snapshots, which trim themselves.
     from snapshot.storage import command as managed_snapshot_command
-    script = (managed_snapshot_command(store.gitdir, store.workdir) if getattr(sandbox, "bounded_snapshots", False)
-              else f"{store.git('add -A')} && {store.git('write-tree')}")
-    result = await sandbox.execute(script, workdir=store.workdir)
+    upkeep = f"{_create_script(store)}; {_unlock_script(store)}; "
+    if getattr(sandbox, "bounded_snapshots", False):
+        script = upkeep + managed_snapshot_command(store.gitdir, store.workdir)
+    else:
+        script = f"{upkeep}{_prune_script(store)}; {store.git('add', '-A')} && {store.git('write-tree')}"
+    result = await _run(sandbox, store, script)
     if result.exit_code != 0:
         log.warning(f"Snapshot staging/write-tree failed: {result.stderr}")
         return None
@@ -226,7 +283,7 @@ async def restore(
     Sessions in a project share the directory by design, so a revert is scoped
     to the project the same way an `undo` in a shared checkout would be.
     """
-    if not _is_tree_id(snapshot_id) or (newer is not None and not _is_tree_id(newer)):
+    if not is_snapshot_id(snapshot_id) or (newer is not None and not is_snapshot_id(newer)):
         return False
 
     if sandbox is None and (sandbox := await _open_space(session_id, user_id, "restore")) is None:
@@ -235,8 +292,6 @@ async def restore(
     store = await _store(session_id)
     try:
         async with _lock(store.gitdir):
-            if not await _ensure_store(sandbox, store):
-                return False
             if newer is None:
                 newer = await _write_tree_locked(sandbox, store)
                 if newer is None:
@@ -246,12 +301,13 @@ async def restore(
             # The index must hold ``newer`` for the two-tree switch; --reset
             # lets the switch overwrite edits made since. checkout-index then
             # forces every target file, as a plain restore always did.
-            for args in (f"read-tree {newer}", f"read-tree --reset -u {newer} {snapshot_id}",
-                         "checkout-index -a -f"):
-                result = await sandbox.execute(store.git(args), workdir=store.workdir)
-                if result.exit_code != 0:
-                    log.warning(f"git {args} failed: {result.stderr}")
-                    return False
+            result = await _run(sandbox, store, " && ".join((
+                store.git("read-tree", newer),
+                store.git("read-tree", "--reset", "-u", newer, snapshot_id),
+                store.git("checkout-index", "-a", "-f"))))
+            if result.exit_code != 0:
+                log.warning(f"Restoring {snapshot_id[:12]} failed: {result.stderr}")
+                return False
 
         log.info(f"Restored snapshot {snapshot_id[:12]} for session {session_id[:8]}")
         return True
@@ -285,21 +341,15 @@ async def save_revert_point(session_id: str, tree: str, sandbox, *, last_message
     both are kept or replaced together.
     """
     ref = _revert_ref(session_id)
-    if ref is None or not _is_tree_id(tree) or not _MESSAGE_ID.fullmatch(last_message_id or ""):
+    if ref is None or not is_snapshot_id(tree) or not _MESSAGE_ID.fullmatch(last_message_id or ""):
         return False
     store = await _store(session_id)
+    commit = store.git("-c", "user.name=OpenBox", "-c", "user.email=snapshot@openbox.invalid",
+                       "commit-tree", "--no-gpg-sign", tree, "-m", last_message_id)
+    script = f'commit=$({commit}) && {store.git("update-ref", ref)} "$commit" && printf %s "$commit"'
     async with _lock(store.gitdir):
-        if not await _ensure_store(sandbox, store):
-            return False
-        made = await sandbox.execute(store.git(
-            "-c user.name=OpenBox -c user.email=snapshot@openbox.invalid "
-            f"commit-tree --no-gpg-sign {tree} -m {last_message_id}"), workdir=store.workdir)
-        commit = (made.stdout or "").strip()
-        if made.exit_code != 0 or not _is_tree_id(commit):
-            log.warning(f"Could not save the revert point of {session_id}: {made.stderr}")
-            return False
-        result = await sandbox.execute(store.git(f"update-ref {ref} {commit}"), workdir=store.workdir)
-    if result.exit_code != 0:
+        result = await _run(sandbox, store, script)
+    if result.exit_code != 0 or not is_snapshot_id((result.stdout or "").strip()):
         log.warning(f"Could not save the revert point of {session_id}: {result.stderr}")
         return False
     return True
@@ -311,14 +361,14 @@ async def revert_point(session_id: str, sandbox) -> RevertPoint | None:
     if ref is None:
         return None
     store = await _store(session_id)
-    fields = shlex.quote("%(objectname) %(objecttype) %(tree) %(contents:subject)")
-    result = await sandbox.execute(store.git(f"for-each-ref --format={fields} {ref}"), workdir=store.workdir)
+    result = await _run(sandbox, store, store.git(
+        "for-each-ref", "--format=%(objectname) %(objecttype) %(tree) %(contents:subject)", ref))
     parts = (result.stdout or "").split()
-    if result.exit_code != 0 or not parts or not _is_tree_id(parts[0]):
+    if result.exit_code != 0 or not parts or not is_snapshot_id(parts[0]):
         return None
     if parts[1:] == ["tree"]:
         return RevertPoint(target=parts[0], tree=parts[0], last_message_id=None)
-    if (len(parts) == 4 and parts[1] == "commit" and _is_tree_id(parts[2])
+    if (len(parts) == 4 and parts[1] == "commit" and is_snapshot_id(parts[2])
             and _MESSAGE_ID.fullmatch(parts[3])):
         return RevertPoint(target=parts[0], tree=parts[2], last_message_id=parts[3])
     return None
@@ -327,22 +377,158 @@ async def revert_point(session_id: str, sandbox) -> RevertPoint | None:
 async def clear_revert_point(session_id: str, point: RevertPoint, sandbox) -> None:
     """Forget a spent revert point; a newer revert's point is left alone."""
     ref = _revert_ref(session_id)
-    if ref is None or not _is_tree_id(point.target):
+    if ref is None or not is_snapshot_id(point.target):
         return
     store = await _store(session_id)
     async with _lock(store.gitdir):
-        await sandbox.execute(store.git(f"update-ref -d {ref} {point.target}"), workdir=store.workdir)
+        await _run(sandbox, store, store.git("update-ref", "-d", ref, point.target))
+
+
+def _changes_command(store: Store, from_snapshot: str, to_snapshot: str) -> str:
+    """Every changed file's raw record (its status), then its line counts, NUL-separated."""
+    return store.git("diff-tree", "-r", "-z", "--no-renames", "--raw", "--numstat", from_snapshot, to_snapshot)
+
+
+def _full_diff_command(store: Store, from_snapshot: str, to_snapshot: str) -> str:
+    """The changed files, an empty field, then the unified diff cut at DIFF_BYTES.
+
+    The patch ignores the space's git configuration where it would change the
+    text (colour, external diff and textconv drivers, prefixes). awk passes it
+    through by whole lines and ends it with ``_CUT`` when it stopped early.
+    """
+    patch = store.git("diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                      "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", from_snapshot, to_snapshot)
+    cut = shlex.quote(f'{{ n += length($0) + 1; if (n > {int(DIFF_BYTES)}) {{ print "{_CUT}"; exit }} print }}')
+    return f"{_changes_command(store, from_snapshot, to_snapshot)} && printf '\\0' && {patch} | LC_ALL=C awk {cut}"
+
+
+_STATUS = {"A": "added", "D": "deleted"}
+
+
+def _read_changes(text: str) -> tuple[list[FileDiff], int]:
+    """The files of ``diff-tree -z --raw --numstat`` output, and where that output ends.
+
+    git prints every file's raw record (``:modes ids status``, then its path),
+    then every file's counts (``added<TAB>deleted<TAB>path``; ``-`` for a binary
+    file). An empty field ends the list before a patch.
+    """
+    statuses: dict[str, str] = {}
+    changes: list[FileDiff] = []
+    position = 0
+    while (end := text.find("\0", position)) >= 0:
+        field, position = text[position:end], end + 1
+        if not field:
+            break
+        if field.startswith(":"):
+            end = text.find("\0", position)
+            if end < 0:
+                break
+            statuses[text[position:end]] = field.rsplit(" ", 1)[-1][:1]
+            position = end + 1
+            continue
+        parts = field.split("\t", 2)
+        if len(parts) == 3:
+            added, deleted, path = parts
+            changes.append(FileDiff(path=path, additions=int(added) if added != "-" else 0,
+                                    deletions=int(deleted) if deleted != "-" else 0))
+    for change in changes:
+        change.status = _STATUS.get(statuses.get(change.path, ""), "modified")
+    return changes, position
+
+
+_HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _header_path(line: str) -> str | None:
+    """The path a ``diff --git a/P b/P`` header names; without renames both sides name the same one."""
+    rest = line[len("diff --git "):]
+    if rest.startswith('"'):
+        end = 1
+        while end < len(rest) and rest[end] != '"':
+            end += 2 if rest[end] == "\\" else 1
+        side = unquote_git_path(rest[:end + 1])
+    else:
+        side = rest[:(len(rest) - 1) // 2]
+        if rest[len(side) + 1:][2:] != side[2:]:
+            return None
+    return side[2:] if side.startswith("a/") else None
+
+
+def _read_patch(patch: str, file_lines: int, total_lines: int) -> tuple[dict[str, list[dict]], set[str], str | None]:
+    """The hunks of a unified diff by path, at most ``file_lines`` lines of a file and ``total_lines`` in all.
+
+    One pass: a line's numbers come from counters the hunk header starts, and a
+    hunk ends when its header's line counts are used up. Returns the hunks, the
+    paths that lost lines to a budget, and the path the patch ended in.
+    """
+    files: dict[str, list[dict]] = {}
+    short: set[str] = set()
+    path: str | None = None
+    hunk: dict | None = None
+    old_left = new_left = old_no = new_no = kept = 0
+    left = total_lines
+    for line in patch.removesuffix("\n").split("\n"):
+        if old_left > 0 or new_left > 0:
+            kind = line[:1]
+            if kind == "\\":
+                continue  # "\ No newline at end of file"
+            if kind == "+":
+                row = {"type": "add", "content": line[1:], "old_line": None, "new_line": new_no}
+                new_no, new_left = new_no + 1, new_left - 1
+            elif kind == "-":
+                row = {"type": "del", "content": line[1:], "old_line": old_no, "new_line": None}
+                old_no, old_left = old_no + 1, old_left - 1
+            elif kind == " " or not line:  # diff.suppressBlankEmpty prints a blank context line empty
+                row = {"type": "context", "content": line[1:], "old_line": old_no, "new_line": new_no}
+                old_no, new_no, old_left, new_left = old_no + 1, new_no + 1, old_left - 1, new_left - 1
+            else:
+                old_left = new_left = 0  # A short hunk: read the line as a header.
+                row = None
+            if row is not None:
+                if hunk is not None and kept < file_lines and left > 0:
+                    hunk["lines"].append(row)
+                    kept, left = kept + 1, left - 1
+                elif path is not None:
+                    short.add(path)
+                continue
+        if line.startswith("diff --git "):
+            path, hunk, kept = _header_path(line), None, 0
+            if path is not None:
+                files.setdefault(path, [])
+            continue
+        match = _HUNK.match(line) if path is not None else None
+        if match is None:
+            continue
+        old_no, old_left = int(match.group(1)), int(match.group(2) or 1)
+        new_no, new_left = int(match.group(3)), int(match.group(4) or 1)
+        hunk = None
+        if kept < file_lines and left > 0:
+            hunk = {"old_start": old_no, "old_count": old_left, "new_start": new_no, "new_count": new_left,
+                    "lines": []}
+            files[path].append(hunk)
+    return files, short, path
+
+
+def _read_full_diff(text: str) -> list[dict]:
+    """DiffEntry dicts from a ``_full_diff_command`` result; runs off the event loop."""
+    changes, end = _read_changes(text)
+    patch = text[end:]
+    cut = patch.endswith(_CUT + "\n")
+    hunks, short, last = _read_patch(patch[:-len(_CUT) - 1] if cut else patch, FILE_LINES, TOTAL_LINES)
+    if cut and last is not None:
+        short.add(last)
+    return [{
+        "path": change.path, "additions": change.additions, "deletions": change.deletions,
+        "status": change.status, "hunks": hunks.get(change.path) or [],
+        # A file the cut patch never reached lost all of its lines, if it had any.
+        "truncated": change.path in short or (cut and change.path not in hunks
+                                              and bool(change.additions or change.deletions)),
+    } for change in changes]
 
 
 async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[FileDiff]:
-    """Compute diff between two snapshots using git diff-tree.
-
-    Returns a list of FileDiff objects describing the changes.
-    """
-    if not from_snapshot or not to_snapshot:
-        return []
-
-    if from_snapshot == to_snapshot:
+    """The files changed between two snapshots, with line counts and status, in one request."""
+    if not is_snapshot_id(from_snapshot) or not is_snapshot_id(to_snapshot) or from_snapshot == to_snapshot:
         return []
 
     if sandbox is None and (sandbox := await _open_space(session_id, user_id, "diff")) is None:
@@ -350,60 +536,12 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
 
     store = await _store(session_id)
     try:
-        # Get diff stats between two tree objects
-        result = await sandbox.execute(
-            store.git(f"diff-tree --no-renames --numstat -z -r {from_snapshot} {to_snapshot}"),
-            workdir=store.workdir,
-        )
+        result = await _run(sandbox, store, _changes_command(store, from_snapshot, to_snapshot))
         if result.exit_code != 0:
             log.warning(f"git diff-tree failed: {result.stderr}")
             return []
-
-        diffs = []
-        for line in result.stdout.split("\0"):
-            if not line:
-                continue
-            parts = line.split("\t", 2)
-            if len(parts) < 3:
-                continue
-
-            additions_str, deletions_str, path = parts
-            additions = int(additions_str) if additions_str != "-" else 0
-            deletions = int(deletions_str) if deletions_str != "-" else 0
-
-            # Determine status
-            if additions > 0 and deletions == 0:
-                status = "added"
-            elif additions == 0 and deletions > 0:
-                status = "deleted"
-            else:
-                status = "modified"
-
-            diffs.append(FileDiff(
-                path=path,
-                additions=additions,
-                deletions=deletions,
-                status=status,
-            ))
-
-        # Also get file status (A/M/D) for more accurate status info
-        status_result = await sandbox.execute(
-            store.git(f"diff-tree --no-renames --name-status -z -r {from_snapshot} {to_snapshot}"),
-            workdir=store.workdir,
-        )
-        if status_result.exit_code == 0:
-            status_map = {}
-            fields = status_result.stdout.split("\0")
-            for index in range(0, len(fields) - 1, 2):
-                status_char, path = fields[index:index + 2]
-                status_map[path] = ("added" if status_char.startswith("A") else
-                                    "deleted" if status_char.startswith("D") else "modified")
-
-            for d in diffs:
-                if d.path in status_map:
-                    d.status = status_map[d.path]
-
-        return diffs
+        changes, _ = await asyncio.to_thread(_read_changes, result.stdout)
+        return changes
 
     except Exception as e:
         log.warning(f"Failed to compute diff: {e}")
@@ -411,11 +549,13 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
 
 
 async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[dict]:
-    """Compute full diff with hunks between two snapshots.
+    """Every changed file between two snapshots with its hunks, bounded, in one request.
 
-    Returns a list of DiffEntry-compatible dicts including hunks.
+    Returns DiffEntry-compatible dicts. Hunk lines stop at FILE_LINES per file
+    and TOTAL_LINES in all, and the patch read from the space at DIFF_BYTES; a
+    file that lost lines has ``truncated`` set, its counts and status stay whole.
     """
-    if not from_snapshot or not to_snapshot or from_snapshot == to_snapshot:
+    if not is_snapshot_id(from_snapshot) or not is_snapshot_id(to_snapshot) or from_snapshot == to_snapshot:
         return []
 
     if sandbox is None and (sandbox := await _open_space(session_id, user_id, "diff_full")) is None:
@@ -423,117 +563,12 @@ async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_
 
     store = await _store(session_id)
     try:
-        # Get unified diff
-        result = await sandbox.execute(
-            store.git(f"diff --no-renames {from_snapshot} {to_snapshot} --unified=3"),
-            workdir=store.workdir,
-        )
+        result = await _run(sandbox, store, _full_diff_command(store, from_snapshot, to_snapshot))
         if result.exit_code != 0:
-            # Fallback to basic diff
-            basic = await diff(from_snapshot, to_snapshot, sandbox, session_id)
-            return [
-                {"path": d.path, "additions": d.additions,
-                 "deletions": d.deletions, "status": d.status, "hunks": []}
-                for d in basic
-            ]
-
-        return _parse_unified_diff(result.stdout)
+            log.warning(f"git diff failed: {result.stderr}")
+            return []
+        return await asyncio.to_thread(_read_full_diff, result.stdout)
 
     except Exception as e:
         log.warning(f"Failed to compute full diff: {e}")
         return []
-
-
-def _parse_unified_diff(diff_text: str) -> list[dict]:
-    """Parse unified diff output into DiffEntry-compatible dicts."""
-    import re
-
-    entries = []
-    current_entry = None
-    current_hunk = None
-
-    for line in diff_text.split("\n"):
-        # New file diff header
-        if line.startswith("diff --git"):
-            if current_entry:
-                if current_hunk:
-                    current_entry["hunks"].append(current_hunk)
-                entries.append(current_entry)
-            current_entry = {
-                "path": "", "additions": 0, "deletions": 0,
-                "status": "modified", "hunks": [],
-            }
-            current_hunk = None
-            continue
-
-        if not current_entry:
-            continue
-
-        # File path from --- / +++ lines
-        if current_hunk is None and line.startswith(("--- ", "+++ ")):
-            # Git may append a tab separator after a path containing spaces;
-            # an actual tab in the filename itself is C-quoted as \\t.
-            marker, encoded = line[:3], line[4:].removesuffix("\t")
-            path = unquote_git_path(encoded)
-            if path == "/dev/null":
-                current_entry["status"] = "added" if marker == "---" else "deleted"
-            elif path.startswith(("a/", "b/")):
-                if marker == "+++" or not current_entry["path"]:
-                    current_entry["path"] = path[2:]
-            continue
-
-        # Hunk header
-        hunk_match = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
-        if hunk_match:
-            if current_hunk:
-                current_entry["hunks"].append(current_hunk)
-            current_hunk = {
-                "old_start": int(hunk_match.group(1)),
-                "old_count": int(hunk_match.group(2) or 1),
-                "new_start": int(hunk_match.group(3)),
-                "new_count": int(hunk_match.group(4) or 1),
-                "lines": [],
-            }
-            continue
-
-        if current_hunk is None:
-            continue
-
-        # Diff lines
-        if line.startswith("+"):
-            current_hunk["lines"].append({
-                "type": "add", "content": line[1:],
-                "old_line": None,
-                "new_line": current_hunk["new_start"] + sum(
-                    1 for l in current_hunk["lines"] if l["type"] in ("add", "context")
-                ),
-            })
-            current_entry["additions"] += 1
-        elif line.startswith("-"):
-            current_hunk["lines"].append({
-                "type": "del", "content": line[1:],
-                "old_line": current_hunk["old_start"] + sum(
-                    1 for l in current_hunk["lines"] if l["type"] in ("del", "context")
-                ),
-                "new_line": None,
-            })
-            current_entry["deletions"] += 1
-        elif line.startswith(" "):
-            old_line = current_hunk["old_start"] + sum(
-                1 for l in current_hunk["lines"] if l["type"] in ("del", "context")
-            )
-            new_line = current_hunk["new_start"] + sum(
-                1 for l in current_hunk["lines"] if l["type"] in ("add", "context")
-            )
-            current_hunk["lines"].append({
-                "type": "context", "content": line[1:],
-                "old_line": old_line, "new_line": new_line,
-            })
-
-    # Don't forget the last entry
-    if current_entry:
-        if current_hunk:
-            current_entry["hunks"].append(current_hunk)
-        entries.append(current_entry)
-
-    return entries

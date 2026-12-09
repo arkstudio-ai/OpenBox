@@ -50,7 +50,6 @@ async def _turn_with_snapshot(session_id: str, user_id: str, tree: str) -> str:
 def _restart_worker():
     """Forget everything a backend process keeps in memory about reverts."""
     import session.revert
-    snapshot._ready.clear()
     snapshot._locks.clear()
     return importlib.reload(session.revert)
 
@@ -182,7 +181,7 @@ async def test_a_revert_point_saved_as_a_bare_tree_is_read_but_not_undone(projec
     point = await snapshot.revert_point(session_id, sandbox)
     store = await snapshot._store(session_id)
     ref = snapshot._revert_ref(session_id)
-    assert (await _execute(store.git(f"update-ref {ref} {point.tree}"), workdir=store.workdir)).exit_code == 0
+    assert (await _execute(store.git("update-ref", ref, point.tree), workdir=store.workdir)).exit_code == 0
 
     assert await snapshot.revert_point(session_id, sandbox) == snapshot.RevertPoint(
         target=point.tree, tree=point.tree, last_message_id=None)
@@ -232,4 +231,134 @@ async def test_a_revert_waits_for_a_subagent_of_its_session(project):
     finally:
         await lease.release(session_status="idle")
     assert await unrevert(session_id, user_id=user_id) is True
+    assert (project / "helper.py").exists()
+
+
+async def _sibling(session_id: str, user_id: str) -> str:
+    """Another conversation in the same project: it works in the same directory."""
+    from datetime import datetime, timezone
+    from db.base import get_db_session
+    from db.models.session import Session
+    root = await get_session(session_id, user_id=user_id)
+    sibling = f"{session_id}_sibling"
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(Session(id=sibling, user_id=user_id, project_id=root.project_id, title="sibling",
+                       agent="general", model="openai/test", status="idle", token_usage={},
+                       tool_exposure_state={}, created_at=now, updated_at=now))
+    return sibling
+
+
+@pytest.mark.asyncio
+async def test_a_revert_waits_for_a_run_of_another_session_in_the_project(project):
+    """The project's sessions share one directory; a restore must not move files under any of their runs."""
+    from session.revert import RevertBusyError, revert_to_message, unrevert
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    sibling = await _sibling(session_id, user_id)
+
+    lease = await reserve_run(sibling, user_id)
+    try:
+        with pytest.raises(RevertBusyError):
+            await revert_to_message(session_id, message_id, user_id=user_id)
+        assert (project / "helper.py").exists()
+    finally:
+        await lease.release(session_status="idle")
+
+    assert await revert_to_message(session_id, message_id, user_id=user_id) is True
+    lease = await reserve_run(sibling, user_id)
+    try:
+        with pytest.raises(RevertBusyError):
+            await unrevert(session_id, user_id=user_id)
+        assert not (project / "helper.py").exists()
+    finally:
+        await lease.release(session_status="idle")
+    assert await unrevert(session_id, user_id=user_id) is True
+
+
+@pytest.mark.asyncio
+async def test_the_busy_check_holds_the_session_rows_through_the_restore(project, monkeypatch):
+    """Check-then-act: a run start locks its Session row first, so the revert keeps those rows locked until restored."""
+    from contextlib import asynccontextmanager
+    from sqlalchemy.dialects import postgresql
+    import db.base
+    from session.revert import revert_to_message, unrevert
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    await _sibling(session_id, user_id)  # a second row under the lock
+    events = []
+    opened = db.base.get_db_session
+
+    @asynccontextmanager
+    async def watched(*args, **kwargs):
+        async with opened(*args, **kwargs) as db_session:
+            execute = db_session.execute
+
+            async def recorded(statement, *a, **k):
+                sql = str(statement.compile(dialect=postgresql.dialect()))
+                if "FOR UPDATE" in sql:
+                    events.append(("lock", sql))
+                return await execute(statement, *a, **k)
+
+            db_session.execute = recorded
+            events.append(("open", kwargs.get("read_only", False)))
+            yield db_session
+        events.append(("close", kwargs.get("read_only", False)))
+
+    restore = snapshot.restore
+
+    async def restoring(*args, **kwargs):
+        events.append(("restore", None))
+        return await restore(*args, **kwargs)
+
+    monkeypatch.setattr(db.base, "get_db_session", watched)
+    monkeypatch.setattr(snapshot, "restore", restoring)
+
+    for undo in (False, True):
+        events.clear()
+        if undo:
+            assert await unrevert(session_id, user_id=user_id) is True
+        else:
+            assert await revert_to_message(session_id, message_id, user_id=user_id) is True
+        locks = [sql for kind, sql in events if kind == "lock"]
+        assert len(locks) == 1 and "FROM sessions" in locks[0] and locks[0].endswith("FOR UPDATE NOWAIT")
+        held = events.index(("lock", locks[0]))
+        assert ("open", True) in events[:held]
+        assert events.index(("restore", None)) > held
+        assert events.index(("close", True), held) > events.index(("restore", None))
+
+
+@pytest.mark.asyncio
+async def test_a_session_row_another_transaction_holds_reads_as_busy(project, monkeypatch):
+    """The lock does not wait: a run starting or writing holds its row, and waiting could deadlock with it."""
+    from contextlib import asynccontextmanager
+    from sqlalchemy.exc import OperationalError
+    import db.base
+    from session.revert import RevertBusyError, revert_to_message
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    opened = db.base.get_db_session
+
+    class LockNotAvailable(Exception):
+        sqlstate = "55P03"
+
+    @asynccontextmanager
+    async def contended(*args, **kwargs):
+        async with opened(*args, **kwargs) as db_session:
+            execute = db_session.execute
+
+            async def refuse_locks(statement, *a, **k):
+                if getattr(statement, "_for_update_arg", None) is not None:
+                    raise OperationalError("SELECT ... FOR UPDATE NOWAIT", {}, LockNotAvailable())
+                return await execute(statement, *a, **k)
+
+            db_session.execute = refuse_locks
+            yield db_session
+
+    monkeypatch.setattr(db.base, "get_db_session", contended)
+    with pytest.raises(RevertBusyError):
+        await revert_to_message(session_id, message_id, user_id=user_id)
     assert (project / "helper.py").exists()

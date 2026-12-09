@@ -120,7 +120,7 @@ async def read_world(monkeypatch):
 
 
 async def read(w, session_id, route, actor, *, full=False):
-    params = {"from_snapshot": "private-before", "to_snapshot": "private-after"} if route == "diff/step" else {}
+    params = {"from_snapshot": "be" * 20, "to_snapshot": "af" * 20} if route == "diff/step" else {}
     if route == "diff" and full:
         params["full"] = "true"
     return await w.api.get(f"/api/agent/session/{session_id}/{route}", params=params,
@@ -173,7 +173,7 @@ async def test_owner_read_routes_preserve_private_and_ordinary_positive_contract
         else:
             assert response.json()[0]["path"] == "diff-canary-" + target.id
             assert "private-diff-body-canary" in response.text
-            assert w.reads == [("diff_full", target.id, w.owner, "private-before", "private-after")]
+            assert w.reads == [("diff_full", target.id, w.owner, "be" * 20, "af" * 20)]
 
 
 @pytest.mark.parametrize("route", READ_ROUTES)
@@ -184,7 +184,7 @@ async def test_revoked_owner_read_routes_recheck_membership_before_downstream_re
     async with get_db_session() as db:
         (await db.get(WorkspaceMember, (w.workspace, w.owner))).status = "removed"
     w.reads.clear()
-    params = {"from_snapshot": "private-before", "to_snapshot": "private-after"} if route == "diff/step" else {}
+    params = {"from_snapshot": "be" * 20, "to_snapshot": "af" * 20} if route == "diff/step" else {}
     responses = [await w.api.get(f"/api/agent/session/{target}/{route}", headers=headers, params=params)
                  for target in (w.private.id, "session-unknown-" + uuid4().hex)]
     assert responses[0].status_code == responses[1].status_code == 403

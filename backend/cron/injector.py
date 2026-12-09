@@ -20,10 +20,13 @@ async def try_inject_result(run_id: str, job: dict, result_text: str) -> bool:
 
     While a turn is open (a run holds the session, or a card waits for its
     answer or to resume it), the result stays in cron_runs with
-    injected=False. The run that closes the turn appends it before the
-    session goes idle (flush_pending_cron_results, ``turn.stopping``).
+    injected=False. Whatever closes the turn appends it (cron/plugin.py
+    ``PendingResults``). Otherwise the session's queue goes now, in queue
+    order: a result queued behind the turn before this one is appended first,
+    and this one waits behind any that cannot go yet. ``result_text`` is the
+    summary the executor stored on the run, which is what is appended.
 
-    Returns True if injected immediately, False if queued.
+    Returns True once this run's result is in the session, False if queued.
     """
     session_id = job["session_id"]
     user_id = job["user_id"]
@@ -44,17 +47,26 @@ async def try_inject_result(run_id: str, job: dict, result_text: str) -> bool:
         log.info(f"Session {session_id} is {status}, queueing cron result {run_id}")
         return False
 
-    async with _result_trace(run_id, session_id, user_id):
-        return await _do_inject(run_id, job, result_text, session_id, user_id)
+    await flush_pending_cron_results(session_id, user_id)
+    from db.base import get_db_session
+    from db.models.cron import CronRun
+    async with get_db_session(read_only=True) as db:
+        run = await db.get(CronRun, run_id)
+        injected = bool(run is not None and run.injected)
+    if not injected:
+        log.info(f"Cron result {run_id} stays queued for session {session_id}")
+    return injected
 
 
 async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
-    """Flush all pending cron results into the session.
+    """Flush all pending cron results into the session, oldest first.
 
     Called by the run holding the session after its last step, before the
-    session goes idle (cron/plugin.py, ``turn.stopping``). A run that ends
-    waiting for an answer leaves them queued: the run that closes its turn
-    appends them. Returns number of results injected.
+    session goes idle (cron/plugin.py, ``turn.stopping``), once a turn no run
+    holds closed (``TurnClosed``), and for a result that finished while no
+    turn was open (``try_inject_result``). A run that ends waiting for an
+    answer leaves them queued: what closes its turn appends them. Returns
+    number of results injected.
     """
     from db.base import get_db_session
     from db.models.cron import CronRun, CronJob
@@ -137,6 +149,11 @@ async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
             if isinstance(e, RunRevoked):
                 raise
             log.error(f"Failed to inject cron result {run.id}: {e}")
+            if not isinstance(e, ValueError):
+                # It stays queued; a newer result does not overtake it.
+                # The injection refuses some for good (ValueError): they
+                # stay in run history only and the rest go on.
+                break
 
     return injected_count
 
@@ -144,44 +161,6 @@ async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-async def _do_inject(run_id: str, job: dict, result_text: str, session_id: str, user_id: str) -> bool:
-    """Actually inject the result messages into the session."""
-    job_name = job.get("name", "unnamed")
-    task_prompt = job.get("task_prompt", "")
-
-    try:
-        # Check overflow
-        await _check_and_compact_if_needed(session_id, user_id, job_name, result_text)
-
-        if not await _inject_messages(session_id, user_id, job["id"], job_name, task_prompt, result_text):
-            log.info(f"Session {session_id} has an open turn, queueing cron result {run_id}")
-            return False
-
-        # Mark as injected
-        await _mark_injected(run_id)
-
-        # Publish event
-        from bus import bus
-        from bus.events import CRON_JOB_INJECTED
-        bus.publish(CRON_JOB_INJECTED, {
-            "userId": user_id,
-            "sessionId": session_id,
-            "jobId": job["id"],
-            "runId": run_id,
-            "jobName": job_name,
-        })
-
-        log.info(f"Injected cron result {run_id} into session {session_id}")
-        return True
-
-    except Exception as e:
-        from agent.run_fence import RunRevoked
-        if isinstance(e, RunRevoked):
-            raise
-        log.error(f"Failed to inject cron result {run_id}: {e}")
-        return False
-
 
 async def _check_and_compact_if_needed(
     session_id: str, user_id: str, job_name: str, result_text: str

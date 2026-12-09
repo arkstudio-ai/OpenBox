@@ -2,7 +2,8 @@
 
 The chat-created schedule's confirmation card (cron/confirmation.py), the
 results queued while a turn was open in their Session (appended when the run
-that closes it stops, ``turn.stopping``), and the scheduler. The scheduler starts in
+that closes it stops, ``turn.stopping``, or once a turn no run holds closes,
+``observe`` of ``TurnClosed``), and the scheduler. The scheduler starts in
 ``startup``: its first pass replays jobs a stopped process missed, so it
 starts after the deployment checks and the sandbox reconcile (plugins
 registered before this one in backend/kernel_plugins.py) and before the
@@ -19,16 +20,28 @@ log = create_logger("cron.plugin")
 
 
 class PendingResults:
-    """Scheduled results that finished while a turn was open in their Session (``turn.stopping``).
+    """Scheduled results that finished while a turn was open in their Session.
 
-    ``try_inject_result`` leaves them queued in ``cron_runs``; the run that
-    closes the turn appends them before the Session goes idle. A run that
-    ends waiting for an answer leaves them queued (cron/injector.py).
+    ``try_inject_result`` leaves them queued in ``cron_runs``; whatever closes
+    the turn appends them, in queue order: the run that closes it, before the
+    Session goes idle (``turn.stopping``), or, when no run holds the Session,
+    the cancel, expiry, failed answer or recovery that closed it, once that
+    committed (``observe`` of ``TurnClosed``). A run that ends waiting for an
+    answer leaves them queued (cron/injector.py).
     """
 
     name = "cron.pending_results"
 
     async def stopping(self, session_id: str, user_id: str) -> None:
+        await self._flush(session_id, user_id)
+
+    async def observe(self, fact) -> None:
+        from agent.extensions import TurnClosed
+        if isinstance(fact, TurnClosed):
+            await self._flush(fact.session_id, fact.user_id)
+
+    @staticmethod
+    async def _flush(session_id: str, user_id: str) -> None:
         from cron.injector import flush_pending_cron_results
         flushed = await flush_pending_cron_results(session_id, user_id)
         if flushed:

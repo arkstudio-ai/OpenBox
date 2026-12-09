@@ -14,6 +14,7 @@ from assistant.commands import (
     ToolSource, _authority, _tool_source_locked, command_digest, task_locked, tool_command_key,
 )
 from assistant.policy import AssistantError, lock_actor, require_membership
+from assistant.scheduling import execution_task_locked
 from assistant.steering import ExpectedRun
 from core.identifier import generate_id
 from core.log import create_logger
@@ -196,10 +197,8 @@ async def converge_locked(db, task, execution):
 async def converge_session_locked(db, execution):
     # The owner already holds this Session. Descendant release is reconciled by
     # the bounded scanner so it never locks a parent while holding child Driver.
-    task = await db.scalar(select(AssistantTask).where(
-        AssistantTask.execution_session_id == execution.id, AssistantTask.user_id == execution.user_id,
-    ).with_for_update())
-    if task is not None:
+    task = await execution_task_locked(db, execution.id, lock=True)
+    if task is not None and task.user_id == execution.user_id:
         await converge_locked(db, task, execution)
 
 

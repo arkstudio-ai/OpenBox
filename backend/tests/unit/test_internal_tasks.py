@@ -50,6 +50,7 @@ async def test_concurrent_ticks_claim_one_execution(monkeypatch):
 
 async def test_failure_backoff_increases_and_suppresses_early_retry(monkeypatch):
     monkeypatch.setattr(internal_tasks, "_tasks", {})
+    monkeypatch.setattr(internal_tasks, "_not_before", {})
     name = f"backoff-{uuid.uuid4().hex}"
     calls = 0
 
@@ -78,6 +79,7 @@ async def test_failure_backoff_increases_and_suppresses_early_retry(monkeypatch)
             .where(InternalTaskState.name == name)
             .values(last_run_at=past, backoff_until=past)
         )
+    internal_tasks._not_before.clear()  # the same time passes for this process
     await internal_tasks.tick()
 
     async with get_db_session() as db:

@@ -27,7 +27,7 @@ async def submission_applied_locked(db, submission):
         run.status = "running"
 
 
-async def _finish_locked(db, run, *, status, result_id, now):
+async def _finish_locked(db, run, *, status, result_id, now, reason=None):
     if run.ended_at is not None:
         return
     job = await db.scalar(select(CronJob).where(CronJob.id == run.job_id).with_for_update())
@@ -37,8 +37,9 @@ async def _finish_locked(db, run, *, status, result_id, now):
     submission = await db.get(TaskSubmission, run.assistant_submission_id)
     command = await db.get(AssistantCommand, submission.command_id)
     result = {"status": status, "duration_ms": elapsed,
-              "error": "ASSISTANT_SCHEDULE_EXECUTION_FAILED" if status == "error" else None}
-    values, _ = job_result_values(job, result, now)
+              "error": "ASSISTANT_SCHEDULE_EXECUTION_FAILED" if status == "error" else reason}
+    # A manual run (keyed by its own command, not a fire time) leaves the schedule as it is.
+    values, _ = job_result_values(job, result, now, manual=run.assistant_slot == command.id)
     # An older execution must not undo a concurrently accepted reconfiguration
     # or restart a disabled schedule. Never apply legacy delete-after-run here.
     if job.revision != command.receipt["schedule_revision"] or not job.enabled:
@@ -88,6 +89,51 @@ async def task_canceled_locked(db, task, now):
         await _finish_locked(db, run, status="skipped", result_id=None, now=now)
 
 
+async def close_abandoned_runs(*, now=None):
+    """End runs whose Task conversation was deleted or archived; returns how many.
+
+    Neither reaches settlement: deleting a conversation settles none of its
+    input, and an archived Task records no result. Their runs hold no shared
+    slot (cron.records.executing); this frees the schedule's next slot.
+    """
+    from sqlalchemy import case, or_
+    from db.models.assistant import AssistantTask
+    from db.models.session import Session
+
+    now = now or datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        abandoned = (await db.execute(select(CronRun.id, case(
+                (Session.is_deleted.is_(True), "ASSISTANT_TASK_CONVERSATION_DELETED"),
+                else_="ASSISTANT_TASK_ARCHIVED"))
+            .join(AssistantTask, AssistantTask.id == CronRun.assistant_task_id)
+            .join(Session, Session.id == AssistantTask.execution_session_id)
+            .where(CronRun.ended_at.is_(None),
+                   or_(AssistantTask.archived_at.isnot(None), Session.is_deleted.is_(True))))).all()
+    closed = 0
+    for run_id, reason in abandoned:
+        try:
+            async with get_db_session() as db:
+                await begin_session_write(db)
+                run = await db.scalar(select(CronRun).where(CronRun.id == run_id,
+                                                           CronRun.ended_at.is_(None)).with_for_update())
+                if run is not None:
+                    await _finish_locked(db, run, status="skipped", result_id=None, now=now, reason=reason)
+                    closed += 1
+        except Exception:
+            log.exception("Abandoned schedule run close deferred run_id=%s", run_id)
+    return closed
+
+
+def _reschedule_locked(job, now):
+    """Move a schedule past a slot it will not run; a one-shot ends."""
+    schedule = schedule_from_dict(job.schedule)
+    job.next_run_at = apply_stagger(compute_next_run_at(schedule, now), schedule, job.id) if schedule else None
+    if job.next_run_at is None:
+        job.enabled = False
+        job.revision += 1
+    job.updated_at = now
+
+
 async def _dispatch_one(job_id, *, now):
     published = receipt = None
     async with get_db_session() as db:
@@ -106,24 +152,22 @@ async def _dispatch_one(job_id, *, now):
         due = as_aware_utc(job.next_run_at)
         if not job.enabled or job.running_at is not None or due is None or due > now:
             return False
+        # A slot is the schedule's fire time, whatever revision it was edited
+        # to since: an edit while the slot ran keeps next_run_at (the result
+        # may not overwrite the new revision), and must not run it again.
+        slot = command_digest({"job_id": job.id, "due_at": due.isoformat()})
+        if await db.scalar(select(AssistantCommand.id).where(AssistantCommand.actor_user_id == main.user_id,
+                AssistantCommand.workspace_id == main.workspace_id, AssistantCommand.assistant_session_id == main.id,
+                AssistantCommand.idempotency_key == slot)):
+            _reschedule_locked(job, now)
+            return False
         if not await has_run_capacity_locked(db, main.user_id, now):
             return False
         await validate_configuration(db, main, job)
         from core.config import get_config
         if now - due > timedelta(seconds=get_config().cron_missed_run_max_age_seconds):
-            schedule = schedule_from_dict(job.schedule)
-            job.next_run_at = apply_stagger(compute_next_run_at(schedule, now), schedule, job.id)
-            if job.next_run_at is None:
-                job.enabled = False
-                job.revision += 1
+            _reschedule_locked(job, now)
             job.last_error = "ASSISTANT_SCHEDULE_MISSED"
-            job.updated_at = now
-            return False
-        slot = command_digest({"job_id": job.id, "revision": job.revision, "due_at": due.isoformat()})
-        prior = await db.scalar(select(AssistantCommand).where(AssistantCommand.actor_user_id == main.user_id,
-            AssistantCommand.workspace_id == main.workspace_id, AssistantCommand.assistant_session_id == main.id,
-            AssistantCommand.idempotency_key == slot))
-        if prior:
             return False
         command = AssistantCommand(id=generate_id(), actor_user_id=main.user_id, workspace_id=main.workspace_id,
             assistant_session_id=main.id, idempotency_key=slot, action="schedule_run", target_type="schedule", target_id=job.id,
@@ -142,15 +186,22 @@ async def _dispatch_one(job_id, *, now):
 
 
 async def dispatch_due_schedules(*, now=None, limit=50):
+    from cron.records import RunCapacity
+
     now = now or datetime.now(timezone.utc)
     async with get_db_session() as db:
         jobs = list((await db.scalars(select(CronJob).where(CronJob.assistant_session_id.isnot(None),
             CronJob.is_deleted.is_(False), CronJob.enabled.is_(True), CronJob.next_run_at <= now,
             CronJob.running_at.is_(None)).order_by(CronJob.next_run_at, CronJob.id).limit(limit))).all())
+        capacity = await RunCapacity.read(db, now) if jobs else None
     dispatched = 0
     for selected in jobs:
+        if not capacity.has_room(selected.user_id):
+            continue  # stays due; the caps are looked at again next tick
         try:
-            dispatched += await _dispatch_one(selected.id, now=now)
+            if await _dispatch_one(selected.id, now=now):
+                dispatched += 1
+                capacity.took(selected.user_id)
         except (AssistantError, ValueError) as exc:
             # Authority/quotas are not infrastructure retries. Park exactly the
             # rejected version; a concurrent user update must remain untouched.

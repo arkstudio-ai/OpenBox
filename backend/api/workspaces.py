@@ -13,7 +13,7 @@ from auth.workspace import get_workspace
 from core.identifier import generate_id
 from db.base import get_db_session
 from db.models.user import User
-from db.models.workspace import WorkspaceInvitation, WorkspaceMember
+from db.models.workspace import Workspace, WorkspaceInvitation, WorkspaceMember
 from db.repository.user_repo import PgUserRepo
 from db.repository.workspace_repo import PgWorkspaceRepo
 
@@ -76,6 +76,14 @@ def _assert_manager(workspace: dict) -> None:
         raise _error(403, "WORKSPACE_ROLE_REQUIRED", "Owner or admin role required")
 
 
+async def _is_owner(db, workspace_id: str, user_id: str, member: WorkspaceMember | None = None) -> bool:
+    """The workspace record names its owner; a member row's role alone can be stale."""
+    if member is not None and member.role == "owner":
+        return True
+    return await db.scalar(select(Workspace.id).where(
+        Workspace.id == workspace_id, Workspace.owner_user_id == user_id)) is not None
+
+
 @router.get("")
 async def list_workspaces(current_user: dict = Depends(get_current_user)):
     user = await _user_repo.get(current_user["user_id"])
@@ -128,6 +136,10 @@ async def invite_member(
         created_at=now,
     )
     async with get_db_session() as db:
+        owner = await db.scalar(select(User).join(Workspace, Workspace.owner_user_id == User.id)
+                                .where(Workspace.id == workspace_id))
+        if owner is not None and body.target in {str(owner.username).lower(), str(owner.email or "").lower()}:
+            raise _error(409, "WORKSPACE_OWNER_IMMUTABLE", "The owner already belongs to this workspace")
         db.add(invitation)
     await record(
         current_user["user_id"],
@@ -181,17 +193,23 @@ async def accept_invitation(
             WorkspaceMember,
             (invitation.workspace_id, current_user["user_id"]),
         )
+        # An invitation never changes the owner's role (an invitation made
+        # before invites to the owner were refused could otherwise demote them).
+        owner = await _is_owner(db, invitation.workspace_id, current_user["user_id"], member)
         if member is None:
             member = WorkspaceMember(
                 workspace_id=invitation.workspace_id,
                 user_id=current_user["user_id"],
-                role=invitation.role,
+                role="owner" if owner else invitation.role,
                 status="active",
-                invited_by=invitation.created_by,
+                invited_by=None if owner else invitation.created_by,
                 created_at=now,
                 updated_at=now,
             )
             db.add(member)
+        elif owner:
+            if member.role != "owner" or member.status != "active":
+                member.role, member.status, member.updated_at = "owner", "active", now
         else:
             member.role = invitation.role
             member.status = "active"
@@ -229,7 +247,7 @@ async def change_member_role(
         member = await db.get(WorkspaceMember, (workspace_id, user_id))
         if member is None or member.status != "active":
             raise _error(404, "WORKSPACE_MEMBER_NOT_FOUND", "Member not found")
-        if member.role == "owner":
+        if await _is_owner(db, workspace_id, user_id, member):
             raise _error(409, "WORKSPACE_OWNER_IMMUTABLE", "Owner role cannot be changed")
         member.role = body.role
         member.updated_at = datetime.now(timezone.utc)
@@ -254,10 +272,12 @@ async def remove_member(
         member = await db.get(WorkspaceMember, (workspace_id, user_id))
         if member is None or member.status != "active":
             raise _error(404, "WORKSPACE_MEMBER_NOT_FOUND", "Member not found")
-        if member.role == "owner":
+        if await _is_owner(db, workspace_id, user_id, member):
             raise _error(409, "WORKSPACE_OWNER_IMMUTABLE", "Owner cannot be removed")
         member.status = "removed"
         member.updated_at = datetime.now(timezone.utc)
+        from cron.records import disable_jobs_without_membership
+        await disable_jobs_without_membership(db, user_id, workspace_id, member.updated_at)
     await record(
         current_user["user_id"], workspace_id, "workspace.remove_member",
         "workspace_member", user_id, None, request,

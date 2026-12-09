@@ -19,7 +19,8 @@ from core.identifier import ascending
 from db.base import get_db_session
 from db.models.memory import UserMemory
 from db.models.memory_v2 import MemoryIndexState, MemoryOutbox, MemoryRevision, MemorySource, MemorySourceLink, MemoryTombstone
-from memory.policy import MemoryAccessDenied, MemoryAccessScope, POLICY_VERSION, active_memory_predicates, resolve_access_scope
+from memory.policy import (MemoryAccessDenied, MemoryAccessScope, POLICY_VERSION, active_memory_predicates,
+                           project_in_workspace, resolve_access_scope)
 
 MAX_SUMMARY_CHARS = 2000
 PENDING_NOTE_TYPE = "PENDING_NOTE"
@@ -335,8 +336,7 @@ async def prefetch_source_facts(db, access: MemoryAccessScope, sources) -> None:
     if project_ids:
         from db.models.project import Project
         owned = set((await db.scalars(select(Project.id).where(Project.id.in_(project_ids),
-            Project.user_id == access.user_id, Project.workspace_id == access.workspace_id,
-            Project.is_deleted.is_(False)))).all())
+            *project_in_workspace(access.workspace_id)))).all())
         facts.projects.update({project_id: project_id in owned for project_id in project_ids})
     facts.covered.update(ids)
     native = [source for source in batch if source.source_kind == "native_voice_utterance"]
@@ -367,14 +367,15 @@ def _session_holds(session_project_id, session_kind, source) -> bool:
 
 
 async def _project_owned(db, access: MemoryAccessScope, project_id: str, facts: SourceFacts | None) -> bool:
-    # A resolved scope only ever names the actor's own, live projects.
+    # A resolved scope only ever names live projects of the actor's workspace
+    # (``memory.policy.project_in_workspace``), whoever created them.
     if project_id == access.project_id or project_id in access.project_ids:
         return True
     if facts is not None and project_id in facts.projects:
         return facts.projects[project_id]
     from db.models.project import Project
-    return await db.scalar(select(Project.id).where(Project.id == project_id, Project.user_id == access.user_id,
-        Project.workspace_id == access.workspace_id, Project.is_deleted.is_(False))) is not None
+    return await db.scalar(select(Project.id).where(
+        Project.id == project_id, *project_in_workspace(access.workspace_id))) is not None
 
 
 async def source_is_available(db, access: MemoryAccessScope, source: MemorySource) -> bool:

@@ -77,7 +77,7 @@ async def test_a_result_that_arrives_while_a_card_waits_follows_the_answered_tur
     card = await _ask(harness)
     await _cron_result()
 
-    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    assert await try_inject_result("cr1", JOB) is False
     assert not (await read(CronRun, "cr1")).injected
 
     await q.reply(card, [["Yes"]], "u1")
@@ -113,7 +113,7 @@ async def test_a_new_message_instead_of_the_answer_closes_the_turn_and_takes_the
     harness = loop_with_question
     await _ask(harness)
     await _cron_result()
-    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    assert await try_inject_result("cr1", JOB) is False
 
     await create_user_message("s1", "Never mind, do something else", user_id="u1")
     assert await harness.loop.run_loop("s1", "u1") is not None
@@ -133,11 +133,11 @@ async def test_a_result_waits_while_a_run_holds_the_session_whatever_its_status_
         (await db.get(Session, "s1")).status = "idle"
     await _cron_result()
     try:
-        assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+        assert await try_inject_result("cr1", JOB) is False
         assert not (await read(CronRun, "cr1")).injected
     finally:
         await lease.release(session_status="idle")
-    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is True
+    assert await try_inject_result("cr1", JOB) is True
 
 
 async def test_a_session_broken_before_this_fix_recovers_on_the_next_message(state, loop_with_question, monkeypatch):
@@ -193,7 +193,7 @@ async def test_stop_on_a_waiting_card_appends_the_result_queued_behind_it(state,
     from session.session import get_session
     await _ask(loop_with_question)
     await _cron_result("cr1")
-    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    assert await try_inject_result("cr1", JOB) is False
 
     await stop_session(await get_session("s1", user_id="u1"), "u1")
 
@@ -202,7 +202,7 @@ async def test_stop_on_a_waiting_card_appends_the_result_queued_behind_it(state,
     assert await _transcript() == ["user", "assistant", "cron user", "cron assistant"]
     # The next result follows it.
     await _cron_result("cr2")
-    assert await try_inject_result("cr2", JOB, "Daily report 2.") is True
+    assert await try_inject_result("cr2", JOB) is True
     assert await _cron_order() == ["cron:cr1", "cron:cr2"]
 
 
@@ -213,7 +213,7 @@ async def test_a_newer_result_never_overtakes_one_still_queued(state):
     await _cron_result("cr1")
     await _cron_result("cr2")
 
-    assert await try_inject_result("cr2", JOB, "Daily report 2.") is True
+    assert await try_inject_result("cr2", JOB) is True
 
     assert (await read(CronRun, "cr1")).injected
     assert await _cron_order() == ["cron:cr1", "cron:cr2"]
@@ -231,7 +231,7 @@ async def test_a_failed_append_keeps_the_newer_results_behind_it(state, monkeypa
             raise RuntimeError("database unavailable")
         return await commit(*args, **kwargs)
     monkeypatch.setattr(injector, "_commit_injection", first_unavailable)
-    assert await injector.try_inject_result("cr2", JOB, "Daily report 2.") is False
+    assert await injector.try_inject_result("cr2", JOB) is False
     assert not (await read(CronRun, "cr1")).injected and not (await read(CronRun, "cr2")).injected
 
     monkeypatch.setattr(injector, "_commit_injection", commit)
@@ -245,7 +245,7 @@ async def test_a_card_that_expires_appends_the_result_queued_behind_it(state, lo
     from question.continuation import expire_questions
     card = await _ask(loop_with_question)
     await _cron_result("cr1")
-    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    assert await try_inject_result("cr1", JOB) is False
     async with database.get_db_session() as db:
         await db.execute(update(QuestionCheckpoint).where(QuestionCheckpoint.id == card).values(
             expires_at=runtime.now() - timedelta(seconds=1)))
@@ -263,7 +263,7 @@ async def test_an_answer_whose_continuation_fails_appends_the_result_queued_behi
     from question import continuation
     card = await _ask(loop_with_question)
     await _cron_result("cr1")
-    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    assert await try_inject_result("cr1", JOB) is False
     await q.reply(card, [["Yes"]], "u1")
     generation = (await read(continuation.SessionExecution, "s1")).generation
 
@@ -285,7 +285,7 @@ async def test_a_result_queued_behind_a_run_that_died_is_appended_when_recovery_
     await lease.stop_monitor()
     assert await runtime.start_run("s1", "u1", driver_lease=lease) is not None
     await _cron_result("cr1")
-    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    assert await try_inject_result("cr1", JOB) is False
     # The process running it stops; its lease lapses.
     async with database.get_db_session() as db:
         await db.execute(update(AgentDriverState).where(AgentDriverState.session_id == "s1").values(

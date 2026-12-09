@@ -307,8 +307,11 @@ async def test_explicit_search_preserves_project_scope_and_real_read_pipeline(de
     assert any(item['id'] == global_memory['id'] for item in bundle['items'])
     project_bundle = await memory_search.search(memory_search.SearchBody(query='中文回答',project_id=scope['p1']), current_user=identity(scope))
     assert any(item['id'] == memory['id'] for item in project_bundle['items'])
+    # Another member's project of the workspace narrows the caller's own memories, never shows theirs.
+    foreign_bundle = await memory_search.search(memory_search.SearchBody(query='中文回答',project_id=scope['foreign']), current_user=identity(scope))
+    assert {item['id'] for item in foreign_bundle['items']} & {memory['id'], private_other['id']} == set()
     with pytest.raises(HTTPException) as exc:
-        await memory_search.search(memory_search.SearchBody(query='中文回答',project_id=scope['foreign']), current_user=identity(scope))
+        await memory_search.search(memory_search.SearchBody(query='中文回答',project_id='not-a-project'), current_user=identity(scope))
     assert exc.value.status_code == 404
 
 

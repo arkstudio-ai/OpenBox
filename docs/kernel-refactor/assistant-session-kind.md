@@ -29,7 +29,7 @@
 | `bound_agent` | `turn_state.resolve_agent_name`；`session.update_session`、`_insert_user_message_locked`、`inbox.accept_inbox_item_locked` 的 agent 校验；`agent.get_agent`（`agent_definition()`）；`list_agents`/`list_subagents`（`reserved_agents()`）；`_build_system_prompt`（`system_prompt()`）；输出语言行 | 无 | `assistant`，别的类型不能用 |
 | `owner_only` | `session/policy.py` 三个受众条件（`shared_kind()`）；建子会话时继承私有；`api/internal.py` 的轨迹受众 | 否 | 是 |
 | `defaults` | `create_session`、`_new_session_record` | 无 | `assistant` / `private` / `assistant_isolated` |
-| `deletable`、`forkable`、`fixed_project`、`refusal(code)` | `delete_session`、`fork_session`、`update_session`；`api/sessions.py` 的删除、PATCH 和"已删除"判断 | 都允许 | 都拒绝；错误文字原样从策略取 |
+| `deletable`、`forkable`、`fixed_project`、`refusal(code)` | `delete_session_locked`（`delete_session` 和删除项目都经它，项目里有不可删的会话时整个项目拒绝删除）、`fork_session`、`update_session`；`api/sessions.py` 的删除、PATCH 和"已删除"判断 | 都允许 | 都拒绝；错误文字原样从策略取 |
 | `uses_sandbox` | `_start_run` 准备沙箱；`inbox.deliver_claimed_attachments`（不用沙箱时附件只留资产引用） | 是 | 否 |
 | `auto_title` | `_resolve_step_agent` 起标题任务 | 是 | 否 |
 | `turn_budget` | `_resolve_step_agent` 开回合预算（预算本身仍是结局组的事） | 否 | 是 |

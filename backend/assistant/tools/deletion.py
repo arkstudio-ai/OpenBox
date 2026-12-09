@@ -237,7 +237,7 @@ async def delete_project(ctx, *, project_id: str, source: ToolSource) -> dict:
             raise error from exc
         except workspace.ProjectError as exc:
             error = (AssistantError(409, "ASSISTANT_PROJECT_BUSY", str(exc))
-                     if await workspace.active_session_count(project_id, ctx.user_id, ctx.workspace_id)
+                     if await workspace.active_session_count(project_id, ctx.workspace_id)
                      else AssistantError(409, "ASSISTANT_PROJECT_UNAVAILABLE", str(exc)))
             await _failed(ctx, command_id, confirmation, error)
             raise error from exc

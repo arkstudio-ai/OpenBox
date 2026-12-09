@@ -203,7 +203,7 @@ async def test_silent_run_records_tokens_but_never_injects(stubbed_pipeline, mon
 
     injected = []
 
-    async def fake_inject(run_id, job, result_text):
+    async def fake_inject(run_id, job):
         injected.append(run_id)
         return True
 
@@ -230,7 +230,7 @@ async def test_page_created_job_never_injects(stubbed_pipeline, monkeypatch):
 
     injected = []
 
-    async def fake_inject(run_id, job, result_text):
+    async def fake_inject(run_id, job):
         injected.append(run_id)
         return True
 
@@ -254,8 +254,8 @@ async def test_successful_run_injects_and_records(stubbed_pipeline, monkeypatch)
 
     injected = []
 
-    async def fake_inject(run_id, job, result_text):
-        injected.append((run_id, result_text))
+    async def fake_inject(run_id, job):
+        injected.append(run_id)
         return True
 
     import cron.injector as injector_mod
@@ -265,10 +265,11 @@ async def test_successful_run_injects_and_records(stubbed_pipeline, monkeypatch)
     job = _job_dict()
     result = await executor.execute_cron_job(job)
     assert result["status"] == "ok"
-    assert injected and injected[0][1] == "report ready"
+    assert injected == [result["run_id"]]
 
     run = await _run_entry(result["run_id"])
     assert run.status == "ok"
+    assert run.summary_text == "report ready"  # what the injector appends
     assert run.total_tokens == 15
 
 
@@ -296,3 +297,61 @@ async def test_desktop_not_ready_skips_before_summary_and_without_retry(monkeypa
     assert run.status == "skipped"
     assert run.temp_session_id is None
     assert run.error_message == "DESKTOP_NOT_READY: not_provisioned"
+
+
+@pytest.mark.parametrize("kind", ["marketing", "light_desktop"])
+async def test_an_autopilot_run_is_capped_before_its_first_step(stubbed_pipeline, monkeypatch, kind):
+    from decimal import Decimal
+    from autopilot.template import AutopilotTemplate
+    from billing.denomination import video_ratio
+    from light.autopilot import LightAutopilotTemplate
+
+    if kind == "marketing":  # stores video credits; the session cap counts CNY
+        template = AutopilotTemplate(credits_cap_per_run="9000").model_dump(mode="json")
+        cap_in_cny = Decimal("9000") / video_ratio()
+    else:
+        template = LightAutopilotTemplate(task="listing", mode="make_and_publish", credits_cap_per_run=Decimal("10"),
+                                          session_id="sess_light").model_dump(mode="json")
+        cap_in_cny = Decimal("10")
+    steps = []
+
+    async def capped(session_id, max_credits):
+        steps.append(("cap", max_credits))
+
+    async def agent_loop(tsid, uid, job, locale="zh-CN"):
+        steps.append(("agent loop", None))  # the first step that can buy media
+        return "done"
+
+    monkeypatch.setattr("billing.credit_cap.set_cap", capped)
+    monkeypatch.setattr(executor, "_run_agent_loop", agent_loop)
+
+    result = await executor.execute_cron_job(_job_dict(template=template))
+
+    assert result["status"] == "ok", result
+    assert steps == [("cap", cap_in_cny), ("agent loop", None)]
+
+
+async def test_a_restart_that_aborts_the_run_is_neither_delivered_nor_logged_as_a_failure(stubbed_pipeline, monkeypatch):
+    from cron import timer
+    from cron.types import SERVER_SHUTDOWN
+
+    async def aborted(tsid, uid, job, locale="zh-CN"):
+        raise RuntimeError("Agent stopped without a completed result")
+
+    delivered = AsyncMock()
+    monkeypatch.setattr(executor, "_run_agent_loop", aborted)
+    monkeypatch.setattr(executor, "_dispatch_delivery", delivered)
+    stopping = timer.TimerState()
+    stopping.stopping = True  # the deploy stopped the scheduler before aborting agent loops
+    token = timer._running_for.set(stopping)
+    try:
+        result = await executor.execute_cron_job(_job_dict(delivery={"mode": "webhook",
+                                                                     "webhook_url": "https://example.org/hook"}))
+    finally:
+        timer._running_for.reset(token)
+
+    assert result["status"] == "interrupted"
+    run = await _run_entry(result["run_id"])
+    assert (run.status, run.error_message) == ("skipped", SERVER_SHUTDOWN)
+    delivered.assert_not_awaited()
+    assert stubbed_pipeline == []  # nothing written to the daily log

@@ -674,6 +674,41 @@ async def test_http_answer_and_draft_contracts_use_authenticated_durable_state(s
         assert (await client.get("/api/agent/question")).json() == []
 
 
+async def test_a_removed_member_can_neither_see_nor_answer_cards_in_their_sessions(state):
+    """Every card (approvals too) is read and answered through the same lookup; an answer
+    would resume the run on the workspace's desktop."""
+    import httpx
+    from fastapi import FastAPI
+    from sqlalchemy import update
+    from api.questions import router
+    from auth.middleware import get_current_user
+    from db.models.workspace import WorkspaceMember
+    app = FastAPI()
+    app.include_router(router, prefix="/api/agent")
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": "u1"}
+    request_id = await checkpoint()
+
+    async def membership(status):
+        async with database.get_db_session() as db:
+            await db.execute(update(WorkspaceMember).where(WorkspaceMember.user_id == "u1").values(status=status))
+    await membership("removed")
+    path = f"/api/agent/question/{request_id}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local-test") as client:
+        assert (await client.get("/api/agent/question")).json() == []
+        assert (await client.get(path)).status_code == 404
+        assert (await client.post(path, json={"answers": [["Yes"]]})).status_code == 404
+        assert (await client.post(f"{path}/reject")).status_code == 404
+        assert (await client.post(f"{path}/fold")).status_code == 404
+        draft = {"draft": [{"selected": ["Yes"]}], "revision": 0}
+        assert (await client.put(f"{path}/draft", json=draft)).status_code == 404
+        assert (await read(QuestionCheckpoint, request_id)).status == "pending"
+        assert not (await read(SessionExecution, "s1")).resume_pending
+        # Readmitted, the person finds the same card waiting.
+        await membership("active")
+        assert [item["id"] for item in (await client.get("/api/agent/question")).json()] == [request_id]
+        assert (await client.post(path, json={"answers": [["Yes"]]})).status_code == 200
+
+
 async def test_modified_memory_proposal_requires_fresh_approval(state):
     from db.models.memory import UserMemory
     from memory.service import PENDING_NOTE_TYPE

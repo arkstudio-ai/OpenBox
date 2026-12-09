@@ -22,6 +22,13 @@ def legacy_warmup_scope():
         or_(Session.kind == "assistant", Session.memory_policy == "assistant_isolated"))))
 
 
+async def legacy_job_owner(db, job_id):
+    """A live legacy job's (user_id, workspace_id, owner still a member), or None."""
+    return (await db.execute(select(CronJob.user_id, CronJob.workspace_id,
+        active_membership(CronJob.user_id, CronJob.workspace_id)).where(CronJob.id == job_id,
+        CronJob.assistant_session_id.is_(None), CronJob.is_deleted.is_(False)))).one_or_none()
+
+
 async def currently_readable(db, job):
     if job is None:
         return False

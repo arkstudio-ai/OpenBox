@@ -23,7 +23,7 @@ from db.models.part import Part
 from db.models.session import Session
 from db.models.user import User
 from db.models.video_job import VideoJob
-from db.models.workspace import Workspace
+from db.models.workspace import Workspace, WorkspaceMember
 from light import production, taxonomy
 from light.production_outputs import current_result_context
 from notifications.testing import live_admin
@@ -99,6 +99,10 @@ async def scenario(monkeypatch, isolated_media_db):
             db.add(Workspace(id=scopes[key]["workspace_id"], name="Test", owner_user_id=key,
                              created_at=stamp, updated_at=stamp))
         await db.flush()
+        for key in scopes:
+            # As account creation makes it; answering a card requires active membership.
+            db.add(WorkspaceMember(workspace_id=scopes[key]["workspace_id"], user_id=key, role="owner",
+                                   status="active", created_at=stamp, updated_at=stamp))
         for key in scopes:
             user = await db.get(User, key)
             user.default_workspace_id = scopes[key]["workspace_id"]

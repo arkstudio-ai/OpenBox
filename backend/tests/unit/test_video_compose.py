@@ -940,11 +940,15 @@ async def test_due_watermark_does_not_hold_the_cron_timer(env, monkeypatch):
     monkeypatch.setattr(watermark, "_encode_video", encode)
     monkeypatch.setattr(job_recovery, "_last_sweep_at_ms", 0)
     for name in ("video.job_recovery.sweep", "cron.reaper.sweep_if_due", "cron.warmup.check_warmup",
-                 "cron.warmup.update_keepalive_users", "assistant.schedule_runs.dispatch_due_schedules",
+                 "assistant.schedule_runs.dispatch_due_schedules",
                  "assistant.briefing.dispatch_due_briefings", "cron.internal_tasks.tick"):
         monkeypatch.setattr(name, _noop_none)
     monkeypatch.setattr(timer, "arm_timer", lambda _: None)
+    monkeypatch.setattr(timer, "_schedule_tick", lambda *_: None)
     monkeypatch.setattr(timer, "_arm_watchdog", lambda _: None)
+    # Jobs other tests left running in this database must not take the shared cap.
+    from core.config import get_config
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
     async with get_db_session() as db:
         row = await db.get(VideoJob, job.id)
         # The fresh updated_at would have excluded this job from the old sweep.
@@ -965,6 +969,7 @@ async def test_due_watermark_does_not_hold_the_cron_timer(env, monkeypatch):
 
         state.execute_job = execute
         await asyncio.wait_for(timer.on_timer(state), compose_recovery.SWEEP_TIMEOUT_SECONDS + 0.5)
+        await asyncio.gather(*state.jobs.values())
         assert due in ran and not state.running and not worker.done()
     finally:
         finish.set()

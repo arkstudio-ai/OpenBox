@@ -117,7 +117,17 @@ BACKOFF_SCHEDULE_MS = [
 # Timer constants
 MAX_TIMER_DELAY_MS = 60_000   # Wake at least once per minute
 MIN_REFIRE_GAP_MS = 2_000     # Min 2s between same job fires
+# Work a tick left due (shared caps full, error backoff, another replica's
+# claim) is looked at again after this, not every MIN_REFIRE_GAP_MS.
+DUE_RETRY_MS = 15_000
 STUCK_RUN_MS = 2 * 60 * 60 * 1000  # 2 hours = stuck
+# A legacy job's running_at is a lease: the process running it renews it
+# every RUNNING_RENEW_MS, so a marker older than RUNNING_LEASE_MS belongs to
+# a process that is gone and any scheduler may take the job over.
+RUNNING_RENEW_MS = 60_000
+RUNNING_LEASE_MS = 5 * 60_000
+# A run a restart interrupted: recorded as skipped, retried after the restart.
+SERVER_SHUTDOWN = "SERVER_SHUTDOWN: interrupted by a server restart; the slot runs again after it"
 
 # Transient error patterns (for one-shot retry)
 TRANSIENT_PATTERNS = {

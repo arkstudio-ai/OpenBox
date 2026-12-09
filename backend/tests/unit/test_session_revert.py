@@ -144,3 +144,92 @@ async def test_revert_and_its_undo_refuse_while_a_run_is_live(project, monkeypat
         await lease.release(session_status="idle")
     assert await routes.unrevert(session_id, current_user) == {"ok": True}
     assert (project / "helper.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_undo_after_a_later_turn_is_refused_and_keeps_that_turns_files(project, monkeypatch):
+    """Undoing a revert once the conversation went on would remove what the later turns made."""
+    from session.revert import revert_to_message
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    assert await revert_to_message(session_id, message_id, user_id=user_id) is True
+    # The conversation goes on from the reverted files.
+    sandbox = await sandbox_manager.get_client()
+    await _turn_with_snapshot(session_id, user_id, await snapshot.track(session_id, sandbox))
+    (project / "later.py").write_text("made after the revert\n")
+    session = await get_session(session_id, user_id=user_id)
+    monkeypatch.setattr(routes, "_require_session_owned", AsyncMock(return_value=session))
+
+    with pytest.raises(HTTPException) as refused:
+        await routes.unrevert(session_id, {"user_id": user_id})
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "REVERT_SUPERSEDED"
+    assert (project / "later.py").read_text() == "made after the revert\n"
+    assert not (project / "helper.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_revert_point_saved_as_a_bare_tree_is_read_but_not_undone(project):
+    """A point saved before the newest message was kept with it cannot show the conversation stood still."""
+    from session.revert import RevertSupersededError, revert_to_message, unrevert
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    assert await revert_to_message(session_id, message_id, user_id=user_id) is True
+    sandbox = await sandbox_manager.get_client()
+    point = await snapshot.revert_point(session_id, sandbox)
+    store = await snapshot._store(session_id)
+    ref = snapshot._revert_ref(session_id)
+    assert (await _execute(store.git(f"update-ref {ref} {point.tree}"), workdir=store.workdir)).exit_code == 0
+
+    assert await snapshot.revert_point(session_id, sandbox) == snapshot.RevertPoint(
+        target=point.tree, tree=point.tree, last_message_id=None)
+    with pytest.raises(RevertSupersededError):
+        await unrevert(session_id, user_id=user_id)
+    assert not (project / "helper.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_revert_waits_for_a_subagent_of_its_session(project):
+    """A subagent works in its root session's directory: a revert must not move files under its run."""
+    from datetime import datetime, timezone
+    from db.base import get_db_session
+    from db.models.session import Session
+    from db.models.subagent import SubagentDescriptor
+    from session.revert import RevertBusyError, revert_to_message, unrevert
+
+    user_id, session_id = await _seed_session()
+    message_id = await _agent_changed_files(project, session_id, user_id)
+    root = await get_session(session_id, user_id=user_id)
+    child = f"{session_id}_child"
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(Session(id=child, user_id=user_id, project_id=root.project_id, title="child",
+                       agent="general", model="openai/test", status="idle", token_usage={},
+                       tool_exposure_state={}, created_at=now, updated_at=now))
+        await db.flush()
+        db.add(SubagentDescriptor(id=f"{session_id}_desc", user_id=user_id, project_id=root.project_id,
+                                  parent_session_id=session_id, child_session_id=child,
+                                  root_session_id=session_id, depth=1, subagent_type="general",
+                                  lifecycle="one_shot", authority_snapshot={}, state="active", generation=1,
+                                  created_at=now, updated_at=now))
+
+    lease = await reserve_run(child, user_id)
+    try:
+        with pytest.raises(RevertBusyError):
+            await revert_to_message(session_id, message_id, user_id=user_id)
+        assert (project / "helper.py").exists()
+    finally:
+        await lease.release(session_status="idle")
+
+    assert await revert_to_message(session_id, message_id, user_id=user_id) is True
+    lease = await reserve_run(child, user_id)
+    try:
+        with pytest.raises(RevertBusyError):
+            await unrevert(session_id, user_id=user_id)
+    finally:
+        await lease.release(session_status="idle")
+    assert await unrevert(session_id, user_id=user_id) is True
+    assert (project / "helper.py").exists()

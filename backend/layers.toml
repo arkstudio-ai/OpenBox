@@ -130,6 +130,8 @@ catalogs = "products"
 # written in the caller's locked transaction, the seeding of a legacy log before other
 # appends, and the refusal of a change the log forbids.
 "session.transcript_writer" = "*"
+# Restoring a session's files to before a message, its undo, and why either is refused.
+"session.revert" = ["revert_to_message", "unrevert", "RevertBusyError", "RevertSupersededError"]
 # Withdrawing a tool's earlier copies (Supersedes) from a session: a /name Skill
 # selection that closes clears the bodies of that Skill (skill/selection.py).
 "agent.context.compaction" = ["clear_tool_copies"]

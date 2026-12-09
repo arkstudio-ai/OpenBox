@@ -1252,11 +1252,13 @@ async def unrevert(session_id: str, current_user: dict = Depends(get_current_use
     user_id = current_user["user_id"]
     session = await _require_session_owned(session_id, current_user)
     _preserve_assistant_evidence(session)
-    from session.revert import RevertBusyError, unrevert as do_unrevert
+    from session.revert import RevertBusyError, RevertSupersededError, unrevert as do_unrevert
     try:
         success = await do_unrevert(session_id, user_id=user_id)
     except RevertBusyError as exc:
         raise HTTPException(409, str(exc)) from exc
+    except RevertSupersededError as exc:
+        raise HTTPException(409, {"code": exc.code, "message": str(exc)}) from exc
     if not success:
         raise HTTPException(400, "Unrevert failed: no revert to undo")
     return {"ok": True}

@@ -47,6 +47,10 @@ _MEDIA_FIELDS = (
 )
 
 
+# Closed by a reviewer. The author continues from a new draft version.
+REOPENABLE = ("rejected", "withdrawn")
+
+
 def now():
     return datetime.now(timezone.utc)
 
@@ -238,7 +242,9 @@ async def save_draft(db, user_id, workspace_id, session_id, body: Draft, *, work
             await db.flush()
     latest = await db.scalar(select(Edition).where(Edition.template_id == family.id)
                              .order_by(Edition.version.desc()).limit(1))
-    if (latest and (latest.source_asset_id, latest.title, latest.recipe, latest.video_spec, latest.source_workflow)
+    # A closed version never absorbs a save, so an unchanged recipe can still be tried and submitted again.
+    if (latest and latest.status not in REOPENABLE
+            and (latest.source_asset_id, latest.title, latest.recipe, latest.video_spec, latest.source_workflow)
             == (source.id, body.title, body.recipe, spec, workflow)):
         return item(latest, family, private=True)
     if latest and latest.status == "pending":
@@ -249,6 +255,31 @@ async def save_draft(db, user_id, workspace_id, session_id, body: Draft, *, work
     db.add(edition)
     await db.flush()
     return item(edition, family, private=True)
+
+
+async def reopen(user_id, workspace_id, edition_id):
+    """Copy the family's rejected or withdrawn latest version into a new draft."""
+    async with get_db_session() as db:
+        edition, family = await owned(db, user_id, workspace_id, edition_id, lock=True)
+        latest = await db.scalar(select(Edition).where(Edition.template_id == family.id)
+                                 .order_by(Edition.version.desc()).limit(1))
+        if edition.status not in REOPENABLE:
+            raise conflict("只有被驳回或已下架的模板可以重新制作。")
+        if latest.id != edition.id:
+            # A repeated request finds the draft it already opened.
+            if latest.status == "draft":
+                return item(latest, family, private=True)
+            raise conflict("此模板已有更新的版本，请刷新。")
+        if not await db.scalar(owned_ready_query(user_id, workspace_id)
+                               .where(FileAsset.id == edition.source_asset_id).with_only_columns(FileAsset.id)):
+            raise conflict("原作已不可用。")
+        draft = Edition(id=ascending("mt"), template_id=family.id, version=edition.version + 1,
+                        source_session_id=edition.source_session_id, source_asset_id=edition.source_asset_id,
+                        title=edition.title, recipe=edition.recipe, video_spec=edition.video_spec,
+                        source_workflow=edition.source_workflow, status="draft", created_at=now())
+        db.add(draft)
+        await db.flush()
+        return item(draft, family, private=True)
 
 
 def _attachment(asset, *, public_key=None, mime=None, name=None):
@@ -490,6 +521,7 @@ async def mine(user_id, workspace_id):
             latest[family.id] = max(latest.get(family.id, 0), edition.version)
         creator = [{**item(edition, family, private=True), "reason": reasons.get(edition.id),
                     "can_trial": edition.status == "draft" and edition.version == latest[family.id],
+                    "can_reopen": edition.status in REOPENABLE and edition.version == latest[family.id],
                  "trials": [{"session_id": session.id, "confirmed": bool(trial.confirmed_at),
                              "output_asset_id": trial.output_asset_id} for trial, session in trials
                             if trial.edition_id == edition.id]}

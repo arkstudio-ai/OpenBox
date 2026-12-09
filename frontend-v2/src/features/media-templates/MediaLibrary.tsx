@@ -151,6 +151,20 @@ export function MediaLibrary() {
       setActive({ sessionId: task.session_id, editionId: trial ? row.id : undefined })
     },
   })
+  const reopen = useMutation({
+    mutationFn: (row: Template) => http.post<Template>(`${MEDIA}/${row.id}/reopen`),
+    onSuccess: async (draft) => {
+      await cache.invalidateQueries({ queryKey: [...scope, "mine"] })
+      setSearch(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.set("template", draft.id)
+          return next
+        },
+        { replace: true },
+      )
+    },
+  })
   const activeEdition = list.data?.items.find((row) => row.id === active?.editionId) ?? start.variables?.row
   const selectedDraft = search.get("template")
   const switchTab = (owned: boolean) => {
@@ -165,6 +179,7 @@ export function MediaLibrary() {
       { replace: true },
     )
     start.reset()
+    reopen.reset()
   }
 
   return (
@@ -216,9 +231,9 @@ export function MediaLibrary() {
           </Link>
         </div>
       )}
-      {(list.error || categories.error || start.error) && (
+      {(list.error || categories.error || start.error || reopen.error) && (
         <p role="alert" className="text-dangerink text-sm">
-          {errorMessage(list.error || categories.error || start.error)}
+          {errorMessage(list.error || categories.error || start.error || reopen.error)}
         </p>
       )}
       {list.isPending ? (
@@ -281,8 +296,17 @@ export function MediaLibrary() {
                               : { templateAsset: row.source_asset_id ?? "" },
                           )}`}
                         >
-                          {tx("originalConversation")}
+                          {tx(row.can_reopen ? "revise" : "originalConversation")}
                         </Link>
+                      )}
+                      {row.can_reopen && (
+                        <button
+                          className={primary}
+                          disabled={reopen.isPending}
+                          onClick={() => reopen.mutate(row)}
+                        >
+                          {tx("reopen")}
+                        </button>
                       )}
                       {row.status === "draft" &&
                         row.source === "creator" &&

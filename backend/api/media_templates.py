@@ -103,6 +103,11 @@ async def submit(edition_id: str, body: Submission, user=Depends(get_current_use
     return await checked(library.submit(*_scope(user), edition_id, body.session_id, body.scene))
 
 
+@author.post("/{edition_id}/reopen", status_code=201)
+async def reopen(edition_id: str, user=Depends(get_current_user)):
+    return await checked(library.reopen(*_scope(user), edition_id))
+
+
 @admin.get("")
 async def queue(entry_id: EntryId | None = None, scene: str | None = Query(None, max_length=32),
                 status: Literal["pending", "listed", "rejected", "superseded", "withdrawn"] | None = None,

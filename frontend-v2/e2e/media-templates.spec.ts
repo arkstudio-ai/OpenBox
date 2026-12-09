@@ -30,9 +30,14 @@ const form = {
 const proof = { mime: "image/jpeg", name: "试做海报", media_url: "/sample-result.jpg" }
 const original = { ...proof, name: "原作样片", media_url: "/sample-original.jpg" }
 
-async function setup(page: Page, { reviewer = false, direct = false, restoredVideo = false } = {}) {
+async function setup(
+  page: Page,
+  { reviewer = false, direct = false, restoredVideo = false, returned = false } = {},
+) {
   const writes: { path: string; data: Record<string, unknown> }[] = []
   const row = { ...poster, status: reviewer ? "pending" : "draft" }
+  const rows: object[] = [row]
+  if (returned) Object.assign(row, { status: "rejected", reason: "请核对试做价格", can_reopen: true })
   const trialForm = {
     ...form,
     ...(restoredVideo
@@ -86,7 +91,13 @@ async function setup(page: Page, { reviewer = false, direct = false, restoredVid
             ? [{ ...poster, id: "mt_public", title: "公开海报模板", status: "listed", ...proof }]
             : [],
       })
-    if (name.endsWith("/mine")) return ok({ items: [row] })
+    if (name.endsWith("/mine")) return ok({ items: rows })
+    if (name.endsWith("/reopen")) {
+      const draft = { ...poster, id: "mt_again", version: 2, can_trial: true }
+      Object.assign(row, { can_reopen: false })
+      rows.unshift(draft)
+      return route.fulfill({ status: 201, json: draft })
+    }
     if (name.endsWith("/trial") && name.startsWith("/api/media-templates/") && method === "POST") {
       if (!reviewer) row.trials = [{ session_id: "trial", confirmed: false }]
       task = { ...trialForm }
@@ -218,6 +229,22 @@ test("author submits an untested draft through the existing review dialog", asyn
       data: { scene: "opening", share_finished_preview: true },
     },
   ])
+  expect(errors).toEqual([])
+})
+
+test("author reopens a rejected version as a new draft", async ({ page }) => {
+  const { writes, errors } = await setup(page, { returned: true })
+  await page.getByRole("button", { name: "我的模板", exact: true }).click()
+  await expect(page.getByText("已驳回", { exact: true })).toBeVisible()
+  await expect(page.getByText("请核对试做价格")).toBeVisible()
+  await expect(page.getByRole("button", { name: "提交审核" })).toHaveCount(0)
+  await expect(page.getByRole("link", { name: "在对话中修订模板" })).toBeVisible()
+  await page.getByRole("button", { name: "重新制作", exact: true }).click()
+  await expect(page.getByText("草稿", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: "重新制作", exact: true })).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "到精简版试做" })).toBeVisible()
+  await expect(page.getByRole("button", { name: "提交审核" })).toBeVisible()
+  expect(writes).toEqual([{ path: "/api/media-templates/mt_sample/reopen", data: {} }])
   expect(errors).toEqual([])
 })
 

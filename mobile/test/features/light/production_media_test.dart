@@ -159,6 +159,71 @@ void main() {
     });
   }
 
+  testWidgets('my rejected template reopens as a new draft', (tester) async {
+    var reopened = false;
+    final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid'))
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            final Object data;
+            switch (request.path) {
+              case '/api/media-templates/mine':
+                data = {
+                  'items': [
+                    if (reopened)
+                      {
+                        'id': 'mt_again',
+                        'title': '新品海报',
+                        'version': 2,
+                        'source': 'creator',
+                        'entry_id': 'poster',
+                        'status': 'draft',
+                        'can_trial': true,
+                        'trials': <Object>[],
+                      },
+                    {
+                      'id': 'mt_poster',
+                      'title': '新品海报',
+                      'version': 1,
+                      'source': 'creator',
+                      'entry_id': 'poster',
+                      'status': 'rejected',
+                      'reason': '请核对试做价格',
+                      'source_session_id': 'source',
+                      'can_trial': false,
+                      'can_reopen': !reopened,
+                      'trials': <Object>[],
+                    },
+                  ],
+                };
+              case '/api/media-templates/mt_poster/reopen':
+                reopened = true;
+                data = {'id': 'mt_again', 'status': 'draft'};
+              default:
+                fail('Unexpected request ${request.path}');
+            }
+            handler.resolve(Response(requestOptions: request, data: data));
+          },
+        ),
+      );
+    await tester.pumpWidget(
+      host(
+        const MediaTemplatesPage(),
+        overrides: [lightApiProvider.overrideWithValue(LightApi(dio))],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('请核对试做价格'), findsOneWidget);
+    expect(find.text('在对话中修订'), findsOneWidget);
+    expect(find.text('提交审核'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, '重新制作'));
+    await tester.pumpAndSettle();
+    expect(reopened, isTrue);
+    expect(find.text('重新制作'), findsNothing);
+    expect(find.text('到精简版试做'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '提交审核'), findsOneWidget);
+  });
+
   testWidgets('video has one shared catalogue and selects a pinned template', (
     tester,
   ) async {

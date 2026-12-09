@@ -785,6 +785,56 @@ async def test_direct_submission_requires_the_current_reviewers_confirmed_trial(
         assert record.trial_session_id is None and record.admin_trial_session_id == proof["session_id"]
 
 
+async def test_rejected_version_reopens_as_a_draft_that_can_be_tried_and_submitted(scenario):
+    client = scenario.client
+    admin = {"X-Test-User": scenario.admin}
+    other = {"X-Test-User": scenario.other}
+    scope = scenario.scopes[scenario.author]
+    pro = await create_session(user_id=scenario.author, workspace_id=scope["workspace_id"], title="Professional")
+    original = await asset(scenario, pro, "image/png")
+    await deliver(scenario, pro, original, "image/png", guided=False)
+    draft = media_templates.library.Draft(entry_id="poster", asset_id=original, title="Returned poster",
+                                         recipe="Keep the composition hierarchy while adapting the main content.")
+    first = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id, draft)
+    url = f"/api/media-templates/{first['id']}"
+    submission = {"scene": "opening", "share_finished_preview": True}
+    assert (await client.post(url + "/reopen")).status_code == 409
+    assert (await client.post(url + "/submit", json=submission)).status_code == 200
+    assert (await client.post(url + "/reopen")).status_code == 409
+    rejected = await client.post(f"/api/media-templates/admin/{first['id']}/decision", headers=admin,
+                                 json={"decision": "rejected", "reason": "Check the trial price"})
+    assert rejected.status_code == 200, rejected.text
+
+    mine = {row["id"]: row for row in (await client.get("/api/media-templates/mine")).json()["items"]}
+    assert mine[first["id"]]["can_reopen"] is True and mine[first["id"]]["can_trial"] is False
+    assert (await client.post(url + "/trial")).status_code == 409
+    assert (await client.post(url + "/reopen", headers=other)).status_code == 404
+    opened = await client.post(url + "/reopen")
+    assert opened.status_code == 201, opened.text
+    second = opened.json()
+    assert second["id"] != first["id"] and second["status"] == "draft" and second["version"] == 2
+    assert second["recipe"] == draft.recipe and second["family_id"] == first["family_id"]
+    assert (await client.post(url + "/reopen")).json()["id"] == second["id"]
+
+    mine = {row["id"]: row for row in (await client.get("/api/media-templates/mine")).json()["items"]}
+    assert mine[first["id"]]["can_reopen"] is False and mine[first["id"]]["reason"] == "Check the trial price"
+    assert mine[second["id"]]["can_trial"] is True and mine[second["id"]]["can_reopen"] is False
+    again = f"/api/media-templates/{second['id']}"
+    assert (await client.post(again + "/trial")).status_code == 201
+    sent = await client.post(again + "/submit", json=submission)
+    assert sent.status_code == 200 and sent.json()["status"] == "pending", sent.text
+    assert (await client.post(f"/api/media-templates/admin/{second['id']}/decision", headers=admin,
+                              json={"decision": "rejected", "reason": "Still wrong"})).status_code == 200
+
+    # An unchanged recipe saved from the conversation also continues as a new draft.
+    third = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id,
+                                               draft.model_copy(update={"revises_edition_id": second["id"]}))
+    assert third["id"] != second["id"] and third["status"] == "draft" and third["version"] == 3
+    retry = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id,
+                                               draft.model_copy(update={"revises_edition_id": second["id"]}))
+    assert retry["id"] == third["id"]
+
+
 async def test_historical_examples_remain_classified_and_selectable(scenario):
     example_id = "legacy_" + uuid4().hex
     now = datetime.now(timezone.utc)

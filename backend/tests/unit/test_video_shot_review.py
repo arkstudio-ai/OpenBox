@@ -17,8 +17,7 @@ from db.models.session import Session
 from db.models.video_job import VideoShotReview as Review
 from db.repository.user_repo import PgUserRepo
 from session.session import create_session
-from video.tools import footage_analyze as footage
-from video.tools import production as video
+from video.tools import footage_analyze as footage, production as video
 from tool.framework.tool import ToolContext
 from video import ready, shot_review as review
 

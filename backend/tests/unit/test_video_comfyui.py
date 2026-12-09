@@ -7,8 +7,7 @@ import pytest
 from api.metadata import _model_tiers, _video_models
 from core.config import OpenBoxConfig, _apply_env_overrides
 from light import production_form, video_tiers
-from video.providers import comfyui as h3
-from video.providers import router as video_providers
+from video.providers import comfyui as h3, router as video_providers
 from video import storyboard_template as video_template
 from video.tools.production import resolve_spoken_line
 from video.providers.router import VideoRequestError
@@ -160,8 +159,7 @@ async def test_gallery_streams_child_job_progress_and_keeps_it_in_the_result(mon
     from core import oss
     from light import production, remake
     from light.tools import gallery
-    from video.tools import compose as video_compose
-    from video.tools import production as video_production
+    from video.tools import compose as video_compose, production as video_production
     from tool.framework.tool import ToolContext, ToolResult
 
     plan = gallery.Plan(shots=[

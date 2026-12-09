@@ -29,8 +29,7 @@ from tests.unit.test_reasoning_contract import client, run_accepted  # noqa: F40
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 from tests.unit.test_v1_routes import client as partner_client, key_identity
 from tests.unit.test_video_compose import FakeIms, _timeline
-from tool.builtin import cron_tool
-from tool.builtin import task
+from tool.builtin import cron_tool, task
 from video.tools import compose as video_compose
 from tool.framework.tool import ToolContext
 

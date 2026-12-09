@@ -832,8 +832,7 @@ async def test_a_read_failure_ends_the_call_as_failed(failure):
 async def test_a_read_reraises_a_stop_signal(stop):
     """read reported a revoked run or a lost lease during the file read as
     "Error reading ...", and the run went on to its next fence."""
-    from agent.run_fence import LeaseLostError
-    from agent.run_fence import RunRevoked
+    from agent.run_fence import LeaseLostError, RunRevoked
     from tool.builtin.read import read_tool
 
     error = (RunRevoked(SimpleNamespace(run_id="read-stop-signal"), "superseded", "read")

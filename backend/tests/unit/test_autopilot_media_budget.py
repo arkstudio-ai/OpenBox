@@ -26,13 +26,11 @@ from tests.unit.test_hot_trends import DOUHOT_VIDEO
 from tests.unit.test_v1_routes import client as v1_client, default_config, key_identity, seed_scope  # noqa: F401
 from tests.unit.test_video_analyze import FakeOss, FakeSandbox, GOOD_JSON, env  # noqa: F401
 from tests.unit.test_video_compose import _user_with_asset
-from trends import tool as hot_trends
-from video.tools import analyze as video_analyze
-from video.tools import production as video_production
+from trends import service as trend_service, tool as hot_trends
+from video.tools import analyze as video_analyze, production as video_production
 from autopilot.run_tool import AutopilotRunArgs, execute as autopilot
 from tool.framework.tool import ToolContext
 from video.tools.analyze import _complete as complete_analysis
-from trends import service as trend_service
 
 
 def new_run(ctx):

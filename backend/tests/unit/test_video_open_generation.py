@@ -11,14 +11,13 @@ import pytest
 from pydantic import ValidationError
 
 from core.config import VideoGenerationConfig, VideoModelConfig
-from video.tools import production as video_production
+from video.tools import production as video_production, set_guided_video_render, set_production_output_language
 from video.providers import router as video_providers
 from video.tools.production import (
     VideoGenerateArgs,
     VideoInputRef,
     _model_capability_lines,
 )
-from video.tools import set_guided_video_render, set_production_output_language
 
 WAN3 = VideoModelConfig(
     id="wan3.0-video",

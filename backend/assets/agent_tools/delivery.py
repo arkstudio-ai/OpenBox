@@ -12,9 +12,8 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from agent.run_fence import LeaseLostError
+from agent.run_fence import LeaseLostError, RunRevoked
 from core.log import create_logger
-from agent.run_fence import RunRevoked
 from tool.framework.tool import ToolContext, ToolResult
 
 log = create_logger("tool.asset_delivery")

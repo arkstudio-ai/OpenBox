@@ -1654,8 +1654,7 @@ async def test_an_mcp_failure_ends_the_call_as_failed(meta):
 async def test_an_mcp_call_reraises_a_stop_signal(stop):
     """Defect 14: a revoked run or a lost lease during the MCP call became an
     ordinary "MCP tool error" result, and the run went on to its next fence."""
-    from agent.run_fence import LeaseLostError
-    from agent.run_fence import RunRevoked
+    from agent.run_fence import LeaseLostError, RunRevoked
 
     error = (RunRevoked(SimpleNamespace(run_id="mcp-stop-signal"), "superseded", "MCP call")
              if stop == "revoked" else LeaseLostError("lease lost"))

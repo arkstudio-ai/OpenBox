@@ -4,9 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.run_fence import LeaseLostError
+from agent.run_fence import LeaseLostError, RunRevoked
 from agent.execution_space import BoundExecutionSpace, using_execution_space
-from agent.run_fence import RunRevoked
 from tool.framework import filetime
 from tool.framework.tool import ToolContext
 

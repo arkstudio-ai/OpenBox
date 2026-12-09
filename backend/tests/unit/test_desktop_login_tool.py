@@ -5,9 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from platforms.desktop import service as desktop_service
+from platforms.desktop import login_tool as mod, service as desktop_service
 from platforms.errors import PlatformError
-from platforms.desktop import login_tool as mod
 from platforms.desktop.login_tool import DesktopLoginArgs, desktop_login_tool, execute_desktop_login
 from tool.framework.tool import ToolContext
 

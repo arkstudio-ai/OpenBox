@@ -24,10 +24,9 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import select, update
 
-from agent.run_fence import LeaseLostError
+from agent.run_fence import LeaseLostError, RunRevoked
 from assets.exposure import transient_output
 from question.question import QuestionSuspended
-from agent.run_fence import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video import jobs as video_jobs, ready as video_ready, transcription, transfer

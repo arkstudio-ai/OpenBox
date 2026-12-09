@@ -339,10 +339,9 @@ def _render_mcp_result(result: dict, canonical_id: str) -> ToolResult:
 
 def _stops_run(error: Exception) -> bool:
     """Whether ``error`` stops the run rather than failing this MCP call (as in bash and read)."""
-    from agent.run_fence import LeaseLostError
+    from agent.run_fence import LeaseLostError, RunRevoked
     from agent.extensions import stops_tool_call
     from question.question import QuestionSuspended
-    from agent.run_fence import RunRevoked
 
     return isinstance(error, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(error)
 

@@ -15,9 +15,8 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from agent.run_fence import LeaseLostError
+from agent.run_fence import LeaseLostError, RunRevoked
 from core.log import create_logger
-from agent.run_fence import RunRevoked
 from tool.framework.tool import ToolContext
 from video import ready as video_ready, transfer
 from video.providers import generation

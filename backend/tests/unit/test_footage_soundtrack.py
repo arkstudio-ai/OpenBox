@@ -2,8 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from video.tools import music_search
-from video.tools import compose as video_compose
+from video.tools import compose as video_compose, music_search
 from video import music_catalog
 from video.ims_compiler import compile_ims
 from video.timeline import Timeline

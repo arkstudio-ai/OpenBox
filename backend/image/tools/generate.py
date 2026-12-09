@@ -417,8 +417,7 @@ async def _store_output(
             run_fence=ctx.run_fence,
         )
     except Exception as exc:
-        from agent.run_fence import RunRevoked
-        from agent.run_fence import LeaseLostError
+        from agent.run_fence import LeaseLostError, RunRevoked
         if isinstance(exc, (RunRevoked, LeaseLostError)):
             raise
         # The durable resource is still valid and visible in the resource
@@ -764,8 +763,7 @@ async def _store_reused(
             run_fence=ctx.run_fence,
         )
     except Exception as exc:
-        from agent.run_fence import RunRevoked
-        from agent.run_fence import LeaseLostError
+        from agent.run_fence import LeaseLostError, RunRevoked
         if isinstance(exc, (RunRevoked, LeaseLostError)):
             raise
         attached = False
@@ -1286,8 +1284,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     payloads = await submit_and_collect()
                 await _assert_image_current(ctx)
             except Exception as exc:
-                from agent.run_fence import LeaseLostError
-                from agent.run_fence import RunRevoked
+                from agent.run_fence import LeaseLostError, RunRevoked
 
                 asset_ids = [row.id for row in reservations]
                 if admitted and not provider_called:

@@ -169,8 +169,7 @@ class RunningHub(ImageAdapter):
                                      self.target.api_key, self.target.base_url)
 
         async def submit(ctx, key):
-            from agent.run_fence import LeaseLostError
-            from agent.run_fence import RunRevoked
+            from agent.run_fence import LeaseLostError, RunRevoked
             from trajectory.capture import service_scope
             try:
                 async with service_scope(ctx, asset_urls=urls):

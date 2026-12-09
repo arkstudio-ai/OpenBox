@@ -360,8 +360,7 @@ Reply with one word only: wait, kill, or success"""
         log.warning(f"[LLM Judge] No clear answer in '{answer[:200]}', keeping the command running")
         return "wait"
     except Exception as e:
-        from agent.run_fence import LeaseLostError
-        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError, RunRevoked
         if isinstance(e, (LeaseLostError, RunRevoked)):
             raise
         log.warning(f"[LLM Judge] LLM call failed, keeping the command running: {e}")
@@ -374,8 +373,7 @@ async def _stop(processes, pid: int, timeout: int) -> str:
         await processes.kill_command(pid)
         return ""
     except Exception as exc:
-        from agent.run_fence import LeaseLostError
-        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError, RunRevoked
         if isinstance(exc, (LeaseLostError, RunRevoked)):
             raise
         log.warning(f"Failed to kill process {pid}: {type(exc).__name__}: {exc}")
@@ -401,8 +399,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
     from agent.execution_space import space_of
     if (_BROWSER_COMMAND.match(args.command) and space_of(processes) is ctx.sandbox
             and callable(getattr(ctx.sandbox, "desktop_lease", None))):
-        from agent.run_fence import LeaseLostError
-        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError, RunRevoked
         from sandbox.browser import ensure_browser
         from sandbox.diag import summarize_error
         from session.browser_pref import get_browser_mode, relay_mode
@@ -536,8 +533,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
             },
         )
     except Exception as exc:
-        from agent.run_fence import LeaseLostError
-        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError, RunRevoked
         from sandbox.client import refused_before_send
         if isinstance(exc, (LeaseLostError, RunRevoked)):
             raise

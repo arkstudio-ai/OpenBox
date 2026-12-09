@@ -7,10 +7,9 @@ import httpx
 import pytest
 
 from core.config import OpenBoxConfig, VideoGenerationConfig, VideoModelConfig
-from video.tools import production as vp
+from video.tools import production as vp, set_guided_video_render
 from video.providers import router as providers
 from tool.framework.tool import ToolContext
-from video.tools import set_guided_video_render
 
 
 def route():

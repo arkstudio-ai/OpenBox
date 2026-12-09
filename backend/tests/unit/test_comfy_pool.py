@@ -8,9 +8,7 @@ import pytest
 
 from core.config import OpenBoxConfig, _apply_env_overrides
 from light import h3_recipes, production_form as forms, remake_case, video_tiers
-from video.providers import comfy_pool
-from video.providers import comfyui as h3
-from video.providers import router as video_providers
+from video.providers import comfy_pool, comfyui as h3, router as video_providers
 
 
 @pytest.fixture

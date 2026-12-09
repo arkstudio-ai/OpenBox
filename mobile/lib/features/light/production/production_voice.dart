@@ -39,6 +39,13 @@ final productionVoicesProvider =
       (ref) => ref.watch(lightProductionApiProvider).voices(),
     );
 
+final _outputVoicesProvider = FutureProvider.autoDispose
+    .family<Map<String, dynamic>, String>(
+      (ref, language) => ref
+          .watch(lightProductionApiProvider)
+          .voices(outputLanguage: language),
+    );
+
 String? savedVoiceName(Map<String, dynamic>? catalogue, String id) {
   for (final item in asList(catalogue?['mine'])) {
     final row = asMap(item);
@@ -51,16 +58,26 @@ Future<String?> chooseProductionVoice(
   BuildContext context,
   String current, {
   required bool allowNone,
+  String? outputLanguage,
 }) => Navigator.of(context).push<String>(
   MaterialPageRoute(
-    builder: (_) => _VoicePicker(current: current, allowNone: allowNone),
+    builder: (_) => _VoicePicker(
+      current: current,
+      allowNone: allowNone,
+      outputLanguage: outputLanguage?.isEmpty == true ? null : outputLanguage,
+    ),
   ),
 );
 
 class _VoicePicker extends ConsumerStatefulWidget {
-  const _VoicePicker({required this.current, required this.allowNone});
+  const _VoicePicker({
+    required this.current,
+    required this.allowNone,
+    this.outputLanguage,
+  });
   final String current;
   final bool allowNone;
+  final String? outputLanguage;
 
   @override
   ConsumerState<_VoicePicker> createState() => _VoicePickerState();
@@ -73,7 +90,11 @@ class _VoicePickerState extends ConsumerState<_VoicePicker> {
   @override
   Widget build(BuildContext context) {
     final i18n = ref.watch(i18nProvider);
-    final list = ref.watch(productionVoicesProvider);
+    final language = widget.outputLanguage;
+    final provider = language == null
+        ? productionVoicesProvider
+        : _outputVoicesProvider(language);
+    final list = ref.watch(provider);
     final api = ref.read(lightProductionApiProvider);
     final systems = asList(list.valueOrNull?['system']).map(asMap).toList();
     final mine = asList(list.valueOrNull?['mine']).map(asMap);
@@ -95,7 +116,7 @@ class _VoicePickerState extends ConsumerState<_VoicePicker> {
             const Center(child: CircularProgressIndicator()),
           if (list.hasError)
             TextButton.icon(
-              onPressed: () => ref.invalidate(productionVoicesProvider),
+              onPressed: () => ref.invalidate(provider),
               icon: const Icon(Icons.refresh),
               label: Text(voiceText(i18n, 'retry')),
             ),
@@ -122,10 +143,13 @@ class _VoicePickerState extends ConsumerState<_VoicePicker> {
               onTap: () async {
                 final voice = await Navigator.of(context).push<String>(
                   MaterialPageRoute(
-                    builder: (_) => _MyVoices(current: _selected),
+                    builder: (_) =>
+                        _MyVoices(current: _selected, outputLanguage: language),
                   ),
                 );
-                if (mounted && voice != null) setState(() => _selected = voice);
+                if (!mounted) return;
+                if (language != null) ref.invalidate(provider);
+                if (voice != null) setState(() => _selected = voice);
               },
             ),
           ),
@@ -157,7 +181,12 @@ class _VoicePickerState extends ConsumerState<_VoicePicker> {
         ),
         trailing: id == 'none'
             ? null
-            : VoicePlayButton(load: () => api.auditionVoice(id)),
+            : VoicePlayButton(
+                load: () => api.auditionVoice(
+                  id,
+                  outputLanguage: widget.outputLanguage,
+                ),
+              ),
         onTap: () => setState(() => _selected = id),
       ),
     ),
@@ -165,8 +194,9 @@ class _VoicePickerState extends ConsumerState<_VoicePicker> {
 }
 
 class _MyVoices extends ConsumerStatefulWidget {
-  const _MyVoices({required this.current});
+  const _MyVoices({required this.current, this.outputLanguage});
   final String current;
+  final String? outputLanguage;
 
   @override
   ConsumerState<_MyVoices> createState() => _MyVoicesState();
@@ -232,7 +262,10 @@ class _MyVoicesState extends ConsumerState<_MyVoices> {
                   trailing: row['status'] != 'ready'
                       ? null
                       : VoicePlayButton(
-                          load: () => api.auditionVoice(row['id'] as String),
+                          load: () => api.auditionVoice(
+                            row['id'] as String,
+                            outputLanguage: widget.outputLanguage,
+                          ),
                         ),
                   onTap: row['status'] == 'ready'
                       ? () => Navigator.pop(context, row['id'] as String)

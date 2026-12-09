@@ -128,7 +128,7 @@ class _NarrationReviewPageState extends ConsumerState<NarrationReviewPage> {
   List<Map<String, dynamic>> _shots = [];
   List<String> _lines = [];
   Map<String, dynamic>? _preview;
-  String? _progress, _error, _confirmRequest;
+  String? _progress, _error, _confirmRequest, _draftLocale;
   int _page = 0;
 
   LightProductionApi get _api => ref.read(lightProductionApiProvider);
@@ -196,6 +196,7 @@ class _NarrationReviewPageState extends ConsumerState<NarrationReviewPage> {
   void _setDraft(Map<String, dynamic> data) {
     _shots = asList(data['shots']).map(asMap).toList();
     _lines = _shots.map((shot) => asString(shot['text']) ?? '').toList();
+    _draftLocale = asString(data['locale']);
     _emphasis.text = asString(data['emphasis']) ?? '';
     _preview = null;
     _confirmRequest = null;
@@ -219,6 +220,7 @@ class _NarrationReviewPageState extends ConsumerState<NarrationReviewPage> {
       context,
       _task.voiceId,
       allowNone: false,
+      outputLanguage: _draftLocale ?? _task.outputLanguage,
     );
     if (!mounted || selection == null) return;
     if (selection != _task.voiceId) {

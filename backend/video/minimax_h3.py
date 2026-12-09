@@ -44,10 +44,10 @@ def _words(value: str) -> str:
 
 def _tag_legacy_line(prompt: str, line: str, language: str) -> str:
     """Upgrade the earlier cloud tool's approved line without repeating it."""
-    from light.video_language import for_text, recognition_hint
+    from light.video_language import for_text, language_code
 
-    languages = {"zh": "Chinese", "en": "English", "vi": "Vietnamese"}
-    tag = languages.get(recognition_hint(language))
+    languages = {"zh": "Chinese", "en": "English", "vi": "Vietnamese", "th": "Thai"}
+    tag = languages.get(language_code(language))
     if not tag and re.fullmatch(r"[A-Za-z][A-Za-z -]*", language):
         tag = language
     if not tag and not language:

@@ -365,7 +365,7 @@ def restrict_guided_tools(tools, session, action, *, fixed_stage: Literal["gener
     return {name: tool for name, tool in tools.items() if tool.id in allowed}
 
 
-def system_fragment(session) -> str:
+def system_fragment(session, *, app_language: str | None = None) -> str:
     form = session.light_production
     entry = session.light_entry
     values = ", ".join(repr(key) for key in TEMPLATES[entry]
@@ -388,6 +388,7 @@ def system_fragment(session) -> str:
         "the owner expressly asks to generate. Attach the finished media in this conversation. Never publish it."
         + (" Adapt this remake to the selected example and the owner's reference copy; "
            "In ordinary advanced chat, save requested copy changes to reference_copy; App actions already saved it." if remake_case.applies(entry, form) else "")
+        + "\n" + video_language.localization_guidance(entry, video_language.task_output_name(form, app_language))
     )
 
 
@@ -644,12 +645,12 @@ def _production_instruction(session, action: str) -> str:
     return instruction
 
 
-_ARTWORK_NAMES = {"zh": "Simplified Chinese", "en": "English", "vi": "Vietnamese (Tiếng Việt)"}
+_ARTWORK_NAMES = {"zh": "Simplified Chinese", "en": "English", "vi": "Vietnamese (Tiếng Việt)", "th": "Thai (ภาษาไทย)"}
 
 
-def artwork_language(form: dict, lang: str | None) -> video_language.Language:
+def artwork_language(form: dict, lang: str | None) -> str | None:
     if "output_language" in form:
-        return video_language.for_form(form, lang)
+        return video_language.language_code(video_language.output_name(form, lang))
     approved_copy = "\n".join(filter(None, [
         form.get("script"), form.get("poster_title"), form.get("poster_subtitle"), form.get("notes"),
         *(item["name"] for item in form.get("dishes") or []),
@@ -660,7 +661,7 @@ def artwork_language(form: dict, lang: str | None) -> video_language.Language:
 def artwork_instruction(entry: str, form: dict, app_language: str | None = None) -> str:
     if "output_language" in form:
         name = video_language.task_output_name(form, app_language)
-        language = video_language.recognition_hint(name)
+        language = video_language.language_code(name)
         label = _ARTWORK_NAMES.get(language) or json.dumps(name, ensure_ascii=False)
     else:
         language = (form.get("run") or {}).get("artwork_language", "zh")
@@ -680,6 +681,9 @@ def artwork_instruction(entry: str, form: dict, app_language: str | None = None)
     if language == "vi":
         direction += ("Use a typeface with full Vietnamese support. Verify the exported image retains every "
                       "accent and letter such as ă, â, đ, ê, ô, ơ and ư, and their combinations with tone marks. ")
+    if language == "th":
+        direction += ("Use a font with full Thai support. Check that every vowel and tone mark is present, "
+                      "correctly positioned and visible. Break lines at Thai word boundaries and keep names with their prices. ")
     return direction
 
 

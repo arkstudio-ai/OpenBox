@@ -1,6 +1,7 @@
 """Guided form writes, inbox receipts, and same-session result projection."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -17,7 +18,7 @@ from db.models.assistant import AssistantTask, TaskSubmission
 from db.models.light_example import LightExample
 from db.models.session import Session
 from db.repository.user_repo import PgUserRepo
-from light import examples, mode, production, production_form as forms, video_tiers
+from light import examples, mode, production, production_form as forms, production_voice, video_language, video_tiers
 from light import remake, remake_case
 from light.prompt import light_mode_fragment
 from session.session import get_session
@@ -235,7 +236,12 @@ async def test_production_uses_only_the_selected_active_example(monkeypatch):
             assert (chosen.pick_count, chosen.use_count) == (1, 1)
 
 
-async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_session(monkeypatch):
+@pytest.mark.parametrize(("output_language", "artwork_language"), [
+    ("English", "English"), ("泰语", "Thai (ภาษาไทย)"),
+])
+async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_session(
+    monkeypatch, output_language, artwork_language,
+):
     owner = await _user()
     monkeypatch.setattr(production, "schedule_inbox_wake", lambda *_: None)
     active, disabled, menu = (uuid4().hex for _ in range(3))
@@ -257,9 +263,10 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
     })
     async with _client(owner) as client:
         items = (await client.get("/api/light/examples", params={"entry_id": "poster"})).json()["items"]
-        assert [item["example_id"] for item in items] == [active]
-        assert items[0]["scene_label"] == "新品上市"
-        assert items[0]["title_translations"]["vi-VN"] == "Món cay mới"
+        selected = [item for item in items if item["example_id"] in {active, disabled, menu}]
+        assert [item["example_id"] for item in selected] == [active]
+        assert selected[0]["scene_label"] == "新品上市"
+        assert selected[0]["title_translations"]["vi-VN"] == "Món cay mới"
 
         response = await client.post("/api/light/productions", json={"entry_id": "poster"})
         assert response.status_code == 201, response.text
@@ -279,11 +286,11 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
         response = await client.patch(path, json={
             "revision": created["revision"], "page": "review", "reference_example_id": active,
             "shop": "兴旺菜馆", "poster_title": "麻辣小龙虾上新", "script": "新鲜现做，欢迎到店",
-            "output_language": "English",
+            "output_language": output_language,
         })
         assert response.status_code == 200, response.text
         saved = response.json()
-        assert saved["output_language"] == "English"
+        assert saved["output_language"] == output_language
         assert saved["reference_example_title_translations"]["en-US"] == "Fresh and spicy"
         queued = await client.post(f"{path}/actions", json={
             "revision": saved["revision"], "action": "render", "request_id": uuid4().hex,
@@ -297,8 +304,8 @@ async def test_poster_draft_uses_library_sample_and_queues_image_render_in_same_
 
     session = await get_session(session_id, user_id=owner["id"])
     instructions = await light_mode_fragment(owner["id"], session, lang="vi-VN")
-    assert session.light_production["run"]["output_language"] == "English"
-    assert "Artwork and newly written copy language: English" in instructions
+    assert session.light_production["run"]["output_language"] == output_language
+    assert f"Artwork and newly written copy language: {artwork_language}" in instructions
     assert "Film red, cream lettering" in instructions
     assert "麻辣小龙虾上新" in instructions and "新鲜现做，欢迎到店" in instructions
     assert production._media_matches("poster", "image/webp")
@@ -1107,3 +1114,78 @@ def test_output_language_applies_to_new_menus_and_footage_edits():
         SimpleNamespace(light_entry="footage_edit", light_production=footage, id="test"), "render")
     assert '"language": "Tiếng Việt"' in prompt
     assert "不改动原始录音" in prompt
+
+
+@pytest.mark.parametrize("entry", ["video", "footage_edit", "poster", "menu"])
+async def test_thai_production_guidance_is_shared_across_entries(entry, monkeypatch):
+    monkeypatch.setattr("light.production_outputs.current_result_context", AsyncMock(return_value=""))
+    monkeypatch.setattr("light.examples.production_fragment", AsyncMock(return_value=""))
+    form = forms.initial_form(entry, "ร้านตัวอย่าง", "")
+    form["output_language"] = "泰语"
+    session = SimpleNamespace(light_entry=entry, light_production=form, kind="normal", id="test")
+    prompt = await light_mode_fragment(None, session, lang="zh-CN")
+    assert f"Production type: {entry}." in prompt
+    assert "Base every claim on confirmed facts" in prompt
+    assert "Default audience market: Thailand (TH). Local currency: THB" in prompt
+    if entry in {"menu", "poster"}:
+        assert "Thai (ภาษาไทย)" in prompt
+        assert "font with full Thai support" in prompt
+        assert forms.artwork_language(form, "zh-CN") == "th"
+    else:
+        assert '"language": "泰语"' in prompt
+        assert video_language.for_form(form, "zh-CN") is None
+
+
+@pytest.mark.parametrize("entry", ["video", "footage_edit", "poster", "menu"])
+async def test_vietnamese_production_defaults_to_the_vietnamese_market(entry, monkeypatch):
+    monkeypatch.setattr("light.production_outputs.current_result_context", AsyncMock(return_value=""))
+    monkeypatch.setattr("light.examples.production_fragment", AsyncMock(return_value=""))
+    form = forms.initial_form(entry, "", "")
+    form["output_language"] = "越南语"
+    session = SimpleNamespace(light_entry=entry, light_production=form, kind="normal", id="test")
+    prompt = await light_mode_fragment(None, session, lang="zh-CN")
+    assert "Default audience market: Vietnam (VN). Local currency: VND" in prompt
+    assert "Use the owner's market or city for this version" in prompt
+    assert "omit the price from the draft and flag the missing local price" in prompt
+    assert "Default audience market: Thailand" not in prompt
+
+
+@pytest.mark.parametrize(("language", "territory", "currency"), [
+    ("en-US", "US", "USD"), ("美国英语", "US", "USD"), ("en-GB", "GB", "GBP"),
+    ("British English", "GB", "GBP"), ("my-MM", "MM", "MMK"),
+    ("缅甸语", "MM", "MMK"), ("vi-VN", "VN", "VND"), ("th-TH", "TH", "THB"),
+    ("ja-JP", "JP", "JPY"), ("en-VN", "VN", "VND"),
+])
+def test_market_defaults_resolve_currency_from_locale_data(language, territory, currency):
+    guidance = video_language.localization_guidance("video", language)
+    assert f"({territory}). Local currency: {currency}." in guidance
+    assert "three: enthusiastic shop owner, regular-customer recommendation and direct promotion" in guidance
+    assert "Chinese comparison for review only" in guidance
+    assert "at most 12 words" in guidance
+    assert "In each row list two or three candidate replacements" in guidance
+
+
+def test_an_unrecognized_language_keeps_the_generic_market_guidance():
+    guidance = video_language.localization_guidance("poster", "unrecognized language")
+    assert "Default audience market:" not in guidance
+    assert "Use the owner's market or city for this version." in guidance
+
+
+async def test_voice_catalogue_and_audition_follow_the_selected_output_language(monkeypatch):
+    monkeypatch.setattr(production_voice, "_records", AsyncMock(return_value=[]))
+    render = AsyncMock(return_value="thai.wav")
+    monkeypatch.setattr(production_voice, "render_clip", render)
+    monkeypatch.setattr(production_voice, "get_oss", lambda: SimpleNamespace(presign_get=lambda key: key))
+    async with _client({"id": "owner", "default_workspace_id": "workspace"}) as client:
+        catalogue = await client.get("/api/light/production-voices", params={"output_language": "泰语"})
+        assert catalogue.status_code == 200
+        assert [voice["id"] for voice in catalogue.json()["system"]] == ["system:documentary"]
+        original = await client.get("/api/light/production-voices")
+        assert len(original.json()["system"]) == 4
+        audition = await client.post("/api/light/production-voices/audition", json={
+            "voice_id": "system:documentary", "output_language": "th-TH",
+        })
+    assert audition.status_code == 200
+    assert audition.json() == {"url": "thai.wav", "text": production_voice.SAMPLE["th"]}
+    assert render.await_args.kwargs["locale"] == "th-TH"
+    assert render.await_args.kwargs["voice"].endswith("sailom_th")

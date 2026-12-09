@@ -199,12 +199,14 @@ async def production_action(session_id: str, body: production_form.FormAction,
 
 class AuditionBody(BaseModel):
     voice_id: str = Field(min_length=1, max_length=64)
+    output_language: str | None = Field(default=None, max_length=80)
 
 
 @router.get("/production-voices")
-async def production_voices(current_user: dict = Depends(get_current_user)):
+async def production_voices(current_user: dict = Depends(get_current_user),
+                            output_language: str | None = Query(default=None, max_length=80)):
     user, _ = _scope(current_user)
-    return await production_voice.catalogue(user, current_user.get("ui_language"))
+    return await production_voice.catalogue(user, (output_language or "").strip() or current_user.get("ui_language"))
 
 
 @router.post("/production-voices")
@@ -235,7 +237,8 @@ async def production_voice_create(
 async def production_voice_audition(body: AuditionBody, current_user: dict = Depends(get_current_user)):
     user, workspace = _scope(current_user)
     try:
-        return await production_voice.audition(user, workspace, body.voice_id, current_user.get("ui_language"))
+        return await production_voice.audition(user, workspace, body.voice_id,
+                                               (body.output_language or "").strip() or current_user.get("ui_language"))
     except light_mode.LightError as exc:
         _raise(exc)
 

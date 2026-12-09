@@ -3,13 +3,20 @@
 import json
 import re
 import unicodedata
+from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
-from core.ui_language import speech_language
+from babel import Locale
+from babel.core import get_global, parse_locale
+from babel.numbers import get_territory_currencies
+
+from core.markdown import parse_frontmatter
+from core.ui_language import LANGS, speech_language
 
 Language = Literal["zh", "en", "vi"]
 NAMES = {"zh": "普通话", "en": "English", "vi": "Tiếng Việt (Vietnamese)"}
-LOCALES = {"zh": "zh-CN", "en": "en-US", "vi": "vi-VN"}
+LOCALES = {"zh": "zh-CN", "en": "en-US", "vi": "vi-VN", "th": "th-TH"}
 END_CARD = {"zh": "片尾", "en": "End card", "vi": "Thẻ kết"}
 MEDIA_TAGS = {"zh": "zho", "en": "eng", "vi": "vie"}
 
@@ -24,10 +31,53 @@ _DECLARED = {
     "英语": "en", "英文": "en", "english": "en", "tiếng anh": "en", "tieng anh": "en",
     "普通话": "zh", "中文": "zh", "简体中文": "zh", "mandarin": "zh", "chinese": "zh", "tiếng trung": "zh", "tieng trung": "zh",
 }
+_THAI_NAMES = {"泰语", "泰文", "ภาษาไทย", "ไทย", "thai", "tiếng thái", "tieng thai"}
 _VIETNAMESE = re.compile(r"[Ạ-ỹĐđĂăƠơƯư]|\b(?:tiếng việt|tieng viet)\b", re.I)
 _VI_PLAIN = re.compile(r"\b(?:tao video|lam video|quang cao|phu de|loi thoai|loi dan|cua hang|mon an|cho toi)\b", re.I)
 _HAN = re.compile(r"[\u3400-\u9fff]")
 _ENGLISH = re.compile(r"\b(?:the|and|you|with|this|make|for|please|my|i|is)\b", re.I)
+
+
+@lru_cache(maxsize=1)
+def _localization_skill() -> str:
+    path = Path(__file__).with_name("skills") / "production-language" / "SKILL.md"
+    _, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+    return body.strip()
+
+
+@lru_cache(maxsize=1)
+def _market_language_names() -> dict[str, str]:
+    return {name.casefold(): code for tag in LANGS
+            for code, name in Locale.parse(tag, sep="-").languages.items()}
+
+
+def _market_territory(output_language: str) -> str | None:
+    label = unicodedata.normalize("NFKC", output_language).strip().casefold()
+    try:
+        code, territory, *_ = parse_locale(label.replace("_", "-"), sep="-")
+    except ValueError:
+        code, territory = None, None
+    if territory:
+        return territory
+    if named_locale := _market_language_names().get(label):
+        code, territory, *_ = parse_locale(named_locale)
+        if territory:
+            return territory
+    code = language_code(label) or code
+    likely = get_global("likely_subtags").get(code)
+    return parse_locale(likely)[1] if likely else None
+
+
+def localization_guidance(entry: str, output_language: str) -> str:
+    territory = _market_territory(output_language)
+    fallback = ""
+    if territory and (currencies := get_territory_currencies(territory)):
+        country = Locale("en").territories.get(territory, territory)
+        fallback = (
+            f"Default audience market: {country} ({territory}). Local currency: {', '.join(currencies)}. "
+            "Apply this default when the owner has not specified a market for this version.\n"
+        )
+    return f"Production type: {entry}. Apply the corresponding rules below.\n{fallback}{_localization_skill()}\n"
 
 
 def _requested(text: str) -> Language | None:
@@ -59,15 +109,22 @@ def render_output_language(session) -> str:
     return (run.get("output_language") or "") if run.get("action") == "render" else ""
 
 
-def recognition_hint(name: str) -> str:
-    """Native H3 accepts language names; the ASR API also accepts automatic detection."""
+def language_code(name: str) -> str | None:
     normalized = unicodedata.normalize("NFKC", name).strip().casefold()
     if normalized in _DECLARED:
         return _DECLARED[normalized]
-    for code, label in NAMES.items():
-        if normalized in {label.casefold(), code, LOCALES[code].casefold()}:
+    if normalized in _THAI_NAMES:
+        return "th"
+    for code, locale in LOCALES.items():
+        if normalized in {NAMES.get(code, code).casefold(), code, locale.casefold()}:
             return code
-    return "auto"
+    return None
+
+
+def recognition_hint(name: str) -> str:
+    """Only send existing explicit ASR hints to the configured transcriber."""
+    code = language_code(name)
+    return code if code in NAMES else "auto"
 
 
 def task_output_name(form: dict, app_language: str | None = None) -> str:
@@ -96,12 +153,12 @@ def task_direction(form: dict, app_language: str | None = None) -> str:
     )
 
 
-def for_form(form: dict, lang: str | None) -> Language:
+def for_form(form: dict, lang: str | None) -> Language | None:
     if "output_language" in form:
-        # Structured legacy planners understand three codes. Free-text language names
-        # remain intact in the task direction used by the Agent and native video tools.
-        hint = recognition_hint(output_name(form, lang))
-        return hint if hint in NAMES else speech_language(lang)
+        # The older structured planners only accept these three codes. Their
+        # callers use the requested text language when a code is unavailable.
+        code = language_code(output_name(form, lang))
+        return code if code in NAMES else None
     copy = form.get("reference_copy")
     if not copy and not form.get("remake_adaptation"):
         copy = form.get("script")

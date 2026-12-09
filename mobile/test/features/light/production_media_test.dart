@@ -1318,7 +1318,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  for (final entry in ['footage_edit', 'menu', 'poster']) {
+  for (final entry in ['video', 'footage_edit', 'menu', 'poster']) {
     testWidgets('$entry saves output language in production settings', (
       tester,
     ) async {
@@ -1383,6 +1383,84 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets(
+    'Thai narration lists and auditions Thai voices in a Chinese UI',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(430, 900);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final task = {
+        'session_id': 'thai-footage',
+        'entry_id': 'footage_edit',
+        'revision': 1,
+        'page': 'style',
+        'status': 'draft',
+        'redo_narration': true,
+        'output_language': '泰语',
+      };
+      final calls = <RequestOptions>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              calls.add(request);
+              if (request.path.endsWith('/audition')) {
+                // Exercise the request without starting a platform player.
+                handler.reject(DioException(requestOptions: request));
+                return;
+              }
+              final data = switch (request.path) {
+                '/api/light/production-voices' => {
+                  'system': [
+                    {
+                      'id': 'system:documentary',
+                      'style': 'documentary',
+                      'status': 'ready',
+                    },
+                  ],
+                  'mine': <Map<String, dynamic>>[],
+                },
+                _ => task,
+              };
+              handler.resolve(Response(requestOptions: request, data: data));
+            },
+          ),
+        );
+      await tester.pumpWidget(
+        host(
+          const ProductionPage(sessionId: 'thai-footage'),
+          overrides: [
+            lightProductionApiProvider.overrideWithValue(
+              LightProductionApi(dio),
+            ),
+            appConfigProvider.overrideWith(
+              (ref) async => AppConfig.fromJson({}),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-settings')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('production-voice-settings')));
+      await tester.pumpAndSettle();
+      expect(
+        calls
+            .singleWhere((call) => call.path == '/api/light/production-voices')
+            .queryParameters['output_language'],
+        '泰语',
+      );
+      await tester.tap(find.byTooltip('试听'));
+      await tester.pumpAndSettle();
+      expect(
+        calls.singleWhere((call) => call.path.endsWith('/audition')).data,
+        {'voice_id': 'system:documentary', 'output_language': '泰语'},
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   for (final entry in ['video', 'footage_edit']) {
     testWidgets('$entry saves the selected tier and quality together', (

@@ -1500,6 +1500,9 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
                 sheet,
                 voice,
                 allowNone: true,
+                outputLanguage:
+                    _pending['output_language'] as String? ??
+                    task.outputLanguage,
               );
               if (choice != null) change('voice_id', choice);
             },

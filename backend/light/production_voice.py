@@ -20,19 +20,21 @@ from db.base import get_db_session
 from db.models.preference import UserPreference
 from db.models.user import User
 from light.mode import LightError
-from light import production_usage
+from light import production_usage, video_language
 
 MODEL = "qwen-audio-3.1-tts-flash"
 PRESETS = {
     "zh": ("anmingyuan_v3.1", "yezhiqing_v3.1", "xiaxiaochen_v3.1", "longshu_v3.1"),
     "en": ("Brian_v3.1", "Emily_v3.1", "Luna_v3.1", "Eric_v3.1"),
     "vi": ("longanhuan_v3.1", "longanlingxin_v3.1", "longanfengyue_v3.1", "xunanchuan_v3.1"),
+    "th": ("qwen-audio-3.1-tts-flash-sailom_th",),
 }
 STYLE = ("documentary", "bright", "energetic", "steady")
 SAMPLE = {
     "zh": "欢迎来到塞外朵莱娜，一起来看看今天的招牌菜。",
     "en": "Welcome! Let's take a look at today's signature dish.",
     "vi": "Xin chào, hãy cùng xem món đặc trưng hôm nay của chúng tôi.",
+    "th": "สวัสดีครับ วันนี้มาลองเมนูเด็ดของร้านเรากันครับ",
 }
 _PREF = "production_voices"
 MAX_SAMPLE_BYTES = 10 * 1024 * 1024
@@ -40,7 +42,8 @@ _STATUS = {"OK": "ready", "DEPLOYING": "processing", "UNDEPLOYED": "failed"}
 
 
 def language(value: str | None) -> str:
-    return (value or "zh").split("-", 1)[0].lower()
+    value = value or "zh"
+    return video_language.language_code(value) or value.split("-", 1)[0].lower()
 
 
 def _error(code: str, message: str, status: int = 422) -> LightError:
@@ -118,8 +121,9 @@ async def _status(user: str, row: dict) -> dict:
 async def catalogue(user: str, locale: str | None) -> dict:
     lang = language(locale)
     mine = await asyncio.gather(*(_status(user, row) for row in await _records(user)))
-    return {"system": [{"id": f"system:{style}", "style": style, "status": "ready"} for style in STYLE]
-            if lang in PRESETS else [], "mine": [_public(row) for row in mine]}
+    styles = STYLE[:len(PRESETS.get(lang, ()))]
+    return {"system": [{"id": f"system:{style}", "style": style, "status": "ready"} for style in styles],
+            "mine": [_public(row) for row in mine]}
 
 
 async def create(user: str, name: str, audio: bytes, mime: str, key: str, locale: str | None) -> dict:
@@ -149,8 +153,9 @@ async def resolve(user: str, voice: str, locale: str | None) -> tuple[str, str]:
     lang = language(locale)
     if voice.startswith("system:"):
         style = voice.partition(":")[2]
-        if style in STYLE and lang in PRESETS:
-            return MODEL, PRESETS[lang][STYLE.index(style)]
+        presets = PRESETS.get(lang, ())
+        if style in STYLE[:len(presets)]:
+            return MODEL, presets[STYLE.index(style)]
     else:
         row = next((row for row in await _records(user) if row["id"] == voice), None)
         if row is not None:
@@ -163,8 +168,8 @@ async def resolve(user: str, voice: str, locale: str | None) -> tuple[str, str]:
 async def _synthesize(model: str, voice: str, text: str, locale: str | None) -> dict:
     lang = language(locale)
     data = {"text": text, "voice": voice, "format": "wav", "sample_rate": 24000}
-    if lang == "vi":
-        data["language_hints"] = ["vi"]
+    if lang in {"vi", "th"}:
+        data["language_hints"] = [lang]
     for attempt in range(4):
         try:
             return await _call("SpeechSynthesizer", model, data, receipt=True)
@@ -238,8 +243,12 @@ async def render_clip(*, user: str, workspace: str, session: str | None, model: 
 
 
 async def audition(user: str, workspace: str, selected: str, locale: str | None) -> dict:
+    lang = language(locale)
+    if lang not in SAMPLE:
+        raise _error("PRODUCTION_NARRATION_LANGUAGE", "Voice preview is unavailable for this output language.")
+    locale = video_language.LOCALES[lang]
     model, voice = await resolve(user, selected, locale)
-    text = SAMPLE.get(language(locale), SAMPLE["en"])
+    text = SAMPLE[lang]
     key = await render_clip(user=user, workspace=workspace, session=None, model=model, voice=voice,
                             text=text, locale=locale)
     return {"url": get_oss().presign_get(key), "text": text}

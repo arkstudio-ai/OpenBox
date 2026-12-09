@@ -10,7 +10,7 @@ import inspect
 import pytest
 from pydantic import ValidationError
 
-from core.config import VideoGenerationConfig, VideoModelConfig
+from core.config import ModelTiersConfig, VideoGenerationConfig, VideoModelConfig
 from tool import video_production, video_providers
 from tool.video_production import (
     VideoGenerateArgs,
@@ -155,7 +155,10 @@ def test_audio_input_must_name_its_role():
 
 def test_capability_lines_describe_each_model():
     config = type(
-        "C", (), {"video_generation": VideoGenerationConfig(model="wan3.0-video", models=[WAN3, SEEDANCE])}
+        "C", (), {
+            "video_generation": VideoGenerationConfig(model="wan3.0-video", models=[WAN3, SEEDANCE]),
+            "model_tiers": ModelTiersConfig(),
+        },
     )()
     text = "\n".join(_model_capability_lines(config))
 
@@ -185,6 +188,7 @@ def _video_config():
         "C",
         (),
         {
+            "model_tiers": ModelTiersConfig(),
             "video_generation": VideoGenerationConfig(
                 model="wan3.0-video",
                 default_resolution="720p",
@@ -250,6 +254,18 @@ async def test_advanced_edit_keeps_the_submitted_video_language(monkeypatch):
     assert "越南语" in approved["prompt"]
     session.light_entry = "footage_edit"
     assert not render_output_language(session)
+
+
+def test_h3_native_dialogue_uses_the_thai_language_tag():
+    from video.minimax_h3 import prepare_dialogue
+
+    line = "จานละ 89 บาท"
+    prompt, approved = prepare_dialogue(
+        "Shop owner at the counter.", line, no_speech=False, generate_audio=True,
+        language="泰语", legacy_cloud=True,
+    )
+    assert f"<d>[Thai] {line}</d>" in prompt
+    assert approved == line
 
 
 @pytest.mark.asyncio

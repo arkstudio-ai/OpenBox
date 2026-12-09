@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from light import production_narration
+from light import production_narration, production_voice
 from light.mode import LightError
 from light.production_narration import RATE, _voice_track, check_confirmation, fingerprint
 from light.production_usage import tts_quote
@@ -57,7 +57,9 @@ def test_an_old_preview_cannot_replace_the_current_voice_or_footage():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("output_language", "expected_locale"), [("越南语", "vi-VN"), ("巴西葡萄牙语", None)])
+@pytest.mark.parametrize(("output_language", "expected_locale"), [
+    ("越南语", "vi-VN"), ("泰语", "th-TH"), ("ภาษาไทย", "th-TH"), ("巴西葡萄牙语", None),
+])
 async def test_narration_uses_the_saved_output_language(monkeypatch, output_language, expected_locale):
     form = {"redo_narration": True, "output_language": output_language, "shop": "", "template": "documentary"}
     monkeypatch.setattr(production_narration, "_snapshot", AsyncMock(return_value=(
@@ -82,6 +84,19 @@ async def test_narration_uses_the_saved_output_language(monkeypatch, output_lang
         assert error.value.code == "PRODUCTION_NARRATION_LANGUAGE"
         reads.assert_not_awaited()
         planner.assert_not_awaited()
+
+
+async def test_thai_synthesis_uses_the_documented_voice_and_language_hint(monkeypatch):
+    voice_request = AsyncMock(return_value={"output": {}})
+    monkeypatch.setattr(production_voice, "_call", voice_request)
+    model, voice = await production_voice.resolve("user", "system:documentary", "th-TH")
+    assert voice == "qwen-audio-3.1-tts-flash-sailom_th"
+    text = "จานละ 89 บาท"
+    await production_voice._synthesize(model, voice, text, "th-TH")
+    voice_request.assert_awaited_once_with("SpeechSynthesizer", model, {
+        "text": text, "voice": voice, "format": "wav", "sample_rate": 24000, "language_hints": ["th"],
+    }, receipt=True)
+
 
 
 def test_bailian_speech_usage_uses_input_and_output_tokens():

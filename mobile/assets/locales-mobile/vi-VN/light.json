@@ -579,7 +579,7 @@
       "lineLength": "Lời {{shot}} dài hơn cảnh. Rút ngắn rồi nghe lại.",
       "lineMismatch": "Lời {{shot}} không khớp cảnh hoặc lời gốc. Hãy sửa theo tư liệu.",
       "planError": "Chưa thể soạn lời đọc. Hãy thử lại.",
-      "languageUnavailable": "Lời đọc thay thế hỗ trợ tiếng Trung, tiếng Anh và tiếng Việt. Hãy đổi ngôn ngữ đầu ra trong cài đặt sản xuất.",
+      "languageUnavailable": "Lời đọc thay thế hỗ trợ tiếng Trung, tiếng Anh, tiếng Việt và tiếng Thái. Hãy đổi ngôn ngữ đầu ra trong cài đặt sản xuất.",
       "providerError": "Dịch vụ giọng nói chưa thể xử lý. Hãy thử lại.",
       "previewError": "Chưa thể tạo video xem thử. Hãy thử lại.",
       "confirmError": "Hãy nghe thử và xác nhận lời đọc cùng giọng hiện tại.",

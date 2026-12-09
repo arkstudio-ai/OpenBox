@@ -195,7 +195,7 @@ def _draft_view(draft, rows):
                  snapshot_url(oss, row.oss_key, shot["source_in"] + min(.5, shot["end"] - shot["start"])))
         lines = draft.get("lines")
         shots.append({**shot, "image": image, **({"text": lines[index]} if lines else {})})
-    return {"id": draft["id"], "shots": shots, "emphasis": draft["emphasis"]}
+    return {"id": draft["id"], "shots": shots, "emphasis": draft["emphasis"], "locale": draft.get("locale")}
 
 
 async def draft(user: str, workspace: str, sid: str, req: DraftRequest, locale: str) -> dict:
@@ -207,10 +207,10 @@ async def draft(user: str, workspace: str, sid: str, req: DraftRequest, locale: 
         raise LightError("PRODUCTION_NARRATION_STATE", "Open the current voiceover draft before editing.", 409)
     promotion = form.get("promotion_brief")
     if "output_language" in form:
-        language = video_language.recognition_hint(video_language.output_name(form, locale))
-        if language not in video_language.LOCALES:
+        language = video_language.language_code(video_language.output_name(form, locale))
+        if language not in production_voice.PRESETS:
             raise LightError("PRODUCTION_NARRATION_LANGUAGE",
-                             "Replacement narration supports Chinese, English and Vietnamese.")
+                             "Replacement narration supports Chinese, English, Vietnamese and Thai.")
         locale = video_language.LOCALES[language]
     else:
         locale = video_language.LOCALES[video_language.for_form(
@@ -232,6 +232,7 @@ async def draft(user: str, workspace: str, sid: str, req: DraftRequest, locale: 
         "the shot when spoken aloud, including pauses. A shot may use an empty text for a natural pause. "
         "Respect the provided emphasis only where the footage supports it. If the user supplies edits, "
         "refine those lines to fit the evidence and duration. With existing shots reuse those exact ranges. "
+        + video_language.localization_guidance("footage_edit", locale)
         + (PROMOTION_GUIDANCE if promotion else "")
     ), {"shop": form["shop"], "style": form["template"], "emphasis": req.emphasis.strip(),
         **({"promotion_brief": promotion} if promotion else {}),

@@ -125,7 +125,7 @@ def test_delivery_validation():
         validate_delivery({"mode": "carrier-pigeon"})
 
 
-def test_webhook_ssrf_rules():
+async def test_webhook_ssrf_rules():
     for bad in (
         "http://127.0.0.1/hook",
         "http://localhost:8080/hook",
@@ -136,13 +136,52 @@ def test_webhook_ssrf_rules():
         "http://100.100.100.200/latest/meta-data",  # Alibaba Cloud metadata, in the shared 100.64.0.0/10 range
         "http://[::1]/hook",
         "http://[::ffff:10.0.0.1]/hook",
+        "http://[64:ff9b::a00:1]/hook",  # NAT64 for 10.0.0.1
+        "http://[::1/hook",
     ):
+        # Refused without a lookup, also where validation runs inside a transaction.
+        with pytest.raises(ValueError, match="Webhook URL is not allowed"):
+            validate_delivery({"mode": "webhook", "webhook_url": bad})
         with pytest.raises(ValueError):
-            check_webhook_url(bad)
+            await check_webhook_url(bad)
     with pytest.raises(ValueError, match="http"):
-        check_webhook_url("ftp://example.com/x")
+        await check_webhook_url("ftp://example.com/x")
     # Public literal IP passes without DNS
-    check_webhook_url("https://8.8.8.8/hook")
+    await check_webhook_url("https://8.8.8.8/hook")
+
+
+@pytest.fixture
+def dns(monkeypatch):
+    """Names resolve through core.public_address; the blocking system lookup is never used."""
+    import socket
+    import core.public_address as public_address
+    answers = {"intranet.example.test": ["10.20.30.40"], "hooks.example.test": ["93.184.216.34"]}
+
+    async def resolve(host, port):
+        if host not in answers:
+            raise socket.gaierror(socket.EAI_NONAME, "unknown name")
+        return answers[host]
+
+    def blocking(*args, **kwargs):
+        raise AssertionError("socket.getaddrinfo blocks the event loop")
+    monkeypatch.setattr(public_address, "_resolve", resolve)
+    monkeypatch.setattr(socket, "getaddrinfo", blocking)
+
+
+async def test_a_webhook_name_is_resolved_without_blocking_the_loop(dns, owned_session):
+    with pytest.raises(ValueError, match="private, local or reserved"):
+        await check_webhook_url("https://intranet.example.test/hook")
+    await check_webhook_url("https://hooks.example.test/hook")
+    await check_webhook_url("https://unknown.example.test/hook")  # Delivery checks it again when it sends.
+
+    webhook = CronDeliveryConfig(mode="webhook", webhook_url="https://intranet.example.test/hook")
+    validate_delivery(webhook.model_dump())  # The field check alone does no lookup.
+    with pytest.raises(ValueError, match="private, local or reserved"):
+        await validate_create(_uid(), _create(delivery=webhook))
+    from cron.types import CronJobUpdate
+    from cron.validation import validate_update
+    with pytest.raises(ValueError, match="private, local or reserved"):
+        await validate_update(_uid(), "job", CronJobUpdate(delivery=webhook))
 
 
 async def test_per_project_and_per_user_quota(owned_session):

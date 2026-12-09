@@ -153,6 +153,7 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
         status == 'draft' &&
         row['source'] == 'creator' &&
         row['can_trial'] != false;
+    final canReopen = row['can_reopen'] == true;
     final trials = asList(row['trials']).map(asMap).toList();
     final confirmed = trials
         .where((trial) => trial['confirmed'] == true)
@@ -198,7 +199,16 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
                               },
                             ).toString(),
                           ),
-                    child: Text(_t('source')),
+                    child: Text(_t(canReopen ? 'revise' : 'source')),
+                  ),
+                if (canReopen)
+                  FilledButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run(
+                            () => ref.read(lightApiProvider).reopenTemplate(id),
+                          ),
+                    child: Text(_t('reopen')),
                   ),
                 if (canTest && session != null)
                   TextButton(

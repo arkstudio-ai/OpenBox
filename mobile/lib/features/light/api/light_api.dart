@@ -97,6 +97,10 @@ class LightApi {
         (throw StateError('Missing trial session'));
   }
 
+  /// Copies a rejected or unlisted version into a new draft.
+  Future<void> reopenTemplate(String editionId) =>
+      _dio.post<void>('$_templates/$editionId/reopen');
+
   Future<void> confirmTemplateTrial(
     String editionId,
     String sessionId,

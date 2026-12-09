@@ -35,6 +35,7 @@ export interface Template extends Media {
   source_asset_id?: string
   source_session_id?: string
   can_trial?: boolean
+  can_reopen?: boolean
   trials?: Trial[]
 }
 

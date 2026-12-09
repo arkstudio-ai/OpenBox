@@ -661,6 +661,29 @@ def _kill_process_tree(process):
         pass
 
 
+async def _run_bounded(argv: list[str], *, timeout: float, cwd: str | None = None,
+                       env: dict[str, str] | None = None) -> tuple[int, str, str]:
+    """Run ``argv`` to completion without blocking the event loop.
+
+    Uvicorn serves every request, /alive and streaming commands included, on
+    one loop, so a ``subprocess.run`` inside a handler stalled the whole
+    desktop for as long as the child ran. The child gets its own process group
+    and is killed with all of its descendants when ``timeout`` passes
+    (``asyncio.TimeoutError``) or the request is cancelled.
+    """
+    process = await asyncio.create_subprocess_exec(
+        *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        cwd=cwd, env=env, start_new_session=True,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except BaseException:
+        _kill_process_tree(process)
+        raise
+    return (process.returncode,
+            stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace"))
+
+
 def _kill_process_tree_by_pid(pid: int):
     """Kill a process group by PID (for external kill requests)."""
     try:
@@ -1815,7 +1838,12 @@ def _validate_skill_url(url: str) -> str:
     return candidate
 
 
-def _run_skill_install_script(target: Path) -> str:
+_SKILL_CLONE_TIMEOUT = 60
+_SKILL_INSTALL_SCRIPT_TIMEOUT = 120
+_SKILL_UNRAR_TIMEOUT = 30
+
+
+async def _run_skill_install_script(target: Path) -> str:
     """Run a skill's install.sh, returning its combined output.
 
     Shared by both install routes so a skill pack sets up its dependencies the
@@ -1826,18 +1854,14 @@ def _run_skill_install_script(target: Path) -> str:
         return ""
     try:
         argv, env = prepare_child(["bash", str(install_sh)], _exec_env())
-        result = subprocess.run(
-            argv,
-            capture_output=True, text=True, timeout=120,
-            cwd=str(target),
-            env=env,
-        )
-        log = result.stdout + result.stderr
-        if result.returncode != 0:
-            log = f"install.sh exited with code {result.returncode}:\n{log}"
+        returncode, stdout, stderr = await _run_bounded(
+            argv, timeout=_SKILL_INSTALL_SCRIPT_TIMEOUT, cwd=str(target), env=env)
+        log = stdout + stderr
+        if returncode != 0:
+            log = f"install.sh exited with code {returncode}:\n{log}"
         return log
-    except subprocess.TimeoutExpired:
-        return "install.sh timed out (120s)"
+    except asyncio.TimeoutError:
+        return f"install.sh timed out ({_SKILL_INSTALL_SCRIPT_TIMEOUT}s)"
     except Exception as e:
         return f"install.sh failed: {e}"
 
@@ -2672,7 +2696,7 @@ async def install_skill(req: InstallSkillRequest):
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
         try:
-            result = subprocess.run(
+            returncode, _, stderr = await _run_bounded(
                 [
                     "git",
                     # ext:: hands the URL to a shell; no skill install needs it.
@@ -2680,13 +2704,13 @@ async def install_skill(req: InstallSkillRequest):
                     "-c", "protocol.file.allow=never",
                     "clone", "--depth=1", "--", url, str(staging),
                 ],
-                capture_output=True, text=True, timeout=60,
+                timeout=_SKILL_CLONE_TIMEOUT,
             )
-            if result.returncode != 0:
+            if returncode != 0:
                 shutil.rmtree(staging, ignore_errors=True)
                 raise HTTPException(
                     status_code=400,
-                    detail=f"git clone failed: {result.stderr.strip()}",
+                    detail=f"git clone failed: {stderr.strip()}",
                 )
             # Remove .git directory to save space
             git_dir = staging / ".git"
@@ -2699,7 +2723,7 @@ async def install_skill(req: InstallSkillRequest):
             if target.exists():
                 shutil.rmtree(target)
             staging.replace(target)
-        except subprocess.TimeoutExpired:
+        except asyncio.TimeoutError:
             shutil.rmtree(staging, ignore_errors=True)
             raise HTTPException(status_code=504, detail="git clone timed out")
         finally:
@@ -2708,7 +2732,7 @@ async def install_skill(req: InstallSkillRequest):
         # A cloned skill pack gets the same dependency setup an uploaded archive
         # does; running install.sh on only one of the two install routes made
         # the same skill work as a zip and fail from git.
-        install_log = _run_skill_install_script(target)
+        install_log = await _run_skill_install_script(target)
     elif req.content:
         meta = _parse_skill_frontmatter(req.content)
         skill_name = _safe_skill_name(req.name or meta.get("name") or "unnamed-skill")
@@ -2829,14 +2853,16 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
             tmp_file = tmp_dir / "archive.rar"
             tmp_file.write_bytes(content_bytes)
             try:
-                result = subprocess.run(
+                returncode, _, stderr = await _run_bounded(
                     ["unrar", "x", "-y", str(tmp_file), str(tmp_dir) + "/"],
-                    capture_output=True, text=True, timeout=30,
+                    timeout=_SKILL_UNRAR_TIMEOUT,
                 )
-                if result.returncode != 0:
-                    raise HTTPException(status_code=400, detail=f"RAR extraction failed: {result.stderr.strip()}")
+                if returncode != 0:
+                    raise HTTPException(status_code=400, detail=f"RAR extraction failed: {stderr.strip()}")
             except FileNotFoundError:
                 raise HTTPException(status_code=400, detail="RAR not supported: 'unrar' not installed in container")
+            except asyncio.TimeoutError:
+                raise HTTPException(status_code=504, detail=f"RAR extraction timed out ({_SKILL_UNRAR_TIMEOUT}s)")
             finally:
                 tmp_file.unlink(missing_ok=True)
 
@@ -2873,7 +2899,7 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # Run install.sh if present (for dependency setup)
-    install_log = _run_skill_install_script(target)
+    install_log = await _run_skill_install_script(target)
 
     # Create symlinks
     _ensure_skill_symlinks()
@@ -3243,6 +3269,10 @@ class ContainerMcpManager:
     #: Seconds allowed for initialize() before a server is declared unreachable.
     #: A stdio server that never speaks used to hang the request forever.
     DEFAULT_TIMEOUT = 60
+    #: Ceiling for one tool call, session setup included. The backend gives the
+    #: call MCP_CALL_TIMEOUT_SECONDS (180 s, sandbox/client.py); ending first
+    #: here lets the caller read which server was too slow.
+    CALL_DEADLINE_CEILING = 150
 
     def __init__(self):
         self._servers: dict[str, dict] = {}  # name -> {"status", "error"}
@@ -3565,8 +3595,17 @@ class ContainerMcpManager:
             raise KeyError(f"MCP server '{name}' is not connected")
 
     async def call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
-        """Call a tool on a connected MCP server."""
+        """Call a tool on a connected MCP server.
+
+        Session setup is held to the server's timeout by ``_session``; the call
+        gets what remains of twice that. Without a bound, a server that never
+        answered kept its session (a stdio child) open after the backend gave up.
+        """
         self._require_connected(server_name)
+        deadline = min(2 * self._timeout(self._server_config(server_name)), self.CALL_DEADLINE_CEILING)
+        return await asyncio.wait_for(self._call_tool(server_name, tool_name, arguments), timeout=deadline)
+
+    async def _call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
         async with self._session(server_name) as session:
             if isinstance(session, RawStreamableHttpSession):
                 result = await session.call_tool(tool_name, arguments)

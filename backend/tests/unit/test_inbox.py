@@ -145,3 +145,55 @@ async def test_sweep_applies_retention_by_category_and_expiry():
         remaining = {r.id for r in (await db.scalars(
             select(Notification).where(Notification.user_id == user))).all()}
         assert remaining == {ids["keep_session"], ids["old_system"]}
+
+
+async def test_janitor_resumes_a_fan_out_lost_with_its_process():
+    from db.models.notification import Announcement
+    from notifications import announcements
+    user, _, _ = await _scope()
+    other, _, _ = await _scope()
+    third, _, _ = await _scope()
+    async with get_db_session() as db:
+        rows = {}
+        for name, age in (("lost", timedelta(minutes=10)), ("running", timedelta(seconds=5))):
+            rows[name] = Announcement(id=f"ann-{name}-{uuid4().hex[:8]}", status="published", title=name, body="",
+                audience={"kind": "users", "ids": sorted([user, other, third])}, push=False,
+                published_at=now() - age, created_by=user, created_at=now() - age, updated_at=now() - age)
+            db.add(rows[name])
+        await db.flush()
+        lost, running = rows["lost"].id, rows["running"].id
+        # The process stopped after a batch had committed one recipient's row.
+        await announcements.deliver_to(db, rows["lost"], user)
+        await db.commit()
+    await announcements.InboxJanitor().tick()
+    async with get_db_session() as db:
+        def recipients(announcement_id):
+            return select(Notification.user_id).where(Notification.announcement_id == announcement_id)
+        assert set((await db.scalars(recipients(lost))).all()) == {user, other, third}
+        resumed = await db.get(Announcement, lost)
+        assert resumed.fanout_at is not None and resumed.fanout_count == 3
+        # One that touched its row moments ago is still running somewhere.
+        assert list((await db.scalars(recipients(running))).all()) == []
+        assert (await db.get(Announcement, running)).fanout_at is None
+
+
+async def test_push_outbox_rows_are_pruned_after_their_retention():
+    from db.models.push import PushDelivery, PushMessage
+    from notifications import runtime
+    user, mine, _ = await _scope()
+    async with get_db_session() as db:
+        for name, expired_days in (("old-1", 31), ("old-2", 40), ("old-3", 60), ("recent", 29), ("live", -1)):
+            expires = now() - timedelta(days=expired_days)
+            db.add(PushMessage(id=f"{name}-{user}", user_id=user, event_key=f"probe:{name}", workspace_id=mine,
+                               payload={}, created_at=expires - timedelta(hours=1), expires_at=expires))
+            await db.flush()
+            db.add(PushDelivery(id=f"delivery-{name}-{user}", message_id=f"{name}-{user}", user_id=user,
+                                mobile_session_id="sid", binding_id=f"binding-{name}-{user}", status="accepted",
+                                attempts=1, available_at=expires))
+        await db.commit()
+    assert await runtime.prune_expired(batch=2) == 3  # in two batches
+    async with get_db_session() as db:
+        kept = {f"recent-{user}", f"live-{user}"}
+        assert set((await db.scalars(select(PushMessage.id).where(PushMessage.user_id == user))).all()) == kept
+        assert set((await db.scalars(select(PushDelivery.message_id).where(PushDelivery.user_id == user))).all()) == kept
+    assert await runtime.prune_expired() == 0

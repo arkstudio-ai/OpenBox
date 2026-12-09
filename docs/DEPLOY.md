@@ -104,12 +104,13 @@ python -c 'from core.config import get_config; from agent.model.llm import reque
 
 v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-review6-fixes.md)的修复计划）随 v2 一起发布，另按下面几项准备。
 
-- **迁移。** 相对 main，v2 多 9 个修订，`alembic upgrade head` 一次升到位：
+- **迁移。** 相对 main，v2 多 10 个修订，`alembic upgrade head` 一次升到位：
   - `va719d3c82ef`、`im24a7c9e31f`、`cb24e8a7d319`、`fx07a3b562cd`，媒体计费；
   - `mx08d1a4c7e9`、`mg09c4e7a2b1`，合并 main 的分支；
   - `mr6d2b9e4a17`，新表 `model_request_contents`；
   - `pg5e2c8a1f93`，`permission_rules.execution_space_kind`；
-  - `rl7c4e1a9d35`，Driver 行记下运行服务的回合与进展。
+  - `rl7c4e1a9d35`，Driver 行记下运行服务的回合与进展；
+  - `ix791c1803e3`，给 `video_jobs`、`memory_index_state`、`model_request_contents` 各加一个查询索引，并把 `model_request_contents` 已有行的保留期从升级时刻重新算起。PostgreSQL 上并发建立索引，不阻塞写入，建索引前先提交此前修订的事务。
 
   按[发布可用性要求](#发布可用性要求)停机切换，活跃执行租约为 0 时新旧进程不重叠。改用蓝绿之前，先读[单租约的新旧版本混用](plans/run-single-lease.md#新旧版本混用)和[持久审批的发布与迁移](plans/durable-approvals.md#发布与迁移)。
 - **桌面镜像。** Action Server 升到 `2026.12.09-linear-command-guard`，含 `2026.12.08-exact-read-cancel-kill` 的改动，需重建镜像。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名两节。
@@ -125,7 +126,7 @@ v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-r
 - **可选配置。**
   - `MAX_ACTIVE_SUBAGENTS_PER_TREE`：一棵子 Agent 树上同时执行的子 Agent 上限，默认 10。
   - `TRANSCRIPT_PARITY_SAMPLE_RATE`：会话记录抽样比对的比例，默认 0.001，0 关闭。
-  - `MODEL_REQUEST_RETENTION_DAYS`：`model_request_contents` 里的请求正文在最后一次被引用后保留的天数，默认 30，最少 2。每日的内部任务 `model_request_contents_prune` 按它删除，第一次运行会删掉表里所有超期的行。
+  - `MODEL_REQUEST_RETENTION_DAYS`：`model_request_contents` 里的请求正文在最后一次被引用后保留的天数，默认 30，最少 2。每日的内部任务 `model_request_contents_prune` 按它删除。迁移 `ix791c1803e3` 让已有行从升级时刻起算，第一次运行不会删掉升级前的请求还在引用的正文。
 - **回退。**
   - 退回上一版之前，先把未应用的审批卡片标为取消，做法见持久审批的[发布与迁移](plans/durable-approvals.md#发布与迁移)。回退信号见单租约的[回退](plans/run-single-lease.md#回退)。
   - 数据库升到这些修订后，旧镜像不认识它们。照 12-07 的做法，用认识新修订的回滚镜像，或恢复发布前的转储。

@@ -76,7 +76,7 @@
 |---|---|
 | `generation` | 回合纪元 |
 | `message_id`、`part_id` | 直接调用的工具片段。嵌套调用和子 Agent 会话见下文 |
-| `questions[0]` | `kind="approval"`；`question` 写明工具和目标；三个选项「允许一次」「始终允许」「拒绝」，「始终允许」的说明写出记住的范围（本项目同类执行空间内的整个工具，或具体路径）；`multiple=False`，`custom=False` |
+| `questions[0]` | `kind="approval"`；`question` 写明工具和目标（目标由模型写出，Web 与 App 按纯文本显示，不按 Markdown 渲染）；三个选项「允许一次」「始终允许」「拒绝」，「始终允许」的说明写出记住的范围（本项目同类执行空间内的整个工具，或具体路径）；`multiple=False`，`custom=False` |
 | `questions[0].detail` | `{"kind": "approval", "present": "sheet", "options": [{"id": "once"}, {"id": "always"}, {"id": "reject", "role": "cancel"}], "tool", "patterns", "always", "input", "live_deadline"}` |
 | `continuation` | `{"kind": "approval", "checks": [{"permission", "patterns", "always"}, ...], "project_id", "run_id", "live_deadline", "live_only"}` |
 | `expires_at` | NULL，见「期限」 |

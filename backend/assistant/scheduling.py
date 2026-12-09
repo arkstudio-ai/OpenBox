@@ -6,12 +6,67 @@ the original linked execution. It never changes an input's recorded origin.
 """
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import event as sa_event, inspect as sa_inspect, select
+from sqlalchemy.orm import Session as SyncSession
 
 from assistant.policy import AssistantError
 from db.base import get_db_session
 from db.models.assistant import AssistantTask
 from db.models.session import Session
+
+#: ``Session.info`` key: the transaction and, per execution session, the Task it read and whether locked.
+_EXECUTION_TASKS = "assistant_execution_tasks"
+_UNREAD = object()
+
+
+async def execution_task_locked(db, session_id: str, *, lock: bool = False):
+    """The Task that executes ``session_id`` (or None), read once per transaction.
+
+    One run's transaction asks several times: an input claim expires steers,
+    then checks the hold; a release expires steers, then converges the Task.
+    A conversation is linked to a Task only under its Session row lock
+    (assistant/linking.py), which these callers hold, so the first answer
+    stands until they commit. A Task this transaction adds or takes back in a
+    rollback is read again, and so is one expired, or read without the lock
+    when ``lock`` asks for it (refreshed under the lock).
+
+    Not per run: a running conversation can be linked between two of its
+    transactions (linking adopts its claimed inputs), and the run's next hold
+    check must see that Task.
+    """
+    sync = db.sync_session
+    memo = sync.info.get(_EXECUTION_TASKS)
+    task, locked = (memo[1].get(session_id, (_UNREAD, False))
+                    if memo is not None and memo[0] is sync.get_transaction() else (_UNREAD, False))
+    if task is None or (task is not _UNREAD and (locked or not lock) and _current(sync, task)):
+        return task
+    query = select(AssistantTask).where(AssistantTask.execution_session_id == session_id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=task is not _UNREAD)
+    task = await db.scalar(query)
+    transaction = sync.get_transaction()
+    memo = sync.info.get(_EXECUTION_TASKS)
+    if memo is None or memo[0] is not transaction:
+        # Keeping the transaction object keeps its identity from being reused by the next one.
+        memo = sync.info[_EXECUTION_TASKS] = (transaction, {})
+    memo[1][session_id] = (task, lock)
+    return task
+
+
+def _current(sync, task) -> bool:
+    state = sa_inspect(task)
+    return state.session is sync and state.persistent and not state.expired_attributes
+
+
+@sa_event.listens_for(SyncSession, "transient_to_pending")
+def _task_added(session, instance) -> None:
+    if isinstance(instance, AssistantTask):
+        session.info.pop(_EXECUTION_TASKS, None)
+
+
+@sa_event.listens_for(SyncSession, "after_soft_rollback")
+def _rolled_back(session, previous_transaction) -> None:
+    session.info.pop(_EXECUTION_TASKS, None)
 
 
 @dataclass(frozen=True)
@@ -38,8 +93,7 @@ async def held_task_locked(db, session, *, lock=False, resume_command_id=None, r
         if current.is_deleted or current.id in seen or len(seen) >= 64:
             return TaskHold(None, "unavailable", None)
         seen.add(current.id)
-        query = select(AssistantTask).where(AssistantTask.execution_session_id == current.id)
-        task = await db.scalar(query.with_for_update() if lock else query)
+        task = await execution_task_locked(db, current.id, lock=lock)
         if task is not None:
             if task.user_id != session.user_id or task.workspace_id != session.workspace_id:
                 return TaskHold(None, "unavailable", None)

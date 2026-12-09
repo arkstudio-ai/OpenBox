@@ -63,7 +63,8 @@
     "skippedDeleted": "Whole file deleted",
     "unchanged_one": "{{count}} line unchanged",
     "unchanged_other": "{{count}} lines unchanged",
-    "openInFiles": "Open in Files"
+    "openInFiles": "Open in Files",
+    "truncated": "Too large to show in full. Open it in Files to see the rest."
   },
   "terminal": {
     "empty": "No running sandbox",

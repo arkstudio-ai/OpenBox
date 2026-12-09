@@ -10,9 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from assistant.policy import AssistantError
+from assistant.scheduling import execution_task_locked
 from db.models.agent_driver import AgentDriverState
 from db.models.agent_inbox import AgentInboxItem
-from db.models.assistant import AssistantTask, TaskSubmission
+from db.models.assistant import TaskSubmission
 
 
 class ExpectedRun(BaseModel):
@@ -49,10 +50,8 @@ async def expire_task_steers_locked(db, session, *, ending_run=None):
     if session.kind == "assistant":
         return
     # Any watched conversation (V2: not only isolated task sessions).
-    task = await db.scalar(select(AssistantTask).where(
-        AssistantTask.execution_session_id == session.id, AssistantTask.user_id == session.user_id,
-    ).with_for_update())
-    if task is None:
+    task = await execution_task_locked(db, session.id, lock=True)
+    if task is None or task.user_id != session.user_id:
         return
     state = None if ending_run else await current_steer_target(db, session)
     live = {"run_id": state.run_id, "generation": state.generation} if state else None

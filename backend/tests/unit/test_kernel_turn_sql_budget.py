@@ -87,17 +87,24 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # Task hold) release their snapshot without a commit. Lowered 2026-12-09 by 3
 # statements (N1): the run-end notice checks a session recipient in one
 # statement instead of four (notifications.store.receivable). Lowered
-# 2026-12-10 for the production turns by 7 statements and 1 commit
-# (docs/plans/v2-review7-fixes.md, R4): the recall and its lasting background
-# use the scope the recall resolved instead of resolving it twice more (one in
-# a transaction of its own), the extraction receipt reads the authority it
-# hashes in its scope check's statement (1 instead of 5), and the receipt, its
-# job and cursor share one reading of the database clock.
+# 2026-12-09 by one statement and one commit per recorded run: the run binds
+# the recording identity its admission stored instead of reading it back
+# (docs/plans/v2-review7-fixes.md, Q3). Lowered 2026-12-10 by 3 statements on a
+# text turn and 4 on a tool turn, no commit: a transaction reads which Task
+# executes its conversation once (an input claim's steering expiry and hold
+# check, a release's steering expiry and convergence), and the run-end notice
+# reads the Task link and the video jobs in one statement (Q2,
+# tests/unit/test_assistant_task_lookups.py). Lowered 2026-12-10 for the
+# production turns by 7 statements and 1 commit (R4): the recall and its
+# lasting background use the scope the recall resolved instead of resolving it
+# twice more (one in a transaction of its own), the extraction receipt reads
+# the authority it hashes in its scope check's statement (1 instead of 5), and
+# the receipt, its job and cursor share one reading of the database clock.
 BUDGET = {
-    ("baseline", "text"): (157, 28),
-    ("baseline", "tool"): (251, 50),
-    ("production", "text"): (189, 35),
-    ("production", "tool"): (284, 58),
+    ("baseline", "text"): (154, 28),
+    ("baseline", "tool"): (247, 50),
+    ("production", "text"): (185, 34),
+    ("production", "tool"): (279, 57),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2
@@ -317,8 +324,8 @@ async def test_turn_sql_within_budget(scenario, kind, counted, no_network, monke
 # that (two builds per request, each re-reading the result); now the production
 # text turn plus the run's one re-read: the Session, scope and Driver check in
 # one transaction and the result's citations in another
-# (docs/plans/v2-review7-fixes.md, R2). Lowered 2026-12-10 with BUDGET (R4, N1).
-AFTER_MEMORY_READ_BUDGET = (193, 37)
+# (docs/plans/v2-review7-fixes.md, R2). Lowered 2026-12-10 with BUDGET (R4, N1, Q2, Q3).
+AFTER_MEMORY_READ_BUDGET = (189, 36)
 
 
 async def test_turn_after_an_earlier_memory_read(counted, no_network, monkeypatch):

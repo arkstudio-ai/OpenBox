@@ -15,6 +15,7 @@ from agent.inbox import accept_inbox_item_locked
 from assistant.commands import _authority, task_locked
 from assistant.policy import AssistantError
 from assistant.identities import inbox_key
+from assistant.scheduling import execution_task_locked
 from core.identifier import generate_id
 from core.log import create_logger
 from db.base import get_db_session
@@ -127,10 +128,8 @@ async def record_execution_result_locked(db, execution, *, lease, result_message
     The first terminal event identifies the real run, even if a maintenance
     generation is repairing settlement after a process restart.
     """
-    task = await db.scalar(select(AssistantTask).where(
-        AssistantTask.execution_session_id == execution.id, AssistantTask.user_id == execution.user_id,
-    ).with_for_update())
-    if task is None or task.archived_at is not None:
+    task = await execution_task_locked(db, execution.id, lock=True)
+    if task is None or task.user_id != execution.user_id or task.archived_at is not None:
         # Not watched (V2 6.2): an archived task records and reports nothing.
         return None
     terminal = None

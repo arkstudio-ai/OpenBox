@@ -63,7 +63,8 @@
     "skippedDeleted": "整个文件删除",
     "unchanged_one": "{{count}} 行未修改",
     "unchanged_other": "{{count}} 行未修改",
-    "openInFiles": "在文件里打开"
+    "openInFiles": "在文件里打开",
+    "truncated": "改动太大，只显示了前面一部分。在文件里打开可查看全部。"
   },
   "terminal": {
     "empty": "没有运行中的沙箱",

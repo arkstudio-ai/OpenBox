@@ -49,6 +49,34 @@ def executing(now):
         and_(CronJob.assistant_session_id.isnot(None), private_run)))
 
 
+class RunCapacity:
+    """An unlocked snapshot of the shared caps, read once per dispatch pass.
+
+    Admission re-checks under lock_run_admission; the snapshot only spares a
+    schedule the caps would refuse its locked transaction on every tick.
+    """
+
+    def __init__(self, per_user):
+        from core.config import get_config
+
+        config = get_config()
+        self._per_user = dict(per_user)
+        self._total = sum(self._per_user.values())
+        self._cap, self._user_cap = max(1, config.cron_max_concurrent_jobs), max(1, config.cron_max_concurrent_per_user)
+
+    @classmethod
+    async def read(cls, db, now):
+        return cls((await db.execute(select(CronJob.user_id, func.count()).where(executing(now))
+                                     .group_by(CronJob.user_id))).all())
+
+    def has_room(self, user_id):
+        return self._total < self._cap and self._per_user.get(user_id, 0) < self._user_cap
+
+    def took(self, user_id):
+        self._total += 1
+        self._per_user[user_id] = self._per_user.get(user_id, 0) + 1
+
+
 async def has_run_capacity_locked(db, user_id, now):
     from core.config import get_config
 

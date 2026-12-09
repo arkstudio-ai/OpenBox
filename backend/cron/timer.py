@@ -13,10 +13,9 @@ from typing import Any
 
 from core.log import create_logger
 from cron.types import (
-    BACKOFF_SCHEDULE_MS, MAX_TIMER_DELAY_MS, MIN_REFIRE_GAP_MS,
+    BACKOFF_SCHEDULE_MS, DUE_RETRY_MS, MAX_TIMER_DELAY_MS, MIN_REFIRE_GAP_MS,
     RUNNING_LEASE_MS, RUNNING_RENEW_MS, SERVER_SHUTDOWN, TRANSIENT_PATTERNS,
 )
-from cron.schedule import compute_next_run_at
 from cron import internal_tasks
 
 log = create_logger("cron.timer")
@@ -49,33 +48,13 @@ def arm_timer(state: TimerState) -> None:
     if loop.is_closed():
         return
 
-    # Find next wake time
-    next_wake_coro = _find_next_wake_ms(state)
-    loop.create_task(_arm_timer_async(state, next_wake_coro))
+    loop.create_task(_arm_timer_async(state))
 
 
-async def _arm_timer_async(state: TimerState, next_wake_coro) -> None:
+async def _arm_timer_async(state: TimerState) -> None:
     """Async helper for arm_timer — needs DB access."""
     try:
-        next_wake_at = await next_wake_coro
-        now_ms = _now_ms()
-
-        if next_wake_at is None:
-            # No jobs scheduled, wake in MAX_TIMER_DELAY to check again
-            delay_s = MAX_TIMER_DELAY_MS / 1000
-        else:
-            delay_ms = max(0, next_wake_at - now_ms)
-            # Floor: prevent tight loops
-            if delay_ms == 0:
-                delay_ms = MIN_REFIRE_GAP_MS
-            # Ceiling: wake at least once per minute
-            delay_ms = min(delay_ms, MAX_TIMER_DELAY_MS)
-            delay_s = delay_ms / 1000
-
-        loop = asyncio.get_event_loop()
-        if not loop.is_closed():
-            state.timer_handle = loop.call_later(delay_s, lambda: loop.create_task(on_timer(state)))
-
+        _schedule_tick(state, await _find_next_wake_ms(state))
     except Exception as e:
         log.error(f"arm_timer error: {e}")
         # Fallback: retry in 60s
@@ -95,10 +74,18 @@ async def on_timer(state: TimerState) -> None:
     state.running = True
     state.last_tick_at_ms = _now_ms()
     _arm_watchdog(state)
+    from cron.warmup import WARMUP_LEAD_TIME_MS
 
+    # One read decides what this tick does: an idle tick touches no other
+    # job query and re-arms from the same value.
+    wake, due, near = None, True, True
     try:
-        from assistant.schedule_runs import dispatch_due_schedules
-        await dispatch_due_schedules()
+        wake = await _find_next_wake_ms(state)
+        due = wake is not None and wake <= state.last_tick_at_ms
+        near = wake is not None and wake <= state.last_tick_at_ms + WARMUP_LEAD_TIME_MS
+        if due:
+            from assistant.schedule_runs import dispatch_due_schedules
+            await dispatch_due_schedules()
         try:
             from assistant.briefing import dispatch_due_briefings
             await dispatch_due_briefings()
@@ -108,9 +95,10 @@ async def on_timer(state: TimerState) -> None:
         # scheduler (another replica, or a manual run racing the timer) loses
         # the claim instead of executing the same job twice. Each claim also
         # applies the shared caps, so claimed jobs can all start now.
-        for job in await _collect_runnable_jobs(state):
-            if job["id"] not in state.jobs and await _claim_job(job["id"]):
-                start_job(state, job)
+        if due:
+            for job in await _collect_runnable_jobs(state):
+                if job["id"] not in state.jobs and await _claim_job(job["id"]):
+                    start_job(state, job)
 
     except Exception as e:
         log.error(f"on_timer error: {e}")
@@ -122,12 +110,12 @@ async def on_timer(state: TimerState) -> None:
         except Exception as e:
             log.debug(f"Reaper sweep error: {e}")
 
-        try:
-            from cron.warmup import check_warmup, update_keepalive_users
-            await check_warmup()
-            await update_keepalive_users()
-        except Exception as e:
-            log.debug(f"Warmup check error: {e}")
+        if near:
+            try:
+                from cron.warmup import check_warmup
+                await check_warmup()
+            except Exception as e:
+                log.debug(f"Warmup check error: {e}")
 
         try:
             from video.job_recovery import sweep_if_due as video_sweep_if_due
@@ -138,8 +126,12 @@ async def on_timer(state: TimerState) -> None:
         await internal_tasks.tick()
 
         state.running = False
-        if not state.stopping:
+        if state.stopping:
+            pass
+        elif due:  # dispatch moved next runs (or the read failed): read again
             arm_timer(state)
+        else:
+            _schedule_tick(state, wake)
 
 
 def start_job(state: TimerState, job: dict, *, manual: bool = False) -> asyncio.Task:
@@ -234,6 +226,26 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _schedule_tick(state: TimerState, next_wake_at: int | None) -> None:
+    """Arm the next tick for the earliest runnable fire time (None: none)."""
+    _cancel_timer(state)
+    if next_wake_at is None:
+        # No jobs scheduled, wake in MAX_TIMER_DELAY to check again
+        delay_ms = MAX_TIMER_DELAY_MS
+    else:
+        delay_ms = next_wake_at - _now_ms()
+        if delay_ms <= 0:
+            # Floor: prevent tight loops. Work already due when the last tick
+            # started was left by it (caps full, backoff, another replica).
+            left_by_tick = state.last_tick_at_ms is not None and next_wake_at <= state.last_tick_at_ms
+            delay_ms = DUE_RETRY_MS if left_by_tick else MIN_REFIRE_GAP_MS
+        # Ceiling: wake at least once per minute
+        delay_ms = min(delay_ms, MAX_TIMER_DELAY_MS)
+    loop = asyncio.get_event_loop()
+    if not loop.is_closed():
+        state.timer_handle = loop.call_later(delay_ms / 1000, lambda: loop.create_task(on_timer(state)))
+
+
 def _cancel_timer(state: TimerState) -> None:
     if state.timer_handle is not None:
         state.timer_handle.cancel()
@@ -257,11 +269,12 @@ def _arm_watchdog(state: TimerState) -> None:
 
 
 async def _find_next_wake_ms(state: TimerState) -> int | None:
-    """Find the earliest next_run_at across all enabled jobs."""
+    """Find the earliest next_run_at among enabled jobs that are not running."""
     from db.base import get_db_session
     from db.models.cron import CronJob
-    from sqlalchemy import or_, select
+    from sqlalchemy import and_, or_, select
 
+    lease_cutoff = datetime.now(timezone.utc) - timedelta(milliseconds=RUNNING_LEASE_MS)
     async with get_db_session() as db:
         result = await db.execute(
             select(CronJob.next_run_at)
@@ -269,7 +282,10 @@ async def _find_next_wake_ms(state: TimerState) -> int | None:
                 CronJob.enabled == True,
                 CronJob.is_deleted == False,
                 CronJob.next_run_at.isnot(None),
-                or_(CronJob.assistant_session_id.is_(None), CronJob.running_at.is_(None)),
+                # A running job keeps its past slot until it reports; only a
+                # legacy run whose lease lapsed can be taken over.
+                or_(CronJob.running_at.is_(None),
+                    and_(CronJob.assistant_session_id.is_(None), CronJob.running_at < lease_cutoff)),
             )
             .order_by(CronJob.next_run_at.asc())
             .limit(1)
@@ -285,9 +301,14 @@ async def _find_next_wake_ms(state: TimerState) -> int | None:
 
 
 async def _collect_runnable_jobs(state: TimerState) -> list[dict]:
-    """Due jobs outside their backoff window; each claim then applies the shared caps."""
+    """Due jobs outside their backoff window that the shared caps have room for.
+
+    Each claim re-checks the caps under the admission lock; the snapshot
+    keeps a refused job from costing a locked transaction every tick.
+    """
     from db.base import get_db_session
     from db.models.cron import CronJob
+    from cron.records import RunCapacity
     from sqlalchemy import or_, select
 
     now = datetime.now(timezone.utc)
@@ -310,8 +331,14 @@ async def _collect_runnable_jobs(state: TimerState) -> list[dict]:
             )
             .order_by(CronJob.next_run_at.asc())
         )
-        rows = result.scalars().all()
-    return [job_payload(row) for row in rows if not _is_in_backoff(row)]
+        rows = [row for row in result.scalars().all() if not _is_in_backoff(row)]
+        capacity = await RunCapacity.read(db, now) if rows else None
+    runnable = []
+    for row in rows:
+        if capacity.has_room(row.user_id):
+            capacity.took(row.user_id)
+            runnable.append(job_payload(row))
+    return runnable
 
 
 def job_payload(job) -> dict:

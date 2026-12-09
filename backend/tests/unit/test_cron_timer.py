@@ -121,10 +121,12 @@ async def test_claim_respects_per_user_concurrency(monkeypatch):
     for _ in range(cap):
         await _insert_job(user_id=user, running_at=NOW())
     due_id = await _insert_job(user_id=user)
+    other = await _insert_job()
 
-    assert due_id in [j["id"] for j in await _collect_runnable_jobs(TimerState())]
-    assert await _claim_job(due_id) is False
-    assert await _claim_job(await _insert_job()) is True  # another user's job still runs
+    collected = [j["id"] for j in await _collect_runnable_jobs(TimerState())]
+    assert due_id not in collected and other in collected  # the snapshot skips a user at the cap
+    assert await _claim_job(due_id) is False  # and the locked claim refuses it
+    assert await _claim_job(other) is True  # another user's job still runs
 
 
 async def test_apply_ok_resets_errors_and_advances_schedule():
@@ -204,6 +206,7 @@ def quiet_tick(monkeypatch):
                  "cron.internal_tasks.tick"):
         monkeypatch.setattr(name, _noop)
     monkeypatch.setattr(timer, "arm_timer", lambda _: None)
+    monkeypatch.setattr(timer, "_schedule_tick", lambda *_: None)
     monkeypatch.setattr(timer, "_arm_watchdog", lambda _: None)
     return timer
 
@@ -274,7 +277,8 @@ async def test_a_running_job_does_not_hold_the_next_tick(quiet_tick, monkeypatch
     assert long_id in started and long_id in state.jobs and not state.running
     later_id = await _insert_job()
     await asyncio.wait_for(quiet_tick.on_timer(state), 5)  # the next tick, while the long job runs
-    await asyncio.sleep(0)
+    # This database shares one connection: let the other runs apply their results before reading.
+    await asyncio.gather(*(task for job_id, task in list(state.jobs.items()) if job_id != long_id))
     assert later_id in started and len(maintenance) == 2
     assert (await _fetch(long_id)).running_at is not None
 

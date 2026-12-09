@@ -127,3 +127,23 @@ async def test_an_archived_task_ends_its_schedule_run(monkeypatch):
     job, run = await _job_and_run(job_id)
     assert job.running_at is None and job.total_runs == 1
     assert (run.status, run.error_message) == ("skipped", "ASSISTANT_TASK_ARCHIVED")
+
+
+async def test_schedules_the_caps_refuse_cost_the_same_however_many_are_due(monkeypatch):
+    from assistant.schedule_runs import dispatch_due_schedules
+    from tests.unit.test_cron_tick_cost import recorded
+
+    _caps(monkeypatch, total=1)
+    scope, args = await setup_schedule(enabled=True)
+    await _dispatch(args, "holds-the-slot")
+    now = datetime.now(timezone.utc)
+    costs = []
+    for keys in (["refused-1"], ["refused-2", "refused-3", "refused-4"]):
+        for key in keys:
+            created = await create_schedule(**{**args, "idempotency_key": key})
+            async with get_db_session() as db:
+                (await db.get(CronJob, created["job_id"])).next_run_at = now - timedelta(seconds=1)
+        with recorded() as (statements, _):
+            assert await dispatch_due_schedules(now=now) == 0
+        costs.append(len(statements))
+    assert costs[0] == costs[1]

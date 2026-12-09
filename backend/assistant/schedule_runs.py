@@ -186,15 +186,22 @@ async def _dispatch_one(job_id, *, now):
 
 
 async def dispatch_due_schedules(*, now=None, limit=50):
+    from cron.records import RunCapacity
+
     now = now or datetime.now(timezone.utc)
     async with get_db_session() as db:
         jobs = list((await db.scalars(select(CronJob).where(CronJob.assistant_session_id.isnot(None),
             CronJob.is_deleted.is_(False), CronJob.enabled.is_(True), CronJob.next_run_at <= now,
             CronJob.running_at.is_(None)).order_by(CronJob.next_run_at, CronJob.id).limit(limit))).all())
+        capacity = await RunCapacity.read(db, now) if jobs else None
     dispatched = 0
     for selected in jobs:
+        if not capacity.has_room(selected.user_id):
+            continue  # stays due; the caps are looked at again next tick
         try:
-            dispatched += await _dispatch_one(selected.id, now=now)
+            if await _dispatch_one(selected.id, now=now):
+                dispatched += 1
+                capacity.took(selected.user_id)
         except (AssistantError, ValueError) as exc:
             # Authority/quotas are not infrastructure retries. Park exactly the
             # rejected version; a concurrent user update must remain untouched.

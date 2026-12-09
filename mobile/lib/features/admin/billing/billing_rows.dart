@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../shared/appearance/tokens.dart';
 import '../../../shared/appearance/type_scale.dart';
 import '../../../shared/i18n/i18n.dart';
+import '../../../shared/utils/format.dart';
 import '../models/admin_data.dart';
 import '../widgets/admin_widgets.dart';
 import 'workspace_page.dart';
@@ -56,7 +57,7 @@ class AdminSubscriptionCard extends ConsumerWidget {
           const SizedBox(height: 10),
           AdminField(
             i.t('admin-billing:subscriptions.columns.balance'),
-            row.string('balance', '—'),
+            formatCredits(row.string('balance')),
           ),
           if (row.string('ends_at').isNotEmpty)
             AdminField(
@@ -161,7 +162,7 @@ class _OrderDetail extends ConsumerWidget {
           adminLabel(i, 'admin-billing:cycles', order.string('cycle')),
       ].join(' · '),
       'amount': adminMoney(order),
-      'credits': order.string('credits', '—'),
+      'credits': formatCredits(order.string('credits')),
       'provider': order.string('provider'),
       'providerOrderId': order.string('provider_order_id'),
       'createdAt': adminDate(order.string('created_at'), i.language),

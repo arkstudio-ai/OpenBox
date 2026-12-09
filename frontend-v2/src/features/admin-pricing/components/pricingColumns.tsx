@@ -3,7 +3,7 @@
 import { useTranslation } from "react-i18next"
 import type { DataTableColumn } from "@/shared/ui/DataTable"
 import { StatusPill } from "@/shared/ui/StatusPill"
-import { formatCredits, formatDay } from "@/shared/lib/format"
+import { formatCredits, formatCreditsExact, formatDay } from "@/shared/lib/format"
 import { BADGE_FLAGS, DASH, FLAG_TONES, FIELDS, formatMargin, marginTone } from "../lib"
 import type { PricingItem } from "../types"
 import { PriceLines } from "./PriceLines"
@@ -63,7 +63,7 @@ export function usePricingColumns(onEdit: (item: PricingItem) => void): DataTabl
               {FIELDS[item.kind]
                 .map((field) => {
                   const base = item.kind === "voice-realtime" ? item.base_sale?.per_million?.[field] : item.base_sale?.[field]
-                  return typeof base === "string" ? formatCredits(base) : null
+                  return typeof base === "string" ? formatCreditsExact(base) : null
                 })
                 .filter(Boolean)
                 .join(" / ")}

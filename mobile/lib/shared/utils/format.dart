@@ -20,19 +20,10 @@ String formatTokens(num tokens) {
 
 String formatCost(num cost) => '\$${cost.toStringAsFixed(cost < 0.1 ? 4 : 2)}';
 
-/// A balance at a glance (Light 模式): one decimal at most, never the
-/// 12-place billing precision. Display only; money math stays on strings.
-String formatCreditsBrief(String? value) {
-  final parsed = value == null ? null : double.tryParse(value.trim());
-  if (parsed == null || !parsed.isFinite) return '—';
-  final rounded = (parsed * 10).floorToDouble() / 10;
-  return rounded == rounded.truncateToDouble()
-      ? rounded.toStringAsFixed(0)
-      : rounded.toStringAsFixed(1);
-}
-
-/// Exact presentation for backend Decimal strings. This normalizes exponent
-/// notation and groups the integer part without ever parsing through `double`.
+/// Credits as people read them (web `formatCredits`): two decimals at most,
+/// rounded half up, trailing zeros dropped. Works on the backend Decimal
+/// string itself, exponent notation included, without parsing through
+/// `double`. Display only; billing keeps its own 12-place precision.
 String formatCredits(String? value) {
   if (value == null) return '—';
   final match = RegExp(
@@ -52,9 +43,14 @@ String formatCredits(String? value) {
   var whole = decimal == 0 ? '0' : digits.substring(0, decimal);
   var fraction = decimal >= digits.length ? '' : digits.substring(decimal);
   whole = whole.replaceFirst(RegExp(r'^0+(?=\d)'), '');
+  if (fraction.length > 2) {
+    var hundredths = BigInt.parse('$whole${fraction.substring(0, 2)}');
+    if (fraction.codeUnitAt(2) >= 0x35) hundredths += BigInt.one;
+    final text = hundredths.toString().padLeft(3, '0');
+    whole = text.substring(0, text.length - 2);
+    fraction = text.substring(text.length - 2);
+  }
   fraction = fraction.replaceFirst(RegExp(r'0+$'), '');
-  // Billing precision is 12 decimal places; retaining them all prevents tiny
-  // model charges from appearing as zero.
   final grouped = whole.replaceAllMapped(
     RegExp(r'\B(?=(\d{3})+(?!\d))'),
     (_) => ',',

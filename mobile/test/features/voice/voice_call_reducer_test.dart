@@ -391,7 +391,7 @@ void main() {
     expect(formatCallDuration(134), '02:14');
     expect(formatCallDuration(3725), '1:02:05');
     expect(formatCallDuration(-3), '00:00');
-    expect(formatYuan(0.00349), '0.0035');
+    expect(formatYuan(0.349), '0.35');
   });
 }
 

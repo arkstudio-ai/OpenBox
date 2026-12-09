@@ -101,8 +101,18 @@ export function formatCost(usd: number): string {
   }).format(usd)
 }
 
-/** Presentation only; settlement uses server-side Decimal and returns strings. */
+/** Credits as people read them: two decimals at most, trailing zeros dropped.
+ *  Presentation only; settlement uses server-side Decimal and returns strings. */
 export function formatCredits(value: string | number | null | undefined): string {
+  if (value == null) return "—"
+  const n = Number(value)
+  if (!Number.isFinite(n)) return "—"
+  return new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(n)
+}
+
+/** Unit prices in the admin price table, where a per-token rate is far below
+ *  a hundredth of a credit and two decimals would print it as zero. */
+export function formatCreditsExact(value: string | number | null | undefined): string {
   if (value == null) return "—"
   const n = Number(value)
   if (!Number.isFinite(n)) return "—"

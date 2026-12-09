@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 import { ApiError } from "@/shared/api/http"
 import { Sheet } from "@/shared/ui/Sheet"
 import { StatusPill } from "@/shared/ui/StatusPill"
-import { formatCredits } from "@/shared/lib/format"
+import { formatCreditsExact } from "@/shared/lib/format"
 import { usePricingEditor, type PricingEditor } from "../hooks/usePricingEditor"
 import { fieldValues } from "../lib"
 import type { PricingItem } from "../types"
@@ -78,7 +78,7 @@ export function PricingEditSheet({ item, onClose }: { item: PricingItem; onClose
   const id = useId()
   const editor = usePricingEditor(item)
   const baseSale = Object.entries(fieldValues(item.kind, item.base_sale))
-    .map(([k, v]) => `${t(`fields.${k}`)} ${formatCredits(v)}`)
+    .map(([k, v]) => `${t(`fields.${k}`)} ${formatCreditsExact(v)}`)
     .join(" · ")
 
   return (

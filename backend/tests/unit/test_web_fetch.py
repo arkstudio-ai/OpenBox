@@ -602,6 +602,8 @@ async def test_a_coding_web_fetch_does_not_decode_is_refused_unread(monkeypatch,
     "http://100.100.100.200/latest/meta-data/", "http://169.254.169.254/latest/meta-data/",
     "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[fd00::1]/", "http://0.0.0.0/",
     "http://localhost:6379/", "http://api.localhost/",
+    # NAT64: 10.0.0.1 and the metadata service 100.100.100.200, and the local-use prefix.
+    "http://[64:ff9b::a00:1]/", "http://[64:ff9b::6464:64c8]/", "http://[64:ff9b:1::808:808]/",
 ])
 async def test_private_and_local_targets_are_refused_before_any_request(monkeypatch, url):
     import httpx
@@ -610,6 +612,15 @@ async def test_private_and_local_targets_are_refused_before_any_request(monkeypa
     result = await web_fetch_tool.execute({"url": url}, ToolContext())
     assert result.metadata["error"] is True and result.metadata["error_code"] == "private_address"
     assert "secret" not in result.output and sent == []
+
+
+@pytest.mark.parametrize("address, public", [
+    ("64:ff9b::808:808", True), ("64:ff9b::a00:1", False), ("64:ff9b::6464:64c8", False),
+    ("64:ff9b::7f00:1", False), ("64:ff9b:1::808:808", False), ("2606:4700::1111", True),
+])
+def test_a_nat64_address_is_judged_by_the_ipv4_address_it_carries(address, public):
+    from core.public_address import is_public_address
+    assert is_public_address(address) is public
 
 
 async def test_a_name_that_resolves_to_a_private_address_is_refused(monkeypatch):

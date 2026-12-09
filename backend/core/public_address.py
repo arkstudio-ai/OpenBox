@@ -4,7 +4,7 @@ The backend, Redis, PostgreSQL, the desktop tunnels and the cloud metadata
 service (``100.100.100.200`` on Alibaba Cloud, inside the 100.64.0.0/10 shared
 range) are reachable from the backend host. A URL chosen by a model, a web
 page or a user must not be able to reach them. Only globally routable unicast
-addresses pass; an IPv4-mapped IPv6 address is judged by its IPv4 address.
+addresses pass; an IPv4-mapped or NAT64 IPv6 address is judged by its IPv4 address.
 """
 from __future__ import annotations
 
@@ -22,13 +22,24 @@ class PrivateAddressError(ValueError):
 _NOT_PUBLIC = "The URL points to a private, local or reserved network address"
 
 
+#: NAT64 prefixes (RFC 6052, RFC 8215). A NAT64 gateway, such as a cloud VPC's,
+#: forwards 64:ff9b::a.b.c.d to the IPv4 address a.b.c.d inside its network.
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_LOCAL_NAT64 = ipaddress.ip_network("64:ff9b:1::/48")
+
+
 def is_public_address(address: str) -> bool:
     try:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip in _NAT64:
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        elif ip in _LOCAL_NAT64:
+            return False  # Its IPv4 address may sit anywhere in it, by local choice.
     return ip.is_global and not ip.is_multicast
 
 

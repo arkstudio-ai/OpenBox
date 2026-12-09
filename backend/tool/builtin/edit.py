@@ -83,8 +83,12 @@ def _similarity(s1: str, s2: str) -> float:
 
 # ─── Replacer Strategies ───
 
-SINGLE_CANDIDATE_SIMILARITY = 0.0
-MULTIPLE_CANDIDATES_SIMILARITY = 0.3
+#: How alike the lines between the anchors must be for BlockAnchorReplacer to
+#: replace a block. Unrelated code of the same length and indentation scores
+#: about 0.2-0.5; a stale copy of the same block (a renamed variable, one line
+#: added or changed) scores 0.7 and more. opencode accepts a single candidate
+#: at 0.0, which replaced whole blocks old_string never named.
+BLOCK_ANCHOR_SIMILARITY = 0.5
 
 
 def simple_replacer(content: str, find: str) -> Replacer:
@@ -109,10 +113,10 @@ def line_trimmed_replacer(content: str, find: str) -> Replacer:
 def block_anchor_replacer(content: str, find: str) -> Replacer:
     """Strategy 3: anchor-based matching using first/last lines + Levenshtein.
 
-    Matches opencode's BlockAnchorReplacer:
-    - Uses first and last lines (trimmed) as anchors
-    - For single candidate: very relaxed threshold (0.0)
-    - For multiple candidates: picks best above 0.3 similarity
+    Like opencode's BlockAnchorReplacer, the first and last lines (trimmed)
+    are anchors; of the blocks they bound, the one whose middle lines are most
+    like old_string's is replaced, and only when it reaches
+    BLOCK_ANCHOR_SIMILARITY, however many blocks there are.
     """
     find_lines = find.split("\n")
     if len(find_lines) < 3:
@@ -132,30 +136,16 @@ def block_anchor_replacer(content: str, find: str) -> Replacer:
                 candidates.append((i, j))
                 break  # Only first matching end for each start
 
-    if not candidates:
-        return
-
-    if len(candidates) == 1:
-        # Single candidate: very relaxed threshold
-        start, end = candidates[0]
-        block = "\n".join(content_lines[start:end + 1])
-        sim = _similarity(find, block)
-        if sim >= SINGLE_CANDIDATE_SIMILARITY:
-            yield block
-    else:
-        # Multiple candidates: pick best above threshold
-        best_sim = 0.0
-        best_block = None
-        for start, end in candidates:
-            # Compare middle lines using Levenshtein
-            middle_find = "\n".join(find_lines[1:-1])
-            middle_block = "\n".join(content_lines[start + 1:end])
-            sim = _similarity(middle_find, middle_block)
-            if sim > best_sim:
-                best_sim = sim
-                best_block = "\n".join(content_lines[start:end + 1])
-        if best_sim >= MULTIPLE_CANDIDATES_SIMILARITY and best_block:
-            yield best_block
+    middle_find = "\n".join(find_lines[1:-1])
+    best_sim = -1.0
+    best_block = None
+    for start, end in candidates:
+        sim = _similarity(middle_find, "\n".join(content_lines[start + 1:end]))
+        if sim > best_sim:
+            best_sim = sim
+            best_block = "\n".join(content_lines[start:end + 1])
+    if best_block is not None and best_sim >= BLOCK_ANCHOR_SIMILARITY:
+        yield best_block
 
 
 def whitespace_normalized_replacer(content: str, find: str) -> Replacer:

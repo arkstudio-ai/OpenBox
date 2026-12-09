@@ -26,14 +26,19 @@ RESOURCE_SCOPE_ORDER = 100
 
 
 class ToolResourceScope:
-    """Every physical sandbox request of one tool call crosses one durable send boundary."""
+    """Every physical sandbox request of one tool call crosses one durable send boundary.
+
+    The call's requests also share its session checks (``sandbox.client.tool_call_checks``).
+    """
 
     name = "sandbox.resource_scope"
     order = RESOURCE_SCOPE_ORDER
 
     async def around(self, call, proceed):
+        from sandbox.client import tool_call_checks
         from sandbox.resource_operation import run_tool_resource_scope
-        return await run_tool_resource_scope(call.ctx, call.tool_id, call.args, proceed)
+        with tool_call_checks():
+            return await run_tool_resource_scope(call.ctx, call.tool_id, call.args, proceed)
 
 
 #: Why a run talks without its desktop (``SpaceRefusal.detail``); clients and prompts show them as written.

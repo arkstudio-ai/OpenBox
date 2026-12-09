@@ -1022,7 +1022,7 @@ belong to `WUYING_REGION_ID`'s directory too.
 
 WebSocket 票据记录经过成员校验的当前工作空间，终端与浏览器 relay 用它检查套餐；旧票据及扩展登录仍兼容个人默认空间，不能用请求参数随意指定其他空间。
 
-- `billing_subscriptions.starts_at <= now < ends_at` 且非 Free 才可访问，和积分余额、`BILLING_MODE=off/shadow/enforce` 无关。缓存 SandboxClient 每次 HTTP 请求重新检查；桌面票据发放前再次检查；预览转发同样检查归属空间的订阅。
+- `billing_subscriptions.starts_at <= now < ends_at` 且非 Free 才可访问，和积分余额、`BILLING_MODE=off/shadow/enforce` 无关。缓存 SandboxClient 在工具调用外的每次 HTTP 请求重新检查，在一次工具调用内只在首个请求检查（运行被中止后每个请求重新检查，见 `sandbox.client.tool_call_checks`）；桌面票据发放前再次检查；预览转发同样检查归属空间的订阅。
 - 终端与浏览器 relay WebSocket 每次用户输入检查，另有 5 秒停用 watchdog；无影云面板轮询后关闭 SDK 会话。消费者撤销 ECD 授权并调用 [DisconnectDesktopSessions](https://help.aliyun.com/zh/wuying-workspace/developer-reference/api-ecd-2020-09-30-disconnectdesktopsessions) 断开已有云端会话，通常在到期后一个扫描周期内完成。已经提交的远端命令不在本次实现中强制终止。
 - 云授权撤销需要服务端和 ECD 可用。停机期间无法即时调用云 API，重启后补做；后端请求权限仍按订阅时间即时判断。ECD 的 [ModifyEntitlement](https://help.aliyun.com/zh/wuying-workspace/developer-reference/api-ecd-2020-09-30-modifyentitlement) 只支持 Running 状态，Stopped/过期机器不会为了撤权而被启动，后续扫描会继续检查。
 - 停用**不调用** stop/delete/release/recycle/rebuild，不软删除记录，不清空 `workspace_id`，不移回预热池。桌面/磁盘/密钥和归属保留；机器 ID 不变。

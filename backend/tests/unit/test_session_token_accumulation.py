@@ -13,6 +13,7 @@ from session.session import (
     update_session_context,
     update_session_tokens,
 )
+from tests.unit.test_durable_questions import state  # noqa: F401  (a file database: concurrent transactions)
 
 USER = "tok-acc-user"
 
@@ -252,3 +253,28 @@ async def test_fee_without_token_counts_preserves_last_context():
     assert (usage.context, usage.total, usage.credits) == (230, 0, "0.25")
     await update_session_tokens(sid, step_token_usage({"input": 0, "output": 0}), user_id=USER)
     assert (await get_session(sid, user_id=USER)).token_usage.context == 0
+
+
+
+async def test_a_context_refresh_racing_a_step_keeps_the_step_tokens(state):
+    """Refreshing the context bar and adding a step's tokens may run at the same time.
+
+    Compaction refreshes the bar while another writer adds a step's tokens.
+    The refresh read the counters and wrote them back in two transactions, so
+    tokens added in between were overwritten. ``state`` is a file database
+    (or PostgreSQL): the in-memory one shares a single connection.
+    """
+    import asyncio
+
+    steps = 20
+    await asyncio.gather(*(
+        call
+        for n in range(steps)
+        for call in (
+            update_session_context("s1", context=n, limit=200_000, user_id="u1"),
+            update_session_tokens("s1", TokenUsage(input=10, output=1, total=11), user_id="u1"),
+        )
+    ))
+
+    usage = (await get_session("s1", project_id="p1", user_id="u1")).token_usage
+    assert (usage.input, usage.output, usage.total) == (10 * steps, steps, 11 * steps)

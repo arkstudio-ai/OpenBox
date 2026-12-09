@@ -19,7 +19,7 @@ from .contracts import (
     QuestionInteraction, REFUSALS, ReadScope, ReasoningProfile, RecordedDecision, Recorder, RecordingIdentity,
     RecoveryHook, Refusal, RollingSummary, RunContinuation, RunFinished, RunParticipant, SessionCreation, SessionDefaults,
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
-    SettlementParticipant, StepRefused, StoppedReply, TimingPort, ToolBody,
+    SettlementParticipant, StageSummary, StepRefused, StoppedReply, TimingPort, ToolBody,
     ToolCall, ToolCatalog, ToolHook, ToolPack, TransientText,
     TurnBudget, TurnHook, TurnInputRefused, TurnObserver, UnhandledClaim,
     VerifiesAdmissionReceipt, current_turn_budget,
@@ -32,7 +32,7 @@ from .registry import (
 )
 from .tools import (
     STOPS_TOOL_CALL, admit_pack_tools, admit_tool_call, before_tool_call, catalog_tools, check_before_call,
-    claim_staged_call, pack_tools, plugin_state,
+    claim_staged_call, pack_tools, plugin_state, stage_summaries,
     run_tool_call, set_plugin_state, spending_tools, staged_tool_call, stops_tool_call, tool_restrictions,
 )
 from .context import (

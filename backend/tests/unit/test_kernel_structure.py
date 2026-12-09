@@ -31,8 +31,10 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # and its six members went with the assistant's own approval store (durable-approvals.md, D1).
     # 29 / 169: the model adapter registration went; no plugin registered a channel, so the two
     # built-in adapters are the only ones (agent/model/llm.py).
+    # 29 / 170: the research evidence ledger left compaction for the web pack's optional
+    # ToolPack.stage_summary (重构 7 step 2).
     assert len(interfaces) <= 29
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 169
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 170
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

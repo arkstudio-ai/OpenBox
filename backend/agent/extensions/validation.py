@@ -88,7 +88,8 @@ _INTERFACES: dict[str, _Interface] = {
         "activity_reader"), pairs=(
         ("bind", ("tool_ids", "scope"), "the kernel binds the tools it names in the scope it returns"),)),
     "tool pack": _Interface("ToolPack", ("name", "capability"), ("tools", "admit", "before_call"),
-                            optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids")),
+                            optional=("withholds", "intent_packs", "resident_candidates", "deliverable_asset_ids",
+                                      "stage_summary")),
     "tool hook": _Interface("ToolHook", ("name",), optional=(
         "before", "admit", "around", "restrict", "admits", "instruction", "refusal"), pairs=(
         ("around", ("order",), "the kernel nests the bodies' wrappers by it"),

@@ -61,7 +61,7 @@
 | [`runs`](../../backend/agent/extensions/runs.py) | `effect_adapters`、`handled_claim_kinds`、`require_handled_claims`、`hold_locked`、`require_unheld_locked`、`hold_of`、`require_unheld`、`choose_agent`、`chat_route`、`follow_through_reminder`、`run_stopping` | `run_recovery_phase`、`run_recovery_hooks`、`refusal_of`、`outcome_of`、`refused`、`observe` |  |  |
 | [`sessions`](../../backend/agent/extensions/sessions.py) | `session_kind`、`agent_session_kind`、`reserved_agents`、`owner_only_kinds`、`reserved_tools`、`guard_history_part`、`session_created_locked`、`suggestion_context`、`reaction_reasons`、`evidence_kinds` |  |  |  |
 | [`spaces`](../../backend/agent/extensions/spaces.py) | `open_execution_space`、`prepare_execution_space`、`finish_execution_space`、`transfer_assets`、`release_execution_space` | `execution_space_refusal` |  |  |
-| [`tools`](../../backend/agent/extensions/tools.py) | `catalog_tools`、`spending_tools`、`pack_tools`、`check_before_call`、`before_tool_call`、`admit_tool_call`、`run_tool_call`、`tool_restrictions` | `stops_tool_call` | `admit_pack_tools` |  |
+| [`tools`](../../backend/agent/extensions/tools.py) | `catalog_tools`、`spending_tools`、`pack_tools`、`stage_summaries`、`check_before_call`、`before_tool_call`、`admit_tool_call`、`run_tool_call`、`tool_restrictions` | `stops_tool_call` | `admit_pack_tools` |  |
 <!-- /generated:failure-policies -->
 
 ## 必需登记
@@ -302,6 +302,8 @@ class ToolPack(Protocol):              # 工具包（记忆第一段起有使用
 | `resident_candidates()` | `ResidentCandidate(tool_id, rank)` 序列 | 规划器每步读（问候步除外） | 同上，不贡献候选 |
 
 两条硬规则由内核保证，声明改不了：只有平台面的内置工具会被预加载或升常驻，沙箱和 MCP 工具即使被点名也不会；升常驻只用常驻预算（2.4 万，含 A3 清单）剩下的部分，排在所有其他选择之后。只声明、不带工具的包用 `IntentToolPack`；通用工具包和视频工具包由生产入口装配。[通用工具声明](../../backend/tool/catalogs/domain_packs.py) · [视频工具声明](../../backend/video/tool_pack.py) · [生产装配](../../backend/kernel_plugins.py)说明和数字见 `4bb0d546:docs/kernel-refactor/tool-exposure-round2.md`。
+
+工具包还可以有可选属性 `stage_summary`（2026-12-09）：`StageSummary(instructions, carry_forward)`，内核用 `stage_summaries()` 按登记顺序收集。阶段摘要（任务进行中按价格阶梯做的压缩）的请求用各包的 `instructions` 代替会话类型的摘要说明，摘要写完后原样接上各包 `carry_forward(被摘要的消息)` 返回的文字。现在只有 `platform.web` 声明它：调研的证据台账规则，以及已经报告过的来源引用（带 URL 和媒体时间的回答）。没有包声明时，阶段摘要用会话类型的摘要说明，不接附加文字。[通用工具声明](../../backend/tool/catalogs/domain_packs.py) · [压缩](../../backend/agent/context/compaction.py)
 
 ## 记忆第二、三段：上下文提供者、隔离、临时输出、历史投影、事务参与者（2026-11-29）
 

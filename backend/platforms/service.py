@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
+from assets.service import readable_ready_query
 from cache import get_cache
 from core.config import get_config
 from core.crypto import decrypt_secret, encrypt_secret
@@ -504,16 +505,7 @@ async def create_publish_job(
         raise PlatformNotConfigured("douyin is not configured on this deployment")
     now = _now()
     async with get_db_session() as db:
-        asset = (
-            await db.execute(
-                select(FileAsset).where(
-                    FileAsset.id == file_asset_id,
-                    FileAsset.workspace_id == workspace_id,
-                    FileAsset.is_deleted.is_(False),
-                    FileAsset.status == "ready",
-                )
-            )
-        ).scalar_one_or_none()
+        asset = await db.scalar(readable_ready_query(user_id, workspace_id).where(FileAsset.id == file_asset_id))
         if asset is None:
             raise PlatformError("file not found in this workspace", code="PUBLISH_FILE_NOT_FOUND")
         mime = (asset.mime or "").split(";")[0].strip().lower()

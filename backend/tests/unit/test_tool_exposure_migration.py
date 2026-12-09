@@ -56,8 +56,8 @@ def _previous_head_fixture(database_path: Path) -> None:
         # indexes their output assets; media admission reads the job columns.
         connection.exec_driver_sql(
             "CREATE TABLE video_jobs (id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(64) NOT NULL, "
-            "session_id VARCHAR(64), kind VARCHAR(16) NOT NULL, output_asset_id VARCHAR(64), "
-            "created_at DATETIME NOT NULL, started_at DATETIME)"
+            "session_id VARCHAR(64), kind VARCHAR(16) NOT NULL, status VARCHAR(16), "
+            "output_asset_id VARCHAR(64), created_at DATETIME NOT NULL, started_at DATETIME)"
         )
         connection.exec_driver_sql(
             "CREATE TABLE image_gen_cache (fingerprint VARCHAR(64) PRIMARY KEY, asset_id VARCHAR(64))"

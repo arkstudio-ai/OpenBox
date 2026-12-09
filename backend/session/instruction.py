@@ -75,8 +75,12 @@ class _ReadInstructions:
 
 
 def _read_state(ctx, files):
-    # Keep the filesystem alive while its identity is part of this message's key.
-    return ctx.step_state(("read.instructions", id(files)), lambda: _ReadInstructions(files))
+    # Keyed by the space the file system runs on, so the read's probe (on the
+    # sandbox client) and the read (on its narrow ``ctx.files``) share it. Keep
+    # the space alive while its identity is part of this message's key.
+    from agent.execution_space import space_of
+    space = space_of(files)
+    return ctx.step_state(("read.instructions", id(space)), lambda: _ReadInstructions(space))
 
 
 def remember_instruction_paths(ctx, files, source, canonical_source, candidates):

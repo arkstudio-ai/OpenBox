@@ -93,8 +93,11 @@ catalogs = "products"
 "tool.framework.registry" = "*"
 # What a tool's permission rules match (ToolInfo.permission_subjects), and the paths it names.
 "tool.framework.permission_subjects" = "*"
-# What an execution space builds and raises (its refusal, an attachment it could not land).
-"agent.execution_space" = ["PathTarget", "SpaceRefusal", "AssetDeliveryError"]
+# What an execution space builds and raises (its refusal, an attachment it could not land),
+# the narrow file system and process runner it hands tools, and the space behind one of
+# them for a check that must know where a call runs.
+"agent.execution_space" = ["PathTarget", "SpaceRefusal", "AssetDeliveryError", "SpaceFiles", "SpaceProcesses",
+                           "space_of"]
 "agent.effect_ledger" = "*"
 # Reading and creating sessions.
 "session.session" = [

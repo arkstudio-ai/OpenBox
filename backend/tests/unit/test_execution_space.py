@@ -70,11 +70,18 @@ async def test_the_client_resolves_a_kernel_path_target_like_its_own(monkeypatch
     assert payload == [{"path": "/workspace/a", "allow_missing": True, "allow_scoped_skills": False}]
 
 
-def test_a_tool_reaches_the_sandbox_through_files_and_processes():
+def test_a_tool_reaches_the_sandbox_only_through_a_narrow_file_system_and_process_runner():
     sandbox = object()
     ctx = ToolContext(sandbox=sandbox)
-    assert ctx.files is sandbox and ctx.processes is sandbox
-    assert ToolContext().files is None
+    assert isinstance(ctx.files, es.SpaceFiles) and isinstance(ctx.processes, es.SpaceProcesses)
+    assert es.space_of(ctx.files) is sandbox and es.space_of(ctx.processes) is sandbox
+    assert ToolContext().files is None and ToolContext().processes is None
+    # The client's own file system keeps the fences its probes cross, and nothing else of it.
+    client = sandbox_client.SandboxClient("desktop.invalid", 80, "key")
+    files = ToolContext(sandbox=client).files
+    assert isinstance(files, es.PermissionPathProbe) and callable(files.load_read_instructions)
+    assert es.space_of(files) is client and not hasattr(files, "upload_skill_archive")
+    assert not isinstance(ToolContext(sandbox=sandbox).files, es.PermissionPathProbe)
 
 
 async def test_only_a_physical_desktop_binds_the_model_request_and_it_cannot_skip_it():

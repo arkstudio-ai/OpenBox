@@ -399,7 +399,11 @@ async def resolve_permission_paths(ctx, tool_id, args, targets, *, files=None):
     original provider request's control snapshot and independent effects.
     Probe results are not reused after recovery because filesystem aliases
     may have changed; a new model call must obtain a fresh permission check.
+    ``files`` may be the call's narrow file system: the checks compare the
+    space it runs on (agent.execution_space.space_of), never the wrapper.
     """
+    from agent.execution_space import space_of
+    files = space_of(files)
     if (files is not None and files is not ctx.sandbox
             and getattr(files, "desktop_id", None) and ctx.run_fence is not None):
         raise ValueError("Permission probe must use the desktop bound to this run")
@@ -437,8 +441,10 @@ async def resolve_permission_paths(ctx, tool_id, args, targets, *, files=None):
 async def load_read_instructions(ctx, files, candidates, load):
     if not _physical_driver(ctx):
         return await load()
+    from agent.execution_space import space_of
     parent = _tool_scope()
-    if parent is None or parent.tool_id != "read" or parent.ctx.part_id != ctx.part_id or files is not ctx.sandbox:
+    if (parent is None or parent.tool_id != "read" or parent.ctx.part_id != ctx.part_id
+            or space_of(files) is not ctx.sandbox):
         return {}
     scope = ToolResourceScope(ctx, "read", parent.args, phase="directory_instructions",
                               preparation={"paths": list(candidates)})

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 
 from billing import credit_cap, media
 from billing.denomination import ONE, snapshot_ratio, video_ratio
@@ -15,14 +15,21 @@ from db.models.session import Session
 
 log = create_logger("billing.image_charges")
 RETRY_INTERVAL = timedelta(minutes=1)
+#: Output states no later step changes: delivered, refused, or left to an operator.
+FINAL_OUTPUTS = ("ready", "rejected", "manual_review")
 
 
 async def in_flight(db, *, since=None, workspace_id=None, session_id=None):
+    """Credits held for unsettled image calls since ``since``.
+
+    Like an unsettled video job, a hold stops counting after ``HOLD_WINDOW``
+    in every budget; ``ImageChargeRecovery`` then settles it from what was delivered.
+    """
+    recent = datetime.now(timezone.utc) - media.HOLD_WINDOW
+    since = recent if since is None else max(since, recent)
     scope = Reservation.workspace_id == workspace_id if workspace_id is not None else Reservation.session_id == session_id
     query = select(Reservation.credits_per_cny, func.sum(Reservation.credits)).where(
-        scope, Reservation.credits.is_not(None)).group_by(Reservation.credits_per_cny)
-    if since is not None:
-        query = query.where(Reservation.created_at >= since)
+        scope, Reservation.credits.is_not(None), Reservation.created_at >= since).group_by(Reservation.credits_per_cny)
     rows = await db.execute(query)
     total_cny = sum((amount / ratio for ratio, amount in rows), Decimal(0))
     return total_cny * (video_ratio() if workspace_id is not None else ONE)
@@ -90,16 +97,27 @@ def delivered_quote(hold, count):
 
 
 class ImageChargeRecovery:
+    """Charge the delivered outputs of a reservation once the others are final, and release the hold.
+
+    An output left ``transfer_failed`` or ``outcome_unknown`` waits for the
+    image effect reconcile, which recovers it or hands it to manual review.
+    A hold older than ``HOLD_WINDOW`` no longer waits: what was delivered by
+    then is charged and the rest released. A ``media.hold_call`` row has no
+    outputs, so it is only deleted here, after its worker died mid-call.
+    """
     name = "billing.image_settlements"
 
     async def recover(self):
         now = datetime.now(timezone.utc)
+        expired = now - media.HOLD_WINDOW
         async with get_db_session() as db:
-            keys = list(await db.scalars(select(Reservation.key).join(FileAsset, FileAsset.id == Reservation.first_asset_id)
-                .where(Reservation.check_after <= now, FileAsset.status.in_(("ready", "rejected")))
-                .order_by(Reservation.check_after, Reservation.key).limit(50)))
+            candidates = (await db.execute(select(Reservation.key, Reservation.created_at < expired)
+                .outerjoin(FileAsset, FileAsset.id == Reservation.first_asset_id)
+                .where(Reservation.check_after <= now,
+                       or_(FileAsset.status.in_(FINAL_OUTPUTS), Reservation.created_at < expired))
+                .order_by(Reservation.check_after, Reservation.key).limit(50))).all()
         advanced = 0
-        for key in keys:
+        for key, stale in candidates:
             try:
                 async with get_db_session() as db:
                     hold = await db.scalar(update(Reservation).where(Reservation.key == key, Reservation.check_after <= now)
@@ -109,10 +127,11 @@ class ImageChargeRecovery:
                     rows = (await db.execute(select(FileAsset.status, FileAsset.size).where(
                         FileAsset.id.in_(hold.asset_ids), FileAsset.user_id == hold.user_id,
                         FileAsset.workspace_id == hold.workspace_id))).all()
-                    if len(rows) != len(hold.asset_ids) or any(status != "rejected" and
-                            (status != "ready" or not size) for status, size in rows):
+                    final = len(rows) == len(hold.asset_ids) and all(
+                        status in FINAL_OUTPUTS and (status != "ready" or size) for status, size in rows)
+                    if not (final or stale):
                         continue
-                    count = sum(status == "ready" for status, _ in rows)
+                    count = sum(status == "ready" and bool(size) for status, size in rows)
                     if count == 0:
                         await db.delete(hold)
                 if count:

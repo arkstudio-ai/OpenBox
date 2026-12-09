@@ -40,12 +40,19 @@ async def metered(key: str) -> bool:
 
 
 @asynccontextmanager
-async def admit(user_workspace: str, session: str | None, price: media.MediaQuote, step: str):
-    if billing_mode() == "enforce" and price.credits is None:
+async def admit(user_workspace: str, session: str | None, price: media.MediaQuote, step: str, *,
+                user: str, already_admitted: bool = False):
+    """Hold ``price`` while the body calls the provider; yields the key the body's ``settle(hold=...)`` consumes.
+
+    No billing lock is held across the provider call (``media.hold_call``).
+    ``already_admitted`` settles an output an earlier attempt already produced, without a new admission.
+    """
+    if billing_mode() == "enforce" and price.credits is None and not already_admitted:
         raise LightError("MODEL_UNPRICED", "This service has no configured credit price.", 503)
     try:
-        async with media.hold_for_submit(session, workspace_id=user_workspace, credits=price.credits, step=step):
-            yield
+        async with media.hold_call(session, workspace_id=user_workspace, user_id=user, price=price, step=step,
+                                   already_admitted=already_admitted) as hold:
+            yield hold
     except BillingError as exc:
         raise billing_error(exc) from exc
 

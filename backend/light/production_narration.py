@@ -137,11 +137,12 @@ async def _read_all(rows, user, workspace, sid, model):
     async with production_usage.once(key):
         cached = await production_usage.metered(key)
         if not cached:
-            async with production_usage.admit(workspace, sid, footage.quote_analysis(total), "素材分析"):
+            async with production_usage.admit(workspace, sid, footage.quote_analysis(total), "素材分析",
+                                              user=user) as hold:
                 readings = await asyncio.gather(*(_read(row, user, model) for row in rows))
-            if any(reading["speech"] is not None for row, reading in zip(rows, readings) if row.id in eligible):
-                await footage.settle_analysis(key=key, workspace_id=workspace, user_id=user,
-                                              session_id=sid, total_seconds=total, clips=len(eligible))
+                if any(reading["speech"] is not None for row, reading in zip(rows, readings) if row.id in eligible):
+                    await footage.settle_analysis(key=key, workspace_id=workspace, user_id=user, session_id=sid,
+                                                  total_seconds=total, clips=len(eligible), hold=hold)
             return readings
         return await asyncio.gather(*(_read(row, user, model) for row in rows))
 
@@ -387,24 +388,28 @@ async def preview(user: str, workspace: str, sid: str, req: PreviewRequest, loca
             timeline = _timeline(shots, result, visual_refs={row.id: f"https://{oss.host}/{row.oss_key}" for row in rows},
                                  host=oss.host)
             price = media.quote_compose(timeline.canvas.width, timeline.canvas.height, timeline.duration_sec)
-            if not await oss.head_object_info(result["video_key"]):
-                compiled = compile_ims(timeline, output_url=f"https://{oss.host}/{result['video_key']}", bitrate_kbps=950)
-                async with production_usage.admit(workspace, sid, price, "口播随画面试听"):
+            # A render left by an earlier attempt (one that timed out polling) is charged without a new admission.
+            rendered = bool(await oss.head_object_info(result["video_key"]))
+            async with production_usage.admit(workspace, sid, price, "口播随画面试听", user=user,
+                                              already_admitted=rendered) as hold:
+                if not rendered:
+                    compiled = compile_ims(timeline, output_url=f"https://{oss.host}/{result['video_key']}",
+                                           bitrate_kbps=950)
                     job = await ims_client.submit_media_producing_job(
                         timeline=json.dumps(compiled.timeline), output_media_config=json.dumps(compiled.output_media_config),
                         client_token=compiled.client_token)
-                async with asyncio.timeout(90):
-                    while True:
-                        state = await ims_client.get_media_producing_job(job)
-                        if state.status == "completed":
-                            break
-                        if state.status == "failed":
-                            raise LightError("PRODUCTION_NARRATION_PREVIEW", "The preview could not be rendered.")
-                        await asyncio.sleep(2)
-            await media.settle(key=f"narration_preview:{sid}:{digest}", workspace_id=workspace, user_id=user,
-                               session_id=sid, price=price, kind=media.USAGE_KIND, quantity_known=True,
-                               tokens={"duration_sec": timeline.duration_sec, "tier": price.tier, "preview": True},
-                               default_title="口播随画面试听", title="口播随画面试听")
+                    async with asyncio.timeout(90):
+                        while True:
+                            state = await ims_client.get_media_producing_job(job)
+                            if state.status == "completed":
+                                break
+                            if state.status == "failed":
+                                raise LightError("PRODUCTION_NARRATION_PREVIEW", "The preview could not be rendered.")
+                            await asyncio.sleep(2)
+                await media.settle(key=f"narration_preview:{sid}:{digest}", workspace_id=workspace, user_id=user,
+                                   session_id=sid, price=price, kind=media.USAGE_KIND, quantity_known=True,
+                                   tokens={"duration_sec": timeline.duration_sec, "tier": price.tier, "preview": True},
+                                   default_title="口播随画面试听", title="口播随画面试听", hold=hold)
     except LightError:
         raise
     except (httpx.HTTPError, ValueError, TimeoutError, ims_client.ImsError, wave.Error) as exc:

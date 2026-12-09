@@ -11,7 +11,12 @@ Runtime always charges ladder 1 (the partner contract: 先按第一阶梯预扣,
 对账返还). ``month_summary`` recomputes what the month would cost at the
 ladder and ``settle_rebate`` posts the difference as a credit once, so a
 partner never pays less than its own upstream cost mid-month and the rebate
-is an auditable ledger row rather than a moving price.
+is an auditable ledger row rather than a moving price. The rebate returns
+only what was paid: a charged event without its ``usage:{id}`` ledger debit
+(a creative-team workspace) still counts toward the month's seconds and
+tokens, so later paid usage reaches the next step, but adds nothing to the
+charged or ladder credits. Shadow events are a preview without any debit and
+count in full.
 
 Cost (what we pay) still comes from the platform rate card, so margin
 reports work for partners too.
@@ -470,22 +475,33 @@ def credit_usage_scope():
     return or_(UsageEvent.meter == VIDEO, UsageEvent.session_id.in_(partner_sessions))
 
 
-async def month_events(workspace_id: str, month: str) -> list:
-    from sqlalchemy import select
+async def month_events(workspace_id: str, month: str) -> tuple[list, frozenset[str]]:
+    """The month's charged and shadow events, and the ids of charged ones the ledger never debited.
+
+    ``media.settle_locked`` and ``UsageMeter.finish`` post a charged event's
+    ``usage:{id}`` debit in the transaction that writes the event, except in a
+    creative-team workspace, which is metered at full price and never debited.
+    Membership can change within a month and the event carries no marker, so
+    the ledger row is what says the usage was paid. Shadow events have no
+    debit anywhere and are never listed as undebited.
+    """
+    from sqlalchemy import exists, literal, select
 
     from db.base import get_db_session
-    from db.models.billing import UsageEvent
+    from db.models.billing import CreditLedger, UsageEvent
 
     start, end = month_bounds(month)
+    debited = exists().where(CreditLedger.idempotency_key == literal("usage:").concat(UsageEvent.id))
     async with get_db_session() as db:
-        rows = list(await db.scalars(
-            select(UsageEvent).where(
+        rows = (await db.execute(
+            select(UsageEvent, debited).where(
                 UsageEvent.workspace_id == workspace_id, credit_usage_scope(),
                 UsageEvent.created_at >= _naive(start), UsageEvent.created_at < _naive(end),
                 UsageEvent.status.in_(("charged", "shadow")),
             ).order_by(UsageEvent.created_at, UsageEvent.id)
-        ))
-    return rows
+        )).all()
+    undebited = frozenset(event.id for event, paid in rows if event.status == "charged" and not paid)
+    return [event for event, _paid in rows], undebited
 
 
 def _split(cumulative: int, quantity: int, thresholds: list[int]) -> list[tuple[int, int]]:
@@ -505,8 +521,13 @@ def _split(cumulative: int, quantity: int, thresholds: list[int]) -> list[tuple[
     return pieces
 
 
-def summarize(tariff: dict, events: list, month: str) -> dict:
-    """What the month cost at ladder 1 (charged) versus at the ladder, per tier and per kind."""
+def summarize(tariff: dict, events: list, month: str, *, undebited: frozenset[str] = frozenset()) -> dict:
+    """What the month cost at ladder 1 (charged) versus at the ladder, per tier and per kind.
+
+    Events in ``undebited`` were never paid: their seconds and tokens still
+    move the month along the ladder, but they add nothing to the charged or
+    ladder credits, so the rebate only returns money the partner paid.
+    """
     video_thresholds = [int(t) for t in tariff["video"]["ladder"]["thresholds"]]
     llm_thresholds = [int(t) for t in tariff["llm"]["ladder"]["thresholds"]]
     video_tiers = tariff["video"]["tiers"]
@@ -518,7 +539,8 @@ def summarize(tariff: dict, events: list, month: str) -> dict:
     charged_total = Decimal(0)
     llm_cumulative = 0
     for event in events:
-        credits = Decimal(event.credits or 0) / (event.credits_per_cny or ONE)
+        paid = event.id not in undebited
+        credits = Decimal(event.credits or 0) / (event.credits_per_cny or ONE) if paid else Decimal(0)
         charged_total += credits
         pricing = event.pricing or {}
         partner = pricing.get("partner") or {}
@@ -539,8 +561,9 @@ def summarize(tariff: dict, events: list, month: str) -> dict:
             row = by_quality.setdefault(quality, {"output_seconds": 0, "charged": Decimal(0), "ladder_credits": Decimal(0), "events": 0})
             prices = _steps(tier["base_price"], "base_price")
             multiplier = Decimal(str(partner.get("multiplier", "1")))
-            for index, take in _split(row["output_seconds"], seconds, video_thresholds):
-                row["ladder_credits"] += (prices[index] * multiplier * take).quantize(PRECISION)
+            if paid:
+                for index, take in _split(row["output_seconds"], seconds, video_thresholds):
+                    row["ladder_credits"] += (prices[index] * multiplier * take).quantize(PRECISION)
             row["output_seconds"] += seconds; row["charged"] += credits; row["events"] += 1
             kind_row["quantity"] += seconds; day_row["output_seconds"] += seconds
         elif event.kind in LLM_KINDS and partner.get("tier") in llm_tiers:
@@ -549,11 +572,12 @@ def summarize(tariff: dict, events: list, month: str) -> dict:
             total = int(tokens.get("total") or 0)
             read = priced_cache_reads(tokens)
             buckets = {"input": int(tokens.get("input", 0)) - read, "output": int(tokens.get("output", 0)), "cache_read": read}
-            for index, take in _split(llm_cumulative, total, llm_thresholds):
-                share = Decimal(take) / Decimal(total) if total else Decimal(0)
-                for field, n in buckets.items():
-                    price = _steps(tier[field], field)[index]
-                    llm["ladder_credits"] += (Decimal(n) * share * price / MILLION)
+            if paid:
+                for index, take in _split(llm_cumulative, total, llm_thresholds):
+                    share = Decimal(take) / Decimal(total) if total else Decimal(0)
+                    for field, n in buckets.items():
+                        price = _steps(tier[field], field)[index]
+                        llm["ladder_credits"] += (Decimal(n) * share * price / MILLION)
             llm_cumulative += total
             llm["tokens"] += total; llm["charged"] += credits; llm["events"] += 1
     llm["ladder_credits"] = llm["ladder_credits"].quantize(PRECISION)
@@ -574,7 +598,8 @@ def ladder_for(tariff: dict, section: str, cumulative: int) -> int:
 
 async def month_summary(workspace_id: str, month: str) -> dict:
     tariff, _revision = await tariff_for_workspace(workspace_id)
-    return summarize(tariff, await month_events(workspace_id, month), month)
+    events, undebited = await month_events(workspace_id, month)
+    return summarize(tariff, events, month, undebited=undebited)
 
 
 async def settle_rebate(workspace_id: str, month: str, actor_user_id: str) -> dict:

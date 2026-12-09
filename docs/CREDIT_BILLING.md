@@ -306,6 +306,12 @@ enforce 走 `post_ledger` 扣积分，shadow 只记录。视频生成与转写�
 - 视频（元 / 成片秒）表列值：极致 Seedance 2.5 1080p 8.30；质量 Seedance 2.0 1080p 5.55；标准 Wan 3.0 1080p 2.70 / 720p 1.40；灵活 MiniMax-H3 768p 0.25。表未列的分辨率按同档「售价 ÷ 成本」倍率推导并取两位：Seedance 2.5 480p 1.49 / 720p 3.35；Seedance 2.0 480p 0.99 / 720p 2.23；Wan 480p 0.70；Wan Prime 1.01 / 2.03 / 4.05；Seedance 2.0 Fast 0.80 / 1.80；H3 480p / 512p 0.17、2K 0.42；H3-Max-Turbo（快速档，表未列）0.50 / 0.77。
 - 云端合成五档与表一致（见上一条），图片 / 转写 / 语音 / 热点不在表内，售价未动。
 
+## 合作方阶梯返还
+
+`/v1` 合作方的用量按工作区价目（默认见 [partner_tariff.default.json](../backend/billing/partner_tariff.default.json)）在运行时按第一阶梯扣费。自然月结束后，超管对该月结算一次（`POST /api/admin/partners/{workspace_id}/rebates/{month}`），把已扣积分与按阶梯重算的应付之差记为一条 `rebate` 流水，重复提交返回原结算。`/v1/usage/summary`、`/v1/me` 与结算读同一份月汇总（[partner.py](../backend/billing/partner.py) 的 `month_summary`）。
+
+返还只退合作方实际付过的积分。计费事件为 `charged` 时，同一事务写入 `usage:{事件 ID}` 扣费流水；创作团队空间只计量、不扣费，事件本身不带标记，成员资格也可能在月中变化，所以月汇总以账本为准。没有扣费流水的 `charged` 事件仍计入当月成片秒数和 token，推进阶梯位置，但不计入已扣积分（`charged`、`ladder_eligible_charged`）和阶梯应付（`ladder_credits`）。`shadow` 事件是不扣费的预览，仍全额计入。
+
 ## 超管订阅与空间积分
 
 网页和原生移动端入口：**超管 → 订阅管理**。搜索用户名、邮箱或空间名称，打开目标空间详情。

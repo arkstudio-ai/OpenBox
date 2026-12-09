@@ -560,9 +560,10 @@ async def _open_run(r: _Run, expected_generation: int | None) -> bool:
         except BaseException:
             await r.lease.preserve_for_recovery(session_status=None)
             raise
-        # The reservation showed "busy": a session waiting on its card shows that again.
+        # The reservation wrote "busy": the session shows its resting status again
+        # (waiting on its card, queued to resume, or idle after a Stop).
         resting = await question_runtime.resting_status(r.session_id, r.user_id)
-        await r.lease.release(session_status=resting if resting != "idle" else None)
+        await r.lease.release(session_status=resting)
         await question_runtime.publish_status(r.session_id, r.user_id, resting)
         return False
     from agent.recording import bind as bind_trace

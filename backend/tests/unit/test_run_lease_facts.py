@@ -24,7 +24,8 @@ from db.models.agent_driver import AgentDriverState
 from db.models.question import SessionExecution
 from question import runtime
 from tests.unit.test_durable_questions import read, state  # noqa: F401
-from tests.unit.test_run_fencing_api import acting_as, loop_harness, statements  # noqa: F401
+from tests.unit.test_run_fencing_api import acting_as, emitted, loop_harness, statements  # noqa: F401
+from tests.unit.test_run_fencing_api import facts as trace_facts
 from tool.tool import ToolContext, ToolResult, define_tool
 
 MIGRATION = "db.migrations.versions.rl7c4e1a9d35_run_facts_on_driver"
@@ -418,6 +419,58 @@ async def test_a_run_that_dies_waiting_on_its_question_rests_waiting_input(state
     execution = await read(SessionExecution, "s1")
     # The card still waits: no interruption error, no redelivery, and no mirror of the dead run.
     assert (execution.run_id, execution.resume_error, execution.resume_pending) == (None, None, False)
+    assert await facts() == NO_FACTS
+
+
+async def test_a_run_that_dies_before_its_running_phase_ends_once_before_its_replay(
+        state, loop_harness, emitted, monkeypatch):
+    """A takeover that clears a dead run's facts records the run's end first: one terminal fact per run.started.
+
+    The run dies between ``start_run`` and its running phase, so its marker
+    stays ``reserved`` and recovery replays the prompt
+    (``agent.recovery.resume_reserved_prompts``) as a new run of the same
+    turn. The rollback signal of the design (two ``run.started`` under one
+    turn without a terminal fact between them) must not fire on it.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock
+    from agent import recovery
+    from agent.driver import recover_expired_driver_records, reserve_run
+    from db.models.session import Session
+    from session.session import create_user_message
+
+    monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
+    monkeypatch.delenv("TRAJECTORY_RECORD_USER_IDS", raising=False)
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    message = await create_user_message("s1", "Work", user_id="u1")
+    lease = await reserve_run("s1", "u1", trigger_message_id=message.id)
+    dead = await runtime.start_run("s1", "u1", driver_lease=lease)
+    # The process dies before the run's running phase: its lease expires while
+    # the marker is still reserved, with the facts of the run it started.
+    await lease.stop_monitor()
+    await drive(lease_expires_at=runtime.now() - timedelta(seconds=1))
+    [record] = await recover_expired_driver_records()
+    assert (record.phase, record.run_id, record.turn_epoch) == ("reserved", dead.run_id, dead.generation)
+
+    async def stream(**kwargs):
+        yield {"type": "text_delta", "text": "Done."}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", stream)
+    assert await recovery.resume_reserved_prompts([record]) == (["s1"], [])
+    await asyncio.wait_for(asyncio.gather(*list(recovery._resume_tasks)), timeout=10)
+
+    runs_ = [(fact["type"], fact["run_id"], fact["data"]["status"] if fact["type"] != "run.started" else None)
+             for fact in trace_facts(emitted, "run.started", "run.finished", "run.interrupted")]
+    replay = runs_[2][1] if len(runs_) > 2 else None
+    assert runs_ == [
+        ("run.started", dead.run_id, None),
+        ("run.interrupted", dead.run_id, "unknown"),
+        ("run.started", replay, None),
+        ("run.finished", replay, "completed"),
+    ] and replay != dead.run_id
+    turns = {fact["turn_id"] for fact in trace_facts(emitted, "run.started")}
+    assert len(turns) == 1  # The replay serves the dead run's turn.
+    assert (await read(Session, "s1")).status == "idle"
     assert await facts() == NO_FACTS
 
 

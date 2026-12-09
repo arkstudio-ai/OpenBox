@@ -92,8 +92,9 @@ class RecoveredDriver:
     """Durable wake metadata captured before an expired owner is fenced out.
 
     ``turn_epoch``, ``run_origin`` and ``run_progress`` are the facts of the
-    run it leased; recovery settles that run's turn from them
-    (``question.runtime.recover_turn_locked``) once the takeover cleared them.
+    run it leased. The takeover ends that run before it clears them
+    (``question.runtime.end_expired_run_locked``), and a repair settles the
+    run's turn from them (``question.runtime.recover_turn_locked``).
     """
 
     session_id: str
@@ -1070,8 +1071,9 @@ class RunLease:
 
         ``ending`` settles the run's turn in the same transaction, as
         :meth:`release` does, and takes the turn off the marker: its recovery
-        then repairs only the transcript. Without it, recovery settles the
-        turn from the marker's facts (``question.runtime.recover_turn_locked``).
+        then repairs only the transcript. Without it, recovery's takeover ends
+        the run (``question.runtime.end_expired_run_locked``) and its repair
+        settles the turn from the marker's facts (``question.runtime.recover_turn_locked``).
         """
         settled = written = None
         async with self._settle_lock:
@@ -1182,6 +1184,12 @@ async def _begin_turn_write(db) -> None:
     """A release that settles a turn writes what ``question.runtime.transaction`` writes: take its SQLite fence."""
     from session.internal_parts import begin_session_write
     await begin_session_write(db)
+
+
+async def _end_expired_run_locked(db, record) -> None:
+    """End the dead run ``record`` names before a takeover clears its facts (``question.runtime.end_expired_run_locked``)."""
+    from question import runtime
+    await runtime.end_expired_run_locked(db, record)
 
 
 async def _settle_run_locked(db, session, ending, facts):
@@ -1472,7 +1480,9 @@ async def reserve_recovered_run(
         state.abort_requested_at = None
         state.started_at = now
         state.updated_at = now
-        # A replayed prompt names its turn again when its run starts.
+        # The dead run ends before its facts go, whatever follows the takeover;
+        # a replayed prompt names its turn again when its run starts.
+        await _end_expired_run_locked(db, record)
         _clear_run_facts(state)
         session.status = "busy"
         session.updated_at = now

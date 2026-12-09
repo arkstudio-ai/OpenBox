@@ -428,7 +428,14 @@ async def test_recovery_isolates_a_failing_candidate(state, monkeypatch):
         return await real(db, execution, fallback)
     monkeypatch.setattr(runtime, "waiting_status", broken)
     await runs.recover_expired()
-    assert (await read(SessionExecution, "s1")).run_id == failing.run_id
+    # The takeover ended the failing candidate's run before its repair failed
+    # (question.runtime.end_expired_run_locked), so no run stays open behind it;
+    # its maintenance marker, without the run's facts, waits for the next pass.
+    from db.models.agent_driver import AgentDriverState
+    failed = await read(SessionExecution, "s1")
+    assert (failed.run_id, failed.resume_error) == (None, None)
+    marker = await read(AgentDriverState, "s1")
+    assert (marker.phase, marker.turn_epoch) == ("finalizing", None)
     assert (await read(SessionExecution, "s3")).run_id is None
     assert (await read(Session, "s3")).status == "error"
     assert healthy.run_id != failing.run_id

@@ -304,6 +304,8 @@ def context_aware_replacer(content: str, find: str) -> Replacer:
 
 def multi_occurrence_replacer(content: str, find: str) -> Replacer:
     """Strategy 9: yield all exact occurrences (for replace_all)."""
+    if not find:
+        return  # "" occurs at every position: the search below would never advance.
     start = 0
     while True:
         idx = content.find(find, start)
@@ -335,11 +337,22 @@ def replace(content: str, old_string: str, new_string: str, replace_all: bool = 
     """
     if old_string == new_string:
         raise ValueError("No changes to apply: oldString and newString are identical.")
+    if not old_string:
+        if content:
+            raise ValueError(
+                "old_string is empty. Copy the exact text to replace from the file, "
+                "or use the write tool to replace the whole file."
+            )
+        return new_string  # An empty file: the new text becomes its content.
 
     not_found = True
 
     for replacer in ALL_REPLACERS:
         for search in replacer(content, old_string):
+            if not search:
+                # A whitespace-only old_string can loosen to "": it would match
+                # between every two characters.
+                continue
             idx = content.find(search)
             if idx < 0:
                 continue

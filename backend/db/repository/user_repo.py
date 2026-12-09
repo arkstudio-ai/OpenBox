@@ -149,15 +149,15 @@ class PgUserRepo:
             )
 
     async def increment_failed_login(self, user_id: str) -> int:
+        # One statement: concurrent wrong passwords each count, where a read
+        # then write let them overwrite one another and delayed the lockout.
         async with get_db_session() as session:
-            result = await session.execute(
-                select(User.failed_login_count).where(User.id == user_id)
+            count = await session.scalar(
+                update(User).where(User.id == user_id)
+                .values(failed_login_count=func.coalesce(User.failed_login_count, 0) + 1)
+                .returning(User.failed_login_count)
             )
-            count = (result.scalar_one_or_none() or 0) + 1
-            await session.execute(
-                update(User).where(User.id == user_id).values(failed_login_count=count)
-            )
-            return count
+            return count or 0
 
     async def reset_failed_login(self, user_id: str) -> None:
         async with get_db_session() as session:

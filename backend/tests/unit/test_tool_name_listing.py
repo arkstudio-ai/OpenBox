@@ -157,10 +157,12 @@ def test_the_prompt_reads_skills_from_whichever_tool_declares_the_loader_exposur
     other = SimpleNamespace(exposure="default", model_invocable_names=frozenset({"ignored"}))
     runtime = SimpleNamespace(step_executable_ids=frozenset({"workflows", "bash", "read"}),
                               execution_lookup={"workflows": loader, "bash": other, "read": other})
-    assert TurnToolState().skills_for_prompt(runtime) == {"poster"}
+    assert TurnToolState().skills_for_prompt(runtime, deferrable=False) == {"poster"}
+    # A session whose steps defer the catalogue names none, even on a step that did not defer.
+    assert TurnToolState().skills_for_prompt(runtime, deferrable=True) == frozenset()
     # The workflows run through the shell; without it the prompt describes none.
     runtime.step_executable_ids = frozenset({"workflows"})
-    assert TurnToolState().skills_for_prompt(runtime) == frozenset()
+    assert TurnToolState().skills_for_prompt(runtime, deferrable=False) == frozenset()
 
 
 def test_nothing_is_listed_without_capability_search(build_tools):

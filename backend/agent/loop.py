@@ -1009,6 +1009,12 @@ async def _resolve_step_agent(r: _Run, request: _StepRequest) -> "_StepFlow | No
         task.add_done_callback(_background_tasks.discard)
 
 
+def _catalogue_deferrable(r: _Run, request: _StepRequest) -> bool:
+    """Whether this session's steps defer the remote catalogue until the model asks for a capability."""
+    return (request.tools.exposure_mode == "portable" and r.session.kind == "normal"
+            and r.inherited_authority is None)
+
+
 async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | None":
     """Resolve and narrow this step's tools and assemble the provider tool runtime."""
     # Per-agent config is already folded in by get_agent(); applying
@@ -1075,8 +1081,7 @@ async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | N
             include_discovery=request.tools.exposure_mode
             in {"shadow", "portable", "native_auto"},
             return_catalogue_state=True,
-            defer_remote=(request.tools.exposure_mode == "portable" and r.session.kind == "normal"
-                          and r.inherited_authority is None and not r.turn_tools.remote_requested
+            defer_remote=(_catalogue_deferrable(r, request) and not r.turn_tools.remote_requested
                           and not live_reveals),
             compact_skills=request.tools.exposure_mode in {"portable", "native_auto"},
             catalogue_permissions=request.tools.hooks.permission_planes,
@@ -1270,7 +1275,8 @@ async def _build_step_system(r: _Run, request: _StepRequest) -> "_StepFlow | Non
         memory_packet=any(c.carries_settings() for c in request.contributions),
         device_locale=request.tools.device_locale,
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
-        model_invocable_skills=r.turn_tools.skills_for_prompt(catalogue.runtime),
+        model_invocable_skills=r.turn_tools.skills_for_prompt(
+            catalogue.runtime, deferrable=_catalogue_deferrable(r, request)),
     )
     # Rendered once per run: the sections read the brief, the persona and the
     # memories from the database, and an edit to them during the run must not

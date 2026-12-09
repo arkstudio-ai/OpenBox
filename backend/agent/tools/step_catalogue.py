@@ -45,14 +45,19 @@ class TurnToolState:
             self.used_ids.clear()
             self.reuse_scope = scope
 
-    def skills_for_prompt(self, runtime: ToolRuntime) -> frozenset[str]:
+    def skills_for_prompt(self, runtime: ToolRuntime, *, deferrable: bool) -> frozenset[str]:
         """The model-invocable Skills the base system prompt describes, frozen at the run's first step.
 
         A deferred catalogue offers none until the model searches or loads a
         Skill; reading the step's loader after that would rewrite the system
-        message that heads every cached prefix. Each turn starts from the same
-        catalogue, so the prompt is also the same across turns.
+        message that heads every cached prefix. A session whose steps defer
+        (``deferrable``) names none on every turn, also when a reveal still
+        live from an earlier run keeps a step from deferring: the loader's
+        definition among the step's tools lists them. Other sessions name the
+        loader's, which each of their turns offers alike.
         """
+        if self.prompt_skills is None and deferrable:
+            self.prompt_skills = frozenset()
         if self.prompt_skills is None:
             # The step's loaders (ToolInfo.exposure "loader"); their workflows run through the shell.
             executable, lookup = runtime.step_executable_ids, runtime.execution_lookup

@@ -14,7 +14,12 @@ MODEL = "JusuanHub-MiniMax-H3"
 METASO_MODEL = "Metaso-MiniMax-H3"
 MODELS = frozenset({MODEL, METASO_MODEL})
 SUBMIT_PATH = "/v2/video_generation"
-RESOLUTIONS = ("544p", "768p", "1080p")
+#: (shortest, longest) take in whole seconds per resolution. 秘塔's page
+#: (read 2026-12-09): 480p/768P/1080p take 4–30 s, 2K at most 15 s.
+LIMITS = {
+    MODEL: {"544p": (5, 15), "768p": (5, 15), "1080p": (5, 15)},
+    METASO_MODEL: {"480p": (4, 30), "768p": (4, 30), "1080p": (4, 30), "2k": (4, 15)},
+}
 RATIOS = {"21:9", "16:9", "4:3", "1:1", "3:4", "9:16"}
 FRAME_ROLES = {"first_frame", "last_frame"}
 SIZE_LIMITS_MIB = {"first_frame": 16, "last_frame": 16, "reference_image": 30,
@@ -22,8 +27,12 @@ SIZE_LIMITS_MIB = {"first_frame": 16, "last_frame": 16, "reference_image": 30,
 
 
 def validate(*, resolution, ratio, duration, generate_audio, watermark, input_mimes,
-             roles, prompt):
-    if resolution not in RESOLUTIONS or ratio not in RATIOS or not 5 <= duration <= 15:
+             roles, prompt, model=MODEL):
+    limits = LIMITS.get(model, LIMITS[MODEL])
+    low, high = limits.get(resolution, (0, 0))
+    if ratio not in RATIOS or not low <= duration <= high:
+        if model == METASO_MODEL:
+            raise VideoRequestError("秘塔 H3 支持 480p、768p、1080p（4–30 整数秒）和 2k（4–15 整数秒），需要固定画幅。")
         raise VideoRequestError("星海云 H3 V2 支持 544p、768p、1080p，固定画幅和 5–15 秒时长。")
     if watermark or not generate_audio:
         raise VideoRequestError("星海云 H3 V2 生成带原生音轨的无水印视频，暂不支持静音或水印开关。")
@@ -53,11 +62,11 @@ def validate_sizes(inputs, roles):
         raise VideoRequestError("参考素材超出星海云 H3 的单文件大小限制或 128 MiB 总大小限制。")
 
 
-def build_payload(*, prompt, refs, resolution, ratio, duration, generate_audio, watermark):
+def build_payload(*, prompt, refs, resolution, ratio, duration, generate_audio, watermark, model=MODEL):
     roles = tuple(ref["role"] for ref in refs)
     validate(resolution=resolution, ratio=ratio, duration=duration, generate_audio=generate_audio,
              watermark=watermark, input_mimes=[ref["kind"] + "/unknown" for ref in refs],
-             roles=roles, prompt=prompt)
+             roles=roles, prompt=prompt, model=model)
     content = [{"type": "text", "text": prompt}]
     for ref in refs:
         url = urlsplit(ref["url"])

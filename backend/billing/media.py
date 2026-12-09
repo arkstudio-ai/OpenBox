@@ -196,13 +196,61 @@ def quote_generation(model_id: str, resolution: str | None, duration_sec: float 
     if not per_second.is_finite() or per_second < 0:
         raise ValueError("Invalid media rate")
     seconds = math.ceil(float(duration_sec) - 1e-9)
-    credits = (per_second * seconds).quantize(PRECISION)
+    # A vendor that doubles a long take's whole price is sold the same way.
+    multiplier = max([Decimal(1), *(Decimal(str(band["multiplier"])) for band in table.get("duration_bands") or []
+                                    if seconds > int(band["above_seconds"]))])
+    credits = (per_second * multiplier * seconds).quantize(PRECISION)
     cost, cost_snap = _unit_cost(table, "per_second", seconds, data, resolution=resolution, seconds=seconds)
     return video_quote(_with_cost(MediaQuote(key, resolution, seconds, credits, {
         **base, "model": key, "currency": table["currency"], "per_second": str(per_second),
         "verified_at": table.get("verified_at", base["verified_at"]),
         "seconds_billed": seconds, "duration_sec": float(duration_sec), "source": table.get("source"),
+        **({"multiplier": str(multiplier)} if multiplier != 1 else {}),
     }), cost, cost_snap, (table.get("rule_ids") or {}).get(resolution)), video_ratio(data))
+
+
+def with_input_fees(price: MediaQuote, *, images: int = 0, video_seconds: float = 0,
+                    rates: dict | None = None) -> MediaQuote:
+    """Add a vendor's reference-material fees to a generation quote.
+
+    A rate entry opts in with ``inputs``: ``{"image": {"free": 5, "each":
+    "0.14"}, "video": "per_second"}`` bills each image past the free ones and
+    every started second of reference video at the take's own per-second
+    price. A long take's multiplier applies to these fees too, as the vendor
+    charges it. Partner tariffs and entries without ``inputs`` are unchanged.
+    """
+    parts = price.model_id.split(":")
+    if price.credits is None or price.snapshot.get("partner") or len(parts) != 3:
+        return price
+    data = rates if rates is not None else catalogue()
+    table = (data.get("media", {}).get("video-gen") or {}).get(parts[1]) or {}
+    rule = table.get("inputs")
+    if not isinstance(rule, dict):
+        return price
+    seconds = math.ceil(float(video_seconds) - 1e-9) if video_seconds and video_seconds > 0 else 0
+
+    def fee(inputs: dict, per_second: Decimal, multiplier: Decimal) -> tuple[Decimal, int]:
+        image = inputs.get("image") or {}
+        billed = max(0, int(images) - int(image.get("free", 0))) if image.get("each") is not None else 0
+        total = billed * Decimal(str(image.get("each", "0")))
+        if inputs.get("video") == "per_second":
+            total += seconds * per_second
+        return (total * multiplier).quantize(PRECISION), billed
+
+    amount, billed = fee(rule, Decimal(price.snapshot["per_second"]), Decimal(price.snapshot.get("multiplier", "1")))
+    if amount <= 0:
+        return price
+    snapshot = {**price.snapshot, "inputs": {"images": int(images), "images_billed": billed,
+                                             "video_seconds": seconds, "fee": str(amount)}}
+    cost = price.cost
+    cost_rule = (table.get("cost") or {}).get("inputs")
+    paid = snapshot.get("cost")
+    if cost is not None and isinstance(cost_rule, dict) and isinstance(paid, dict) and paid.get("per_second") is not None:
+        extra, _ = fee(cost_rule, Decimal(str(paid["per_second"])), Decimal(str(paid.get("multiplier", "1"))))
+        cost = cost + extra * cost_fx(data, str((table.get("cost") or {}).get("currency", "CNY")).upper())
+        snapshot["cost_credits"] = str(cost)
+    return MediaQuote(price.model_id, price.tier, price.minutes_billed,
+                      price.credits + amount * snapshot_ratio(snapshot), snapshot, cost)
 
 
 def quote_image(model_id: str, count: int, *, tier: str | None = None,
@@ -547,7 +595,8 @@ async def settle_generation(job, asset, *, model_id: str, resolution: str | None
                 or not duration_sec or quantity != math.ceil(duration_sec)
                 or not amount.is_finite() or amount < 0
                 or not per_second.is_finite() or per_second < 0
-                or (per_second * quantity).quantize(PRECISION) * snapshot_ratio(snapshot) != amount):
+                or ((per_second * Decimal(snapshot.get("multiplier", "1")) * quantity).quantize(PRECISION)
+                    + Decimal((snapshot.get("inputs") or {}).get("fee", "0"))) * snapshot_ratio(snapshot) != amount):
             raise ValueError("Invalid stored video generation quote")
         cost = Decimal(snapshot["cost_credits"]) if snapshot.get("cost_credits") is not None else None
         price = MediaQuote(saved["model_id"], saved["tier"], quantity, amount, snapshot, cost)

@@ -237,7 +237,8 @@
       },
       "quality": {
         "standard": "标准",
-        "hd": "高清"
+        "hd": "高清",
+        "uhd": "2K"
       },
       "perSecond": "{{price}} 积分/秒"
     },

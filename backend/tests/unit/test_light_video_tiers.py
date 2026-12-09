@@ -89,9 +89,9 @@ def test_an_unavailable_model_cannot_be_substituted(tier_config):
     assert error.value.code == "LIGHT_VIDEO_TIER_UNAVAILABLE"
 
 
-def test_the_low_tier_prefers_the_metaso_route_when_it_is_declared(monkeypatch, tier_config):
+def test_the_fast_tier_prefers_the_metaso_route_when_it_is_declared(monkeypatch, tier_config):
     from api.metadata import _model_tiers
-    from tool.video_jusuanhub import METASO_MODEL, result_url
+    from tool.video_jusuanhub import METASO_MODEL, result_url, validate
     from tool.video_providers import VideoRequestError
     from video.minimax_h3 import guidance
 
@@ -102,18 +102,35 @@ def test_the_low_tier_prefers_the_metaso_route_when_it_is_declared(monkeypatch, 
         {"id": video_tiers.COMFYUI_H3, "channel": "comfyui", "provider": "test",
          "resolutions": ["480p", "720p"], "supports_first_last_frame": True},
         {"id": video_tiers.JUSUANHUB_H3, "resolutions": ["768p", "1080p"], **cloud},
-        {"id": METASO_MODEL, "resolutions": ["768p"], **cloud},
     ])
+    without = OpenBoxConfig.model_validate(data)
+    fast = next(row for row in without.model_tiers.video if row.tier == "fast")
+    assert (fast.model, fast.resolutions) == (video_tiers.JUSUANHUB_H3, ["768p"])  # no metaso: the next route
+
+    data["video_generation"]["models"].append({"id": METASO_MODEL, "resolutions": ["480p", "768p", "1080p", "2k"], **cloud})
+    data["video_generation"]["hidden_models"] = [video_tiers.COMFYUI_H3]  # gw2: the pool is retired
     config = OpenBoxConfig.model_validate(data)
     monkeypatch.setattr("core.config.get_config", lambda: config)
-    low = _model_tiers(config)["video"][0]
-    assert (low["label"], low["model"], low["resolution"]) == ("省钱档", METASO_MODEL, "768p")
-    assert low["qualities"] == {"768p": "standard", "1080p": "hd"} and low["prices"] == {"768p": "75", "1080p": "360"}
-    assert low["models_by_resolution"] == {"1080p": video_tiers.JUSUANHUB_H3}
+    low, fast = _model_tiers(config)["video"][:2]
+    assert (low["label"], low["model"], low["resolution"]) == ("省钱档", video_tiers.JUSUANHUB_H3, "768p")
+    assert low["qualities"] == {"768p": "standard", "1080p": "hd"} and low["prices"] == {"768p": "30", "1080p": "90"}
+    assert "models_by_resolution" not in low
+    assert (fast["label"], fast["model"], fast["resolution"]) == ("快速档", METASO_MODEL, "1080p")
+    assert fast["qualities"] == {"768p": "standard", "1080p": "hd", "2k": "uhd"}
+    assert fast["prices"] == {"768p": "45", "1080p": "105", "2k": "300"}
     assert video_tiers.COMFYUI_H3 in config.video_generation.hidden_models
-    assert video_tiers.resolve_tier("low", config=config) == (METASO_MODEL, "768p")
+    assert video_tiers.resolve_tier("fast", config=config) == (METASO_MODEL, "1080p")
+    assert video_tiers.resolve_tier("fast", "2k", config=config) == (METASO_MODEL, "2k")
     assert video_tiers.resolve_tier("low", "1080p", config=config) == (video_tiers.JUSUANHUB_H3, "1080p")
-    assert video_tiers.saved_selection(config, {}, video_tiers.COMFYUI_H3, "720p") == ("fast", "768p")
+    assert video_tiers.saved_selection(config, {"video_tier": "fast", "video_resolution": "1080p"}, None, None) == ("fast", "1080p")
+
+    take = dict(ratio="9:16", generate_audio=True, watermark=False, input_mimes=[], roles=(), prompt="x")
+    for resolution, seconds in (("480p", 4), ("1080p", 30), ("2k", 15)):
+        validate(resolution=resolution, duration=seconds, model=METASO_MODEL, **take)
+    for model, resolution, seconds in ((METASO_MODEL, "2k", 16), (METASO_MODEL, "768p", 31), (METASO_MODEL, "544p", 5),
+                                       (video_tiers.JUSUANHUB_H3, "768p", 4), (video_tiers.JUSUANHUB_H3, "2k", 5)):
+        with pytest.raises(VideoRequestError):
+            validate(resolution=resolution, duration=seconds, model=model, **take)
     assert 'channel="cloud"' in guidance(METASO_MODEL)
 
     base = "https://metaso.cn/api/minimax"
@@ -146,8 +163,8 @@ def test_product_choices_are_shared_by_chat_and_guided_entries(monkeypatch, tier
     monkeypatch.setattr("core.config.get_config", lambda: config)
     options = _model_tiers(config)["video"]
     assert [(item["label"], item["qualities"], item["prices"]) for item in options] == [
-        ("省钱档", {"720p": "standard", "1080p": "hd"}, {"720p": "135", "1080p": "360"}),
-        ("快速档", {"768p": "standard"}, {"768p": "240"}),
+        ("省钱档", {"720p": "standard", "1080p": "hd"}, {"720p": "135", "1080p": "90"}),
+        ("快速档", {"768p": "standard"}, {"768p": "30"}),
         ("质量档", {"720p": "standard", "1080p": "hd"}, {"720p": "360", "1080p": "750"}),
     ]
     offered = video_tiers.available_tiers(config)
@@ -184,7 +201,7 @@ def test_product_choices_are_shared_by_chat_and_guided_entries(monkeypatch, tier
             resolve_video_tier(chosen, inventory)
             assert chosen["video_model"] == model
     card = describe(config, VideoChoice(video_tiers.JUSUANHUB_H3, "1080p"))
-    assert (card["tier_label"], card["quality_label"], card["per_second"]) == ("省钱档", "高清", "360")
+    assert (card["tier_label"], card["quality_label"], card["per_second"]) == ("省钱档", "高清", "90")
     for tier, resolution in [("low", "480p"), ("fast", "1080p"), ("high", "480p"), ("medium", "1080p")]:
         with pytest.raises(video_tiers.LightError):
             video_tiers.resolve_tier(tier, resolution, config=config)

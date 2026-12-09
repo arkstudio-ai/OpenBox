@@ -131,8 +131,9 @@ async def test_precheck_only_bites_in_enforce(monkeypatch):
     # Current three product tiers plus historical sale prices.
     ("wan3.0-video", "720p", 5, "6.00"), ("wan3.0-video", "480p", 5, "3.50"), ("wan3.0-video", "1080p", 4.5, "12.50"),
     ("ComfyUI-MiniMax-H3", "720p", 5, "2.25"),
-    ("Metaso-MiniMax-H3", "768p", 5, "1.25"),
-    ("JusuanHub-MiniMax-H3", "768p", 5, "4.00"), ("JusuanHub-MiniMax-H3", "1080p", 5, "6.00"),
+    ("Metaso-MiniMax-H3", "768p", 5, "0.75"), ("Metaso-MiniMax-H3", "1080p", 15, "5.25"),
+    ("Metaso-MiniMax-H3", "1080p", 16, "11.20"), ("Metaso-MiniMax-H3", "2k", 5, "5.00"),
+    ("JusuanHub-MiniMax-H3", "768p", 5, "0.50"), ("JusuanHub-MiniMax-H3", "1080p", 5, "1.50"),
     # Seedance 2.0 / Fast were raised to the TokenHub cost line on 2026-10-10.
     ("doubao-seedance-2-0-260128", "720p", 15, "33.45"), ("doubao-seedance-2-0-fast-260128", "720p", 5, "9.00"), ("MiniMax-H3", "768p", 10, "2.50"), ("video-sd-720p-proⅠ", "720p", 12, "6.00"),
 ])
@@ -140,6 +141,22 @@ def test_generation_quote_is_requested_seconds_times_tier_rate(model, res, secon
     q = media.quote_generation(model, res, seconds)
     assert q.credits == Decimal(credits) and q.model_id == f"video-gen:{model}:{res}"
     assert q.minutes_billed == __import__("math").ceil(seconds)
+
+
+def test_metaso_reference_material_is_added_to_the_take_and_settles_as_quoted():
+    ratio = media.video_ratio()
+    short = media.quote_generation("Metaso-MiniMax-H3", "768p", 10)
+    assert media.with_input_fees(short, images=5) is short  # five images and any audio are free
+    priced = media.with_input_fees(short, images=7, video_seconds=3.2)
+    # 10 s output + 4 s reference video at 0.15, two images past the free five at 0.08.
+    assert priced.credits == (Decimal("1.50") + Decimal("0.60") + Decimal("0.16")) * ratio
+    assert priced.snapshot["inputs"] == {"images": 7, "images_billed": 2, "video_seconds": 4, "fee": "0.760000000000"}
+    assert priced.cost == Decimal("0.90") + Decimal("0.36") + Decimal("0.10")
+    long = media.with_input_fees(media.quote_generation("Metaso-MiniMax-H3", "768p", 20), images=6)
+    assert long.snapshot["multiplier"] == "2" and long.credits == (Decimal("6.00") + Decimal("0.16")) * ratio
+    assert long.cost == Decimal("3.60") + Decimal("0.10")
+    other = media.quote_generation("JusuanHub-MiniMax-H3", "768p", 10)
+    assert media.with_input_fees(other, images=9, video_seconds=10) is other
 
 
 def test_generation_quote_carries_the_channel_cost_beside_the_sale_price():

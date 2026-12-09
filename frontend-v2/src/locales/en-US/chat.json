@@ -237,7 +237,8 @@
       },
       "quality": {
         "standard": "Standard",
-        "hd": "HD"
+        "hd": "HD",
+        "uhd": "2K"
       },
       "perSecond": "{{price}} credits/s"
     },

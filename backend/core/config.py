@@ -1031,18 +1031,17 @@ class OpenBoxConfig(BaseModel):
         declared = {m.id: m for m in video.models}
         allowed = set(video.allowed_models or [])
         if self.model_tiers.product_video:
-            from core.model_tiers import PRODUCT_DEFAULT_VIDEO_TIER, PRODUCT_VIDEO_PRESETS
+            from core.model_tiers import PRODUCT_DEFAULT_VIDEO_TIER, PRODUCT_VIDEO_PRESETS, video_quality
 
             presets = []
             for tier, label, pairs, default in PRODUCT_VIDEO_PRESETS:
-                offered = {
-                    res: model for res, model in pairs
-                    if model in declared and model not in video.hidden_models
-                    and (not allowed or model in allowed)
-                    and (not declared[model].resolutions or res in declared[model].resolutions)
-                }
-                for res in [res for res in offered if res != "1080p"][1:]:
-                    del offered[res]
+                offered: dict[str, str] = {}
+                for res, model in pairs:
+                    if (model in declared and model not in video.hidden_models
+                            and (not allowed or model in allowed)
+                            and (not declared[model].resolutions or res in declared[model].resolutions)
+                            and video_quality(res) not in {video_quality(taken) for taken in offered}):
+                        offered[res] = model
                 if offered:
                     resolution = default if default in offered else next(iter(offered))
                     model = offered[resolution]

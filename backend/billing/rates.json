@@ -622,18 +622,50 @@
         "vendor": "minimax",
         "currency": "CNY",
         "per_second": {
-          "768p": "0.25"
+          "480p": "0.10",
+          "768p": "0.15",
+          "1080p": "0.35",
+          "2k": "1.00"
         },
-        "source": "BossIP 2026-12-08 省钱档改走秘塔直连，售价沿用 MiniMax-H3 768p 表列值 0.25",
+        "duration_bands": [
+          {
+            "above_seconds": 15,
+            "multiplier": "2"
+          }
+        ],
+        "inputs": {
+          "image": {
+            "free": 5,
+            "each": "0.08"
+          },
+          "video": "per_second"
+        },
+        "source": "BossIP 2026-12-09 快速档改走秘塔直连：768p 0.15、1080p 0.35、2K 1.00 为拍板价；480p 与超额参考图按成本比例从 768p 推导。单镜超过 15 秒整单两倍（含素材费）；参考视频按输入秒数同单价计，参考图前 5 张免费，音频免费",
         "cost": {
           "basis": "metaso",
           "channel": "直连 metaso.cn/api/minimax（秘塔分销，H3 V2 协议）",
           "currency": "CNY",
           "per_second": {
-            "768p": "0.09"
+            "480p": "0.06",
+            "768p": "0.09",
+            "1080p": "0.14",
+            "2k": "0.15"
           },
-          "source": "秘塔定价页：768P ¥0.09 每秒；省钱档单镜 5–15 秒，不进 16–30 秒翻倍区间",
-          "verified_at": "2026-10-10"
+          "duration_bands": [
+            {
+              "above_seconds": 15,
+              "multiplier": "2"
+            }
+          ],
+          "inputs": {
+            "image": {
+              "free": 5,
+              "each": "0.05"
+            },
+            "video": "per_second"
+          },
+          "source": "https://metaso.cn/minimax-h3 ：480p 0.06、768P 0.09、1080p 0.14、2K 0.15 元/秒，16–30 秒两倍（2K 最长 15 秒）；参考图前 5 张免费、超出 0.05 元/张，参考视频按输入秒数与输出同价，音频免费；Context IR 0.05 元/次（提交时关闭 optimizePrompt，不产生）",
+          "verified_at": "2026-12-09"
         }
       },
       "JusuanHub-MiniMax-H3": {
@@ -641,10 +673,20 @@
         "currency": "CNY",
         "per_second": {
           "544p": "0.125",
-          "768p": "0.80",
-          "1080p": "1.20"
+          "768p": "0.10",
+          "1080p": "0.30"
         },
-        "source": "BossIP 2026-11-30 快速档价格；544p 沿用历史价格"
+        "source": "BossIP 2026-12-09 省钱档改走星海云：768p 0.10、1080p 0.30 为拍板价；544p 沿用历史价格",
+        "cost": {
+          "basis": "jusuanhub",
+          "channel": "直连 api.jusuanhub.com（星海智算 H3 V2）",
+          "currency": "CNY",
+          "per_second": {
+            "768p": "0.085"
+          },
+          "source": "BossIP 2026-12-09 口头口径：768p 比秘塔低 5 厘；1080p 成本未登记",
+          "verified_at": "2026-12-09"
+        }
       },
       "MiniMax-H3-Max-Turbo": {
         "vendor": "runninghub",

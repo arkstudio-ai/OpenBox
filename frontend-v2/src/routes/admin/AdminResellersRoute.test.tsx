@@ -119,10 +119,10 @@ it("shows the current affected count before allowing termination and handles a s
 it("creates contracts and sends platform member and coupon operations for the selected reseller", async () => {
   vi.mocked(http.post)
     .mockResolvedValueOnce(reseller)
-    .mockResolvedValueOnce({ id: "member-fixture" })
+    .mockResolvedValueOnce({ id: "member-fixture", username: "existing-user" })
     .mockResolvedValueOnce({ code: "PLATFORM-5" })
   show("contracts")
-  await screen.findByLabelText("已有账户 ID")
+  await screen.findByLabelText("账号名、手机号或账户 ID")
   enter("服务商名称", reseller.name)
   enter("结算收款人（选填）", "示例收款人")
   enter("合同开始", "2026-10-01T09:00")
@@ -136,12 +136,12 @@ it("creates contracts and sends platform member and coupon operations for the se
       settlement_info: { payee: "示例收款人" },
     }),
   )
-  enter("已有账户 ID", "existing-user")
+  enter("账号名、手机号或账户 ID", "138 0013 8000")
   enter("让利上限（%）", "12.5")
   press("添加成员")
-  await screen.findByText("已添加成员 member-fixture")
+  await screen.findByText("已添加成员 existing-user（成员 ID member-fixture）")
   expect(http.post).toHaveBeenCalledWith(root + "/team/members", {
-    user_id: "existing-user",
+    user: "138 0013 8000",
     role: "sales",
     max_discount_bps: 1250,
   })

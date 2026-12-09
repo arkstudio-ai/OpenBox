@@ -17,6 +17,7 @@ from db.base import get_db_session
 from db.models.audit_log import AuditLog
 from db.models.reseller import Reseller, ResellerCommission, ResellerCoupon, ResellerCustomer, ResellerMember, ResellerStatement
 from db.models.user import User
+from reseller.attribution import find_accounts
 from reseller.coupons import CouponCode
 from reseller.commissions import advance_commissions, commission_view
 from reseller.statements import (
@@ -64,9 +65,18 @@ class ResellerCreate(BaseModel):
 class ResellerMemberCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    user_id: Identifier
+    # ``user`` takes an account ID, a username or a phone number; ``user_id``
+    # stays for callers that already hold the ID.
+    user: Identifier | None = None
+    user_id: Identifier | None = None
     role: Literal["admin", "sales"]
     max_discount_bps: int = Field(default=0, strict=True, ge=0, le=10000)
+
+    @model_validator(mode="after")
+    def validate_one_account(self):
+        if (self.user is None) == (self.user_id is None):
+            raise ValueError("Give exactly one of user and user_id")
+        return self
 
 
 class ResellerTermination(BaseModel):
@@ -162,21 +172,27 @@ async def create_reseller_member(
         async with get_db_session() as db:
             if await db.get(Reseller, reseller_id) is None:
                 raise HTTPException(404, detail={"code": "RESELLER_NOT_FOUND"})
-            if await db.get(User, body.user_id) is None:
+            if body.user_id is not None:
+                account = await db.get(User, body.user_id)
+            else:
+                matches = await find_accounts(db, body.user, active_only=False)
+                if len(matches) > 1:
+                    raise HTTPException(409, detail={"code": "RESELLER_MEMBER_USER_AMBIGUOUS"})
+                account = await db.get(User, matches[0]) if matches else None
+            if account is None:
                 raise HTTPException(404, detail={"code": "RESELLER_MEMBER_USER_NOT_FOUND"})
+            fields = {"user_id": account.id, "role": body.role, "max_discount_bps": body.max_discount_bps}
+            username = account.username
             db.add(ResellerMember(
                 id=member_id, reseller_id=reseller_id, status="active",
-                created_at=datetime.now(timezone.utc), **body.model_dump(),
+                created_at=datetime.now(timezone.utc), **fields,
             ))
-            _audit(db, request, admin["user_id"], "reseller_member", member_id, {
-                "reseller_id": reseller_id, "user_id": body.user_id, "role": body.role,
-                "max_discount_bps": body.max_discount_bps,
-            })
+            _audit(db, request, admin["user_id"], "reseller_member", member_id, {"reseller_id": reseller_id, **fields})
     except IntegrityError as error:
         if _is_unique_conflict(error):
             raise HTTPException(409, detail={"code": "RESELLER_MEMBER_EXISTS"}) from error
         raise
-    return {"id": member_id, "reseller_id": reseller_id, "status": "active", **body.model_dump()}
+    return {"id": member_id, "reseller_id": reseller_id, "status": "active", "username": username, **fields}
 
 
 @router.post("/{reseller_id}/coupons", status_code=201)

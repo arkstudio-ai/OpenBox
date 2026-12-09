@@ -41,7 +41,7 @@
   "discountLimitInput": "Discount limit (%)",
   "status": "Status",
   "save": "Save",
-  "salesAccount": "Existing account username or ID",
+  "salesAccount": "Existing account username, phone number or ID",
   "addSales": "Invite salesperson",
   "salesInvitationLink": "Invitation link to share",
   "pendingSalesInvitations": "Pending invitations",

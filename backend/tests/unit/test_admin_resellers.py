@@ -14,6 +14,7 @@ from db.models.audit_log import AuditLog
 from db.models.reseller import (
     Reseller, ResellerCoupon, ResellerCouponRedemption, ResellerCustomer, ResellerCustomerReport, ResellerMember,
 )
+from db.models.user import User
 from db.repository.user_repo import PgUserRepo
 
 
@@ -129,3 +130,29 @@ def test_desktop_upgrade_adds_nullable_columns_to_existing_orders():
             assert all(saved[column] is None for column in (*migration.ORDER_AMOUNTS, *migration.ORDER_REFERENCES))
     finally:
         engine.dispose()
+
+
+async def test_platform_admin_adds_members_by_username_or_phone():
+    platform, by_name, by_phone, twin_a, twin_b = [await account() for _ in range(5)]
+    suffix = f"{uuid4().int % 10**8:08d}"
+    shared = f"139{(int(suffix) + 1) % 10**8:08d}"
+    async with get_db_session() as db:
+        await db.execute(sa.update(User).where(User.id == by_phone["id"]).values(phone_number=f"+86138{suffix}"))
+        await db.execute(sa.update(User).where(User.id.in_((twin_a["id"], twin_b["id"])))
+                         .values(phone_number=f"+86{shared}"))
+    async with client_for(platform["id"]) as client:
+        url = f"/api/admin/resellers/{await create_reseller(client)}/members"
+        named = await client.post(url, json={"user": by_name["username"], "role": "admin"})
+        phoned = await client.post(url, json={"user": f"138 {suffix[:4]} {suffix[4:]}", "role": "sales"})
+        assert named.status_code == phoned.status_code == 201, (named.text, phoned.text)
+        assert (named.json()["user_id"], named.json()["username"]) == (by_name["id"], by_name["username"])
+        assert phoned.json()["user_id"] == by_phone["id"]
+        full = await client.post(url, json={"user": f"+86138{suffix}", "role": "sales"})
+        assert full.status_code == 409 and full.json()["detail"]["code"] == "RESELLER_MEMBER_EXISTS"
+        ambiguous = await client.post(url, json={"user": shared, "role": "sales"})
+        assert ambiguous.status_code == 409
+        assert ambiguous.json()["detail"]["code"] == "RESELLER_MEMBER_USER_AMBIGUOUS"
+        missing = await client.post(url, json={"user": "13700000000", "role": "sales"})
+        assert missing.status_code == 404
+        for body in ({"role": "sales"}, {"user": by_name["id"], "user_id": by_name["id"], "role": "sales"}):
+            assert (await client.post(url, json=body)).status_code == 422

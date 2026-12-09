@@ -1,10 +1,10 @@
 """Tenant-scoped reseller attribution for sign-up and checkout."""
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.contact import normalize_phone
+from auth.contact import normalize_phone, phone_candidates
 from auth.jwt import decode_token
 from core.identifier import generate_id
 from db.models.billing import PaymentOrder
@@ -157,6 +157,26 @@ async def checkout_attribution(
     if coupon is not None:
         raise AttributionError("RESELLER_COUPON_UNAVAILABLE")
     return None
+
+
+async def find_accounts(db: AsyncSession, text: str, *, active_only: bool) -> list[str]:
+    """Account IDs named by an ID, a username or a verified phone number.
+
+    An exact ID or username wins. A phone number can belong to several
+    accounts, so at most two matches come back for the caller to reject.
+    """
+    scope = [User.is_deleted.is_(False)]
+    if active_only:
+        scope.append(User.is_active.is_(True))
+    exact = await db.scalar(select(User.id).where(or_(User.id == text, User.username == text), *scope)
+                            .order_by((User.id == text).desc()).limit(1))
+    if exact:
+        return [exact]
+    phones = phone_candidates(text)
+    if not phones:
+        return []
+    return list(await db.scalars(select(User.id).where(User.phone_number.in_(phones), *scope)
+                                 .order_by(User.id).limit(2)))
 
 
 async def report_customer(db: AsyncSession, member: ResellerMember, phone_number: str, at: datetime):

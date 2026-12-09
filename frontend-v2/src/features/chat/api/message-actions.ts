@@ -1,7 +1,7 @@
 // Per-message actions backed by the OpenBox agent API: reactions and forking,
 // plus the single-session read the meta bar uses to resolve the model name.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { http } from "@/shared/api/http"
+import { ApiError, http } from "@/shared/api/http"
 import type { MessageReaction, ReactionReason, Session } from "@/shared/types/api"
 import { isBusyStatus, useStreamStore } from "../stores/stream"
 import { chatKeys } from "./keys"
@@ -82,47 +82,62 @@ export function useSetReaction(sessionId: string) {
   })
 }
 
+/** A refusal saying this tab's transcript is out of date: the turn is already
+ *  gone (404), or the server could not remove it as the tab sees it (409, for
+ *  example `TRANSCRIPT_CONFLICT`). Reloading drops an action that no longer
+ *  applies instead of leaving it to be pressed again. */
+function staleTranscript(error: unknown) {
+  return error instanceof ApiError && (error.status === 404 || error.status === 409)
+}
+
+/** Discard the local snapshot and read the transcript again. The stream
+ *  store is cleared rather than merged: its merge keeps whichever copy has
+ *  more parts, which would resurrect exactly the messages that were deleted. */
+function useReloadTranscript(sessionId: string) {
+  const userId = useUserId()
+  const qc = useQueryClient()
+  return () => {
+    useStreamStore.getState().clearMessages(sessionId)
+    void qc.invalidateQueries({ queryKey: chatKeys.messages(userId, sessionId) })
+    void qc.invalidateQueries({ queryKey: ["session", userId, sessionId] })
+  }
+}
+
 /** Answer the same prompt again, discarding this assistant turn.
  *
  *  The server deletes the turn, so the local snapshot is stale the moment this
- *  succeeds — the stream store is cleared and refetched rather than merged.
- *  Its merge keeps whichever copy has more parts, which would otherwise
- *  resurrect exactly the messages that were just deleted.
+ *  succeeds, and the transcript is read again.
  */
 export function useRegenerate(sessionId: string) {
-  const userId = useUserId()
-  const qc = useQueryClient()
+  const reload = useReloadTranscript(sessionId)
   return useMutation({
     mutationFn: ({ messageId, model }: { messageId: string; model?: string }) =>
       http.post<{ ok: boolean; from_message: string }>(
         `/api/agent/session/${sessionId}/regenerate/${messageId}`,
         model ? { model } : {},
       ),
-    onSuccess: () => {
-      useStreamStore.getState().clearMessages(sessionId)
-      void qc.invalidateQueries({ queryKey: chatKeys.messages(userId, sessionId) })
-      void qc.invalidateQueries({ queryKey: ["session", userId, sessionId] })
+    onSuccess: reload,
+    onError: (error) => {
+      if (staleTranscript(error)) reload()
     },
   })
 }
 
 /** Drop a turn that failed, once the user has moved past it.
  *
- *  Same cache dance as {@link useRegenerate}, and for the same reason: the
- *  server removed messages, so the local snapshot has to be discarded rather
- *  than merged with the new one.
+ *  Same reload as {@link useRegenerate}, and for the same reason: the server
+ *  removed messages, so the local snapshot has to be read again.
  */
 export function useDismissFailedTurn(sessionId: string) {
-  const userId = useUserId()
-  const qc = useQueryClient()
+  const reload = useReloadTranscript(sessionId)
   return useMutation({
     mutationFn: (messageId: string) =>
       http.delete<{ ok: boolean; removed: number }>(
         `/api/agent/session/${sessionId}/message/${messageId}`,
       ),
-    onSuccess: () => {
-      useStreamStore.getState().clearMessages(sessionId)
-      void qc.invalidateQueries({ queryKey: chatKeys.messages(userId, sessionId) })
+    onSuccess: reload,
+    onError: (error) => {
+      if (staleTranscript(error)) reload()
     },
   })
 }

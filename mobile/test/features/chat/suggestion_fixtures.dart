@@ -114,6 +114,17 @@ class SuggestionApi extends ChatApi {
               );
               return;
             }
+            if (options.path.contains('/regenerate/') ||
+                options.method == 'DELETE') {
+              rewrites.add(options);
+              await onRewrite?.call(options);
+              final refusal = rewriteRefusal?.call(options);
+              if (refusal != null) return handler.reject(refusal);
+              handler.resolve(
+                Response<dynamic>(requestOptions: options, data: {'ok': true}),
+              );
+              return;
+            }
             if (!options.path.endsWith('/prompt_async')) {
               throw StateError('Unexpected HTTP request: ${options.path}');
             }
@@ -143,6 +154,15 @@ class SuggestionApi extends ChatApi {
   /// While set, older pages (`before` reads) fail with a 500.
   bool failOlder = false;
   Future<void> Function(RequestOptions)? onPrompt;
+
+  /// Regenerate and dismiss requests, in the order sent.
+  final rewrites = <RequestOptions>[];
+
+  /// While set, they wait for it before answering.
+  Future<void> Function(RequestOptions)? onRewrite;
+
+  /// What the server answers them with, when it refuses one.
+  DioException? Function(RequestOptions)? rewriteRefusal;
 
   /// The server's transcript, oldest first.
   List<ChatMessage> messages = [answer()];

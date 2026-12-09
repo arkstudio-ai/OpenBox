@@ -181,6 +181,13 @@ class ChatStreamStore extends Notifier<ChatStreamState> {
             asInt(event.data['maxAttempts']) ?? attempt,
           );
         }
+      case 'agent.inbox.updated':
+        // A queued input canceled elsewhere (a Stop on another device, a
+        // product surface) never becomes a message: its echo would stay.
+        for (final input in asList(event.data['canceled'])) {
+          final clientId = asString(asMap(input)['clientMessageId']);
+          if (clientId != null) dropOptimistic(sessionId, clientId);
+        }
       case 'session.finalizing':
         applyStatusEvent(sessionId, SessionStatus.finalizing, generation);
       case 'session.error':

@@ -185,7 +185,8 @@
     "kindFilter": "Kind",
     "allKinds": "All kinds",
     "paymentRegionNote": "Online payment is not available in your region. Ask an administrator to enable a plan or add credits for you.",
-    "videoBalanceShort": "{{value}} video credits"
+    "videoBalanceShort": "{{value}} video credits",
+    "videoUnlimited": "Unlimited video credits"
   },
   "orders": {
     "filters": "Filter orders",
@@ -206,6 +207,7 @@
     "reset": "Resets {{date}} Beijing time",
     "exhausted": "GPT quota used up. Resumes {{date}} Beijing time.",
     "trialExhausted": "GPT trial quota used up.",
-    "warning": "You've used {{percent}}% of your GPT quota."
+    "warning": "You've used {{percent}}% of your GPT quota.",
+    "unlimited": "Creative team · unlimited chat"
   }
 }

@@ -126,6 +126,11 @@ class AssistantController
     });
     _events = ref.read(wsClientProvider).events.listen((event) {
       if (_current &&
+          event.type == 'agent.inbox.updated' &&
+          event.sessionId == _mainId) {
+        _dropCanceledEchoes(event.data['canceled']);
+      }
+      if (_current &&
           ref.read(appVisibleProvider) &&
           (event.type == '__connected' ||
               event.type.startsWith('assistant.') ||
@@ -147,6 +152,23 @@ class AssistantController
     });
     Future.microtask(refresh);
     return const AssistantState();
+  }
+
+  /// Input canceled before a run claimed it (a Stop elsewhere, another
+  /// surface) never reaches the transcript, so a refresh keeps its echo.
+  void _dropCanceledEchoes(Object? canceled) {
+    final ids = {
+      for (final input in asList(canceled))
+        ?asString(asMap(input)['clientMessageId']),
+    };
+    final kept = state.messages
+        .where(
+          (m) => !(m.id.startsWith('tmp-') && ids.contains(m.clientMessageId)),
+        )
+        .toList();
+    if (kept.length != state.messages.length) {
+      state = state.copyWith(messages: kept);
+    }
   }
 
   Map<String, dynamic>? _stored(String suffix) {

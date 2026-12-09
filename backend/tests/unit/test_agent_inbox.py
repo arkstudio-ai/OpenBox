@@ -711,6 +711,34 @@ async def test_inject_does_not_wake_and_cancel_is_terminal():
 
 
 @pytest.mark.asyncio
+async def test_a_canceled_input_tells_its_sender_to_drop_the_queued_echo():
+    from bus import bus
+    from bus.events import AGENT_INBOX_UPDATED
+
+    user_id, _project_id, session_id, _other = await _seed()
+    typed = await inbox.accept_inbox_item(
+        session_id=session_id, user_id=user_id, delivery="inject", prompt="queued words",
+        client_id="request-key", origin="human", origin_ref={"actor_user_id": user_id, "client_message_id": "echo-1"},
+    )
+    platform = await inbox.accept_inbox_item(
+        session_id=session_id, user_id=user_id, delivery="inject", prompt="platform note", client_id="echo-2",
+    )
+    published = []
+    unsubscribe = bus.subscribe(AGENT_INBOX_UPDATED, lambda event: published.append(event["data"]))
+    try:
+        # Canceled by someone other than the sending client (another tab's
+        # Stop, a product surface): only this event reaches the sender.
+        await inbox.cancel_inbox_items(session_id=session_id, user_id=user_id, reason="user_stop")
+        await inbox.cancel_inbox_items(session_id=session_id, user_id=user_id, reason="again")
+    finally:
+        unsubscribe()
+    assert published == [{"userId": user_id, "sessionId": session_id, "canceled": [
+        {"id": typed.id, "clientMessageId": "echo-1"},
+        {"id": platform.id, "clientMessageId": "echo-2"},
+    ]}]
+
+
+@pytest.mark.asyncio
 async def test_concurrent_wake_scanners_reserve_only_one_driver(monkeypatch):
     user_id, _project_id, session_id, _other = await _seed()
     receipt = await inbox.accept_inbox_item(

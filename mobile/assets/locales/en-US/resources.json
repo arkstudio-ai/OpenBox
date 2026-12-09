@@ -73,7 +73,9 @@
   },
   "preview": {
     "unsupported": "No preview for this file type",
-    "textFailed": "Could not read the text"
+    "textFailed": "Could not read the text",
+    "failedTag": "Delivery failed",
+    "deliveryFailed": "This video's delivery failed, so it can't be previewed or downloaded yet."
   },
   "delete": {
     "title": "Delete resource?",

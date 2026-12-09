@@ -732,15 +732,33 @@ class ChatSessionController extends FamilyNotifier<ChatSessionState, String> {
     }
   }
 
-  Future<void> regenerate(String messageId, {String? model}) async {
-    await ref
+  Future<void> regenerate(String messageId, {String? model}) => _rewrite(
+    () => ref
         .read(chatApiProvider)
-        .regenerate(_sessionId, messageId, model: model);
-    await _resetHistory();
-  }
+        .regenerate(_sessionId, messageId, model: model),
+  );
 
-  Future<void> dismiss(String messageId) async {
-    await ref.read(chatApiProvider).dismissMessage(_sessionId, messageId);
+  Future<void> dismiss(String messageId) => _rewrite(
+    () => ref.read(chatApiProvider).dismissMessage(_sessionId, messageId),
+  );
+
+  /// Regenerate and dismiss remove messages on the server, so the snapshot
+  /// is read again after either. A refusal is shown, never thrown at the
+  /// button that asked; one saying this snapshot is out of date (404: the
+  /// turn is already gone, 409: for example `TRANSCRIPT_CONFLICT`) reloads
+  /// it too, so the stale action is not offered again (web `useRegenerate`).
+  Future<void> _rewrite(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (error) {
+      if (_disposed) return;
+      ref
+          .read(toastProvider.notifier)
+          .error(errorText(ref.read(i18nProvider), error));
+      final status = apiErrorOf(error)?.status;
+      if (status == 404 || status == 409) await _resetHistory();
+      return;
+    }
     await _resetHistory();
   }
 }

@@ -591,6 +591,13 @@ async def confirm_admin_trial(reviewer_id, workspace_id, edition_id, session_id,
     return {"session_id": session_id, "output_asset_id": output_id, "confirmed": True}
 
 
+async def admin_trial_sessions(db, session_ids) -> set[str]:
+    """The sessions among these that a reviewer started from the review queue."""
+    if not session_ids:
+        return set()
+    return set((await db.scalars(select(AdminTrial.session_id).where(AdminTrial.session_id.in_(session_ids)))).all())
+
+
 async def _admin_trial_view(db, edition, reviewer_id, workspace_id):
     from light import production
 

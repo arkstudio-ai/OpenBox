@@ -615,6 +615,11 @@ async def get_inbox_item(
 _ATTACHMENT_LIST = "\n\n[attachments]\n"
 
 
+def _echo_id(row: AgentInboxItem) -> str | None:
+    """The client message id the sender's echo of this input carries."""
+    return (row.origin_ref or {}).get("client_message_id") or row.client_id
+
+
 def _typed_input(row: AgentInboxItem) -> dict:
     """What the person typed into one input, for their composer.
 
@@ -628,7 +633,7 @@ def _typed_input(row: AgentInboxItem) -> dict:
     prefix = " ".join(f"@skill:{name}" for name in skills)
     if prefix and text.startswith(prefix):
         text = text[len(prefix):].lstrip()
-    return {"id": row.id, "client_message_id": reference.get("client_message_id") or row.client_id,
+    return {"id": row.id, "client_message_id": _echo_id(row),
             "text": text, "selected_skills": skills, "attachments": list(row.attachments or [])}
 
 
@@ -942,8 +947,7 @@ async def _claim_inbox_boundary_once(
                 # Inbox deduplication uses a canonical domain hash. Human UI
                 # echoes retain their original client identity so a streamed
                 # Message arriving before its HTTP receipt still reconciles.
-                client_message_id=((row.origin_ref or {}).get("client_message_id") or row.client_id)
-                                  if row.origin == "human" else row.client_id,
+                client_message_id=_echo_id(row) if row.origin == "human" else row.client_id,
                 output_format=row.output_format,
                 user_id=lease.user_id,
                 run_fence=run_fence,
@@ -1265,7 +1269,19 @@ async def _cancel_accepted_locked(db, owner, *filters, reason: str, error_code: 
                      **({"code": error_code} if error_code else {})},
             idempotency_key=f"inbox:{row.id}:canceled")
     canceled = tuple(row.id for row in rows)
-    after_commit(db, lambda: _notify(canceled))
+    # Whoever canceled them (a Stop elsewhere, another product surface, a
+    # queued input refused at claim) may not be the client that sent them,
+    # and that client shows each as a queued echo until told.
+    published = {"userId": owner.user_id, "sessionId": owner.id,
+                 "canceled": [{"id": row.id, "clientMessageId": _echo_id(row)} for row in rows]}
+
+    def committed() -> None:
+        from bus import bus
+        from bus.events import AGENT_INBOX_UPDATED
+        _notify(canceled)
+        bus.publish(AGENT_INBOX_UPDATED, published)
+
+    after_commit(db, committed)
     return canceled
 
 

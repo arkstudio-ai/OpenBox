@@ -69,6 +69,10 @@ class Resource {
   final String? sessionTitle;
   final String? archiveSessionId;
   final String status;
+
+  /// A video whose delivery failed: listed so payment can recover the
+  /// original, with no file to show, open or attach meanwhile.
+  bool get deliveryFailed => status == 'failed';
   final bool canRemoveWatermark;
   final DateTime? createdAt;
 

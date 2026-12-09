@@ -70,6 +70,7 @@
     "trialRequired": "Complete and confirm your own trial result before listing.",
     "legacyTrial": "The author must submit a new version before this template can be tested and listed.",
     "mediaUnavailable": "Preview unavailable. Refresh to try again.",
+    "builtin": "Built in. Nothing to review.",
     "list": "List template",
     "listPrompt": "List “{{title}}” in the media template library so users can view and use this version.",
     "reject": "Reject",

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/admin_api.dart';
+import '../models/admin_data.dart';
 import '../state/admin_load_state.dart';
 import '../widgets/admin_widgets.dart';
 import 'media_review_detail_page.dart';
@@ -43,6 +44,8 @@ class _ReviewQueueState
       _showPage(_offset - _limit);
     }
   }
+
+  static bool _builtin(AdminRecord row) => row.string('source') == 'builtin';
 
   void _showPage(int offset) {
     setState(() => _offset = offset);
@@ -92,8 +95,13 @@ class _ReviewQueueState
                         row.string('scene_label'),
                         if (row.integer('version') > 0)
                           'v${row.integer('version')}',
+                        if (_builtin(row)) i.t('admin:mediaTemplates.builtin'),
                       ].where((part) => part.isNotEmpty).join(' · '),
-                      onTap: () => _open(row.string('id')),
+                      // Built-in templates ship with the server and have no
+                      // review record to open, as on the Web.
+                      onTap: _builtin(row)
+                          ? null
+                          : () => _open(row.string('id')),
                     ),
                   if (_offset > 0 || page.hasMore)
                     Row(

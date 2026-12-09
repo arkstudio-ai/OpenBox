@@ -10,7 +10,6 @@ import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import { useStreamStore } from "../stores/stream"
 import { ApiError } from "@/shared/api/http"
 import { requestDesktopPanel } from "@/shared/events/desktop"
-import { usePendingStore } from "../stores/pending"
 import { useSendReceiptStore } from "../stores/send-receipts"
 import { requestEffectAcknowledgeForSession } from "../stores/effect-acknowledge"
 
@@ -24,10 +23,6 @@ export interface SendOpts {
   agent?: string
   attachments?: string[]
   selectedSkills?: string[]
-}
-
-function isFollowupReceipt(response: unknown): boolean {
-  return !!response && typeof response === "object" && "delivery" in response && response.delivery === "followup"
 }
 
 function isDefiniteRefusal(error: unknown): boolean {
@@ -57,7 +52,6 @@ export function useSendChat(sessionId: string, submit?: SendRequest): (text: str
         useSendReceiptStore.getState().set(sessionId, clientMessageId, state)
       const store = useStreamStore.getState()
       const previousStatus = store.status.get(sessionId) ?? "idle"
-      const oldQuestions = usePendingStore.getState().questions.get(sessionId) ?? []
       store.addMessage(sessionId, optimisticUserMessage(sessionId, trimmed, clientMessageId, choices.voiceMessage))
       store.setStatus(sessionId, "busy")
       const optimisticRevision = useStreamStore.getState().statusRevision.get(sessionId)
@@ -80,14 +74,11 @@ export function useSendChat(sessionId: string, submit?: SendRequest): (text: str
         // mutateAsync rather than mutate: the composer restores the draft on a
         // rejection, and it can only do that if the failure reaches it.
         if (choices.voiceMessage) assertRecordingScope(scope)
-        const response = await mutateAsync(vars)
+        await mutateAsync(vars)
         identity.confirmed()
         receipt("accepted")
-        // The committed new message supersedes only the questions visible
-        // before this send, never a newer ask that raced the HTTP response.
-        // A queued input does not answer or supersede the current question.
-        const queued = isFollowupReceipt(response)
-        if (!queued) for (const question of oldQuestions) usePendingStore.getState().removeQuestion(question.id)
+        // Every send is queued input. The server supersedes an open ask when
+        // it takes the message into a turn, and that event closes the card.
       } catch (err) {
         const failed = useStreamStore.getState()
         if (failed.messages.get(sessionId)?.some((message) => message.client_message_id === clientMessageId &&

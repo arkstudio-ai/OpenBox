@@ -67,8 +67,7 @@
     "skillsHint": "{{count}} installed",
     "mcp": "MCP servers",
     "mcpHint": "{{count}} connected",
-    "mcpNone": "No MCP servers connected",
-    "permissionNote": "Tool permissions are confirmed per action in chat; enforcement happens on the backend."
+    "mcpNone": "No MCP servers connected"
   },
   "browser": {
     "mode": {

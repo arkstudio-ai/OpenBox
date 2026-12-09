@@ -47,13 +47,13 @@ describe("replacement-message ask semantics", () => {
     expect(useStreamStore.getState().status.get("s1")).toBe("waiting_input")
   })
 
-  it("removes only old asks after successful send, whether or not a new ask arrives", async () => {
+  it("leaves open asks to the server's events after a successful send", async () => {
     const newer = { ...old, id: "new" }
     send.mockImplementation(async () => { usePendingStore.getState().addQuestion(newer) })
     const { result } = renderHook(() => useSendChat("s1"))
     await act(async () => { await result.current("Changed requirements") })
-    expect(usePendingStore.getState().questions.get("s1")).toEqual([newer])
-    expect(usePendingStore.getState().closedQuestions.has("old")).toBe(true)
+    expect(usePendingStore.getState().questions.get("s1")).toEqual([old, newer])
+    expect(usePendingStore.getState().closedQuestions.has("old")).toBe(false)
   })
 
   it.each(["busy", "idle", "error"] as const)("does not roll back a newer server %s after a delayed HTTP error", async (status) => {

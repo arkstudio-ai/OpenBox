@@ -286,6 +286,7 @@ class _BillingPurchaseTabState extends ConsumerState<BillingPurchaseTab> {
           children: [
             CreditBalanceCard(
               balance: balance.valueOrNull?.balance,
+              unlimited: balance.valueOrNull?.unlimited ?? false,
               quota: balance.valueOrNull?.gptQuota,
               mode: balance.valueOrNull?.mode,
               footer: subscription.valueOrNull == null

@@ -117,10 +117,18 @@ export function RefundPanel() {
                       run: () => voided.mutate({
                         path: `${refundAdminPath(amount.order_id)}/refund/void`,
                         body: { request_id: amount.request_id },
-                      }, { onSuccess: () => {
-                        refund.reset()
-                        quote.reset()
-                      } }),
+                      }, {
+                        onSuccess: () => {
+                          refund.reset()
+                          quote.reset()
+                        },
+                        // The request may have been paid, retried or replaced
+                        // meanwhile; show what the order holds now.
+                        onError: () => {
+                          refund.reset()
+                          quote.mutate(amount.order_id)
+                        },
+                      }),
                       danger: true,
                     })}
                   >

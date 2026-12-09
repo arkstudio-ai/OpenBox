@@ -107,6 +107,16 @@
     "PAYMENT_ORDER_NOT_FOUND": "Order not found.",
     "PAYMENT_REFUND_UNCONFIRMED": "Alipay has yet to confirm the refund. Check the existing request again.",
     "REFUND_PROVIDER_UNSUPPORTED": "This payment channel does not support refunds.",
-    "RESELLER_COUPON_DATES_INVALID": "The coupon must expire in the future."
+    "RESELLER_COUPON_DATES_INVALID": "The coupon must expire in the future.",
+    "REFUND_REQUEST_CHANGED": "The refund request changed. Review its current state.",
+    "REFUND_ALREADY_PAID": "Alipay has already refunded this request, so it cannot be voided.",
+    "REFUND_NOTHING_REMAINING": "There is no refundable amount.",
+    "REFUND_NOT_PAID": "Only paid subscription orders can be refunded.",
+    "REFUND_NO_SUBSCRIPTION": "The subscription bought with this order could not be found.",
+    "REFUND_USAGE_PENDING": "Usage in this workspace is still settling. Refund it later.",
+    "PAYMENT_UNAVAILABLE": "The payment channel is unavailable. Try again later.",
+    "PAYMENT_QUERY_FAILED": "Alipay could not be queried. Try again later.",
+    "PAYMENT_INVALID_RECEIPT": "Alipay's answer could not be verified. Try again later.",
+    "PAYMENT_INVALID_SIGNATURE": "Alipay's answer had an invalid signature. Try again later."
   }
 }

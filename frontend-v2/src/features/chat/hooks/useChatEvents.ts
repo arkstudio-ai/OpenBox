@@ -123,6 +123,13 @@ export function useChatEvents(sessionId: string, surface?: "assistant" | "worksp
             void qc.invalidateQueries({ queryKey: chatKeys.questions(userId) })
           }
         }),
+        wsClient.on("agent.inbox.updated", (d) => {
+          // A queued input canceled elsewhere (a Stop on another device, a
+          // product surface) never becomes a message: its echo would stay.
+          for (const input of d.canceled ?? []) {
+            if (input.clientMessageId) stream.dropOptimistic(d.sessionId, input.clientMessageId)
+          }
+        }),
         wsClient.on("session.finalizing", (d) => {
           stream.applyStatusEvent(d.sessionId, "finalizing", d.generation)
         }),

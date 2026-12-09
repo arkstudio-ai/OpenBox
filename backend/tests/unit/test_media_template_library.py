@@ -671,6 +671,7 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     displayed = await client.get(url)
     assert displayed.status_code == 200 and displayed.json()["status"] == "completed", displayed.text
     assert displayed.json()["output"]["id"] == output
+    assert displayed.json()["media_template_admin_trial"] is False
     confirmation["output_asset_id"] = displayed.json()["output"]["id"]
     submission = {"session_id": session_id, "scene": scene, "share_finished_preview": True}
     assert (await client.post(edition + "/submit", json=submission)).status_code == 409
@@ -699,6 +700,9 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     assert started.status_code == 201, started.text
     assert started.json()["reference_example_id"] == edition_id
     admin_proof = await render_admin_trial(scenario, review, started.json(), entry, mime)
+    # The App confirms on the review route only when the trial says it is the reviewer's.
+    reviewed = await client.get(f"/api/light/productions/{admin_proof['session_id']}", headers=admin)
+    assert reviewed.json()["media_template_admin_trial"] is True
     assert (await client.post(review + "/confirm", json=admin_proof, headers=admin)).status_code == 200
     assert (await client.get(review, headers=admin)).json()["status"] == "pending"
     approved = await client.post(review + "/decision", headers=admin, json={

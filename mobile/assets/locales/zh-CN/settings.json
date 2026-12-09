@@ -67,8 +67,7 @@
     "skillsHint": "已安装 {{count}} 个",
     "mcp": "扩展工具服务",
     "mcpHint": "已连接 {{count}} 个",
-    "mcpNone": "未连接扩展工具服务",
-    "permissionNote": "工具执行权限在对话中逐次确认；实际拦截由后端执行。"
+    "mcpNone": "未连接扩展工具服务"
   },
   "browser": {
     "mode": {

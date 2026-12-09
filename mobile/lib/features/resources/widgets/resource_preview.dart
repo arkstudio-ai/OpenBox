@@ -26,6 +26,18 @@ class ResourcePreview extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (resource.deliveryFailed) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            ref.watch(i18nProvider).t('resources:preview.deliveryFailed'),
+            textAlign: TextAlign.center,
+            style: TextStyle(color: context.tokens.n700),
+          ),
+        ),
+      );
+    }
     if (resource.kind == 'image') {
       return _ImageBody(resource: resource);
     }

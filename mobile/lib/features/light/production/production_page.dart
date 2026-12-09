@@ -1936,6 +1936,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
                     task.referenceExampleId!,
                     task.sessionId,
                     task.output!.id,
+                    review: task.templateAdminTrial,
                   );
               if (mounted) context.pop();
             }),

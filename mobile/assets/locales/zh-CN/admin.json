@@ -70,6 +70,7 @@
     "trialRequired": "完成并确认自己的试做成品后即可上架。",
     "legacyTrial": "此历史模板需由作者创建新版本后才能试做上架。",
     "mediaUnavailable": "预览暂不可用，刷新后重试。",
+    "builtin": "内置模板，不需要审核。",
     "list": "上架",
     "listPrompt": "将《{{title}}》上架到媒体模板库，用户将能查看和使用该版本。",
     "reject": "驳回",

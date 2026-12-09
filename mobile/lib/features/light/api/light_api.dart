@@ -97,12 +97,14 @@ class LightApi {
         (throw StateError('Missing trial session'));
   }
 
+  /// [review]: a reviewer's trial, confirmed on the review queue's route.
   Future<void> confirmTemplateTrial(
     String editionId,
     String sessionId,
-    String outputId,
-  ) => _dio.post<void>(
-    '$_templates/$editionId/confirm',
+    String outputId, {
+    bool review = false,
+  }) => _dio.post<void>(
+    '$_templates${review ? '/admin' : ''}/$editionId/confirm',
     data: {'session_id': sessionId, 'output_asset_id': outputId},
   );
 

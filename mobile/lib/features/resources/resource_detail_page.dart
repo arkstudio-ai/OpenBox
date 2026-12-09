@@ -105,6 +105,7 @@ class _ResourceDetailPageState extends ConsumerState<ResourceDetailPage> {
         ),
         actions: [
           if (['video', 'image'].contains(_resource.kind) &&
+              !_resource.deliveryFailed &&
               _resource.source == 'agent' &&
               _resource.sessionId != null)
             IconButton(
@@ -129,7 +130,7 @@ class _ResourceDetailPageState extends ConsumerState<ResourceDetailPage> {
           IconButton(
             icon: Icon(Icons.file_download_outlined, size: 19, color: t.n700),
             tooltip: i18n.t('resources:actions.download'),
-            onPressed: _download,
+            onPressed: _resource.deliveryFailed ? null : _download,
           ),
           IconButton(
             icon: Icon(Icons.delete_outline, size: 19, color: t.n700),

@@ -127,7 +127,10 @@ async def test_regenerate_refuses_a_compaction_summary_and_changes_nothing(monke
         await routes.regenerate_message(session_id, summary, None, {"user_id": user_id})
 
     assert refused.value.status_code == 409
-    assert refused.value.detail == "A compaction summary cannot be regenerated; regenerate a reply instead"
+    assert refused.value.detail == {
+        "code": "TRANSCRIPT_CONFLICT",
+        "message": "A compaction summary cannot be regenerated; regenerate a reply instead",
+    }
     run_loop.assert_not_called()
     assert [message.id for message in await get_messages(session_id, user_id=user_id)] == before
     assert (await get_driver_state(session_id)).phase == "idle"
@@ -155,9 +158,10 @@ async def test_dismiss_refuses_a_compaction_summary_in_its_own_words(monkeypatch
         await routes.dismiss_failed_turn(session_id, summary, {"user_id": user_id})
 
     assert refused.value.status_code == 409
-    assert refused.value.detail == (
-        "A compaction summary cannot be dismissed; the conversation's earlier context depends on it"
-    )
+    assert refused.value.detail == {
+        "code": "TRANSCRIPT_CONFLICT",
+        "message": "A compaction summary cannot be dismissed; the conversation's earlier context depends on it",
+    }
     assert [message.id for message in await get_messages(session_id, user_id=user_id)] == before
 
 

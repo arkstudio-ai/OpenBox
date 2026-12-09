@@ -391,10 +391,10 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
     """
     from db.base import get_db_session
     from db.models.cron import CronJob
-    from sqlalchemy import or_, select, update
+    from sqlalchemy import or_, update
     from cron.records import disable_jobs_without_membership, lock_run_admission, has_run_capacity_locked
+    from cron.reads import legacy_job_owner
     from session.internal_parts import begin_session_write
-    from session.policy import active_membership
 
     now = datetime.now(timezone.utc)
     lease_cutoff = now - timedelta(milliseconds=RUNNING_LEASE_MS)
@@ -402,9 +402,7 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
     async with get_db_session() as db:
         await begin_session_write(db)
         await lock_run_admission(db)
-        owner = (await db.execute(select(CronJob.user_id, CronJob.workspace_id,
-            active_membership(CronJob.user_id, CronJob.workspace_id)).where(CronJob.id == job_id,
-            CronJob.assistant_session_id.is_(None), CronJob.is_deleted.is_(False)))).one_or_none()
+        owner = await legacy_job_owner(db, job_id)
         if owner is None:
             return False
         user_id, workspace_id, member = owner

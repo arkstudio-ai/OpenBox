@@ -203,7 +203,7 @@ async def test_silent_run_records_tokens_but_never_injects(stubbed_pipeline, mon
 
     injected = []
 
-    async def fake_inject(run_id, job, result_text):
+    async def fake_inject(run_id, job):
         injected.append(run_id)
         return True
 
@@ -230,7 +230,7 @@ async def test_page_created_job_never_injects(stubbed_pipeline, monkeypatch):
 
     injected = []
 
-    async def fake_inject(run_id, job, result_text):
+    async def fake_inject(run_id, job):
         injected.append(run_id)
         return True
 
@@ -254,8 +254,8 @@ async def test_successful_run_injects_and_records(stubbed_pipeline, monkeypatch)
 
     injected = []
 
-    async def fake_inject(run_id, job, result_text):
-        injected.append((run_id, result_text))
+    async def fake_inject(run_id, job):
+        injected.append(run_id)
         return True
 
     import cron.injector as injector_mod
@@ -265,10 +265,11 @@ async def test_successful_run_injects_and_records(stubbed_pipeline, monkeypatch)
     job = _job_dict()
     result = await executor.execute_cron_job(job)
     assert result["status"] == "ok"
-    assert injected and injected[0][1] == "report ready"
+    assert injected == [result["run_id"]]
 
     run = await _run_entry(result["run_id"])
     assert run.status == "ok"
+    assert run.summary_text == "report ready"  # what the injector appends
     assert run.total_tokens == 15
 
 

@@ -698,15 +698,20 @@ _PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "A
 
 
 class _Recorder:
-    """A local HTTP server that records each request target and Host header and answers with ``reply``."""
+    """A local HTTP server that records each request target and Host header (and POST body) and answers with ``reply``."""
 
     def __init__(self, reply):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.requests = []
+        self.bodies = []
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                recorder.bodies.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                self.do_GET()
+
             def do_GET(self):
                 recorder.requests.append((self.path, self.headers.get("Host")))
                 status, headers, body = reply(self.path)
@@ -823,7 +828,7 @@ async def test_through_a_proxy_every_target_is_checked_before_it_is_sent(monkeyp
 
 async def test_a_host_that_was_not_checked_is_never_connected_to():
     from core.public_address import PrivateAddressError
-    from tool.builtin.web_fetch import _VettedNetwork
+    from core.public_address import _VettedNetwork
     with pytest.raises(PrivateAddressError):
         await _VettedNetwork().connect_tcp("unchecked.example.test", 80)
 
@@ -833,7 +838,7 @@ async def test_the_connect_timeout_covers_every_address_of_a_host():
     import asyncio
     import time
     import httpcore
-    from tool.builtin.web_fetch import _VettedNetwork
+    from core.public_address import _VettedNetwork
 
     class Network:
         def __init__(self):

@@ -17,13 +17,11 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, or_, select
 
 from api.asset_kinds import KINDS, kind_of
-from auth.jwt import decode_asset_download_token
-from auth.middleware import get_current_user, get_optional_current_user
+from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from bus import bus
 from bus.events import ASSET_UPDATED
@@ -218,19 +216,15 @@ async def transcribe_recording(asset_id: str, current_user: dict = Depends(get_c
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
 
 
-async def _owned_asset(
-    db, asset_id: str, user_id: str, workspace_id: str | None = None, *, for_update=False
-) -> FileAsset:
+async def _owned_asset(db, asset_id: str, user_id: str, workspace_id: str, *, for_update=False) -> FileAsset:
     from session.policy import asset_audience
-    conditions = [
+    stmt = select(FileAsset).where(
         FileAsset.id == asset_id,
         FileAsset.user_id == user_id,
+        FileAsset.workspace_id == workspace_id,
         FileAsset.is_deleted.is_(False),
         asset_audience(user_id, FileAsset),
-    ]
-    if workspace_id:
-        conditions.append(FileAsset.workspace_id == workspace_id)
-    stmt = select(FileAsset).where(*conditions)
+    )
     row = (await db.execute(stmt.with_for_update() if for_update else stmt)).scalar_one_or_none()
     if not row:
         raise HTTPException(404, detail="Asset not found")
@@ -583,28 +577,6 @@ async def remove_watermark(
         if row.status != "ready":
             raise HTTPException(409, detail="Delivery is not ready")
         return _to_item(row, oss)
-
-
-@router.get("/{asset_id}/download")
-async def asset_download(
-    asset_id: str,
-    token: str = "",
-    current_user: dict | None = Depends(get_optional_current_user),
-):
-    """Resolve an authenticated or capability URL to a fresh OSS signature."""
-    user_id = str((current_user or {}).get("user_id") or "")
-    if not user_id and token:
-        payload = decode_asset_download_token(token, asset_id)
-        user_id = str((payload or {}).get("sub") or "")
-    if not user_id:
-        raise HTTPException(401, detail="Not authenticated")
-    oss = _oss_or_503()
-    async with get_db_session() as db:
-        row = await _owned_asset(db, asset_id, user_id)
-        if row.status != "ready":
-            raise HTTPException(409, detail="Upload not completed")
-        url = oss.presign_get(row.oss_key, download_name=row.name)
-    return RedirectResponse(url=url, status_code=307)
 
 
 #: Text preview ceiling. Above this the viewer offers a download instead —

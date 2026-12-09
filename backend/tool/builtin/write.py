@@ -20,6 +20,7 @@ async def execute(args: WriteArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(
             title=f"Error writing {args.file_path}",
             output=str(exc),
+            metadata={"error": True},
         )
 
     files = ctx.files

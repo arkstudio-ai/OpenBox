@@ -1,9 +1,12 @@
 """File read times are a bounded, best-effort cache of this process, and the tools say so."""
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 
+from agent.driver import LeaseLostError
 from agent.execution_space import BoundExecutionSpace, using_execution_space
+from question.runtime import RunRevoked
 from tool.framework import filetime
 from tool.framework.tool import ToolContext
 
@@ -62,3 +65,45 @@ async def test_edit_and_write_warn_after_writing_as_their_descriptions_say():
     for description in (EDIT_DESCRIPTION, WRITE_DESCRIPTION, MULTIEDIT_DESCRIPTION):
         assert "will error" not in description and "will fail if you did not read" not in description
         assert "warn" in description
+
+
+def failing_files(error):
+    from tests.unit.test_apply_patch import Files
+
+    class Failing(Files):
+        async def modification_time(self, path, *, workdir="/workspace"):
+            raise error
+
+    return Failing({"/workspace/a.txt": "one"})
+
+
+@pytest.mark.parametrize("error", [
+    RunRevoked(SimpleNamespace(run_id="run-1"), "superseded", "sandbox request"),
+    LeaseLostError("lease lost"),
+    asyncio.CancelledError(),
+], ids=["run_revoked", "lease_lost", "cancelled"])
+async def test_a_stop_signal_while_inspecting_a_file_reaches_the_caller(error):
+    """T13 (review 6): the best-effort catch swallowed the fence's stop signals."""
+    from tool.builtin.edit import edit_tool
+
+    files = failing_files(error)
+    ctx = ToolContext(session_id="stopped", workdir="/workspace")
+    with pytest.raises(type(error)):
+        await filetime.record_modification_time(ctx, files, "/workspace/a.txt")
+    filetime.get_tracker("stopped").record("/workspace/a.txt", 0.5)
+    with pytest.raises(type(error)):
+        await filetime.modified_since_read(ctx, files, "/workspace/a.txt")
+    with using_execution_space(ctx, BoundExecutionSpace(files, None)), pytest.raises(type(error)):
+        await edit_tool.execute({"file_path": "a.txt", "old_string": "one", "new_string": "two"}, ctx)
+
+
+async def test_a_failed_inspection_is_still_only_a_missing_warning():
+    from tool.builtin.edit import edit_tool
+
+    files = failing_files(OSError("stat failed"))
+    ctx = ToolContext(session_id="flaky", workdir="/workspace")
+    filetime.get_tracker("flaky").record("/workspace/a.txt", 0.5)
+    assert not await filetime.modified_since_read(ctx, files, "/workspace/a.txt")
+    with using_execution_space(ctx, BoundExecutionSpace(files, None)):
+        result = await edit_tool.execute({"file_path": "a.txt", "old_string": "one", "new_string": "two"}, ctx)
+    assert not result.metadata.get("error") and files.contents["/workspace/a.txt"] == "two"

@@ -31,6 +31,24 @@ async def has_run_capacity_locked(db, user_id, now):
             and owned < max(1, config.cron_max_concurrent_per_user))
 
 
+MEMBERSHIP_ENDED = "WORKSPACE_MEMBERSHIP_ENDED: the owner is no longer an active member of this workspace"
+
+
+async def disable_jobs_without_membership(db, user_id, workspace_id, now):
+    """Stop a former member's schedules in one workspace, in the caller's transaction.
+
+    Legacy and private schedules alike; the revision bump makes a command
+    prepared against the old revision fail instead of re-enabling the job.
+    """
+    from sqlalchemy import update
+
+    await db.execute(update(CronJob).where(
+        CronJob.user_id == user_id, CronJob.workspace_id == workspace_id,
+        CronJob.is_deleted.is_(False), CronJob.enabled.is_(True),
+    ).values(enabled=False, next_run_at=None, last_error=MEMBERSHIP_ENDED,
+             revision=CronJob.revision + 1, updated_at=now))
+
+
 async def check_quota_locked(db, user_id, project_id):
     from core.config import get_config
     from db.models.project import Project

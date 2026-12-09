@@ -30,6 +30,24 @@ def test_transient_error_classification():
     assert not _is_transient_error(None)
 
 
+async def _member(user_id: str, workspace_id: str, status: str = "active") -> None:
+    """A job fires only for an active member of its workspace."""
+    from db.base import get_db_session
+    from db.models.workspace import Workspace, WorkspaceMember
+
+    now = NOW()
+    async with get_db_session() as db:
+        if await db.get(Workspace, workspace_id) is None:
+            db.add(Workspace(id=workspace_id, name="cron tests", owner_user_id=user_id,
+                             created_at=now, updated_at=now))
+        member = await db.get(WorkspaceMember, (workspace_id, user_id))
+        if member is None:
+            db.add(WorkspaceMember(workspace_id=workspace_id, user_id=user_id, role="member", status=status,
+                                   created_at=now, updated_at=now))
+        else:
+            member.status = status
+
+
 async def _insert_job(**overrides) -> str:
     from db.base import get_db_session
     from db.models.cron import CronJob
@@ -39,6 +57,7 @@ async def _insert_job(**overrides) -> str:
     fields = dict(
         id=job_id,
         user_id="u_" + uuid.uuid4().hex[:8],
+        workspace_id="ws_cron_tests",
         session_id="sess_" + uuid.uuid4().hex[:8],
         name="job",
         enabled=True,
@@ -55,6 +74,7 @@ async def _insert_job(**overrides) -> str:
         updated_at=now,
     )
     fields.update(overrides)
+    await _member(fields["user_id"], fields["workspace_id"])
     async with get_db_session() as db:
         db.add(CronJob(**fields))
     return job_id

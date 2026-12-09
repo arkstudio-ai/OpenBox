@@ -332,8 +332,9 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
     from db.base import get_db_session
     from db.models.cron import CronJob
     from sqlalchemy import or_, select, update
-    from cron.records import lock_run_admission, has_run_capacity_locked
+    from cron.records import disable_jobs_without_membership, lock_run_admission, has_run_capacity_locked
     from session.internal_parts import begin_session_write
+    from session.policy import active_membership
 
     now = datetime.now(timezone.utc)
     stuck_cutoff = now - timedelta(milliseconds=STUCK_RUN_MS)
@@ -341,9 +342,19 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
     async with get_db_session() as db:
         await begin_session_write(db)
         await lock_run_admission(db)
-        user_id = await db.scalar(select(CronJob.user_id).where(CronJob.id == job_id,
-            CronJob.assistant_session_id.is_(None), CronJob.is_deleted.is_(False)))
-        if user_id is None or not await has_run_capacity_locked(db, user_id, now):
+        owner = (await db.execute(select(CronJob.user_id, CronJob.workspace_id,
+            active_membership(CronJob.user_id, CronJob.workspace_id)).where(CronJob.id == job_id,
+            CronJob.assistant_session_id.is_(None), CronJob.is_deleted.is_(False)))).one_or_none()
+        if owner is None:
+            return False
+        user_id, workspace_id, member = owner
+        if not member:
+            # The job would spend the workspace's credits and read its project
+            # files for someone who left it; park it with the reason instead.
+            await disable_jobs_without_membership(db, user_id, workspace_id, now)
+            log.warning("Disabled cron job %s: owner is no longer a member of %s", job_id, workspace_id)
+            return False
+        if not await has_run_capacity_locked(db, user_id, now):
             return False
         result = await db.execute(
             update(CronJob)

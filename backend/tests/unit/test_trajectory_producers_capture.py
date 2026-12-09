@@ -337,6 +337,22 @@ async def test_asset_uses_without_the_session_lock_record_nothing_until_a_locked
         ("asset_upload", "baseline_input"), ("asset_output", "result")]
 
 
+async def test_a_run_binds_the_identity_its_admission_stored_without_reading_it_again(
+        state, recording_spool, business_statements):
+    """Review 7 (Q3): the run's identity costs no statement and no commit after its admission."""
+    from db.models.question import SessionExecution
+    await create_user_message("s1", "Make a clip", user_id="u1")
+    ticket = await runs.start_run("s1", "u1")
+    business_statements.clear()
+
+    bound = await runtime.get_run_trace(ticket)
+
+    assert business_statements == []
+    stored = await read(SessionExecution, "s1")
+    assert bound == TraceContext.parse(stored.trace_context)
+    assert (bound.run_id, bound.generation) == (ticket.run_id, ticket.generation)
+
+
 async def test_job_facts_wait_for_the_job_commit_and_flag_a_late_result(state, recording_spool):
     from trajectory.jobs import CONTEXT_KEY, record_job_in_tx
     await create_user_message("s1", "Make a clip", user_id="u1")

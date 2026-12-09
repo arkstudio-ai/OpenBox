@@ -53,24 +53,24 @@ async def emit(db, *, user_id, workspace_id, kind, event_key, name="", session_i
 VIDEO_JOB_SETTLED = ("completed", "ready", "failed", "cancelled", "refused", "timeout", "transfer_failed")
 
 
-async def video_delivery_pending(db, session) -> bool:
-    """The session still has a video job in flight whose film will be attached later."""
-    from db.models.video_job import VideoJob
-    return bool(await db.scalar(select(VideoJob.id).where(
-        VideoJob.session_id == session.id, VideoJob.status.not_in(VIDEO_JOB_SETTLED)).limit(1)))
-
-
 async def task_finished(db, session, ticket, *, failed=False):
     if session.parent_id or session.kind in {"cron", "assistant"}:
         return
-    # Linked executions emit once from their durable TaskResult settlement.
     from db.models.assistant import AssistantTask
-    if await db.scalar(select(AssistantTask.id).where(AssistantTask.execution_session_id == session.id)):
+    from db.models.video_job import VideoJob
+    # One read for both: whether a Task watches the session, and whether a
+    # video job of it is still in flight (its film is attached later).
+    linked, rendering = (await db.execute(select(
+        select(AssistantTask.id).where(AssistantTask.execution_session_id == session.id).exists(),
+        select(VideoJob.id).where(VideoJob.session_id == session.id,
+                                  VideoJob.status.not_in(VIDEO_JOB_SETTLED)).exists()))).one()
+    if linked:
+        # Linked executions emit once from their durable TaskResult settlement.
         return
     if not failed and getattr(session, "light_entry", None) in PRODUCTION_ENTRIES:
         await production_finished(db, session, run_id=ticket.run_id)
         return
-    if not failed and await video_delivery_pending(db, session):
+    if not failed and rendering:
         # The video tool's inline wait budget lets the model end its run while
         # the film is still rendering upstream; video.job_recovery wakes the
         # session with a followup turn once the job settles, and that turn's

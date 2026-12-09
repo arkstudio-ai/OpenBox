@@ -432,3 +432,79 @@ async def test_postgres_reservation_waits_for_committed_hold():
                 reservation.cancel()
                 await asyncio.gather(reservation, return_exceptions=True)
     assert (await inbox.get_inbox_item(receipt['inbox_id'], user_id=owner)).state == 'accepted'
+
+
+@pytest.fixture
+def task_reads():
+    """SELECTs of a Task by the conversation it executes, sent while the test runs."""
+    import db.base as database
+    from sqlalchemy import event
+    seen = []
+
+    def listener(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().startswith("SELECT assistant_tasks."):
+            seen.append(" ".join(statement.split()))
+    engine = database._engine.sync_engine
+    event.listen(engine, "before_cursor_execute", listener)
+    yield seen
+    event.remove(engine, "before_cursor_execute", listener)
+
+
+async def test_a_transaction_reads_the_task_of_a_conversation_once(task_reads):
+    """Review 7 (Q2): the steering expiry, hold check and convergence of one transaction share a read."""
+    from assistant.scheduling import execution_task_locked
+    owner, _, workspace, _, command = await setup_task()
+    receipt = await accept_task_command(**command)
+    plain = await create_session(user_id=owner, workspace_id=workspace)
+    execution = receipt['execution_session_id']
+    task_reads.clear()
+    async with get_db_session() as db:
+        assert await execution_task_locked(db, plain.id, lock=True) is None
+        assert await execution_task_locked(db, plain.id) is None
+        task = await execution_task_locked(db, execution)
+        assert task.id == receipt['task_id'] and await execution_task_locked(db, execution) is task
+        assert len(task_reads) == 2
+        # Taking the lock it did not take reads again, under the lock; then it is kept.
+        assert await execution_task_locked(db, execution, lock=True) is task
+        assert await execution_task_locked(db, execution) is task
+        assert len(task_reads) == 3
+    async with get_db_session() as db:
+        # The next transaction reads again.
+        assert (await execution_task_locked(db, execution)).id == receipt['task_id']
+        assert len(task_reads) == 4
+
+
+async def test_a_task_added_in_the_transaction_is_read_again(task_reads):
+    from assistant.scheduling import execution_task_locked
+    owner, _, workspace, main, _ = await setup_task()
+    plain = await create_session(user_id=owner, workspace_id=workspace, project_id=main.project_id)
+    now = datetime.now(timezone.utc)
+    task_reads.clear()
+    async with get_db_session() as db:
+        assert await execution_task_locked(db, plain.id) is None
+        db.add(AssistantTask(id=uuid4().hex, assistant_session_id=main.id, user_id=owner, workspace_id=workspace,
+            project_id=main.project_id, execution_session_id=plain.id, title='', desired_state='running',
+            observed_state='idle', control_revision=1, intent_revision=1, created_at=now, updated_at=now))
+        assert (await execution_task_locked(db, plain.id)).execution_session_id == plain.id
+        assert len(task_reads) == 2
+
+
+async def test_a_conversation_linked_while_its_run_is_open_is_held_at_the_runs_next_claim():
+    """The answer is kept per transaction, not per run: linking adopts a running conversation."""
+    from assistant.inputs import accept_session_input
+    from tests.unit.test_assistant_linking import inspected, setup
+    from assistant.linking import link_existing
+    scope, _, _, session = await setup()
+    owner = scope['user_id']
+    await inbox.accept_inbox_item(session_id=session.id, user_id=owner, prompt='Original input',
+        delivery='followup', client_id='original-client', origin='unknown', model='test/model')
+    lease = await reserve_run(session.id, owner)
+    try:
+        assert not (await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)).empty
+        linked = await link_existing(**await inspected(scope, session))
+        later = await accept_session_input(session, user_id=owner, text='Continue here', client_id='next-client')
+        await hold(linked['task_id'])
+        assert (await inbox.claim_inbox_boundary(lease, step=2, include_next_turn=True)).empty
+    finally:
+        await lease.release(session_status='idle')
+    assert (await inbox.get_inbox_item(later.id, user_id=owner)).state == 'accepted'

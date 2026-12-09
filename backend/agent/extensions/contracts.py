@@ -1114,6 +1114,20 @@ class RunFinished:
     failed: bool
 
 
+@dataclass(frozen=True, slots=True)
+class TurnClosed:
+    """A turn closed with no run left to stop it, so no ``turn.stopping`` ran for it; told once,
+    after the transaction that closed it committed.
+
+    A card cancelled or expired while no run held the Session, an answer whose
+    continuation failed before a run could take it, or a dead run's turn that
+    its recovery ended in error (told after that run's ``RunFinished``).
+    """
+
+    session_id: str
+    user_id: str
+
+
 class TurnHook(Protocol):
     """The ordered hooks of a turn's life. Every method is optional.
 
@@ -1140,8 +1154,9 @@ class TurnHook(Protocol):
       revoked run calls none; ``RunRevoked`` stops the run, a lost lease
       reaches its caller, and any other exception is logged and skips the
       hooks after it: what they would have appended waits for the next run.
-    - ``observe``: ``observe(fact)`` is told ``RunFinished`` after the change
-      it reports is durable. It opens
+    - ``observe``: ``observe(fact)`` is told ``RunFinished`` and ``TurnClosed``
+      after the change it reports is durable (cron/plugin.py appends, on
+      ``TurnClosed``, what waited for the turn as ``stopping`` would have). It opens
       its own transaction; its exception is logged and never raised (a notice
       is not part of the turn). It ignores facts it does not know.
 
@@ -1158,7 +1173,7 @@ class TurnHook(Protocol):
 
     async def stopping(self, session_id: str, user_id: str) -> None: ...
 
-    async def observe(self, fact: RunFinished) -> None: ...
+    async def observe(self, fact: RunFinished | TurnClosed) -> None: ...
 
 
 # Session kinds (docs/kernel-refactor/assistant-session-kind.md). What the kernel

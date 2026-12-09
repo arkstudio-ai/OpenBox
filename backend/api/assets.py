@@ -593,8 +593,17 @@ async def asset_text(
         key, size, mime, name = row.oss_key, row.size, row.mime, row.name
     if size > _TEXT_PREVIEW_MAX:
         raise HTTPException(413, detail="File too large to preview")
+    # The recorded size is not the object's: an upload link can still replace
+    # it. Ask for one byte past the ceiling and stop reading there either way.
+    body = bytearray()
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.get(oss.presign_get(key, expires_sec=300))
+        async with client.stream("GET", oss.presign_get(key, expires_sec=300),
+                                 headers={"Range": f"bytes=0-{_TEXT_PREVIEW_MAX}"}) as resp:
+            if resp.status_code in (200, 206):
+                async for chunk in resp.aiter_bytes():
+                    body += chunk
+                    if len(body) > _TEXT_PREVIEW_MAX:
+                        break
     # OSS can take seconds. Reopen current SQL after that wait; a previously
     # authorized row must not deliver bytes after revocation or rebinding.
     async with get_db_session() as db:
@@ -603,12 +612,14 @@ async def asset_text(
         )
         if _text_preview_source(current) != original:
             raise HTTPException(409, detail="Asset changed while reading")
-    if resp.status_code != 200:
+    if resp.status_code not in (200, 206):
         raise HTTPException(502, detail=f"OSS read failed ({resp.status_code})")
+    if len(body) > _TEXT_PREVIEW_MAX:
+        raise HTTPException(413, detail="File too large to preview")
     return {
         "name": name,
         "mime": mime,
-        "text": resp.content.decode("utf-8", errors="replace"),
+        "text": body.decode("utf-8", errors="replace"),
         "truncated": False,
     }
 

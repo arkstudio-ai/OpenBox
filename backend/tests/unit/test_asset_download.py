@@ -205,3 +205,30 @@ async def test_asset_text_retains_owner_preview_and_denies_peer_before_oss(asset
     assert response.json() == {"name": world.asset.name, "mime": "text/plain",
         "text": "original-private-body-7391", "truncated": False}
     assert world.oss_reads == [world.asset.oss_key]
+
+
+async def test_asset_text_reads_at_most_the_preview_limit_when_the_object_outgrew_its_record(
+        asset_text_world, monkeypatch):
+    """The upload link can replace the object after /complete recorded a small size."""
+    world = asset_text_world
+    chunk = 64 * 1024
+    pulled, ranges = [], []
+
+    class Grown(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(128):  # 8 MiB behind a row that records 26 bytes
+                pulled.append(chunk)
+                yield b"A" * chunk
+
+    def oss(request):
+        ranges.append(request.headers.get("range"))
+        # Served whole, as by a store that ignores Range: the route must stop reading itself.
+        return httpx.Response(200, stream=Grown())
+
+    patched = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kwargs: patched(**{**kwargs, "transport": httpx.MockTransport(oss)}))
+    response = await world.api.get(f"/api/assets/{world.asset.id}/text", headers=world.headers())
+    assert response.status_code == 413, response.text
+    assert ranges == [f"bytes=0-{asset_api._TEXT_PREVIEW_MAX}"]
+    assert sum(pulled) <= asset_api._TEXT_PREVIEW_MAX + chunk

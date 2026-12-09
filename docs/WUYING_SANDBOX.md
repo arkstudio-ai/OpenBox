@@ -337,6 +337,22 @@ module backup workflow. `--force-media-bundle` is not a supported option in the
 current script. For the latency/video preparation release, use the bounded
 procedure below instead of re-running bootstrap or the default deploy mode.
 
+### Action Server 2026.12.10-bounded-installs-mcp-deadline（v2 第七次审查修复）
+
+`/alive` 返回的 `version` 从 `2026.12.09-linear-command-guard` 升到
+`2026.12.10-bounded-installs-mcp-deadline`。这个版本含下面两节的全部改动，另加
+[第七次审查修复计划](plans/v2-review7-fixes.md)的两项容器改动，同样只在 v2 上合入，
+**尚未发布到任何桌面**。
+
+| 改动 | 来源 | 旧桌面上的后端行为 |
+|---|---|---|
+| 安装 Skill 时的 `git clone`（60 秒）、`install.sh`（120 秒）、`unrar`（30 秒）不再阻塞服务的事件循环，超时或取消时终止整个进程组；`unrar` 超时返回 504。原来一次安装最多让 `/alive` 和桌面上所有流式命令停顿三分钟 | G1 | 后端不需要改动。旧服务上，安装期间桌面仍会停止响应 |
+| 桌面 MCP 工具调用（含建立会话）在服务器超时的两倍、最多 150 秒时结束，早于后端的 180 秒预算。原来不回应的 MCP 服务器会让它的 stdio 子进程在后端放弃后继续占着会话 | G3 | 后端在 180 秒时放弃调用；旧服务上，那个会话继续挂着 |
+
+快照脚本（[第七次审查修复计划](plans/v2-review7-fixes.md) E2、E3）通过 `/execute` 在桌面上运行，用到 `pgrep`、`awk`、`find`，有 `timeout` 时也会用。镜像里没有 `pgrep` 时，过期的 `index.lock` 保留不删。
+
+发布方式见下文 `2026.12.08-exact-read-cancel-kill` 一节，更新后用 `/alive` 确认 `version`。
+
 ### Action Server 2026.12.09-linear-command-guard（v2 第六次审查修复）
 
 `/alive` 返回的 `version` 从 `2026.12.08-exact-read-cancel-kill` 升到

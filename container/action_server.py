@@ -82,7 +82,7 @@ _cache_store = configured_store(executor_identity(execution_user()) if execution
 
 # --- 启动时间记录 ---
 START_TIME = time.time()
-ACTION_SERVER_VERSION = "2026.12.09-linear-command-guard"
+ACTION_SERVER_VERSION = "2026.12.10-bounded-installs-mcp-deadline"
 CATALOGUE_PROTOCOL_VERSION = 1
 _ACTION_SERVER_BOOT_ID = hashlib.sha256(
     f"{platform.node()}:{START_TIME:.9f}".encode("utf-8")

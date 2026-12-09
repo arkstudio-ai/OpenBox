@@ -75,7 +75,8 @@ def localization_guidance(entry: str, output_language: str) -> str:
         country = Locale("en").territories.get(territory, territory)
         fallback = (
             f"Default audience market: {country} ({territory}). Local currency: {', '.join(currencies)}. "
-            "Apply this default when the owner has not specified a market for this version.\n"
+            "Apply this default when the owner has not specified a market for this version. "
+            "Use the currency information only when the current brief calls for a price.\n"
         )
     return f"Production type: {entry}. Apply the corresponding rules below.\n{fallback}{_localization_skill()}\n"
 

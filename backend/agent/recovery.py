@@ -394,12 +394,16 @@ async def resume_reserved_prompts(
 
     ``reserved`` is the only replay-safe phase. A ``running`` or ``finalizing``
     generation is repaired as interrupted instead because its external outcome
-    may be unknown.
+    may be unknown. So is an answered question's continuation that died before
+    running: its trigger already has a reply (the one that asked), which would
+    settle it as answered, and ``start_run`` cleared the saved answer's
+    ``resume_pending``. The repair redelivers that answer
+    (``question.runtime.recover_turn_locked``).
     """
     resumed: list[str] = []
     invalid: list[RecoveredDriver] = []
     for record in records:
-        if record.phase != "reserved" or not record.trigger_message_id:
+        if record.phase != "reserved" or not record.trigger_message_id or record.run_origin == "question":
             invalid.append(record)
             continue
         from agent.subagent_runtime import activation_blocks_reserved_replay

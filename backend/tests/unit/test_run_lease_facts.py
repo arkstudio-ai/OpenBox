@@ -474,6 +474,66 @@ async def test_a_run_that_dies_before_its_running_phase_ends_once_before_its_rep
     assert await facts() == NO_FACTS
 
 
+@pytest.mark.parametrize("phase", ["reserved", "running"])
+async def test_an_answer_whose_continuation_dies_before_any_step_is_delivered_again(
+        state, loop_harness, monkeypatch, phase):
+    """The answer's continuation dies after ``start_run`` (which cleared ``resume_pending``), before any step.
+
+    Its marker names the asked turn's User, which already has a reply: the one
+    that asked. A ``reserved`` marker used to go to the replay path, which
+    took that reply for the trigger's answer, settled the run and left the
+    session idle: the answer never reached the model. Both phases now go to
+    the repair, which saves the answer for redelivery.
+    """
+    import asyncio
+    from unittest.mock import AsyncMock
+    from agent import recovery
+    from agent.driver import reserve_run
+    from agent.recovery_service import recover_agent_work_once
+    from db.models.session import Session
+    from question import question as q
+    from question.continuation import apply_answers
+    from session.session import create_user_message
+    from tool.builtin.question_tool import question_tool
+
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock(return_value=[]))
+    loop_harness.tools["question"] = question_tool
+    requests = []
+
+    async def stream(**kwargs):
+        requests.append(kwargs["messages"])
+        if len(requests) == 1:
+            yield {"type": "tool_call", "tool": "question", "call_id": "call_q",
+                   "args": {"questions": [{"question": "Choose?", "options": [{"label": "Yes"}, {"label": "No"}]}]}}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {}}
+        else:
+            yield {"type": "text_delta", "text": "Done."}
+            yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", stream)
+    asked = await create_user_message("s1", "Work", user_id="u1")
+    await loop_harness.loop.run_loop("s1", "u1")
+    [card] = await q.list_pending("u1")
+    await q.reply(card.id, [["Yes"]], "u1")
+    generation = await apply_answers("s1", "u1")
+    # What the continuation's run_loop does before its running phase, then the process dies.
+    lease = await reserve_run("s1", "u1", trigger_message_id=asked.id)
+    assert await runtime.start_run("s1", "u1", driver_lease=lease, expected_generation=generation)
+    if phase == "running":
+        await lease.set_phase("running")
+    await lease.stop_monitor()
+    await drive(lease_expires_at=runtime.now() - timedelta(seconds=1))
+
+    await recover_agent_work_once()
+    await asyncio.wait_for(asyncio.gather(*list(recovery._resume_tasks)), timeout=10)
+    execution = await read(SessionExecution, "s1")
+    assert execution.resume_pending and (await read(Session, "s1")).status == "queued"
+
+    assert await loop_harness.loop.run_loop("s1", "u1", expected_generation=execution.generation) is not None
+    assert len(requests) == 2
+    assert any(message.get("role") == "tool" and "Yes" in str(message.get("content")) for message in requests[1])
+    assert (await read(Session, "s1")).status == "idle"
+
+
 async def test_the_resume_sweep_skips_an_answered_session_while_its_driver_row_is_live(state, monkeypatch):
     """验收「重启后回答提问」: the candidate query reads liveness from the Driver row, not the execution row."""
     import asyncio

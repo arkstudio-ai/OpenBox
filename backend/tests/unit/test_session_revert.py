@@ -182,7 +182,7 @@ async def test_a_revert_point_saved_as_a_bare_tree_is_read_but_not_undone(projec
     point = await snapshot.revert_point(session_id, sandbox)
     store = await snapshot._store(session_id)
     ref = snapshot._revert_ref(session_id)
-    assert (await _execute(store.git(f"update-ref {ref} {point.tree}"), workdir=store.workdir)).exit_code == 0
+    assert (await _execute(store.git("update-ref", ref, point.tree), workdir=store.workdir)).exit_code == 0
 
     assert await snapshot.revert_point(session_id, sandbox) == snapshot.RevertPoint(
         target=point.tree, tree=point.tree, last_message_id=None)

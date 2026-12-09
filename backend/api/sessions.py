@@ -876,11 +876,14 @@ async def get_step_diff(
     """Line-level diff for one step's snapshot range.
 
     The session diff is cumulative (first snapshot → last); a per-turn change
-    card needs exactly what that step touched, which is this.
+    card needs exactly what that step touched, which is this. The ids reach a
+    git command in the session's space, so only object ids are accepted.
     """
     from snapshot import snapshot
     await _require_session_owned(session_id, current_user)
-    if not from_snapshot or not to_snapshot or from_snapshot == to_snapshot:
+    if not snapshot.is_snapshot_id(from_snapshot) or not snapshot.is_snapshot_id(to_snapshot):
+        raise HTTPException(400, "Invalid snapshot id")
+    if from_snapshot == to_snapshot:
         return []
     return await snapshot.diff_full(
         from_snapshot, to_snapshot, session_id=session_id, user_id=current_user["user_id"]

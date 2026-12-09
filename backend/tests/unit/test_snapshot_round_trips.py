@@ -82,7 +82,7 @@ async def test_combined_snapshot_preserves_contents_and_serializes_writers(tmp_p
         snapshot.track("session-a", sandbox), snapshot.track("session-b", sandbox))
     assert changed == unchanged and changed != first
     assert len(calls) == 4 and maximum == 1
-    saved = await execute(store.git(f"show {changed}:note.txt"), workdir=str(workdir))
+    saved = await execute(store.git("show", f"{changed}:note.txt"), workdir=str(workdir))
     assert saved.exit_code == 0 and saved.stdout == "second version"
 
 

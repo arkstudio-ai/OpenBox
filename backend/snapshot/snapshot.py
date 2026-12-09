@@ -57,7 +57,8 @@ _locks: dict[str, asyncio.Lock] = {}
 _ready: set[str] = set()
 
 
-def _is_tree_id(value: str | None) -> bool:
+def is_snapshot_id(value: str | None) -> bool:
+    """Whether ``value`` is a snapshot id: a full object id, nothing a shell could read otherwise."""
     return bool(value) and _TREE_ID.fullmatch(value) is not None
 
 
@@ -81,8 +82,9 @@ class Store:
     gitdir: str
     workdir: str
 
-    def git(self, args: str) -> str:
-        return f"git --git-dir={self.gitdir} --work-tree={self.workdir} {args}"
+    def git(self, *args: str) -> str:
+        """A git command against this store, every word quoted for the shell."""
+        return shlex.join(["git", f"--git-dir={self.gitdir}", f"--work-tree={self.workdir}", *args])
 
 
 async def _store(session_id: str) -> Store:
@@ -193,7 +195,7 @@ async def _write_tree_locked(sandbox, store: Store) -> str | None:
     # cache) keeps bounded code-only snapshots.
     from snapshot.storage import command as managed_snapshot_command
     script = (managed_snapshot_command(store.gitdir, store.workdir) if getattr(sandbox, "bounded_snapshots", False)
-              else f"{store.git('add -A')} && {store.git('write-tree')}")
+              else f"{store.git('add', '-A')} && {store.git('write-tree')}")
     result = await sandbox.execute(script, workdir=store.workdir)
     if result.exit_code != 0:
         log.warning(f"Snapshot staging/write-tree failed: {result.stderr}")
@@ -226,7 +228,7 @@ async def restore(
     Sessions in a project share the directory by design, so a revert is scoped
     to the project the same way an `undo` in a shared checkout would be.
     """
-    if not _is_tree_id(snapshot_id) or (newer is not None and not _is_tree_id(newer)):
+    if not is_snapshot_id(snapshot_id) or (newer is not None and not is_snapshot_id(newer)):
         return False
 
     if sandbox is None and (sandbox := await _open_space(session_id, user_id, "restore")) is None:
@@ -246,11 +248,11 @@ async def restore(
             # The index must hold ``newer`` for the two-tree switch; --reset
             # lets the switch overwrite edits made since. checkout-index then
             # forces every target file, as a plain restore always did.
-            for args in (f"read-tree {newer}", f"read-tree --reset -u {newer} {snapshot_id}",
-                         "checkout-index -a -f"):
-                result = await sandbox.execute(store.git(args), workdir=store.workdir)
+            for args in (("read-tree", newer), ("read-tree", "--reset", "-u", newer, snapshot_id),
+                         ("checkout-index", "-a", "-f")):
+                result = await sandbox.execute(store.git(*args), workdir=store.workdir)
                 if result.exit_code != 0:
-                    log.warning(f"git {args} failed: {result.stderr}")
+                    log.warning(f"git {' '.join(args)} failed: {result.stderr}")
                     return False
 
         log.info(f"Restored snapshot {snapshot_id[:12]} for session {session_id[:8]}")
@@ -285,20 +287,20 @@ async def save_revert_point(session_id: str, tree: str, sandbox, *, last_message
     both are kept or replaced together.
     """
     ref = _revert_ref(session_id)
-    if ref is None or not _is_tree_id(tree) or not _MESSAGE_ID.fullmatch(last_message_id or ""):
+    if ref is None or not is_snapshot_id(tree) or not _MESSAGE_ID.fullmatch(last_message_id or ""):
         return False
     store = await _store(session_id)
     async with _lock(store.gitdir):
         if not await _ensure_store(sandbox, store):
             return False
         made = await sandbox.execute(store.git(
-            "-c user.name=OpenBox -c user.email=snapshot@openbox.invalid "
-            f"commit-tree --no-gpg-sign {tree} -m {last_message_id}"), workdir=store.workdir)
+            "-c", "user.name=OpenBox", "-c", "user.email=snapshot@openbox.invalid",
+            "commit-tree", "--no-gpg-sign", tree, "-m", last_message_id), workdir=store.workdir)
         commit = (made.stdout or "").strip()
-        if made.exit_code != 0 or not _is_tree_id(commit):
+        if made.exit_code != 0 or not is_snapshot_id(commit):
             log.warning(f"Could not save the revert point of {session_id}: {made.stderr}")
             return False
-        result = await sandbox.execute(store.git(f"update-ref {ref} {commit}"), workdir=store.workdir)
+        result = await sandbox.execute(store.git("update-ref", ref, commit), workdir=store.workdir)
     if result.exit_code != 0:
         log.warning(f"Could not save the revert point of {session_id}: {result.stderr}")
         return False
@@ -311,14 +313,15 @@ async def revert_point(session_id: str, sandbox) -> RevertPoint | None:
     if ref is None:
         return None
     store = await _store(session_id)
-    fields = shlex.quote("%(objectname) %(objecttype) %(tree) %(contents:subject)")
-    result = await sandbox.execute(store.git(f"for-each-ref --format={fields} {ref}"), workdir=store.workdir)
+    result = await sandbox.execute(store.git(
+        "for-each-ref", "--format=%(objectname) %(objecttype) %(tree) %(contents:subject)", ref),
+        workdir=store.workdir)
     parts = (result.stdout or "").split()
-    if result.exit_code != 0 or not parts or not _is_tree_id(parts[0]):
+    if result.exit_code != 0 or not parts or not is_snapshot_id(parts[0]):
         return None
     if parts[1:] == ["tree"]:
         return RevertPoint(target=parts[0], tree=parts[0], last_message_id=None)
-    if (len(parts) == 4 and parts[1] == "commit" and _is_tree_id(parts[2])
+    if (len(parts) == 4 and parts[1] == "commit" and is_snapshot_id(parts[2])
             and _MESSAGE_ID.fullmatch(parts[3])):
         return RevertPoint(target=parts[0], tree=parts[2], last_message_id=parts[3])
     return None
@@ -327,11 +330,11 @@ async def revert_point(session_id: str, sandbox) -> RevertPoint | None:
 async def clear_revert_point(session_id: str, point: RevertPoint, sandbox) -> None:
     """Forget a spent revert point; a newer revert's point is left alone."""
     ref = _revert_ref(session_id)
-    if ref is None or not _is_tree_id(point.target):
+    if ref is None or not is_snapshot_id(point.target):
         return
     store = await _store(session_id)
     async with _lock(store.gitdir):
-        await sandbox.execute(store.git(f"update-ref -d {ref} {point.target}"), workdir=store.workdir)
+        await sandbox.execute(store.git("update-ref", "-d", ref, point.target), workdir=store.workdir)
 
 
 async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: str = "", user_id: str | None = None) -> list[FileDiff]:
@@ -339,10 +342,7 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
 
     Returns a list of FileDiff objects describing the changes.
     """
-    if not from_snapshot or not to_snapshot:
-        return []
-
-    if from_snapshot == to_snapshot:
+    if not is_snapshot_id(from_snapshot) or not is_snapshot_id(to_snapshot) or from_snapshot == to_snapshot:
         return []
 
     if sandbox is None and (sandbox := await _open_space(session_id, user_id, "diff")) is None:
@@ -352,7 +352,7 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
     try:
         # Get diff stats between two tree objects
         result = await sandbox.execute(
-            store.git(f"diff-tree --no-renames --numstat -z -r {from_snapshot} {to_snapshot}"),
+            store.git("diff-tree", "--no-renames", "--numstat", "-z", "-r", from_snapshot, to_snapshot),
             workdir=store.workdir,
         )
         if result.exit_code != 0:
@@ -388,7 +388,7 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
 
         # Also get file status (A/M/D) for more accurate status info
         status_result = await sandbox.execute(
-            store.git(f"diff-tree --no-renames --name-status -z -r {from_snapshot} {to_snapshot}"),
+            store.git("diff-tree", "--no-renames", "--name-status", "-z", "-r", from_snapshot, to_snapshot),
             workdir=store.workdir,
         )
         if status_result.exit_code == 0:
@@ -415,7 +415,7 @@ async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_
 
     Returns a list of DiffEntry-compatible dicts including hunks.
     """
-    if not from_snapshot or not to_snapshot or from_snapshot == to_snapshot:
+    if not is_snapshot_id(from_snapshot) or not is_snapshot_id(to_snapshot) or from_snapshot == to_snapshot:
         return []
 
     if sandbox is None and (sandbox := await _open_space(session_id, user_id, "diff_full")) is None:
@@ -425,7 +425,7 @@ async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_
     try:
         # Get unified diff
         result = await sandbox.execute(
-            store.git(f"diff --no-renames {from_snapshot} {to_snapshot} --unified=3"),
+            store.git("diff", "--no-renames", "--unified=3", from_snapshot, to_snapshot),
             workdir=store.workdir,
         )
         if result.exit_code != 0:

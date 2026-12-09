@@ -1,6 +1,7 @@
-"""A todo edit and a plan save touch one message; they no longer read the whole conversation.
+"""Session message routes: bounded pages, and edits that touch one message.
 
-ASGI dispatch and Session/Message/Part SQL are real; only the sandbox the plan
+A todo edit and a plan save no longer read the whole conversation. ASGI
+dispatch and Session/Message/Part SQL are real; only the sandbox the plan
 file is written to is replaced.
 """
 from types import SimpleNamespace
@@ -102,3 +103,16 @@ async def test_a_plan_save_reads_only_the_message_holding_the_newest_plan(conver
     assert {part_id: part["content"] for part_id, _, part in await _parts(conversation, "plan")} == {
         conversation.plans[0]: "first draft", conversation.plans[1]: "second draft",
         conversation.plans[2]: "edited by hand"}
+
+
+async def test_the_offset_page_route_refuses_out_of_range_paging(conversation):
+    path = f"/api/agent/session/{conversation.session.id}/message"
+    async with _client(conversation) as client:
+        # Old app builds walk the transcript 200 at a time.
+        first = await client.get(path, params={"offset": 0, "limit": 200})
+        beyond = await client.get(path, params={"offset": 200, "limit": 200})
+        refused = [(await client.get(path, params=params)).status_code for params in (
+            {"limit": 0}, {"limit": 201}, {"limit": 10**20}, {"offset": -1}, {"offset": 10**20})]
+    assert first.status_code == 200 and len(first.json()) == 5
+    assert beyond.status_code == 200 and beyond.json() == []
+    assert refused == [422] * 5

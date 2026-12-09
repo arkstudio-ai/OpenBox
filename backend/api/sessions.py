@@ -4,7 +4,7 @@ import logging
 import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -683,8 +683,18 @@ def _announce_session_update(session, updates: dict, user_id: str) -> None:
 
 # ─── Messages ───
 
+#: Old app builds walk ``/message`` this many at a time; offsets past any transcript are refused.
+MESSAGE_PAGE_LIMIT = 200
+MESSAGE_PAGE_MAX_OFFSET = 2**31 - 1
+
+
 @router.get("/session/{session_id}/message")
-async def get_messages(session_id: str, offset: int = 0, limit: int = 200, current_user: dict = Depends(get_current_user)):
+async def get_messages(
+    session_id: str,
+    offset: int = Query(0, ge=0, le=MESSAGE_PAGE_MAX_OFFSET),
+    limit: int = Query(MESSAGE_PAGE_LIMIT, ge=1, le=MESSAGE_PAGE_LIMIT),
+    current_user: dict = Depends(get_current_user),
+):
     user_id = current_user["user_id"]
     session = await session_mod.get_session_in_workspace(
         session_id, current_user["workspace_id"], user_id=user_id

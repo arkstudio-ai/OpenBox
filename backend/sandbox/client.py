@@ -12,8 +12,8 @@ import shlex
 import socket
 import time
 from dataclasses import dataclass
-from contextlib import asynccontextmanager
-from typing import AsyncIterator, Callable, Literal
+from contextlib import asynccontextmanager, contextmanager
+from typing import AsyncIterator, Awaitable, Callable, Literal
 from urllib.parse import quote
 
 import httpx
@@ -242,6 +242,40 @@ def refused_before_send(exc: BaseException) -> str | None:
 def stops_command(request: httpx.Request) -> bool:
     """Whether ``request`` stops a running command (``kill_command``): cleanup, never input."""
     return request.method == "POST" and request.url.path == "/kill"
+
+
+class _ToolCallChecks:
+    """The session checks one tool call's sandbox requests have passed (``tool_call_checks``)."""
+
+    def __init__(self):
+        self.passed: set[tuple] = set()
+        self.closed = False
+
+
+_tool_call_checks: contextvars.ContextVar[_ToolCallChecks | None] = contextvars.ContextVar(
+    "sandbox_tool_call_checks", default=None)
+
+
+@contextmanager
+def tool_call_checks():
+    """Run the session checks of a tool call's sandbox requests once for the call.
+
+    A tool body sends many requests (an edit sends about 8), and each request
+    used to read the task hold, the conversation kind and the subscription
+    afresh: four statements and three commits per request. Inside this scope a
+    check that passed is not read again for the same session, run or workspace;
+    the run's lease and turn are still read for every request
+    (``SandboxClient._authorize_request``). Once the run's abort is set, as a
+    pause or cancel sets it, every check is read afresh again. Work that
+    outlives the call finds the scope closed and checks each request.
+    """
+    checks = _ToolCallChecks()
+    token = _tool_call_checks.set(checks)
+    try:
+        yield
+    finally:
+        checks.closed = True
+        _tool_call_checks.reset(token)
 
 
 @dataclass
@@ -575,30 +609,46 @@ class SandboxClient:
         from question.runtime import assert_current
         from agent.driver import current_lease
 
+        lease = current_lease()
+        checks = _tool_call_checks.get()
+        if checks is not None and (checks.closed or lease is not None and lease.abort.is_set()):
+            checks = None
+
+        async def once(key: tuple, check: Callable[[], Awaitable[None]]) -> None:
+            # Within one tool call (tool_call_checks), a check that passed holds
+            # for the call's other requests.
+            if checks is None or key not in checks.passed:
+                await check()
+                if checks is not None:
+                    checks.passed.add(key)
+
         # Stopping a command is cleanup, not a new effect: it must still reach
         # the sandbox after Stop or a takeover revoked the run that started the
         # command, so the run fence is skipped. Tenant and resource checks below
         # still apply.
         if not stops_command(request):
-            lease = current_lease()
             if lease is None:
                 await assert_current("tool")
             else:
-                # One statement: the lease and, for its run's tools, the
-                # run's turn (agent.driver.RunLease.assert_tool_current).
+                # One statement on every request: the lease and, for its run's
+                # tools, the run's turn (agent.driver.RunLease.assert_tool_current).
                 await lease.assert_tool_current()
                 if request.url.path != "/desktop/lease/release":
                     from assistant.scheduling import require_runnable
-                    await require_runnable(lease.session_id, lease.user_id, abort=lease.abort)
+                    await once(("runnable", lease.session_id, lease.user_id, lease.run_id, lease.generation),
+                               lambda: require_runnable(lease.session_id, lease.user_id, abort=lease.abort))
         # Direct platform clients and cached clients can bypass the manager.
         # The persisted Driver/trace Session, not a workspace scope header,
         # decides: the assistant's own conversation never uses this runtime.
         if not (request.method == "POST" and request.url.path == "/desktop/lease/release"):
             from sandbox.privacy import require_shared_runtime
-            await require_shared_runtime(self._trace.get().session_id)
+            session_id = self._trace.get().session_id
+            await once(("shared", session_id, lease.session_id if lease else None),
+                       lambda: require_shared_runtime(session_id))
         if self.workspace_id is not None:
             from sandbox.entitlement import require_sandbox_subscription
-            await require_sandbox_subscription(self.workspace_id)
+            workspace_id = self.workspace_id
+            await once(("subscription", workspace_id), lambda: require_sandbox_subscription(workspace_id))
         from sandbox.resource_operation import authorize_request
         await authorize_request(self, request)
 

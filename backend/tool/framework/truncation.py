@@ -246,7 +246,8 @@ def _join(cut: _Cut, note_template: str, **fields) -> str:
 #: ``/tmp`` keeps it out of the user's project; the read and grep tools accept
 #: absolute paths there. The Action Server's write API takes no file mode, so
 #: a file has the desktop's default permissions. A file older than
-#: ``SANDBOX_OVERFLOW_RETENTION_S`` is deleted by ``_prune_overflow``.
+#: ``SANDBOX_OVERFLOW_RETENTION_S`` is deleted by ``_prune_overflow``, also
+#: after its session has stopped writing.
 SANDBOX_OVERFLOW_DIR = "/tmp/openbox-tool-output"
 #: A session id that is one plain path component; any other gets no overflow file.
 _SESSION_DIR = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -317,6 +318,11 @@ SANDBOX_OVERFLOW_RETENTION_S = RETENTION_MS / 1000
 SANDBOX_PRUNE_INTERVAL_S = CLEANUP_INTERVAL_S
 #: At most this many files go in one deletion; any others wait for the next prune.
 SANDBOX_PRUNE_MAX_FILES = 100
+#: A prune then visits at most this many other session directories in the
+#: same sandbox: those unchanged for the retention, the oldest first. A session
+#: that no longer runs writes nothing there, so only another one's prune
+#: reaches its expired files.
+SANDBOX_PRUNE_MAX_OTHER_DIRS = 10
 #: A prune (list, delete, list again) that takes longer is abandoned as uncertain.
 SANDBOX_PRUNE_TIMEOUT_S = 30.0
 #: The only names a prune deletes: ``tool_<ULID>.txt``, as ``_write_overflow`` names a file.
@@ -328,14 +334,17 @@ _overflow_prune_stopped: set[str] = set()
 
 
 async def _prune_overflow(ctx, files, directory: str) -> None:
-    """Delete this feature's expired files from the session's overflow directory.
+    """Delete this feature's expired files from the session's overflow directory, then from finished sessions'.
 
     Runs after a write to ``directory`` (agent_tuning
     ``tool_output_overflow_in_sandbox`` on), at most once per
     ``SANDBOX_PRUNE_INTERVAL_S``, and only when the call's file system and
-    process runner are the same sandbox. It never fails the tool call. An
-    error, a timeout or a file left behind is logged and stops deletion in
-    that directory for this process: nothing is retried.
+    process runner are the same sandbox. After its own directory it prunes
+    up to ``SANDBOX_PRUNE_MAX_OTHER_DIRS`` other session directories of that
+    sandbox that have not changed for the retention, each by the same rules.
+    It never fails the tool call. An error, a timeout or a file left behind
+    is logged and stops deletion in that directory for this process: nothing
+    is retried.
     """
     if directory in _overflow_prune_stopped:
         return
@@ -354,19 +363,60 @@ async def _prune_overflow(ctx, files, directory: str) -> None:
     from agent.execution_space import space_of
     if space_of(processes) is not space_of(files) or getattr(processes, "execute", None) is None:
         return
+    current = directory
+
+    async def prune() -> bool:
+        nonlocal current
+        if not await _delete_expired_overflow(files, processes, directory):
+            return False
+        current = SANDBOX_OVERFLOW_DIR
+        for other in await _finished_overflow_dirs(files, directory, now):
+            current = other
+            _overflow_pruned[other] = now
+            if not await _delete_expired_overflow(files, processes, other):
+                return False
+        return True
     try:
-        complete = await asyncio.wait_for(_delete_expired_overflow(files, processes, directory),
-                                          SANDBOX_PRUNE_TIMEOUT_S)
+        complete = await asyncio.wait_for(prune(), SANDBOX_PRUNE_TIMEOUT_S)
     except Exception as exc:
         from agent.driver import LeaseLostError
         from agent.extensions import stops_tool_call
         from question.runtime import RunRevoked
         if isinstance(exc, (RunRevoked, LeaseLostError)) or stops_tool_call(exc):
             raise
-        log.warning(f"Tool output overflow cleanup in {directory} stopped, result unknown: {type(exc).__name__}")
+        log.warning(f"Tool output overflow cleanup in {current} stopped, result unknown: {type(exc).__name__}")
         complete = False
     if not complete:
-        _overflow_prune_stopped.add(directory)
+        _overflow_prune_stopped.add(current)
+
+
+async def _finished_overflow_dirs(files, directory: str, now: float) -> list[str]:
+    """Other session directories under ``SANDBOX_OVERFLOW_DIR`` unchanged for the retention, oldest first.
+
+    Not those this process pruned within the interval or stopped in. An
+    unchanged directory had no file added or deleted since, so every file in
+    it is at least that old.
+    """
+    if SANDBOX_OVERFLOW_DIR in _overflow_prune_stopped:
+        return []
+    from datetime import datetime
+    cutoff = time.time() - SANDBOX_OVERFLOW_RETENTION_S
+    found = []
+    for entry in await files.list_files(SANDBOX_OVERFLOW_DIR):
+        if not isinstance(entry, dict) or entry.get("is_dir") is not True:
+            continue
+        name = str(entry.get("name") or "")
+        path = f"{SANDBOX_OVERFLOW_DIR}/{name}"
+        if (not _SESSION_DIR.fullmatch(name) or path == directory or path in _overflow_prune_stopped
+                or now - _overflow_pruned.get(path, float("-inf")) < SANDBOX_PRUNE_INTERVAL_S):
+            continue
+        try:
+            modified = datetime.fromisoformat(str(entry.get("modified"))).timestamp()
+        except (TypeError, ValueError):
+            continue
+        if modified < cutoff:
+            found.append((modified, path))
+    return [path for _, path in sorted(found)[:SANDBOX_PRUNE_MAX_OTHER_DIRS]]
 
 
 def _expired_overflow(entry, cutoff: float) -> bool:

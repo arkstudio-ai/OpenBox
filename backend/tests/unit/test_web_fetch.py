@@ -39,7 +39,8 @@ def _public_dns(monkeypatch):
 def _transport(monkeypatch, handler):
     import httpx
     client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kwargs: client(**{**kwargs, "transport": httpx.MockTransport(handler)}))
 
 
 def _serve(monkeypatch, body: str, content_type: str = "text/html; charset=utf-8"):
@@ -563,23 +564,141 @@ async def test_redirect_hops_are_bounded(monkeypatch):
     assert len(sent) == web_fetch.MAX_REDIRECTS + 1
 
 
-def test_the_connected_address_is_checked_unless_a_proxy_carries_the_request(monkeypatch):
-    from tool.builtin import web_fetch
+# ─── DNS rebinding ───
+# A name is resolved once and checked; the connection goes to the checked
+# address. A second lookup (httpx's own, when it connects) could answer a
+# private address the check never saw.
 
-    def response(peer):
-        stream = SimpleNamespace(get_extra_info=lambda name: peer if name == "server_addr" else None)
-        return SimpleNamespace(extensions={"network_stream": stream})
+_PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+                    "NO_PROXY", "no_proxy")
 
-    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
-                 "NO_PROXY", "no_proxy"):
+
+class _Recorder:
+    """A local HTTP server that records each request target and Host header and answers with ``reply``."""
+
+    def __init__(self, reply):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.requests = []
+        recorder = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                recorder.requests.append((self.path, self.headers.get("Host")))
+                status, headers, body = reply(self.path)
+                self.send_response(status)
+                for name, value in {"Content-Type": "text/plain", **headers}.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    import urllib.request
+    for name in _PROXY_VARIABLES:
         monkeypatch.delenv(name, raising=False)
-    # A public name that re-resolved to a private address after the check.
-    assert not web_fetch._peer_is_public(response(("10.0.0.7", 443)), "https://example.test/")
-    assert not web_fetch._peer_is_public(response(("::ffff:127.0.0.1", 443, 0, 0)), "https://example.test/")
-    assert web_fetch._peer_is_public(response(("93.184.216.34", 443)), "https://example.test/")
-    assert web_fetch._peer_is_public(SimpleNamespace(extensions={}), "https://example.test/")
-    # Through an environment proxy the peer is the proxy; the URL itself was checked already.
-    monkeypatch.setenv("HTTPS_PROXY", "http://10.0.0.2:3128")
-    assert web_fetch._peer_is_public(response(("10.0.0.2", 3128)), "https://example.test/")
-    monkeypatch.setenv("NO_PROXY", "example.test")
-    assert not web_fetch._peer_is_public(response(("10.0.0.7", 443)), "https://example.test/")
+    # Only the environment configures a proxy: on macOS urllib, and httpx
+    # through it, would add the system proxy.
+    monkeypatch.setattr("httpx._utils.getproxies", urllib.request.getproxies_environment)
+    started = []
+
+    def start(reply):
+        started.append(_Recorder(reply))
+        return started[-1]
+    yield start
+    for server in started:
+        server.close()
+
+
+def _rebinding_dns(monkeypatch, names, public="93.184.216.34"):
+    """One resolver for ``names``: the first answer for a name is public, every later one is 127.0.0.1.
+
+    It answers both the check (core.public_address) and the system lookup a
+    connection by name makes (anyio through socket.getaddrinfo).
+    """
+    import socket
+    import core.public_address as public_address
+    lookups = {}
+
+    def answer(host):
+        lookups[host] = lookups.get(host, 0) + 1
+        return public if lookups[host] == 1 else "127.0.0.1"
+
+    async def resolve(host, port):
+        return [answer(host)] if host in names else [public]
+    monkeypatch.setattr(public_address, "_resolve", resolve)
+    system = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        return system(answer(name) if name in names else name, *args, **kwargs)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    return lookups
+
+
+def _public_internet(monkeypatch, site, public_names, public="93.184.216.34"):
+    """A connection to the public address, or by one of ``public_names``, reaches the local ``site`` server."""
+    import anyio
+    connect = anyio.connect_tcp
+
+    async def connect_tcp(remote_host, remote_port, **kwargs):
+        if remote_host == public or remote_host in public_names:
+            return await connect("127.0.0.1", site.port, **kwargs)
+        return await connect(remote_host, remote_port, **kwargs)
+    monkeypatch.setattr(anyio, "connect_tcp", connect_tcp)
+
+
+@pytest.mark.parametrize("hop", ["first request", "redirect"])
+async def test_a_name_that_rebinds_to_a_private_address_reaches_only_the_checked_address(monkeypatch, servers, hop):
+    internal = servers(lambda path: (200, {}, b"internal secret"))
+    rebinding = f"http://rebind.example.test:{internal.port}/admin/delete?id=1"
+    site = servers(lambda path: (302, {"Location": rebinding}, b"") if path == "/start"
+                   else (200, {}, b"public page"))
+    lookups = _rebinding_dns(monkeypatch, {"rebind.example.test"})
+    _public_internet(monkeypatch, site, {"site.example.test"})
+
+    url = rebinding if hop == "first request" else f"http://site.example.test:{internal.port}/start"
+    result = await web_fetch_tool.execute({"url": url}, ToolContext())
+
+    assert internal.requests == []
+    assert "internal secret" not in result.output and "public page" in result.output
+    # The checked address was connected to, under the URL's own name.
+    assert site.requests[-1] == ("/admin/delete?id=1", f"rebind.example.test:{internal.port}")
+    assert lookups == {"rebind.example.test": 1}
+
+
+async def test_through_a_proxy_every_target_is_checked_before_it_is_sent(monkeypatch, servers):
+    import core.public_address as public_address
+    proxy = servers(lambda path: (200, {}, b"through the proxy"))
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.port}")
+
+    async def resolve(host, port):
+        return ["10.20.30.40"] if host == "intranet.example.test" else ["93.184.216.34"]
+    monkeypatch.setattr(public_address, "_resolve", resolve)
+
+    result = await web_fetch_tool.execute({"url": "http://site.example.test/page"}, ToolContext())
+    assert "through the proxy" in result.output
+    assert proxy.requests == [("http://site.example.test/page", "site.example.test")]
+    refused = await web_fetch_tool.execute({"url": "http://intranet.example.test/"}, ToolContext())
+    assert refused.metadata["error_code"] == "private_address"
+    assert len(proxy.requests) == 1
+
+
+async def test_a_host_that_was_not_checked_is_never_connected_to():
+    from core.public_address import PrivateAddressError
+    from tool.builtin.web_fetch import _VettedNetwork
+    with pytest.raises(PrivateAddressError):
+        await _VettedNetwork().connect_tcp("unchecked.example.test", 80)

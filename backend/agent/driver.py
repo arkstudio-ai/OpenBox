@@ -51,7 +51,8 @@ ABORT_POLL_SECONDS = 0.5
 # A task-hold observation replays the task's whole source graph. Explicit
 # pause/cancel controls set abort_requested_at, which every poll reads; a
 # revocation that only that replay can see is observed at this slower pace.
-# Every provider, tool and sandbox dispatch still runs its own hold check.
+# Every provider and tool dispatch still runs its own hold check, and so does
+# a tool call's first sandbox request (each later one once the run is aborted).
 HOLD_OBSERVE_SECONDS = 5.0
 
 _PROCESS_NONCE = uuid.uuid4().hex[:12]

@@ -753,3 +753,57 @@ async def test_retry_reuses_unknown_receipt_until_a_new_human_input(fenced_image
         assert provider.await_count == 2
     finally:
         await lease.release(session_status="idle")
+
+
+async def test_seedream_unknown_outcome_settles_at_its_reserved_tier_on_reconcile(fenced_image_env, monkeypatch):
+    """The effect records the price tier at submit, so reconcile settles the hold instead of conflicting."""
+    from decimal import Decimal
+
+    import core.oss
+    from agent.effect_ledger import recover_effect_once
+    from billing import media
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.billing import ImageChargeReservation, UsageEvent
+
+    model = "doubao-seedream-5-0-pro-260628"
+    settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png", dedupe=False)
+    target = ProviderTarget("volcengine", model, "secret", "https://ark.test/api/v3", 60)
+    monkeypatch.setattr(fenced_image_env, "_configured_target", lambda: (target, settings))
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    user, lease, context = await _seed_image_run("seedream-tier")
+    ctx = context("part-seedream")
+    async with get_db_session() as db:
+        account = await lock_balance(db, ctx.workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = Decimal(100000)
+    data, uploaded = b"\x89PNG\r\n\x1a\nseedream", {}
+
+    class Oss:
+        async def get_object(self, key, **_kw):
+            return uploaded[key]
+
+    async def provider(*_args, **_kwargs):
+        return [data]
+
+    async def interrupted(_ctx, _oss, payload, *_args, reserved_asset):
+        uploaded[reserved_asset.oss_key] = payload
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(core.oss, "get_oss", Oss)
+    monkeypatch.setattr(fenced_image_env, "_call_provider", provider)
+    monkeypatch.setattr(fenced_image_env, "_store_output", interrupted)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await execute(ImageGenArgs(prompt="a poster", size="1024x1536"), ctx)
+        [effect], _ = await _effect_and_assets(user, [])
+    finally:
+        await lease.release(session_status="idle")
+    async with get_db_session() as db:
+        assert (await db.get(ImageChargeReservation, "image:part-seedream")).tier == "1k"
+
+    assert await recover_effect_once(effect.id) == "reconciled"
+    async with get_db_session() as db:
+        event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == "image:part-seedream"))
+        assert (event.status, event.credits) == ("charged", media.quote_image(model, 1, tier="1k").credits)
+        assert await db.get(ImageChargeReservation, "image:part-seedream") is None

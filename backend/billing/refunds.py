@@ -120,8 +120,9 @@ async def _require_settled_usage(db: AsyncSession, term: BillingSubscription, at
         UsageEvent.workspace_id == term.workspace_id,
         UsageEvent.status == "pending", UsageEvent.created_at >= recent,
     ).limit(1))
-    # A call row left "active" by a crashed worker never ends; like every other
-    # hold here it stops blocking refunds after HOLD_WINDOW.
+    # A call left "active" by a crashed worker is closed and billed by the
+    # stale-call sweep (voice.calls.finish_stale); like every other hold here
+    # it stops blocking refunds after HOLD_WINDOW even if the sweep never ran.
     pending_voice = await db.scalar(select(VoiceCall.id).where(
         VoiceCall.workspace_id == term.workspace_id,
         or_((VoiceCall.status == "active") & (VoiceCall.started_at >= recent), (

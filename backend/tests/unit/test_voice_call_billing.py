@@ -1,8 +1,9 @@
 """A live voice call's spend is reserved as it goes, so the workspace's other admissions see it (enforce mode)."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
 from billing import media
 from billing.service import BillingError
@@ -104,3 +105,45 @@ async def test_shadow_mode_reserves_nothing_and_never_ends_a_call_for_credits(mo
     assert not credit.due(Decimal(100), 0) and not credit.exhausted(Decimal(100))
     assert await _in_flight(wid) == 0
     await credit.release()
+
+
+async def test_a_call_whose_worker_died_is_billed_from_its_last_progress_and_closed(monkeypatch):
+    """Review 7 V2: a call whose process crashed stayed active forever, unbilled and holding its reservation."""
+    from sqlalchemy import update
+
+    from db.models.billing import UsageEvent
+    from db.models.voice import VoiceCall
+    from kernel_plugins import production_extensions
+    from voice import calls
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    _, _, wid = await _fixtures(balance=Decimal("1"))
+    dead, dead_credit = await _admit(wid, "member-a")
+    live, live_credit = await _admit(wid, "member-b")
+    spoken = {**_snapshot_worth(Decimal("0.4")), "price_date": "2026-10-07"}
+    spoken["tokens"]["output_audio"] = 33_000
+    await calls.record_progress(dead, duration_seconds=95.7, snapshot=spoken)
+    # The dead call's worker stopped 95 s after it answered, longer ago than STALE_SECONDS;
+    # the live one started as long ago but wrote its progress a moment ago.
+    now = datetime.now(timezone.utc)
+    started = now - timedelta(seconds=calls.STALE_SECONDS + 95 + 5)
+    async with get_db_session() as db:
+        await db.execute(update(VoiceCall).where(VoiceCall.id.in_([dead, live])).values(started_at=started))
+    await calls.record_progress(live, duration_seconds=calls.STALE_SECONDS + 95, snapshot=spoken)
+
+    [sweep] = [hook for hook in production_extensions().recovery_hooks if hook.name == "billing.voice_calls"]
+    assert await sweep.recover() == 1
+    assert await sweep.recover() == 0
+    async with get_db_session() as db:
+        row, other = await db.get(VoiceCall, dead), await db.get(VoiceCall, live)
+        charge = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{dead}"))
+    assert (row.status, row.end_reason, row.duration_seconds) == ("failed", "error", 95)
+    assert row.ended_at.replace(tzinfo=timezone.utc) == started + timedelta(seconds=95)
+    assert (charge.status, charge.credits, charge.tokens["output_audio"]) == ("charged", Decimal("0.4"), 33_000)
+    assert other.status == "active" and await _in_flight(wid) == live_credit.limit  # only the live call is held
+    _, _, balance = await _events(wid)
+
+    # Its worker never comes back; if it did, hang-up would find the call billed already.
+    await media.settle_voice_call(call_id=dead, workspace_id=wid, user_id="member-a", session_id=None, model_id=MODEL,
+                                  snapshot=_snapshot_worth(Decimal("0.5")), duration_sec=120, hold=dead_credit.hold)
+    assert (await _events(wid))[2] == balance

@@ -332,8 +332,14 @@ async def _call(websocket, access, config, workspace_id, main_id):
             except GONE:
                 raise CallEnded("network", close=None) from None
 
+    async def record_progress(duration, snapshot):
+        try:
+            await calls.record_progress(call_id, duration_seconds=duration, snapshot=snapshot)
+        except Exception as exc:  # the next one carries it; a call is closed only after STALE_SECONDS without any
+            log.warning("voice call=%s progress not recorded error=%s", call_id, type(exc).__name__)
+
     async def timers():
-        beat = renew = started
+        beat = renew = progress = started
         while True:
             await asyncio.sleep(1)
             now = time.monotonic()
@@ -353,6 +359,10 @@ async def _call(websocket, access, config, workspace_id, main_id):
             if now - renew >= LOCK_RENEW_SECONDS:
                 renew = now
                 await calls.renew_lock(user_id)
+            if now - progress >= calls.PROGRESS_SECONDS:
+                # What a dead worker's call is billed from (voice.calls.finish_stale).
+                progress = now
+                await _complete(record_progress(now - started, bridge.meter.snapshot()))
             await bridge.refresh_room_progress()
             await bridge.fill_idle()
 
@@ -568,7 +578,7 @@ async def _end(websocket, bridge, provider, ending: CallEnded, *, call_id, user_
                                 model_id=model, snapshot=snapshot, duration_sec=duration, hold=credit.hold)
     except Exception as exc:  # the call is over either way; an unbilled call is in the log and in voice_calls
         log.error("voice call=%s not billed error=%s", call_id, type(exc).__name__)
-    await credit.release()  # nothing to do once the charge dropped it
+    await credit.release()  # left only when settlement failed
     log.info("voice call=%s user=%s client=%s duration=%.1fs turns=%s pending=%s tokens=%s yuan=%s end=%s "
              "close=%s connect=%s recoveries=%s", call_id, user_id, client, duration, len(bridge.refs), pending,
              snapshot["tokens"], snapshot["total_yuan"], ending.reason, ending.close,

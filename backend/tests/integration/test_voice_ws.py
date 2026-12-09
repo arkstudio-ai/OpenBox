@@ -766,6 +766,37 @@ async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(
         assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == window + 100 - event.credits
 
 
+async def test_a_live_call_writes_what_it_has_used_for_the_stale_call_sweep(http, providers, app, monkeypatch):
+    """Review 7 V2: a crashed worker's call is billed from the progress it wrote while it ran."""
+    from db.base import get_db_session
+    from db.models.voice import VoiceCall
+    from voice import calls
+
+    monkeypatch.setattr(calls, "PROGRESS_SECONDS", 1)
+    headers = await account(http)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        greeting = read_until(socket, lambda item: item["type"] == "cost")[-1]
+        socket.send_bytes(FRAME)
+        for _ in range(50):  # the call's timer writes it within PROGRESS_SECONDS
+            if await _progress_written(call_id):
+                break
+            await asyncio.sleep(0.1)
+        async with get_db_session() as db:
+            row = await db.get(VoiceCall, call_id)
+        assert row.status == "active" and row.ended_at is None
+        assert row.estimated_yuan == greeting["total_yuan"] and row.usage["input_text"] == greeting["tokens"]["input_text"]
+        socket.send_json({"type": "stop"})
+        read_until(socket, lambda item: item["type"] == "ended")
+
+
+async def _progress_written(call_id):
+    from db.base import get_db_session
+    from db.models.voice import VoiceCall
+    async with get_db_session() as db:
+        return (await db.get(VoiceCall, call_id)).estimated_yuan != "0"
+
+
 async def test_a_task_report_finished_during_the_call_is_told_unasked(http, providers, app, monkeypatch):
     """Measured on QA: a handed-over task's result reached the conversation but never the call."""
     from agent import inbox

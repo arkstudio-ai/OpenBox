@@ -1,15 +1,27 @@
-"""Voice call records, the daily quota, the one-call-per-user lock and call summaries."""
+"""Voice call records, the daily quota, the one-call-per-user lock and call summaries.
+
+A live call writes its progress every ``PROGRESS_SECONDS``: its duration so
+far and its meter's usage. ``started_at + duration_seconds`` is when it was
+last seen; ``finish_stale`` bills and closes a call whose worker died from
+that progress.
+"""
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 
 from core.identifier import generate_id
+from core.log import create_logger
 from db.base import get_db_session
 from db.models.voice import VoiceCall, VoiceLine, VoiceTurn
 from voice.meter import RATES, call_prices
 
+log = create_logger("voice.calls")
+
 LOCK_TTL_SECONDS = 60
+PROGRESS_SECONDS = 30
+#: Ten missed progress writes: the worker is gone, not slow.
+STALE_SECONDS = 300
 SUMMARY_CHARS = 600  # the summarizer is asked for 300 characters; a little slack, never a transcript
 _fallback_cache = None
 
@@ -61,14 +73,65 @@ async def create_call(*, user_id: str, workspace_id: str, main_session_id: str, 
     return call_id
 
 
+def _usage(snapshot: dict) -> dict:
+    return {"usage": {key: int(snapshot["tokens"].get(key, 0)) for key in RATES},
+            "estimated_yuan": snapshot["total_yuan"][:16], "unreported_rounds": snapshot["unreported_rounds"],
+            "price_date": snapshot["price_date"]}
+
+
 async def finish_call(call_id: str, *, status: str, end_reason: str | None, duration_seconds: float,
                       turns: int, snapshot: dict) -> None:
     async with get_db_session() as db:
         await db.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
             status=status, end_reason=end_reason, ended_at=_now(), duration_seconds=int(round(duration_seconds)),
-            turns=turns, usage={key: int(snapshot["tokens"].get(key, 0)) for key in RATES},
-            estimated_yuan=snapshot["total_yuan"][:16], unreported_rounds=snapshot["unreported_rounds"],
-            price_date=snapshot["price_date"]))
+            turns=turns, **_usage(snapshot)))
+
+
+async def record_progress(call_id: str, *, duration_seconds: float, snapshot: dict) -> None:
+    """A live call's heartbeat: how long it has run (rounded down) and what it has used so far."""
+    async with get_db_session() as db:
+        await db.execute(update(VoiceCall).where(VoiceCall.id == call_id, VoiceCall.status == "active").values(
+            duration_seconds=int(duration_seconds), **_usage(snapshot)))
+
+
+async def finish_stale(*, limit: int = 50) -> int:
+    """Bill and close the calls whose worker died: no progress for ``STALE_SECONDS``.
+
+    One transaction per call closes it as failed when it was last seen, books
+    the usage of its last progress (``voice:<call id>``, the key hang-up
+    uses) and drops its credit reservation. The close is conditioned on that
+    progress, so a call that has just written more is left to its worker.
+    """
+    from billing.media import Hold, settle_voice_call, voice_hold_key
+
+    cut = _now() - timedelta(seconds=STALE_SECONDS)
+    async with get_db_session() as db:
+        rows = (await db.scalars(select(VoiceCall).where(VoiceCall.status == "active", VoiceCall.started_at < cut)
+                                 .order_by(VoiceCall.started_at, VoiceCall.id).limit(limit))).all()
+    finished = 0
+    for call in rows:
+        seen = _aware(call.started_at) + timedelta(seconds=call.duration_seconds)
+        if seen >= cut:
+            continue
+        try:
+            async with get_db_session() as db:
+                closed = await db.execute(update(VoiceCall).where(
+                    VoiceCall.id == call.id, VoiceCall.status == "active",
+                    VoiceCall.duration_seconds == call.duration_seconds,
+                ).values(status="failed", end_reason="error", ended_at=seen))
+                if closed.rowcount != 1:
+                    continue
+                snapshot = {"tokens": call.usage or {}, "total_yuan": call.estimated_yuan or "0",
+                            "unreported_rounds": call.unreported_rounds}
+                await settle_voice_call(call_id=call.id, workspace_id=call.workspace_id, user_id=call.user_id,
+                                        session_id=call.main_session_id, model_id=call.model, snapshot=snapshot,
+                                        duration_sec=call.duration_seconds, hold=Hold(voice_hold_key(call.id)), db=db)
+            finished += 1
+            log.warning("voice call=%s finished after its worker stopped seen=%s yuan=%s",
+                        call.id, seen.isoformat(), call.estimated_yuan)
+        except Exception:
+            log.exception("voice call=%s stale finish deferred", call.id)
+    return finished
 
 
 async def save_summary(call_id: str, summary: str) -> None:

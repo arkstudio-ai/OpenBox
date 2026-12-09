@@ -322,10 +322,14 @@ async def settle_voice_call(*, call_id: str, workspace_id: str, user_id: str, se
     """Record (and in enforce, charge) one finished call, once (keyed on the call). Nothing said, nothing billed.
 
     ``hold`` is the call's reservation (``admit_voice_call``), dropped with the
-    charge; with nothing to charge it stays for the caller to release.
+    charge, or alone when there is nothing to charge.
     """
     price = quote_voice_call(model_id, snapshot, duration_sec)
     if price.credits is not None and price.credits <= 0:
+        if hold and db is not None:
+            await _drop_hold(db, hold.key)
+        elif hold:
+            await hold.release()
         return None
     return await settle(key=f"voice:{call_id}", workspace_id=workspace_id, user_id=user_id, session_id=session_id,
                         price=price, kind=VOICE_KIND, quantity_known=True,

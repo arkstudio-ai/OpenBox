@@ -162,3 +162,54 @@ async def test_one_shot_transient_error_retries_then_permanent_disables():
     row2 = await _fetch(job_id2)
     assert row2.enabled is False        # permanent: disabled for inspection
     assert row2.next_run_at is None
+
+
+async def _noop(*_a, **_k):
+    return None
+
+
+@pytest.fixture
+def quiet_tick(monkeypatch):
+    """Only the legacy job path of a tick runs; maintenance and re-arming are inert."""
+    from cron import timer
+
+    for name in ("video.job_recovery.sweep_if_due", "cron.reaper.sweep_if_due", "cron.warmup.check_warmup",
+                 "assistant.schedule_runs.dispatch_due_schedules", "assistant.briefing.dispatch_due_briefings",
+                 "cron.internal_tasks.tick"):
+        monkeypatch.setattr(name, _noop)
+    monkeypatch.setattr(timer, "arm_timer", lambda _: None)
+    monkeypatch.setattr(timer, "_arm_watchdog", lambda _: None)
+    return timer
+
+
+async def test_timer_hands_the_executor_the_same_job_as_a_manual_run(quiet_tick, monkeypatch):
+    """A scheduled make-only Light autopilot takes its fixed pipeline in the job's own project."""
+    from cron.executor import execute_cron_job
+    from light import autopilot
+
+    template = {"kind": autopilot.TEMPLATE_KIND, "version": 1, "task": "video", "credits_cap_per_run": "10",
+                "session_id": "light_s", "recipe": {"prompt": "red-braised pork close-up"}}
+    job_id = await _insert_job(workspace_id="ws_" + uuid.uuid4().hex[:6], project_id="proj_" + uuid.uuid4().hex[:6],
+                               session_id=None, template=template)
+    seen = []
+
+    async def pipeline(job):
+        seen.append(job)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(autopilot, "run", pipeline)
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
+
+    async def execute(job):  # jobs left due by other tests in this database are not under test
+        return await execute_cron_job(job) if job["id"] == job_id else {"status": "skipped"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await quiet_tick.on_timer(state)
+
+    row = await _fetch(job_id)
+    assert len(seen) == 1
+    assert seen[0] == quiet_tick.job_payload(row)
+    assert seen[0]["template"] == template
+    assert (seen[0]["project_id"], seen[0]["workspace_id"]) == (row.project_id, row.workspace_id)
+    assert row.last_status == "ok"

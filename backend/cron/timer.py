@@ -277,25 +277,33 @@ async def _collect_runnable_jobs(state: TimerState) -> list[dict]:
         if user_running >= max_per_user:
             continue
         user_running_count[row.user_id] = user_running + 1
-        due.append({
-            "id": row.id,
-            "user_id": row.user_id,
-            "session_id": row.session_id,
-            "name": row.name,
-            "schedule": row.schedule,
-            "task_prompt": row.task_prompt,
-            "agent": row.agent,
-            "model": row.model,
-            "timeout_seconds": row.timeout_seconds,
-            "delivery": row.delivery,
-            "delete_after_run": row.delete_after_run,
-            "max_retries": row.max_retries,
-            "consecutive_errors": row.consecutive_errors,
-            "summary_cache": row.summary_cache,
-            "summary_cache_msg_id": row.summary_cache_msg_id,
-        })
+        due.append(job_payload(row))
 
     return due
+
+
+def job_payload(job) -> dict:
+    """What the executor reads from a job row; timer and manual runs both build it here."""
+    return {
+        "id": job.id,
+        "user_id": job.user_id,
+        "workspace_id": job.workspace_id,
+        "project_id": job.project_id,
+        "session_id": job.session_id,
+        "name": job.name,
+        "schedule": job.schedule,
+        "task_prompt": job.task_prompt,
+        "agent": job.agent,
+        "model": job.model,
+        "timeout_seconds": job.timeout_seconds,
+        "delivery": job.delivery,
+        "template": job.template,
+        "delete_after_run": job.delete_after_run,
+        "max_retries": job.max_retries,
+        "consecutive_errors": job.consecutive_errors,
+        "summary_cache": job.summary_cache,
+        "summary_cache_msg_id": job.summary_cache_msg_id,
+    }
 
 
 def _is_in_backoff(job) -> bool:

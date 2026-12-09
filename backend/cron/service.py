@@ -200,27 +200,8 @@ class CronService:
             if job.running_at is not None:
                 return {"ok": False, "reason": "already-running"}
 
-        # Build job dict and execute
-        job_dict = {
-            "id": job.id,
-            "user_id": job.user_id,
-            "workspace_id": job.workspace_id,
-            "project_id": job.project_id,
-            "session_id": job.session_id,
-            "name": job.name,
-            "schedule": job.schedule,
-            "task_prompt": job.task_prompt,
-            "agent": job.agent,
-            "model": job.model,
-            "timeout_seconds": job.timeout_seconds,
-            "delivery": job.delivery,
-            "template": job.template,
-            "delete_after_run": job.delete_after_run,
-            "max_retries": job.max_retries,
-            "consecutive_errors": job.consecutive_errors,
-            "summary_cache": job.summary_cache,
-            "summary_cache_msg_id": job.summary_cache_msg_id,
-        }
+        from cron.timer import job_payload
+        job_dict = job_payload(job)
 
         if self._state.execute_job:
             asyncio.create_task(self._run_manual(job_dict))

@@ -36,19 +36,6 @@ async def _execute_cron_job(job: dict) -> dict:
         private_main = await db.scalar(select(CronJob.assistant_session_id).where(CronJob.id == job_id))
     if private_main is not None:
         return {"status": "skipped", "error": "ASSISTANT_SCHEDULE_COMMAND_REQUIRED"}
-    if not job.get("workspace_id"):
-        from db.base import get_db_session
-        from db.models.cron import CronJob
-        from sqlalchemy import select
-
-        async with get_db_session() as db:
-            workspace_id = (
-                await db.execute(
-                    select(CronJob.workspace_id).where(CronJob.id == job_id)
-                )
-            ).scalar_one_or_none()
-        if workspace_id:
-            job = {**job, "workspace_id": workspace_id}
     user_id = job["user_id"]
     session_id = job.get("session_id")
     job_name = job.get("name", "unnamed")

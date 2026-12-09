@@ -627,6 +627,22 @@ async def test_a_name_that_resolves_to_a_private_address_is_refused(monkeypatch)
     assert sent == []
 
 
+async def test_an_international_name_is_checked_under_the_name_it_is_requested_by(monkeypatch):
+    """getaddrinfo encodes straße.de with IDNA 2003 as strasse.de, another domain; httpx sends xn--strae-oqa.de."""
+    import httpx
+    import core.public_address as public_address
+    checked, sent = [], []
+
+    async def resolve(host, port):
+        checked.append(host)
+        return ["93.184.216.34"]
+    monkeypatch.setattr(public_address, "_resolve", resolve)
+    _transport(monkeypatch, lambda request: sent.append(request.url.raw_host) or httpx.Response(200, text="page"))
+    result = await web_fetch_tool.execute({"url": "https://straße.de/"}, ToolContext())
+    assert result.output == "page"
+    assert checked == ["xn--strae-oqa.de"] and sent == [b"xn--strae-oqa.de"]
+
+
 @pytest.mark.parametrize("location", [
     "http://127.0.0.1:8000/admin", "http://100.100.100.200/latest/meta-data/", "http://localhost/",
 ])

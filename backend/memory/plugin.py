@@ -277,8 +277,9 @@ class MemorySettlement:
     """Records a completed turn's extraction receipt inside the settlement transaction (9.1 rule 3).
 
     ``memory.jobs.record_completion_locked`` marks a turn said while saving was
-    paused as never-to-extract in the same transaction, so a later recovery
-    pass never rebuilds it. Registered with the obligations: the receipt and
+    paused, or one that can never be extracted (no reply text, a revoked
+    scope), as never-to-extract in the same transaction, so a later recovery
+    pass never selects it again. Registered with the obligations: the receipt and
     its paused mark are written whether or not ``MemoryPlugin`` is registered,
     as before (the function checks the extraction flags itself).
     """

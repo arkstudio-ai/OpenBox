@@ -250,14 +250,24 @@ def _user_sources(events: list[AgentEvent], messages: dict[str, dict], *,
     return sources
 
 
+#: The branch of a terminal receipt whose Session's event log cannot be folded.
+UNREADABLE_BRANCH = "canonical-unavailable"
+
+
 async def _create_completion_locked(db, session: Session, *, result_message_id: str,
                                     run_id: str, run_generation: int,
                                     logical_turn_id: str | None = None,
-                                    inbox_rows: list[AgentInboxItem] | None = None) -> MemoryTurnCompletion | None:
-    """Freeze one actual final success while the caller owns the Session row."""
-    fold, messages, branch_id = await _canonical(db, session)
-    if not _valid_success(messages.get(result_message_id)):
-        return None
+                                    inbox_rows: list[AgentInboxItem] | None = None,
+                                    ) -> tuple[MemoryTurnCompletion | None, str | None]:
+    """Freeze one settled turn's receipt while the caller owns the Session row.
+
+    ``(receipt, None)``: a successful turn and its frozen sources.
+    ``(receipt, reason)``: a turn that finished but can never be extracted (no
+    final reply text, an event log that cannot be read, a revoked scope). Its
+    receipt has no sources; the caller enqueues it cancelled with ``reason``,
+    so the recovery scan, which selects settled turns without a receipt, never
+    selects it again. ``(None, None)``: not a finished successful turn.
+    """
     terminals = select(AgentEvent).where(
         AgentEvent.session_id == session.id, AgentEvent.user_id == session.user_id,
         AgentEvent.kind == "turn.finished", AgentEvent.message_id == result_message_id,
@@ -268,37 +278,54 @@ async def _create_completion_locked(db, session: Session, *, result_message_id: 
     if terminal is None and inbox_rows:
         terminal = await db.scalar(terminals)
     if terminal is None or (terminal.payload or {}).get("finish") != "stop" or (terminal.payload or {}).get("error"):
-        return None
+        return None, None
     turn_id = logical_turn_id or next((row.turn_id for row in inbox_rows or [] if row.turn_id), None) or terminal.turn_id
     if not turn_id or len(turn_id) > 64:
-        return None
-    # Select exact run/turn provenance, never the current last User Message.
-    created = (await db.scalars(select(AgentEvent).where(
-        AgentEvent.session_id == session.id, AgentEvent.user_id == session.user_id,
-        AgentEvent.kind == "message.created", AgentEvent.run_id == terminal.run_id,
-        AgentEvent.generation == terminal.generation, AgentEvent.turn_id == terminal.turn_id))).all()
-    user_ids = {str(event.message_id) for event in created
-                if (event.payload or {}).get("message", {}).get("role") == "user"}
-    user_ids.update(row.message_id for row in inbox_rows or [] if row.message_id)
-    user_ids.add(str(turn_id))
-    parent_id = messages[result_message_id].get("parent_id")
-    if parent_id:
-        user_ids.add(str(parent_id))
-    evidence = await _evidence(db, session, message_ids=user_ids,
-                               part_ids=_human_part_ids(messages, user_ids))
-    boundaries = _user_sources(evidence, messages, message_ids=user_ids, turn_id=str(turn_id),
-                               branch_id=branch_id, end_sequence=int(terminal.sequence),
-                               excluded=frozenset(fold.excluded_message_ids))
-    from voice.memory_capture import exclude_forwarded_sources
-    boundaries = await exclude_forwarded_sources(db, session, boundaries, messages)
+        return None, None
+    try:
+        fold, messages, branch_id = await _canonical(db, session)
+    except ExtractionSourceInvalid as exc:
+        fold, messages, branch_id, unextractable = None, {}, UNREADABLE_BRANCH, str(exc)
+    else:
+        unextractable = None if _valid_success(messages.get(result_message_id)) else "no_final_reply"
     existing = await db.scalar(select(MemoryTurnCompletion).where(
         MemoryTurnCompletion.session_id == session.id, MemoryTurnCompletion.branch_id == branch_id,
         MemoryTurnCompletion.logical_turn_id == turn_id,
         MemoryTurnCompletion.result_message_id == result_message_id,
     ))
     if existing:
-        return existing
-    ordinal = 1 + (await db.scalar(select(func.max(MemoryTurnCompletion.ordinal)).where(
+        return existing, unextractable
+    try:
+        acl_hash = await _acl_hash(db, session)
+    except ExtractionSourceInvalid as exc:
+        # Only names why: there is no authority left to bind the receipt to.
+        unextractable = unextractable or str(exc)
+        acl_hash = _hash(["unextractable", unextractable])
+    boundaries = []
+    if unextractable is None:
+        # Select exact run/turn provenance, never the current last User Message.
+        created = (await db.scalars(select(AgentEvent).where(
+            AgentEvent.session_id == session.id, AgentEvent.user_id == session.user_id,
+            AgentEvent.kind == "message.created", AgentEvent.run_id == terminal.run_id,
+            AgentEvent.generation == terminal.generation, AgentEvent.turn_id == terminal.turn_id))).all()
+        user_ids = {str(event.message_id) for event in created
+                    if (event.payload or {}).get("message", {}).get("role") == "user"}
+        user_ids.update(row.message_id for row in inbox_rows or [] if row.message_id)
+        user_ids.add(str(turn_id))
+        parent_id = messages[result_message_id].get("parent_id")
+        if parent_id:
+            user_ids.add(str(parent_id))
+        evidence = await _evidence(db, session, message_ids=user_ids,
+                                   part_ids=_human_part_ids(messages, user_ids))
+        boundaries = _user_sources(evidence, messages, message_ids=user_ids, turn_id=str(turn_id),
+                                   branch_id=branch_id, end_sequence=int(terminal.sequence),
+                                   excluded=frozenset(fold.excluded_message_ids))
+        from voice.memory_capture import exclude_forwarded_sources
+        try:
+            boundaries = await exclude_forwarded_sources(db, session, boundaries, messages)
+        except ExtractionSourceInvalid as exc:
+            boundaries, unextractable = [], str(exc)
+    ordinal = 1 +(await db.scalar(select(func.max(MemoryTurnCompletion.ordinal)).where(
         MemoryTurnCompletion.session_id == session.id, MemoryTurnCompletion.branch_id == branch_id,
     )) or 0)
     input_hash = _hash(boundaries)
@@ -311,12 +338,12 @@ async def _create_completion_locked(db, session: Session, *, result_message_id: 
         result_message_id=result_message_id, ordinal=ordinal,
         start_sequence=min((source["start_seq"] for source in boundaries), default=int(terminal.sequence)),
         end_sequence=int(terminal.sequence), source_boundaries=boundaries,
-        input_hash=input_hash, acl_hash=await _acl_hash(db, session),
+        input_hash=input_hash, acl_hash=acl_hash,
         pipeline_version=PIPELINE_VERSION, created_at=await _now(db),
     )
     db.add(row)
     await db.flush()
-    return row
+    return row, unextractable
 
 
 async def enqueue_completion_locked(db, completion: MemoryTurnCompletion, *,
@@ -381,19 +408,17 @@ async def record_completion_locked(db, session: Session, *, lease, result_messag
     if session.kind == "assistant":
         await _enroll_locked(db, session.user_id, session.workspace_id, ASSISTANT_ENROLLMENT)
     driver = await db.get(AgentDriverState, lease.session_id)
-    try:
-        completion = await _create_completion_locked(
-            db, session, result_message_id=result_message_id,
-            run_id=lease.run_id, run_generation=lease.generation,
-            logical_turn_id=driver.trigger_message_id if driver else None,
-            inbox_rows=inbox_rows,
-        )
-    except ExtractionSourceInvalid:
-        return None
+    completion, unextractable = await _create_completion_locked(
+        db, session, result_message_id=result_message_id,
+        run_id=lease.run_id, run_generation=lease.generation,
+        logical_turn_id=driver.trigger_message_id if driver else None,
+        inbox_rows=inbox_rows,
+    )
     if completion is None:
         return None
-    if paused:
-        job = await enqueue_completion_locked(db, completion, cancelled="memory_paused")
+    if unextractable or paused:
+        # Recorded as never-to-extract with its receipt, in this transaction.
+        job = await enqueue_completion_locked(db, completion, cancelled=unextractable or "memory_paused")
         await _advance_cursor_locked(db, job, await _now(db))
         return None
     try:
@@ -538,17 +563,17 @@ async def recover_extraction_jobs(*, limit: int = 100, include_inbox: bool = Tru
                 AgentInboxItem.turn_id == item.turn_id, AgentInboxItem.state == "settled",
                 AgentInboxItem.result_message_id == item.result_message_id,
             ))).all())
-            try:
-                receipt = await _create_completion_locked(
-                    db, session, result_message_id=item.result_message_id, run_id=item.run_id,
-                    run_generation=item.generation, logical_turn_id=item.turn_id, inbox_rows=rows,
-                )
-            except ExtractionSourceInvalid:
-                continue
+            receipt, unextractable = await _create_completion_locked(
+                db, session, result_message_id=item.result_message_id, run_id=item.run_id,
+                run_generation=item.generation, logical_turn_id=item.turn_id, inbox_rows=rows,
+            )
             if receipt:
                 from memory.settings import saving_paused_locked
-                paused = await saving_paused_locked(db, session.user_id, session.id)
-                await enqueue_completion_locked(db, receipt, cancelled="memory_paused" if paused else None)
+                cancelled = unextractable or ("memory_paused" if await saving_paused_locked(
+                    db, session.user_id, session.id) else None)
+                job = await enqueue_completion_locked(db, receipt, cancelled=cancelled)
+                if cancelled:
+                    await _advance_cursor_locked(db, job, await _now(db))
                 repaired += 1
     return repaired
 

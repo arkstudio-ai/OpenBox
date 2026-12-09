@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 
 from auth.middleware import is_auth_enabled
 from auth.ticket import consume_ticket
-from auth.socket_access import SocketAccess
+from auth.socket_access import Recheck, SocketAccess
 from sandbox import provider
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,11 @@ async def terminal_websocket(websocket: WebSocket, container_id: str, ticket: st
         if channel_access is not None:
             await channel_access.check()
 
+    # Frames reuse a full check for RECHECK_SECONDS; the watchers below keep
+    # reading every interval, so revocation closes an active relay as soon as
+    # it closes an idle one.
+    check_frame = Recheck(check_access)
+
     try:
         # Container resolution may have waited on a remote service.
         await check_access()
@@ -91,7 +96,7 @@ async def terminal_websocket(websocket: WebSocket, container_id: str, ticket: st
                         message = await websocket.receive()
                         if message["type"] == "websocket.disconnect":
                             break
-                        await check_access()
+                        await check_frame()
                         if "bytes" in message and message["bytes"]:
                             await container_ws.send(message["bytes"])
                         elif "text" in message and message["text"]:
@@ -107,7 +112,7 @@ async def terminal_websocket(websocket: WebSocket, container_id: str, ticket: st
                 """Relay messages from container WebSocket to frontend WebSocket."""
                 try:
                     async for msg in container_ws:
-                        await check_access()
+                        await check_frame()
                         if isinstance(msg, bytes):
                             await websocket.send_bytes(msg)
                         else:

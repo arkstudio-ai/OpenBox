@@ -22,6 +22,7 @@ from db.repository.cloud_desktop_repo import cloud_desktop_repo
 from sandbox import channel, entitlement, terminal_channel
 from sandbox.wuying import WuyingProvider
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
+from tests.unit.test_socket_access import freeze_frame_clock
 from tests.unit.test_terminal_channel_access import listening, ready, revoke, denied
 
 
@@ -42,7 +43,7 @@ async def target(monkeypatch):
     data = SimpleNamespace(owner=owner, workspace=workspace, config=config, stop=stop,
         received=[], connections=0, socket=None, handshake=asyncio.Event(),
         allow_handshake=asyncio.Event(), connected=asyncio.Event(), finished=asyncio.Event(),
-        relay_done=asyncio.Event())
+        relay_done=asyncio.Event(), expire=freeze_frame_clock(monkeypatch))
     data.allow_handshake.set()
     remote = FastAPI()
 
@@ -122,6 +123,7 @@ async def test_browser_relay_rejects_revoked_channel_in_both_directions(target, 
     try:
         await ready(target, client)
         await revoke(target)
+        target.expire()
         if direction == "input":
             await client.send(b"after-revoke")
         else:
@@ -202,6 +204,7 @@ async def test_browser_relay_never_adopts_a_rotated_channel_key(target):
         await ready(target, client)
         await cloud_desktop_repo.update(target.record["id"],
             action_api_key_ciphertext=channel.encrypt_action_key("replacement-key"))
+        target.expire()
         await client.send("replacement-must-not-receive")
         await denied(client)
         assert target.received == [b"\x00before"] and target.connections == 1

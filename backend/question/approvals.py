@@ -6,9 +6,10 @@ A tool call whose permission checks need the person files one card: a
 offers 「允许一次」「始终允许」「拒绝」 and is answered like any question
 (``question.reply`` by option text, or ``reject``).
 
-While the run lives, the call waits here (``authorize``): the card is read once
-a second, and a ``question.replied`` in this process wakes the wait sooner. The
-waiter applies the answer itself, in one transaction under the Session lock and
+While the run lives, the call waits here (``authorize``): a ``question.replied``,
+``question.rejected`` or ``question.cancelled`` for the card (from any worker on
+the bus) wakes the wait to read the card, and it reads it every
+``POLL_SECONDS`` in case no wake comes. The waiter applies the answer itself, in one transaction under the Session lock and
 the run's live Driver lease: a product re-verifies the decision it bound, an
 "always" writes its ``permission_rules`` rows, and the card is ``applied``. The
 same call then goes on. The wait ends at ``continuation.live_deadline``
@@ -52,8 +53,10 @@ KIND = "approval"
 #: a concurrency slot meanwhile; a dead run's card has no deadline.
 LIVE_DEADLINE_SECONDS = 300
 
-#: The waiter reads its card this often. A local ``question.replied`` only shortens the wait.
-POLL_SECONDS = 1.0
+#: The waiter reads its card when a reply or cancellation wakes it (``_wake``: published in this
+#: process, or by another worker through the Redis bus), and at least this often in case a wake
+#: never comes (a worker without Redis, a lost message). The row is the truth either way.
+POLL_SECONDS = 5.0
 
 ONCE, ALWAYS, REJECT = "once", "always", "reject"
 

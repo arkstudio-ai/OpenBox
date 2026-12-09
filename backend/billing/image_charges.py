@@ -102,7 +102,8 @@ class ImageChargeRecovery:
     An output left ``transfer_failed`` or ``outcome_unknown`` waits for the
     image effect reconcile, which recovers it or hands it to manual review.
     A hold older than ``HOLD_WINDOW`` no longer waits: what was delivered by
-    then is charged and the rest released.
+    then is charged and the rest released. A ``media.hold_call`` row has no
+    outputs, so it is only deleted here, after its worker died mid-call.
     """
     name = "billing.image_settlements"
 

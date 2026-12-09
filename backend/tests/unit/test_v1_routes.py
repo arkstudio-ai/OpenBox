@@ -356,6 +356,79 @@ async def test_poll_messages_returns_folded_turns(default_config, monkeypatch):
         assert unknown.status_code == 404
 
 
+async def test_a_message_page_reads_only_its_turns_and_folds_like_the_whole_transcript(default_config, monkeypatch):
+    """A page reads from the turn ``after`` names up to the turn after the page, in small batches here."""
+    from api.v1 import messages as messages_api
+    from api.v1.ids import internal_id, public_id
+    from models.message import TextPart
+    from session import session as session_mod
+
+    uid, wid = await seed_scope()
+    async with client(key_identity(uid, wid)) as http:
+        session_id = await _session(http)
+        internal = internal_id(session_id, "session")
+        carriers = []
+        for turn, steps in enumerate((2, 0, 3, 1, 1, 2)):
+            user = await session_mod.create_user_message(session_id=internal, text=f"turn {turn}", user_id=uid)
+            for step in range(steps):
+                assistant = await session_mod.create_assistant_message(
+                    session_id=internal, parent_id=user.id, model_id="m", agent="build", user_id=uid)
+                await session_mod.save_part(TextPart(text=f"step {turn}.{step}", session_id=internal,
+                                                     message_id=assistant.id), is_new=True, user_id=uid)
+                assistant.finish = "stop" if step == steps - 1 else "tool-calls"
+                await session_mod.update_message_info(assistant, user_id=uid)
+            if turn in (2, 4):
+                # Carriers: their steps still belong to this turn.
+                carrier = await session_mod.create_user_message(
+                    session_id=internal, text="", synthetic=turn == 4, user_id=uid,
+                    client_message_id="ask:q" if turn == 2 else None)
+                carriers.append(public_id(carrier.id))
+                await session_mod.create_assistant_message(
+                    session_id=internal, parent_id=carrier.id, model_id="m", agent="build", user_id=uid)
+        pending = await session_mod.create_user_message(session_id=internal, text="pending", user_id=uid)
+
+        async def page(**params):
+            response = await http.get(f"/sessions/{session_id}/messages", params=params)
+            body = response.json()
+            if "error" in body:
+                body["error"].pop("request_id")
+            return response.status_code, body
+
+        async def whole_transcript(row, offset, limit):
+            return await session_mod.get_messages(row.id, user_id=row.user_id)
+
+        with monkeypatch.context() as whole:
+            whole.setattr(messages_api, "_page_offset", lambda row, after: _zero())
+            whole.setattr(messages_api, "_page_messages", whole_transcript)
+            items = (await page(limit=200))[1]["data"]
+            cursors = [None, *[item["id"] for item in items], *carriers, "msg_nope", "msg_01J0000000000000000000000Z"]
+            limits = (1, 2, 3, 50)
+            expected = {(after, limit): await page(**({"after": after} if after else {}), limit=limit)
+                        for after in cursors for limit in limits}
+        assert len(items) == 14 and expected[(carriers[0], 1)][0] == 404
+
+        monkeypatch.setattr(messages_api, "PAGE_READ_BATCH", 2)
+        for (after, limit), outcome in expected.items():
+            assert await page(**({"after": after} if after else {}), limit=limit) == outcome, (after, limit)
+
+        # Polling the newest turn reads that turn alone, not the 23 messages before it.
+        monkeypatch.setattr(messages_api, "PAGE_READ_BATCH", 200)
+        read = []
+        get_messages = session_mod.get_messages
+
+        async def counting(*args, **kwargs):
+            read.extend(found := await get_messages(*args, **kwargs))
+            return found
+
+        monkeypatch.setattr(session_mod, "get_messages", counting)
+        assert (await page(after=items[-2]["id"]))[1]["data"] == items[-2:]
+        assert [message.id for message in read] == [pending.id]
+
+
+async def _zero() -> int:
+    return 0
+
+
 async def test_question_endpoints_map_outcomes(default_config, monkeypatch):
     uid, wid = await seed_scope()
     from question import question as q_mod

@@ -4,7 +4,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import and_, exists, select
 
 from auth.mobile import (cancel_deliveries, lock_notification, mobile_transaction,
                          now, require_mobile, utc)
@@ -61,7 +61,22 @@ async def disable_device(user_id: str, sid: str, binding_id: str):
             await cancel_deliveries(db, user_id, binding_id=binding_id)
 
 
+def receivable(user_id, workspace_id, session_id):
+    """SQL truth of ``can_receive`` for a session: an active account that may
+    read the session in that workspace (``readable_session`` includes the
+    active membership of a live workspace). The arguments are values or
+    correlated columns; the inbox applies it to every session link in one
+    statement (``inbox.source_visible``)."""
+    from session.policy import readable_session
+    return and_(
+        exists(select(User.id).where(User.id == user_id, User.is_active.is_(True), User.is_deleted.is_(False))),
+        exists(select(Session.id).where(Session.id == session_id, readable_session(user_id, workspace_id))),
+    )
+
+
 async def can_receive(db, user_id, workspace_id, session_id=None):
+    if session_id:
+        return bool(workspace_id) and bool(await db.scalar(select(receivable(user_id, workspace_id, session_id))))
     user = await db.get(User, user_id)
     if not user or not user.is_active or user.is_deleted:
         return False
@@ -74,11 +89,6 @@ async def can_receive(db, user_id, workspace_id, session_id=None):
             WorkspaceMember.status == "active",
         ))
         if member is None:
-            return False
-    if session_id:
-        from session.policy import readable_session
-        if not workspace_id or not await db.scalar(select(Session.id).where(
-            Session.id == session_id, readable_session(user_id, workspace_id))):
             return False
     return True
 

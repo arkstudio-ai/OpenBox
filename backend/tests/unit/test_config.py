@@ -57,7 +57,6 @@ def test_quota_config_defaults():
     config = OpenBoxConfig()
     assert config.max_containers_per_user == 5
     assert config.max_sessions_per_user == 200
-    assert config.monthly_cost_limit == 50.0
 
 
 def test_transcript_parity_sampling_is_low_by_default_and_bounded(monkeypatch):

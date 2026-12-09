@@ -31,7 +31,7 @@ _QUESTION_STATUS = {
 _FILE_ROLE = {"final": "final", "result": "final", "input": "input"}
 
 #: Client ids the platform writes for its own continuations. Their user
-#: messages are carriers, not turns (see ``_is_carrier``).
+#: messages are carriers, not turns (see ``is_carrier``).
 CARRIER_CLIENT_PREFIXES = ("vjob:", "ask:", "cron:", "sjr:", "tabort:")
 
 Presign = Callable[[str, str | None], str | None]
@@ -250,7 +250,7 @@ def _part_dicts(message) -> list[dict]:
     return out
 
 
-def _is_carrier(message) -> bool:
+def is_carrier(message) -> bool:
     """A user message the loop wrote for itself (plan approval, reminders).
 
     It has no visible text, so the partner never sees it; the assistant steps
@@ -336,7 +336,7 @@ def public_messages(
     for message in messages:
         role = message.role if isinstance(message.role, str) else message.role.value
         if role == "user":
-            if _is_carrier(message):
+            if is_carrier(message):
                 continue
             current = {"user": message, "rows": []}
             turns.append(current)

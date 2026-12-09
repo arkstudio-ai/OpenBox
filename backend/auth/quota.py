@@ -78,19 +78,3 @@ async def check_concurrent_agents(user_id: str, config, *, db=None) -> None:
             f"Concurrent agent quota exceeded: {busy}/{limit} agents running.",
             busy, limit,
         )
-
-
-async def check_monthly_cost(user_id: str, config) -> None:
-    """Raise 429 if the user has exceeded ``monthly_cost_limit`` this month."""
-    from db.repository.message_repo import PgMessageRepo
-
-    repo = PgMessageRepo()
-    cost = await repo.sum_cost_this_month(user_id)
-    limit = config.monthly_cost_limit
-
-    if cost >= limit:
-        log.warning(f"User {user_id} hit monthly cost limit (${cost:.2f}/${limit:.2f})")
-        raise HTTPException(
-            status_code=429,
-            detail=f"Monthly cost limit exceeded: ${cost:.2f}/${limit:.2f}.",
-        )

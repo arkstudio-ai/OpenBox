@@ -13,7 +13,7 @@ Rows belong to their owner and go with the user.
 """
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, Text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base
@@ -34,4 +34,5 @@ class ModelRequestContent(Base):
 
     __table_args__ = (
         CheckConstraint("kind IN ('system', 'tools', 'addition')", name="ck_model_request_contents_kind"),
+        Index("ix_model_request_contents_created", "created_at"),
     )

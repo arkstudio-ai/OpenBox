@@ -195,6 +195,24 @@ async def test_source_correction_invalidates_candidate_and_published_derivative_
 
 
 @pytest.mark.asyncio
+async def test_a_memory_change_reads_only_its_owners_pending_candidates(monkeypatch):
+    data = await seed(monkeypatch)
+    candidate, _ = await compile_one(data)
+    async with get_db_session() as db:
+        original = await db.get(MemoryWikiCandidate, candidate.id)
+        # Another user's pending candidate. Its manifest cannot cite this user's
+        # memory; the copy does, so a scan beyond the owner would show.
+        columns = {column.key: getattr(original, column.key) for column in MemoryWikiCandidate.__table__.columns}
+        db.add(MemoryWikiCandidate(**{**columns, "id": "other-candidate", "job_id": "other-job",
+                                      "user_id": "another-user"}))
+    await memory_service.edit_note(user_id=data[0], workspace_id=data[1], memory_id=data[3]["id"],
+                                   summary="这个项目改用英文答复。", expected_revision=data[3]["revision"])
+    async with get_db_session() as db:
+        assert (await db.get(MemoryWikiCandidate, candidate.id)).status == "STALE"
+        assert (await db.get(MemoryWikiCandidate, "other-candidate")).status == "PENDING"
+
+
+@pytest.mark.asyncio
 async def test_forgetting_source_memory_immediately_hides_wiki_even_before_worker(monkeypatch):
     data = await seed(monkeypatch)
     candidate, _ = await compile_one(data)

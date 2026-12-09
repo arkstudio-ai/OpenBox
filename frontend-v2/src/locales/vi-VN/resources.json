@@ -67,7 +67,9 @@
   },
   "preview": {
     "unsupported": "Loại file này chưa xem trước được",
-    "textFailed": "Không đọc được nội dung chữ"
+    "textFailed": "Không đọc được nội dung chữ",
+    "failedTag": "Giao thất bại",
+    "deliveryFailed": "Giao video thất bại nên chưa thể xem trước hoặc tải xuống."
   },
   "delete": {
     "title": "Xóa tài nguyên?",

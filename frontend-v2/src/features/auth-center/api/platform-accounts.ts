@@ -162,7 +162,8 @@ export function usePublishableVideos(enabled: boolean) {
       const page = await http.get<{ items: VideoAsset[] }>(
         "/api/assets?project=all&source=all&kind=video&sort=created&limit=100",
       )
-      return page.items
+      // A failed delivery is listed for recovery but has no file to publish.
+      return page.items.filter((item) => item.status !== "failed")
     },
     enabled,
     staleTime: 30_000,

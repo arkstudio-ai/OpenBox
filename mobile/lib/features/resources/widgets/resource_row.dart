@@ -89,6 +89,7 @@ class ResourceRow extends ConsumerWidget {
   }
 
   String _meta(I18nState i18n) {
+    if (resource.deliveryFailed) return i18n.t('resources:preview.failedTag');
     final parts = <String>[formatBytes(resource.size)];
     final created = resource.createdAt;
     if (created != null) {

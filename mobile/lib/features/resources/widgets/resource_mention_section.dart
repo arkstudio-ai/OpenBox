@@ -70,7 +70,8 @@ class _ResourceMentionSectionState
     final needle = widget.query.trim().toLowerCase();
     final items = [
       for (final resource in page.valueOrNull?.items ?? const <Resource>[])
-        if (needle.isEmpty || resource.name.toLowerCase().contains(needle))
+        if (!resource.deliveryFailed &&
+            (needle.isEmpty || resource.name.toLowerCase().contains(needle)))
           resource,
     ].take(_maxRows).toList();
 

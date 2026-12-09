@@ -421,6 +421,91 @@ async def test_unchanged_skill_archive_is_byte_for_byte_deterministic(server):
     assert first.body == second.body
 
 
+# --- installs run their commands off the event loop ---------------------------
+
+def _stub_git(tmp_path, monkeypatch, body: str) -> Path:
+    """Put a ``git`` on PATH that runs ``body`` with ``$dest`` set to the clone target."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text("#!/bin/sh\nfor dest; do :; done\n" + body)
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return bin_dir
+
+
+async def _longest_loop_stall(work):
+    """Await ``work`` while a 20 ms ticker measures the longest gap between its ticks."""
+    import asyncio
+    import time
+
+    gaps = []
+
+    async def ticker():
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    tick = asyncio.create_task(ticker())
+    await asyncio.sleep(0.1)
+    try:
+        result = await work
+        await asyncio.sleep(0.1)  # Let the ticker record a stall that just ended.
+    finally:
+        tick.cancel()
+    return result, max(gaps)
+
+
+@pytest.mark.asyncio
+async def test_git_install_and_install_sh_leave_the_event_loop_serving(server, tmp_path, monkeypatch):
+    """subprocess.run stalled /alive and every streaming command for the whole clone and install.sh."""
+    _stub_git(tmp_path, monkeypatch, (
+        "sleep 1\nmkdir -p \"$dest\"\n"
+        "printf -- '---\\nname: slow\\ndescription: d\\n---\\nbody\\n' > \"$dest/SKILL.md\"\n"
+        "printf 'sleep 1\\necho installed\\n' > \"$dest/install.sh\"\n"
+    ))
+    request = server["InstallSkillRequest"](url="https://example.invalid/slow.git")
+
+    installed, stall = await _longest_loop_stall(server["install_skill"](request))
+
+    assert installed["name"] == "slow" and "installed" in installed["install_log"]
+    assert stall < 0.5, f"event loop stalled {stall:.2f}s"
+
+
+@pytest.mark.asyncio
+async def test_a_clone_past_its_timeout_is_killed_with_its_children(server, tmp_path, monkeypatch):
+    import asyncio
+
+    pids = tmp_path / "pids"
+    _stub_git(tmp_path, monkeypatch, f"sleep 30 &\necho $$ $! > {pids}\nwait\n")
+    server["_SKILL_CLONE_TIMEOUT"] = 0.5
+    request = server["InstallSkillRequest"](url="https://example.invalid/hangs.git")
+
+    with pytest.raises(HTTPException) as refused:
+        await asyncio.wait_for(server["install_skill"](request), timeout=10)
+
+    assert refused.value.status_code == 504
+    alive = [int(pid) for pid in pids.read_text().split()]
+    for _ in range(100):
+        alive = [pid for pid in alive if _running(pid)]
+        if not alive:
+            break
+        await asyncio.sleep(0.05)
+    assert alive == [], "the clone or its child outlived the timeout"
+    assert not list(server["_test_skills_dir"].iterdir())
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 # --- MCP subprocess environment ---------------------------------------------
 
 def test_mcp_env_denylist_covers_the_server_api_key(server):

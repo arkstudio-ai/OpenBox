@@ -3,6 +3,7 @@
 Reduces token waste when multiple locations in the same file need editing.
 Reuses the 9-strategy progressive matching from edit.py.
 """
+import asyncio
 
 from pydantic import BaseModel, Field
 
@@ -59,7 +60,8 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
     results = []
     for i, edit in enumerate(args.edits):
         try:
-            content = replace(content, edit.old_string, edit.new_string)
+            # Matching is CPU work on the whole file: off the event loop.
+            content = await asyncio.to_thread(replace, content, edit.old_string, edit.new_string)
             results.append(f"Edit {i + 1}: OK")
         except ValueError as e:
             results.append(f"Edit {i + 1}: FAILED — {e}")

@@ -29,10 +29,11 @@ class MultiEditArgs(BaseModel):
 async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
     """Apply multiple edits to a single file sequentially."""
     if not args.edits:
-        return ToolResult(title="MultiEdit: no edits", output="No edits provided")
+        return ToolResult(title="MultiEdit: no edits", output="No edits provided", metadata={"error": True})
 
     if len(args.edits) > 50:
-        return ToolResult(title="MultiEdit: too many edits", output="Maximum 50 edits per call")
+        return ToolResult(title="MultiEdit: too many edits", output="Maximum 50 edits per call",
+                          metadata={"error": True})
 
     try:
         execution_path = ctx.resolve_file_path(args.file_path)
@@ -40,6 +41,7 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(
             title=f"Error editing {args.file_path}",
             output=str(exc),
+            metadata={"error": True},
         )
 
     files = ctx.files

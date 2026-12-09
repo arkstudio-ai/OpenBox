@@ -438,6 +438,7 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(
             title=f"Error editing {args.file_path}",
             output=str(exc),
+            metadata={"error": True},
         )
 
     files = ctx.files

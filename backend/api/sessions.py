@@ -886,11 +886,14 @@ async def get_step_diff(
     """Line-level diff for one step's snapshot range.
 
     The session diff is cumulative (first snapshot → last); a per-turn change
-    card needs exactly what that step touched, which is this.
+    card needs exactly what that step touched, which is this. The ids reach a
+    git command in the session's space, so only object ids are accepted.
     """
     from snapshot import snapshot
     await _require_session_owned(session_id, current_user)
-    if not from_snapshot or not to_snapshot or from_snapshot == to_snapshot:
+    if not snapshot.is_snapshot_id(from_snapshot) or not snapshot.is_snapshot_id(to_snapshot):
+        raise HTTPException(400, "Invalid snapshot id")
+    if from_snapshot == to_snapshot:
         return []
     return await snapshot.diff_full(
         from_snapshot, to_snapshot, session_id=session_id, user_id=current_user["user_id"]
@@ -1545,6 +1548,7 @@ async def get_diff(session_id: str, full: bool = False, current_user: dict = Dep
     Uses the first and last snapshots in the session to compute the diff.
     Pass ?full=true to include hunks with line-level detail.
     """
+    from datetime import datetime, timedelta, timezone
     from snapshot import snapshot
     from db.base import get_db_session
     from db.models.part import Part as PartORM
@@ -1558,7 +1562,7 @@ async def get_diff(session_id: str, full: bool = False, current_user: dict = Dep
     last_snapshot = None
     async with get_db_session() as db:
         result = await db.execute(
-            select(PartORM.type, PartORM.data)
+            select(PartORM.type, PartORM.data, PartORM.created_at)
             .where(
                 PartORM.session_id == session_id,
                 PartORM.type.in_(("step-start", "step-finish")),
@@ -1570,15 +1574,24 @@ async def get_diff(session_id: str, full: bool = False, current_user: dict = Dep
     if not rows:
         return []
 
-    for part_type, part_data in rows:
+    # The store prunes snapshots past the revert window, so a session older
+    # than that starts its diff at its first step inside the window, a day
+    # short of it; only a session with no step that recent keeps its first.
+    recent = datetime.now(timezone.utc) - timedelta(days=snapshot.REVERT_WINDOW_DAYS - 1)
+    first_recent = None
+    for part_type, part_data, created_at in rows:
         p = part_data if isinstance(part_data, dict) else {}
         snapshot_id = p.get("snapshot")
         if not snapshot_id:
             continue
-        if part_type == "step-start" and not first_snapshot:
-            first_snapshot = snapshot_id
+        if part_type == "step-start":
+            first_snapshot = first_snapshot or snapshot_id
+            if first_recent is None and created_at is not None and (
+                    created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)) >= recent:
+                first_recent = snapshot_id
         elif part_type == "step-finish":
             last_snapshot = snapshot_id
+    first_snapshot = first_recent or first_snapshot
 
     if not first_snapshot or not last_snapshot:
         return []

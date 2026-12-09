@@ -2,7 +2,9 @@
 
 Redis carries the bus hints between workers. A bounded fallback scan covers
 lost hints and older writers; neither slow reads nor provider sends hold up
-the call's heartbeat/credit timer.
+the call's heartbeat/credit timer. The fallback is slow on purpose: with
+every watcher scanning every 2 s an idle call ran about ten statements a
+second (review 7 V3), for changes the hints already announce.
 """
 import asyncio
 
@@ -13,8 +15,14 @@ from bus.events import (AGENT_INBOX_UPDATED, ASSET_UPDATED, ASSISTANT_TASK_CONTR
 from core.log import create_logger
 
 log = create_logger("voice.updates")
-POLL_SECONDS = 2.0
+POLL_SECONDS = 15.0          # without a hint
+RETRY_SECONDS = 2.0          # after a failed read
 READ_TIMEOUT_SECONDS = 2.0
+
+
+def fallback_seconds(failures: int) -> float:
+    """How long a watcher waits for a hint before it reads anyway."""
+    return RETRY_SECONDS if failures else POLL_SECONDS
 
 
 class CallUpdates:
@@ -70,7 +78,7 @@ class CallUpdates:
         failures = 0
         while True:
             try:
-                await asyncio.wait_for(signal.wait(), POLL_SECONDS)
+                await asyncio.wait_for(signal.wait(), fallback_seconds(failures))
             except TimeoutError:
                 pass
             # Clear BEFORE the read: a commit during that await must cause

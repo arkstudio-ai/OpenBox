@@ -5,6 +5,8 @@ history and restore the sandbox to that state. The pre-revert snapshot is
 kept in the project's snapshot store (``snapshot.save_revert_point``), so an
 undo works after a restart and from any backend worker.
 """
+from contextlib import asynccontextmanager
+
 from session.session import get_messages, save_part
 from snapshot import snapshot
 from core.log import create_logger
@@ -14,7 +16,7 @@ log = create_logger("session.revert")
 
 
 class RevertBusyError(RuntimeError):
-    """A run of this session or of a subagent in its tree is live or awaits recovery; its files must not move under it."""
+    """A run of a session that works in these files is live or awaits recovery; the files must not move under it."""
 
 
 class RevertSupersededError(RuntimeError):
@@ -23,34 +25,60 @@ class RevertSupersededError(RuntimeError):
     code = "REVERT_SUPERSEDED"
 
 
-async def _require_no_run(session_id: str) -> None:
-    """Refuse while a run of this session's subagent tree is live, starting or awaits recovery.
+#: PostgreSQL's lock_not_available, raised by a ``NOWAIT`` lock on a row another transaction holds.
+_LOCK_NOT_AVAILABLE = "55P03"
 
-    The tree (the root session and every subagent session under it) works in
-    one project directory, so a restore would move files under any of them.
-    A non-idle Driver whose lease expired is an interrupted run that recovery
-    may still resume, so it blocks a restore as much as a live one does; a
-    subagent at work may not have reserved its Driver yet.
+
+@asynccontextmanager
+async def _files_at_rest(session_id: str):
+    """Hold off every run of the sessions sharing this session's files until the block ends.
+
+    A project's sessions work in one directory, and a subagent in its root
+    session's, so a restore moves files under all of them. Starting or taking
+    over a run locks its Session row first (``agent.driver``), so these rows
+    are locked ``FOR UPDATE`` before the check and stay locked through the
+    restore: a run that starts meanwhile waits for it instead of slipping in
+    between the check and the restore. The lock does not wait (``NOWAIT``): a
+    row another transaction holds is a run starting or writing, which is busy
+    as well, and a revert that never waits while holding rows cannot deadlock
+    with a run's writes; a second revert of the project is refused the same
+    way. A non-idle Driver whose lease expired is an interrupted run that
+    recovery may still resume, so it blocks a restore as much as a live one
+    does; a subagent at work may not have reserved its Driver yet.
+
+    The transaction only reads; it ends without a commit. Callers open the
+    execution space before entering, so no sandbox work waits on these locks.
     """
     from sqlalchemy import or_, select
+    from sqlalchemy.exc import DBAPIError
     from db.base import get_db_session
     from db.models.agent_driver import AgentDriverState
+    from db.models.session import Session
     from db.models.subagent import SubagentDescriptor
-    async with get_db_session() as db:
+    async with get_db_session(read_only=True) as db:
+        project_id = await db.scalar(select(Session.project_id).where(Session.id == session_id))
         root = await db.scalar(select(SubagentDescriptor.root_session_id).where(
             SubagentDescriptor.child_session_id == session_id)) or session_id
         children = select(SubagentDescriptor.child_session_id).where(SubagentDescriptor.root_session_id == root)
+        sharing = select(Session.id).where(
+            or_(Session.project_id == project_id, Session.id == root, Session.id.in_(children)),
+            Session.is_deleted.is_(False))
+        try:
+            await db.execute(sharing.with_for_update(nowait=True))
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) != _LOCK_NOT_AVAILABLE:
+                raise
+            raise RevertBusyError("Wait for the current conversation turn to finish") from exc
         running = await db.scalar(select(AgentDriverState.session_id).where(
-            or_(AgentDriverState.session_id == root, AgentDriverState.session_id.in_(children)),
-            AgentDriverState.phase != "idle",
-        ).limit(1))
+            AgentDriverState.session_id.in_(sharing), AgentDriverState.phase != "idle").limit(1))
         at_work = running or await db.scalar(select(SubagentDescriptor.id).where(
-            SubagentDescriptor.root_session_id == root,
+            or_(SubagentDescriptor.root_session_id.in_(sharing), SubagentDescriptor.child_session_id.in_(sharing)),
             SubagentDescriptor.state == "active",
             SubagentDescriptor.active_activation_id.is_not(None),
         ).limit(1))
-    if at_work is not None:
-        raise RevertBusyError("Wait for the current conversation turn to finish")
+        if at_work is not None:
+            raise RevertBusyError("Wait for the current conversation turn to finish")
+        yield
 
 
 async def _last_message_id(session_id: str, user_id: str) -> str | None:
@@ -107,9 +135,9 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
 
     Finds the step-start snapshot for the target message and restores
     the sandbox to that state. Saves the current state for unrevert.
-    Raises ``RevertBusyError`` while a run of the session is live.
+    Raises ``RevertBusyError`` while a run of a session working in the same
+    files is live (``_files_at_rest``).
     """
-    await _require_no_run(session_id)
     try:
         msgs = await get_messages(session_id, user_id=user_id)
         if not msgs:
@@ -153,31 +181,37 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
             log.warning(f"No snapshot found for message {message_id}")
             return False
 
-        # Save current state for unrevert. The restore removes only what this
-        # snapshot holds, so without one there is nothing safe to revert to.
         sandbox = await _sandbox(session_id, user_id)
-        current_snapshot = await snapshot.track(session_id, sandbox)
-        if not current_snapshot or not await snapshot.save_revert_point(
-                session_id, current_snapshot, sandbox, last_message_id=msgs[-1].id):
-            log.warning(f"Not reverting {session_id}: the current files cannot be saved for undo")
-            return False
+        async with _files_at_rest(session_id):
+            # Save current state for unrevert. The restore removes only what this
+            # snapshot holds, so without one there is nothing safe to revert to.
+            # The newest message is read under the locks, so the point names
+            # the message no run could have followed yet.
+            current_snapshot = await snapshot.track(session_id, sandbox)
+            last_message_id = await _last_message_id(session_id, user_id)
+            if not current_snapshot or not last_message_id or not await snapshot.save_revert_point(
+                    session_id, current_snapshot, sandbox, last_message_id=last_message_id):
+                log.warning(f"Not reverting {session_id}: the current files cannot be saved for undo")
+                return False
 
-        # Restore to target snapshot
-        context, data = await _begin_restore(session_id, user_id, operation="restore",
-                                             from_snapshot=current_snapshot,
-                                             to_snapshot=target_snapshot, message_id=message_id)
-        started = time.monotonic()
-        try:
-            success = await snapshot.restore(target_snapshot, session_id, sandbox,
-                                             newer=current_snapshot)
-        except Exception:
-            await _finish_restore(context, data, False, started)
-            raise
+            # Restore to target snapshot
+            context, data = await _begin_restore(session_id, user_id, operation="restore",
+                                                 from_snapshot=current_snapshot,
+                                                 to_snapshot=target_snapshot, message_id=message_id)
+            started = time.monotonic()
+            try:
+                success = await snapshot.restore(target_snapshot, session_id, sandbox,
+                                                 newer=current_snapshot)
+            except Exception:
+                await _finish_restore(context, data, False, started)
+                raise
         await _finish_restore(context, data, success, started)
         if success:
             log.info(f"Reverted session {session_id} to snapshot {target_snapshot[:12]}")
         return success
 
+    except RevertBusyError:
+        raise
     except Exception as e:
         log.error(f"Failed to revert session {session_id}: {e}")
         return False
@@ -186,39 +220,40 @@ async def revert_to_message(session_id: str, message_id: str, *, user_id: str) -
 async def unrevert(session_id: str, *, user_id: str) -> bool:
     """Undo a revert by restoring the pre-revert snapshot.
 
-    Raises ``RevertBusyError`` while a run of the session's tree is live, and
-    ``RevertSupersededError`` once a message was added after the revert: the
-    restore would remove the files the later turns made. The revert point is
-    kept then; a new revert replaces it. A point saved before the newest
-    message was recorded with it is refused the same way, since whether the
-    conversation moved on is unknown.
+    Raises ``RevertBusyError`` while a run of a session working in the same
+    files is live, and ``RevertSupersededError`` once a message was added
+    after the revert: the restore would remove the files the later turns made.
+    The revert point is kept then; a new revert replaces it. A point saved
+    before the newest message was recorded with it is refused the same way,
+    since whether the conversation moved on is unknown.
     """
-    await _require_no_run(session_id)
     try:
         sandbox = await _sandbox(session_id, user_id)
-        point = await snapshot.revert_point(session_id, sandbox)
-        if point is None:
-            log.warning(f"No revert to undo for session {session_id}")
-            return False
-        if point.last_message_id is None or point.last_message_id != await _last_message_id(session_id, user_id):
-            raise RevertSupersededError(
-                "The conversation continued after this revert; undoing it would remove the later changes")
+        async with _files_at_rest(session_id):
+            point = await snapshot.revert_point(session_id, sandbox)
+            if point is None:
+                log.warning(f"No revert to undo for session {session_id}")
+                return False
+            if point.last_message_id is None or point.last_message_id != await _last_message_id(session_id, user_id):
+                raise RevertSupersededError(
+                    "The conversation continued after this revert; undoing it would remove the later changes")
 
-        context, data = await _begin_restore(session_id, user_id, operation="undo_restore",
-                                             from_snapshot=None, to_snapshot=point.tree)
-        started = time.monotonic()
-        try:
-            success = await snapshot.restore(point.tree, session_id, sandbox)
-        except Exception:
-            await _finish_restore(context, data, False, started)
-            raise
+            context, data = await _begin_restore(session_id, user_id, operation="undo_restore",
+                                                 from_snapshot=None, to_snapshot=point.tree)
+            started = time.monotonic()
+            try:
+                success = await snapshot.restore(point.tree, session_id, sandbox)
+            except Exception:
+                await _finish_restore(context, data, False, started)
+                raise
+            if success:
+                await snapshot.clear_revert_point(session_id, point, sandbox)
         await _finish_restore(context, data, success, started)
         if success:
-            await snapshot.clear_revert_point(session_id, point, sandbox)
             log.info(f"Unreverted session {session_id} to snapshot {point.tree[:12]}")
         return success
 
-    except RevertSupersededError:
+    except (RevertBusyError, RevertSupersededError):
         raise
     except Exception as e:
         log.error(f"Failed to unrevert session {session_id}: {e}")

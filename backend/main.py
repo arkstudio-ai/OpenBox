@@ -291,13 +291,12 @@ def create_app() -> FastAPI:
     application.include_router(voice_router)
 
     # ── Container management routes ──
-    from api.containers import router as containers_router, preview_router
+    from api.containers import router as containers_router
     from api.terminal import router as terminal_router
     from api.files import router as files_router
     from api.dev_browser import router as dev_browser_router
 
     application.include_router(containers_router)
-    application.include_router(preview_router)  # No auth — browser accesses directly
     application.include_router(terminal_router)
     application.include_router(files_router)
     application.include_router(dev_browser_router)

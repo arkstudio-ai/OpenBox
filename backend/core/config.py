@@ -1038,7 +1038,6 @@ class OpenBoxConfig(BaseModel):
     # child below it). The depth cap alone let one step's parallel ``task``
     # calls grow to N³ paid children three levels down.
     max_active_subagents_per_tree: int = 10
-    rate_limit_login: str = "5/minute"
     #: Self-service sign-up with a username and password. A single-tenant
     #: deployment (a partner's dedicated host) turns it off: its accounts are
     #: created by ops, and ``POST /api/auth/register`` answers 403.
@@ -1437,7 +1436,6 @@ def _apply_env_overrides(data: dict) -> dict:
         "max_sessions_per_user": "MAX_SESSIONS_PER_USER",
         "max_concurrent_agents": "MAX_CONCURRENT_AGENTS",
         "max_active_subagents_per_tree": "MAX_ACTIVE_SUBAGENTS_PER_TREE",
-        "rate_limit_login": "RATE_LIMIT_LOGIN",
         "registration_enabled": "REGISTRATION_ENABLED",
         "rate_limit_api": "RATE_LIMIT_API",
         "logto_endpoint": "LOGTO_ENDPOINT",

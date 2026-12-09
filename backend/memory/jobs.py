@@ -120,32 +120,35 @@ def automatic_saving(user_id: str | None) -> bool:
     return bool(user_id and getattr(settings, "automatic_knowledge", False) and extraction_write_enabled(user_id))
 
 
+#: The authority an extraction input is bound to, read by its scope check.
+_AUTHORITY_COLUMNS = (User.id, User.is_active, User.is_deleted, User.updated_at,
+                      Workspace.id, Workspace.is_deleted, Workspace.updated_at,
+                      WorkspaceMember.role, WorkspaceMember.status, WorkspaceMember.updated_at)
+_PROJECT_AUTHORITY_COLUMNS = (Project.id, Project.user_id, Project.workspace_id, Project.is_deleted, Project.updated_at)
+
+
 async def _acl_hash(db, session: Session) -> str:
-    """Bind the extraction input to current authority epochs, not just IDs."""
-    from memory.policy import MemoryAccessDenied, resolve_access_scope
+    """Bind the extraction input to current authority epochs, not just IDs.
+
+    The scope check's own statement reads the values the hash covers, the
+    same values as before, so stored hashes still match.
+    """
+    from memory.policy import MemoryAccessDenied, read_access_snapshot
     from memory.session_policy import extraction_project_id
     project_id = extraction_project_id(session)
     try:
-        await resolve_access_scope(db, user_id=session.user_id,
-                                   workspace_id=session.workspace_id,
-                                   project_id=project_id)
+        _scope, values = await read_access_snapshot(
+            db, user_id=session.user_id, workspace_id=session.workspace_id, project_id=project_id,
+            metadata=_AUTHORITY_COLUMNS + (_PROJECT_AUTHORITY_COLUMNS if project_id is not None else ()))
     except MemoryAccessDenied as exc:
         raise ExtractionSourceInvalid("scope_revoked") from exc
-    user = await db.get(User, session.user_id)
-    workspace = await db.get(Workspace, session.workspace_id)
-    member = await db.get(WorkspaceMember, (session.workspace_id, session.user_id))
-    authority = {
-        "user": [user.id, user.is_active, user.is_deleted, user.updated_at],
-        "workspace": [workspace.id, workspace.is_deleted, workspace.updated_at],
-        "member": [member.role, member.status, member.updated_at],
-    }
+    authority = {"user": list(values[:4]), "workspace": list(values[4:7]), "member": list(values[7:10])}
     if project_id is None:
         # The private main session bounds personal evidence, not the (possibly
         # another member's) container project it happens to be stored in.
         authority["session"] = [session.id, session.user_id, session.workspace_id, session.kind, session.parent_id]
     else:
-        project = await db.get(Project, project_id)
-        authority["project"] = [project.id, project.user_id, project.workspace_id, project.is_deleted, project.updated_at]
+        authority["project"] = list(values[10:])
     return _hash(authority)
 
 
@@ -258,6 +261,7 @@ async def _create_completion_locked(db, session: Session, *, result_message_id: 
                                     run_id: str, run_generation: int,
                                     logical_turn_id: str | None = None,
                                     inbox_rows: list[AgentInboxItem] | None = None,
+                                    now: datetime | None = None,
                                     ) -> tuple[MemoryTurnCompletion | None, str | None]:
     """Freeze one settled turn's receipt while the caller owns the Session row.
 
@@ -339,7 +343,7 @@ async def _create_completion_locked(db, session: Session, *, result_message_id: 
         start_sequence=min((source["start_seq"] for source in boundaries), default=int(terminal.sequence)),
         end_sequence=int(terminal.sequence), source_boundaries=boundaries,
         input_hash=input_hash, acl_hash=acl_hash,
-        pipeline_version=PIPELINE_VERSION, created_at=await _now(db),
+        pipeline_version=PIPELINE_VERSION, created_at=now or await _now(db),
     )
     db.add(row)
     await db.flush()
@@ -348,8 +352,12 @@ async def _create_completion_locked(db, session: Session, *, result_message_id: 
 
 async def enqueue_completion_locked(db, completion: MemoryTurnCompletion, *,
                                     pipeline_version: str | None = None,
-                                    cancelled: str | None = None) -> MemoryExtractionJob:
-    """Queue a turn for extraction; ``cancelled`` records one that must never be extracted."""
+                                    cancelled: str | None = None,
+                                    now: datetime | None = None) -> MemoryExtractionJob:
+    """Queue a turn for extraction; ``cancelled`` records one that must never be extracted.
+
+    ``now``: the caller's reading of the database clock in this transaction.
+    """
     from voice.memory_capture import cancelled_reason
     cancelled = cancelled or cancelled_reason(completion)
     version = pipeline_version or completion.pipeline_version
@@ -359,7 +367,7 @@ async def enqueue_completion_locked(db, completion: MemoryTurnCompletion, *,
     ))
     if existing:
         return existing
-    now = await _now(db)
+    now = now or await _now(db)
     key = _hash([completion.session_id, completion.branch_id, completion.logical_turn_id,
                  completion.input_hash, completion.id, version])
     job = MemoryExtractionJob(
@@ -408,22 +416,24 @@ async def record_completion_locked(db, session: Session, *, lease, result_messag
     if session.kind == "assistant":
         await _enroll_locked(db, session.user_id, session.workspace_id, ASSISTANT_ENROLLMENT)
     driver = await db.get(AgentDriverState, lease.session_id)
+    # One clock for the receipt, its job and the cursor, all in this transaction.
+    now = await _now(db)
     completion, unextractable = await _create_completion_locked(
         db, session, result_message_id=result_message_id,
         run_id=lease.run_id, run_generation=lease.generation,
         logical_turn_id=driver.trigger_message_id if driver else None,
-        inbox_rows=inbox_rows,
+        inbox_rows=inbox_rows, now=now,
     )
     if completion is None:
         return None
     if unextractable or paused:
         # Recorded as never-to-extract with its receipt, in this transaction.
-        job = await enqueue_completion_locked(db, completion, cancelled=unextractable or "memory_paused")
-        await _advance_cursor_locked(db, job, await _now(db))
+        job = await enqueue_completion_locked(db, completion, cancelled=unextractable or "memory_paused", now=now)
+        await _advance_cursor_locked(db, job, now)
         return None
     try:
         async with db.begin_nested():
-            await enqueue_completion_locked(db, completion)
+            await enqueue_completion_locked(db, completion, now=now)
     except Exception as exc:
         # No provider input, bodies, credential-bearing errors, or stack trace.
         log.warning("Extraction scheduling deferred completion=%s error_type=%s",

@@ -208,6 +208,58 @@ async def _jobs_by_state(seed) -> dict:
     return {(state, error): count for state, error, count in rows}
 
 
+async def _acl_hash_as_stored(db, session):
+    """How receipts stored before 2026-12-10 computed their authority hash, one read per row."""
+    from memory.policy import resolve_access_scope
+    from memory.session_policy import extraction_project_id
+    project_id = extraction_project_id(session)
+    await resolve_access_scope(db, user_id=session.user_id, workspace_id=session.workspace_id, project_id=project_id)
+    user = await db.get(User, session.user_id)
+    workspace = await db.get(Workspace, session.workspace_id)
+    member = await db.get(WorkspaceMember, (session.workspace_id, session.user_id))
+    authority = {"user": [user.id, user.is_active, user.is_deleted, user.updated_at],
+                 "workspace": [workspace.id, workspace.is_deleted, workspace.updated_at],
+                 "member": [member.role, member.status, member.updated_at]}
+    if project_id is None:
+        authority["session"] = [session.id, session.user_id, session.workspace_id, session.kind, session.parent_id]
+    else:
+        project = await db.get(Project, project_id)
+        authority["project"] = [project.id, project.user_id, project.workspace_id, project.is_deleted,
+                                project.updated_at]
+    return jobs._hash(authority)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["normal", "assistant"])
+async def test_the_authority_hash_is_read_in_one_statement_and_matches_stored_receipts(monkeypatch, kind):
+    from sqlalchemy import event
+    from db import base as database
+    seed = await _seed(monkeypatch)
+    async with get_db_session() as db:
+        await db.execute(update(Session).where(Session.id == seed[3]).values(kind=kind))
+    statements = []
+
+    def count(*args):
+        statements.append(1)
+    async with get_db_session() as db:
+        session = await db.get(Session, seed[3])
+        stored = await _acl_hash_as_stored(db, session)
+    async with get_db_session() as db:
+        session = await db.get(Session, seed[3])
+        event.listen(database._engine.sync_engine, "before_cursor_execute", count)
+        try:
+            assert await jobs._acl_hash(db, session) == stored
+        finally:
+            event.remove(database._engine.sync_engine, "before_cursor_execute", count)
+    assert len(statements) == 1
+    async with get_db_session() as db:
+        await db.execute(update(WorkspaceMember).where(WorkspaceMember.user_id == seed[0]).values(role="member"))
+    async with get_db_session() as db:
+        # A changed authority row changes the hash, as before.
+        session = await db.get(Session, seed[3])
+        assert await jobs._acl_hash(db, session) == await _acl_hash_as_stored(db, session) != stored
+
+
 @pytest.mark.asyncio
 async def test_recovery_reaches_a_repair_behind_turns_that_cannot_be_extracted(monkeypatch):
     seed = await _seed(monkeypatch)

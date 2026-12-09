@@ -224,7 +224,7 @@
 - 记忆抽取在每轮结束、收件箱结算的同一事务里登记（`agent/loop.py:2971` → `agent/inbox.py:1096` → `memory/jobs.py:305 record_completion_locked`），但 `parent_id` 非空或 `memory_isolated(session)` 时直接跳过（`jobs.py:316`）。助理主会话 `kind=="assistant"` 属于隔离，**它的对话从不进入长期记忆**。
 - 抽取只读用户原话：`_user_sources`（`jobs.py:174-208`）只取 `role=="user"`、片段 `origin=="human"`、非合成、非忽略的文本；`_validate_sources_locked`（`jobs.py:592`）再核对 `origin_ref.actor_user_id`。任务结果、委派提示、系统恢复、助理回复、工具输出天然被排除——**“只从你的原话学”在抽取管线里已经成立**。
 - 自动抽取的记忆一律带项目：`Session.project_id` 不能为空，抽取时把它写到记忆上（`jobs.py:258,288`、`service.py:631`）；召回条件是“无项目 或 当前项目”（`memory/policy.py:41-47`）。所以在项目 A 说的“我喜欢简洁回复”到了项目 B 就用不上。
-- 助理的存储项目是工作区默认项目，查询时没有按所有者过滤（`assistant/service.py:43-55`）；共享工作区里它可能属于别的成员，`resolve_access_scope` 会拒绝。
+- 助理的存储项目是工作区默认项目，查询时没有按所有者过滤（`assistant/service.py:43-55`）；共享工作区里它可能属于别的成员，`resolve_access_scope` 会拒绝。（2026-12-09 起不再拒绝：项目按工作区成员资格授权，见 9.3。）
 - 普通会话的记忆注入：`run_memory_context`（`memory/orchestrator.py:70`）产出常驻核心块（最多 12 条、3,000 字符）和相关条目（最多 10,000 字符），拼在最新一条用户消息前（`loop.py:1879`）。助理的 `_build_system_prompt` 只返回 `ASSISTANT_PROMPT`（`loop.py:3189`），**什么都不注入**。
 - 普通会话的 `creator_context.propose_memory` → 提问卡 → `question/continuation.py:125-154` 记住/不用记；人工接口 `POST /memories`、`PATCH`、`/forget` 都有服务函数（`memory/service.py` 的 `create_note`、`edit_note_in_session`、`forget_memory`）。
 - 没有定期合并、去重、衰减记忆的任务；`hit_count`、`last_hit_at` 写了但没人读。
@@ -305,6 +305,7 @@
 ### 9.3 作用域
 
 - 项目 A 的会话只加载：用户画像（个人范围）+ A 的记忆 + A 的档案；绝不加载 B。
+- 项目范围的记忆不在成员之间共享。记忆、来源和知识页都只由本人读取（`MemoryAccessScope.predicates` 按 `user_id` 过滤）；项目只缩小本人记录的范围。工作区的有效成员可以把记忆限定在工作区里任一未删除的项目，和产品其他地方对工作区项目的规则一致（`memory/policy.py` 的 `project_in_workspace`）。共享工作区的默认项目属于创建它的成员，其他成员的会话也归在那里，他们的召回、抽取和记忆工具照常使用自己的记忆。
 - 助理主会话检索时用全项目范围（`include_all_projects=True`），但写回答或派活时只引用与目标项目相关的内容。
 - 跨项目提炼：多个项目都出现的同类偏好（如前端都用 Tailwind），助理用 `memory.remember(scope=personal)` 提升为个人记忆。
 - 每个工作区一个助理（`uq_sessions_active_assistant`）；跨工作区默认不共享记忆。

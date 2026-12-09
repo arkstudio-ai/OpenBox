@@ -84,8 +84,50 @@ async def test_candidate_owner_cannot_confirm_and_default_context_is_private(aut
     project_rows = await service.list_active_memories(**identity(scope), project_id=scope['p1'])
     assert {row['id'] for row in project_rows} == {manual['id'], project['id']}
     assert await service.list_active_memories(user_id=scope['other'], workspace_id=scope['workspace_id']) == []
+    # Another member's project narrows the reader's own records; it never shows that member's.
+    theirs = await service.create_note(user_id=scope['other'], workspace_id=scope['workspace_id'],
+                                       project_id=scope['foreign'], summary='their project fact')
+    assert [row['id'] for row in await service.search_memories(**identity(scope), project_id=scope['foreign'])] \
+        == [manual['id']]
+    assert theirs['id'] not in {row['id'] for row in await service.search_memories(**identity(scope),
+                                                                                include_all_projects=True)}
+    async with get_db_session() as db:
+        await db.execute(update(Project).where(Project.id == scope['foreign']).values(is_deleted=True))
     with pytest.raises(MemoryAccessDenied):
         await service.search_memories(**identity(scope), project_id=scope['foreign'])
+
+
+async def test_a_member_keeps_their_memory_in_a_project_another_member_created(authority_scope):
+    """A shared workspace files every member's chats in its default project, which its creator owns."""
+    from core.config import MemoryConfig
+    from memory.jobs import _acl_hash
+    from memory.recall_ahead import RecallInputs, recall
+    scope = authority_scope
+    member = {'user_id': scope['other'], 'workspace_id': scope['workspace_id']}
+    shared = scope['p1']  # The owner's project, standing in for the workspace's default project.
+    mine = await service.create_note(**member, project_id=shared, summary='member project fact')
+    personal = await service.create_note(**member, summary='member personal preference')
+    owners = await service.create_note(**identity(scope), project_id=shared, summary='owner project fact')
+    owner_personal = await service.create_note(**identity(scope), summary='owner personal preference')
+    assert {row['id'] for row in await service.list_active_memories(**member, project_id=shared)} \
+        == {mine['id'], personal['id']}
+    assert {row['id'] for row in await service.list_active_memories(**identity(scope), project_id=shared)} \
+        == {owners['id'], owner_personal['id']}
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(Session(id=f'mv2_member_{uuid4().hex[:10]}', user_id=scope['other'],
+                       workspace_id=scope['workspace_id'], project_id=shared, created_at=now, updated_at=now))
+    # The turn's recall entry raised MemoryAccessDenied: every reply carried "memory unavailable".
+    bundle = await recall(RecallInputs(query='what do I like?', recent=(), **member, project_id=shared,
+                                       include_all_projects=False, run_id='run', model_id='model'),
+                          session_id='s', turn_id='t', config=MemoryConfig())
+    assert (bundle['_access_scope'].user_id, bundle['_access_scope'].project_id) == (scope['other'], shared)
+    assert 'member personal preference' in str(bundle)
+    assert 'owner personal preference' not in str(bundle) and 'owner project fact' not in str(bundle)
+    # Extraction binds the same authority; it was refused as scope_revoked, so nothing was learned.
+    async with get_db_session() as db:
+        session = await db.scalar(select(Session).where(Session.user_id == scope['other']))
+        assert await _acl_hash(db, session)
 
 
 async def test_default_and_explicit_scope_share_live_identity_membership_snapshot(authority_scope):

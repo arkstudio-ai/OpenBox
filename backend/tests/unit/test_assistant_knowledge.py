@@ -88,8 +88,10 @@ async def test_personal_default_explicit_all_projects_and_foreign_scopes(monkeyp
     assert {item["id"] for item in every["items"]} == {personal.id, a.id, b.id}
     assert all(value not in json.dumps(every) for value in (
         foreign.id, other_workspace.id, "OTHER_OWNER_CANARY", "OTHER_WORKSPACE_CANARY", "PRIVATE_BODY_"))
-    with pytest.raises(AssistantError):
-        await knowledge.directory(**identity, project_id=projects[2])
+    # Another member's project only narrows the reader's own pages: theirs stay out.
+    theirs = await knowledge.directory(**identity, project_id=projects[2])
+    assert [item["id"] for item in theirs["items"]] == [personal.id]
+    assert foreign.id not in json.dumps(theirs) and "OTHER_OWNER_CANARY" not in json.dumps(theirs)
     with pytest.raises(AssistantError):
         await knowledge.directory(**{**identity, "user_id": other}, include_all_projects=True)
     with pytest.raises(ValueError):

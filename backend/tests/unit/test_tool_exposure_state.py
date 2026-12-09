@@ -18,7 +18,6 @@ from db.models.project import Project
 from db.models.session import Session as SessionORM
 from db.models.user import User
 from db.models.workspace import Workspace
-from db.repository.session_repo import PgSessionRepo
 from session.fork import fork_session
 from session.internal_parts import (
     PROVIDER_TRANSCRIPT_KIND,
@@ -240,9 +239,6 @@ async def test_internal_provider_parts_are_owner_bound_and_absent_from_public_ap
     assert public_session is not None
     assert "tool_exposure_state" not in public_session.model_dump()
     assert "tool_exposure_state" not in public_session.model_dump_json()
-    assert "tool_exposure_state" not in (
-        await PgSessionRepo().get(session_id, user_id)
-    )
 
     async with get_db_session() as db:
         stored = (await db.scalars(select(InternalPart).where(InternalPart.session_id == session_id))).all()

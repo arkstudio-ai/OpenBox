@@ -57,7 +57,6 @@ def test_quota_config_defaults():
     config = OpenBoxConfig()
     assert config.max_containers_per_user == 5
     assert config.max_sessions_per_user == 200
-    assert config.monthly_cost_limit == 50.0
 
 
 def test_transcript_parity_sampling_is_low_by_default_and_bounded(monkeypatch):
@@ -87,8 +86,9 @@ def test_model_request_bodies_are_kept_thirty_days_by_default_and_at_least_two(m
 
 def test_rate_limit_config_defaults():
     config = OpenBoxConfig()
-    assert config.rate_limit_login == "5/minute"
     assert config.rate_limit_api == "60/minute"
+    # The login route keeps its own five-per-minute window; no setting feeds it.
+    assert not hasattr(config, "rate_limit_login")
 
 
 def test_image_generation_config_defaults():

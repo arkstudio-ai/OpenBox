@@ -1,6 +1,7 @@
 """Authentication API routes — register, login, refresh, logout, ticket."""
 import re
 import hashlib as _hashlib
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from urllib.parse import urlencode
@@ -117,6 +118,60 @@ def _blacklist_key(token: str) -> str:
     return f"jwt_bl:{_hashlib.sha256(token.encode()).hexdigest()}"
 
 
+#: A rotated refresh token keeps working this long, then it is revoked. Tabs
+#: restored together refresh with the same cookie, and a phone whose refresh
+#: response was lost retries with the token it still holds.
+ROTATION_GRACE_SECONDS = 30
+_REFRESH_COOKIE_MAX_AGE = 7 * 24 * 3600
+
+
+def _rotated_key(token: str) -> str:
+    """Cache key holding when one refresh token was first exchanged."""
+    return f"jwt_rot:{_hashlib.sha256(token.encode()).hexdigest()}"
+
+
+def _remaining_seconds(payload: dict) -> int:
+    return max(int(payload.get("exp", 0) - time.time()), 1)
+
+
+async def _refresh_token_revoked(token: str) -> bool:
+    """Signed out, or exchanged for a new token more than the grace period ago."""
+    if _cache is None:
+        return False
+    if await _cache.exists(_blacklist_key(token)):
+        return True
+    rotated_at = await _cache.get(_rotated_key(token))
+    return rotated_at is not None and time.time() - float(rotated_at) > ROTATION_GRACE_SECONDS
+
+
+async def _retire_rotated_token(token: str, payload: dict) -> None:
+    # The first exchange starts the grace period; a replay inside it must not
+    # extend it. Both entries expire with the token itself.
+    if _cache is not None and await _cache.get(_rotated_key(token)) is None:
+        await _cache.set(_rotated_key(token), time.time(), ttl=_remaining_seconds(payload))
+
+
+def _cookie_secure(request: Request) -> bool:
+    """Whether the browser reached this deployment over HTTPS.
+
+    TLS can end in front of the backend, so the configured public origin and
+    the forwarded scheme count as well as the request's own. Plain-HTTP local
+    development keeps a cookie its browser will send.
+    """
+    from core.config import get_config
+    if str(getattr(get_config(), "public_base_url", "") or "").lower().startswith("https://"):
+        return True
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return request.url.scheme == "https" or forwarded == "https"
+
+
+def _set_refresh_cookie(request: Request, response: Response, token: str) -> None:
+    response.set_cookie(
+        key="refresh_token", value=token, httponly=True, secure=_cookie_secure(request),
+        samesite="lax", max_age=_REFRESH_COOKIE_MAX_AGE, path="/api/auth",
+    )
+
+
 async def _revoke_refresh_cookie(request: Request, response: Response) -> None:
     """Revoke the current refresh token and expire its browser cookie."""
     refresh_token = request.cookies.get("refresh_token")
@@ -126,13 +181,11 @@ async def _revoke_refresh_cookie(request: Request, response: Response) -> None:
             if payload.get("client") == "mobile":
                 from auth.mobile import revoke_session
                 await revoke_session(payload["sub"], payload.get("sid"))
-            import time
-            exp = payload.get("exp", 0)
-            ttl = max(int(exp - time.time()), 1)
             if _cache:
-                await _cache.set(_blacklist_key(refresh_token), "1", ttl=ttl)
+                await _cache.set(_blacklist_key(refresh_token), "1", ttl=_remaining_seconds(payload))
 
-    response.delete_cookie("refresh_token", path="/api/auth")
+    response.delete_cookie("refresh_token", path="/api/auth", secure=_cookie_secure(request),
+                           httponly=True, samesite="lax")
 
 
 _EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s.]{2,24}")
@@ -219,11 +272,7 @@ async def register(body: RegisterRequest, request: Request, response: Response):
     from auth.mobile import login_claims
     claims = await login_claims(request, user_id)
     access = create_access_token(user_id, session_claims=claims)
-    refresh = create_refresh_token(user_id, session_claims=claims)
-    response.set_cookie(
-        key="refresh_token", value=refresh, httponly=True, secure=False,
-        samesite="lax", max_age=7 * 24 * 3600, path="/api/auth",
-    )
+    _set_refresh_cookie(request, response, create_refresh_token(user_id, session_claims=claims))
 
     user = await _user_repo.get(user_id)
     from audit import record
@@ -289,11 +338,7 @@ async def login(body: LoginRequest, request: Request, response: Response):
     from auth.mobile import login_claims
     claims = await login_claims(request, user["id"])
     access = create_access_token(user["id"], user.get("role", "user"), session_claims=claims)
-    refresh = create_refresh_token(user["id"], session_claims=claims)
-    response.set_cookie(
-        key="refresh_token", value=refresh, httponly=True, secure=False,
-        samesite="lax", max_age=7 * 24 * 3600, path="/api/auth",
-    )
+    _set_refresh_cookie(request, response, create_refresh_token(user["id"], session_claims=claims))
 
     from light.mode import ui_mode
 
@@ -480,11 +525,7 @@ async def _sign_in_logto_identity(
     from auth.mobile import login_claims
     claims = await login_claims(request, user["id"], native=native)
     access = create_access_token(user["id"], user.get("role", "user"), session_claims=claims)
-    refresh_token = create_refresh_token(user["id"], session_claims=claims)
-    response.set_cookie(
-        key="refresh_token", value=refresh_token, httponly=True, secure=False,
-        samesite="lax", max_age=7 * 24 * 3600, path="/api/auth",
-    )
+    _set_refresh_cookie(request, response, create_refresh_token(user["id"], session_claims=claims))
     from light.mode import ui_mode
 
     return TokenResponse(access_token=access, user=_safe_user(user), mobile_session_id=claims.get("sid"),
@@ -497,8 +538,7 @@ async def refresh(request: Request, response: Response):
     if not token:
         raise HTTPException(status_code=401, detail="No refresh token")
 
-    # Check if refresh token is blacklisted
-    if _cache and await _cache.exists(_blacklist_key(token)):
+    if await _refresh_token_revoked(token):
         raise HTTPException(status_code=401, detail="Token has been revoked")
 
     payload = decode_refresh_token(token)
@@ -515,11 +555,8 @@ async def refresh(request: Request, response: Response):
     from auth.mobile import refresh_claims
     claims = await refresh_claims(payload, request)
     access = create_access_token(user_id, user.get("role", "user"), session_claims=claims)
-    new_refresh = create_refresh_token(user_id, session_claims=claims)
-    response.set_cookie(
-        key="refresh_token", value=new_refresh, httponly=True, secure=False,
-        samesite="lax", max_age=7 * 24 * 3600, path="/api/auth",
-    )
+    _set_refresh_cookie(request, response, create_refresh_token(user_id, session_claims=claims))
+    await _retire_rotated_token(token, payload)
 
     return {"access_token": access, "token_type": "bearer", "mobile_session_id": claims.get("sid")}
 
@@ -548,7 +585,7 @@ async def extension_auth(body: ExtensionAuthRequest):
 
     Returns a one-time ticket for WebSocket connection + user info.
     """
-    if _cache and await _cache.exists(_blacklist_key(body.refresh_token)):
+    if await _refresh_token_revoked(body.refresh_token):
         raise HTTPException(status_code=401, detail="Token has been revoked")
 
     payload = decode_refresh_token(body.refresh_token)

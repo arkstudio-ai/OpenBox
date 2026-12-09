@@ -173,7 +173,8 @@ async def test_old_form_is_not_replayed_and_new_form_survives_a_watch_failure(
         return [], [FORM] if len(scopes) < 4 else [FORM, {**FORM, "id": "new-form", "version": "new-version"}]
 
     monkeypatch.setattr(cards, "waiting", waiting)
-    monkeypatch.setattr(cards, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr("voice.updates.POLL_SECONDS", 0.05)
+    monkeypatch.setattr("voice.updates.RETRY_SECONDS", 0.05)
     headers = await account(http)
     with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         ready = socket.receive_json()
@@ -355,15 +356,30 @@ async def test_one_call_per_user_bad_frames_credits_and_provider_failure(http, p
                                      .order_by(VoiceCall.started_at))).all()
         assert statuses == ["failed", "failed"]  # the bad frame, then the provider that never answered
     # Calls are paid in credits: none left (enforce billing) is refused before anything is dialled.
-    from billing.service import BillingError
-
-    async def broke(workspace_id, *, db=None):
-        raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
-    monkeypatch.setattr("api.voice.voice_credit_room", broke)
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    async with get_db_session() as db:
+        workspace_id = (await db.get(VoiceCall, ready["call_id"])).workspace_id
+    await set_balance(workspace_id, 0)
     made = len(providers.made)
     with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         assert socket.receive()["code"] == 4029
     assert len(providers.made) == made
+
+
+async def workspace_of(http, headers):
+    return (await http.get("/api/auth/me", headers=headers)).json()["default_workspace_id"]
+
+
+async def set_balance(workspace_id, credits):
+    """The workspace's balance after this period's allowance, which admission would otherwise grant first."""
+    from decimal import Decimal
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.base import get_db_session
+    async with get_db_session() as db:
+        account = await lock_balance(db, workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = Decimal(credits)
 
 
 async def settle_turn(inbox_id, text):
@@ -696,12 +712,10 @@ async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_bill
     from db.base import get_db_session
     from db.models.billing import UsageEvent
 
-    async def room(workspace_id, *, db=None):
-        return Decimal("0.000001")  # less than the greeting costs
-    monkeypatch.setattr("api.voice.voice_credit_room", room)
-    monkeypatch.setenv("BILLING_MODE", "shadow")
+    monkeypatch.setenv("BILLING_MODE", "enforce")
     client = TestClient(app)
     headers = await account(http)
+    await set_balance(await workspace_of(http, headers), "0.0003")  # less than the greeting costs
     with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         call_id = socket.receive_json()["call_id"]
         heard = read_until(socket, lambda item: item["type"] == "ended")
@@ -712,9 +726,110 @@ async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_bill
     assert "积分用完了" in goodbye
     async with get_db_session() as db:
         [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
-    assert (event.kind, event.status, event.session_title) == ("voice_call", "shadow", "语音通话")
+    assert (event.kind, event.status, event.session_title) == ("voice_call", "charged", "语音通话")
     # Credits are stored in the event's own denomination (credits_per_cny per yuan).
     assert event.credits == Decimal(heard[-1]["cost"]["total_yuan"]) * event.credits_per_cny > 0
+
+
+async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(http, providers, app, monkeypatch):
+    """Review 7 V1: a live call's spend was invisible to other admissions, so the balance went negative."""
+    from decimal import Decimal
+    from billing import media
+    from billing.denomination import video_ratio
+    from db.base import get_db_session
+    from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
+    from db.models.voice import VoiceCall
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    window = media.VOICE_HOLD_YUAN * video_ratio()
+    await set_balance(workspace_id, window + 100)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        async with get_db_session() as db:
+            main_id = (await db.get(VoiceCall, call_id)).main_session_id
+            assert await media.workspace_in_flight(db, workspace_id) == window
+        # Only what the call leaves is there for a video shot of the same workspace.
+        with pytest.raises(media.InsufficientMediaCredits):
+            async with media.hold_for_submit(main_id, credits=Decimal(101), step="视频生成"):
+                pass
+        async with media.hold_for_submit(main_id, credits=Decimal(99), step="视频生成"):
+            pass
+        socket.send_json({"type": "stop"})
+        ended = read_until(socket, lambda item: item["type"] == "ended")[-1]
+    async with get_db_session() as db:
+        event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))
+        assert event.status == "charged" and event.credits == Decimal(ended["cost"]["total_yuan"]) * video_ratio()
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+        assert await media.workspace_in_flight(db, workspace_id) == 0
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == window + 100 - event.credits
+
+
+async def test_a_live_call_writes_what_it_has_used_for_the_stale_call_sweep(http, providers, app, monkeypatch):
+    """Review 7 V2: a crashed worker's call is billed from the progress it wrote while it ran."""
+    from db.base import get_db_session
+    from db.models.voice import VoiceCall
+    from voice import calls
+
+    monkeypatch.setattr(calls, "PROGRESS_SECONDS", 1)
+    headers = await account(http)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        greeting = read_until(socket, lambda item: item["type"] == "cost")[-1]
+        socket.send_bytes(FRAME)
+        for _ in range(50):  # the call's timer writes it within PROGRESS_SECONDS
+            if await _progress_written(call_id):
+                break
+            await asyncio.sleep(0.1)
+        async with get_db_session() as db:
+            row = await db.get(VoiceCall, call_id)
+        assert row.status == "active" and row.ended_at is None
+        assert row.estimated_yuan == greeting["total_yuan"] and row.usage["input_text"] == greeting["tokens"]["input_text"]
+        socket.send_json({"type": "stop"})
+        read_until(socket, lambda item: item["type"] == "ended")
+
+
+async def _progress_written(call_id):
+    from db.base import get_db_session
+    from db.models.voice import VoiceCall
+    async with get_db_session() as db:
+        return (await db.get(VoiceCall, call_id)).estimated_yuan != "0"
+
+
+async def test_an_idle_call_does_not_poll_the_database_between_fallback_scans(http, providers, app):
+    """Review 7 V3: every watcher scanned every 2 s, about 9.7 statements a second for a call nobody spoke on.
+
+    Hints wake the reads a call needs; the fallback scan runs every
+    ``updates.POLL_SECONDS`` (15 s, about 20 statements). Measured over 45 s
+    idle: 1.5 statements a second, the socket's access re-check and the
+    call's progress write included.
+    """
+    from sqlalchemy import event
+    from db.base import get_engine
+
+    statements = []
+
+    def count(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(" ".join(statement.split()[:4]))
+
+    headers = await account(http)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        socket.receive_json()
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        heard_greeting()
+        time.sleep(2)  # the first read of every watcher
+        event.listen(get_engine().sync_engine, "before_cursor_execute", count)
+        try:
+            for _ in range(10):  # 5 s of silence from the microphone
+                socket.send_bytes(FRAME)
+                time.sleep(0.5)
+        finally:
+            event.remove(get_engine().sync_engine, "before_cursor_execute", count)
+        socket.send_json({"type": "stop"})
+        read_until(socket, lambda item: item["type"] == "ended")
+    assert len(statements) <= 5, statements  # was about 48
 
 
 async def test_a_task_report_finished_during_the_call_is_told_unasked(http, providers, app, monkeypatch):

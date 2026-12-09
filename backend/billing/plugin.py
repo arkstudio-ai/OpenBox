@@ -80,6 +80,16 @@ class PartnerChatRouter:
         return partner.PartnerRoute.open(session, get_config())
 
 
+class StaleVoiceCalls:
+    """Every voice call is billed once, even one whose worker died mid-call (``voice.calls.finish_stale``)."""
+
+    name = "billing.voice_calls"
+
+    async def recover(self) -> int:
+        from voice.calls import finish_stale
+        return await finish_stale()
+
+
 class BillingPlugin:
     name = "billing"
     background_services = frozenset({"pricing"})
@@ -87,6 +97,7 @@ class BillingPlugin:
     def register(self, registry) -> None:
         from billing.image_charges import ImageChargeRecovery
         registry.add_recovery_hook(ImageChargeRecovery())
+        registry.add_recovery_hook(StaleVoiceCalls())
         registry.set_model_meter(CreditMeter())
         registry.set_file_delivery(CompletionReward())
         registry.add_answer_gate(PlanConfirmationGate())

@@ -186,6 +186,9 @@ async def test_provider_routes_two_owners_and_rejects_revoked(monkeypatch):
     ).id == "ecd-channel-a"
     with pytest.raises(PermissionError):
         await provider.get_container("ecd-channel-a", user_id="channel-owner-b")
+    # No workspace named is not "any workspace": the route and key stay hidden.
+    with pytest.raises(PermissionError):
+        await provider.get_container("ecd-channel-a")
 
     await cloud_desktop_repo.update(one["id"], tunnel_state="revoked")
     with pytest.raises(DesktopNotReady):

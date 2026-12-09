@@ -57,8 +57,10 @@ def _cap_images(messages: list[dict]) -> list[dict]:
     return messages
 
 
-#: asset_id -> data URI. Asset content is immutable, so this never goes stale;
-#: bounded because a long computer-use session mints an asset per action.
+#: asset_id -> data URI, or "" for an image that cannot be inlined (larger than
+#: _FETCH_MAX_BYTES, or not decodable), so later steps do not download it
+#: again. Asset content is immutable, so this never goes stale; bounded
+#: because a long computer-use session mints an asset per action.
 _IMAGE_CACHE: dict[str, str] = {}
 
 _IMAGE_CACHE_MAX = 64
@@ -94,6 +96,27 @@ _INLINE_IMAGE_MAX_BYTES = 12 * 1024 * 1024
 _INLINE_JPEG_QUALITIES = (90, 80, 70, 60, 50, 40)
 
 _GENERATED_PREVIEW_BYTES = 384 * 1024
+
+#: Bytes read for one image at most. An attachment can be a 1 GB upload; a
+#: larger source is reported as unavailable without being downloaded. Re-encoding
+#: brings sources a few times the inline limit under it.
+_FETCH_MAX_BYTES = 32 * 1024 * 1024
+
+
+async def _read_capped(resp, limit: int) -> bytes | None:
+    """The response body, or None once it is known to exceed ``limit`` bytes."""
+    try:
+        declared = int(resp.headers.get("content-length", ""))
+    except ValueError:
+        declared = None
+    if declared is not None and declared > limit:
+        return None
+    body = bytearray()
+    async for chunk in resp.aiter_bytes():
+        body += chunk
+        if len(body) > limit:
+            return None
+    return bytes(body)
 
 
 def _fit_inline_image(data: bytes, mime: str, *, preview: bool = False) -> tuple[bytes, str] | None:
@@ -197,19 +220,24 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
             oss = get_oss()
 
             async def fetch(key: str, ref: dict) -> tuple[str, str | None]:
+                # None retries on the next step; "" is remembered as unavailable.
                 try:
                     url = oss.presign_get(ref["key"], expires_sec=300)
                     async with httpx.AsyncClient(timeout=30) as client:
-                        resp = await client.get(url)
-                    if resp.status_code != 200:
-                        log.warning(f"image {ref['asset_id']} fetch: HTTP {resp.status_code}")
-                        return key, None
-                    fitted = await _asyncio.to_thread(_fit_inline_image, resp.content, ref["mime"],
+                        async with client.stream("GET", url) as resp:
+                            if resp.status_code != 200:
+                                log.warning(f"image {ref['asset_id']} fetch: HTTP {resp.status_code}")
+                                return key, None
+                            content = await _read_capped(resp, _FETCH_MAX_BYTES)
+                    if content is None:
+                        log.warning(f"image {ref['asset_id']} dropped: over {_FETCH_MAX_BYTES} bytes")
+                        return key, ""
+                    fitted = await _asyncio.to_thread(_fit_inline_image, content, ref["mime"],
                                                       preview=key != ref["asset_id"])
                     if fitted is None:
-                        log.warning(f"image {ref['asset_id']} dropped: {len(resp.content)} bytes "
+                        log.warning(f"image {ref['asset_id']} dropped: {len(content)} bytes "
                                     "and could not be compressed under the inline limit")
-                        return key, None
+                        return key, ""
                     data, mime = fitted
                     encoded = base64.b64encode(data).decode()
                     return key, f"data:{mime};base64,{encoded}"
@@ -218,7 +246,7 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
                     return key, None
 
             for asset_id, uri in await _asyncio.gather(*(fetch(k, r) for k, r in refs.items())):
-                if uri:
+                if uri is not None:
                     _IMAGE_CACHE[asset_id] = uri
         except Exception as e:
             log.warning(f"image resolution unavailable: {e}")

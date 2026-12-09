@@ -24,7 +24,9 @@ class ContainerInfo(BaseModel):
     created_at: datetime
     host: str = "localhost"
     port: int | None = None
-    api_key: str | None = None
+    #: The Action Server's service key, for server-side relays only. Excluded
+    #: from every serialisation, so no container response carries it.
+    api_key: str | None = Field(default=None, exclude=True)
 
 
 class ContainerListResponse(BaseModel):

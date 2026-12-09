@@ -118,6 +118,53 @@ def _noise_png(size: int) -> bytes:
     return out.getvalue()
 
 
+@pytest.mark.asyncio
+async def test_images_over_the_fetch_limit_are_neither_downloaded_whole_nor_fetched_again(monkeypatch):
+    """An attachment can be a 1 GB upload. Its bytes must not cross on every step."""
+    import base64
+    from types import SimpleNamespace
+
+    import httpx
+
+    from agent.context import image_window
+    from core import oss
+
+    small = _noise_png(32)
+    limit, chunk = image_window._FETCH_MAX_BYTES, 1024 * 1024
+    pulled = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(2 * limit // chunk):
+                pulled.append(chunk)
+                yield bytes(chunk)
+
+    def serve(request):
+        name = request.url.path.rsplit("/", 1)[-1]
+        if name == "small.png":
+            pulled.append(len(small))
+            return httpx.Response(200, content=small)
+        # One object states its size up front; the other streams without Content-Length.
+        headers = {"content-length": str(2 * limit)} if name == "declared.png" else {}
+        return httpx.Response(200, headers=headers, stream=Body())
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(serve), **kw))
+    monkeypatch.setattr(oss, "get_oss", lambda: SimpleNamespace(
+        presign_get=lambda key, **_kw: f"https://asset.test/{key}"))
+    monkeypatch.setattr(image_window, "_IMAGE_CACHE", {})
+    refs = [{"asset_id": name, "key": f"assets/u/{name}.png", "mime": "image/png"}
+            for name in ("small", "declared", "chunked")]
+    per_step = []
+    for _ in range(2):
+        pulled.clear()
+        [message] = await image_window.resolve_images([{"role": "user", "content": "look", "_images": list(refs)}])
+        per_step.append(sum(pulled))
+        assert message["_images"] == ["data:image/png;base64," + base64.b64encode(small).decode()]
+        assert "[2 images could not be loaded" in message["content"]
+    assert per_step == [len(small) + limit + chunk, 0]
+
+
 def test_small_image_is_inlined_untouched() -> None:
     from agent.context import image_window
 

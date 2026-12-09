@@ -421,6 +421,91 @@ async def test_unchanged_skill_archive_is_byte_for_byte_deterministic(server):
     assert first.body == second.body
 
 
+# --- installs run their commands off the event loop ---------------------------
+
+def _stub_git(tmp_path, monkeypatch, body: str) -> Path:
+    """Put a ``git`` on PATH that runs ``body`` with ``$dest`` set to the clone target."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    git = bin_dir / "git"
+    git.write_text("#!/bin/sh\nfor dest; do :; done\n" + body)
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return bin_dir
+
+
+async def _longest_loop_stall(work):
+    """Await ``work`` while a 20 ms ticker measures the longest gap between its ticks."""
+    import asyncio
+    import time
+
+    gaps = []
+
+    async def ticker():
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    tick = asyncio.create_task(ticker())
+    await asyncio.sleep(0.1)
+    try:
+        result = await work
+        await asyncio.sleep(0.1)  # Let the ticker record a stall that just ended.
+    finally:
+        tick.cancel()
+    return result, max(gaps)
+
+
+@pytest.mark.asyncio
+async def test_git_install_and_install_sh_leave_the_event_loop_serving(server, tmp_path, monkeypatch):
+    """subprocess.run stalled /alive and every streaming command for the whole clone and install.sh."""
+    _stub_git(tmp_path, monkeypatch, (
+        "sleep 1\nmkdir -p \"$dest\"\n"
+        "printf -- '---\\nname: slow\\ndescription: d\\n---\\nbody\\n' > \"$dest/SKILL.md\"\n"
+        "printf 'sleep 1\\necho installed\\n' > \"$dest/install.sh\"\n"
+    ))
+    request = server["InstallSkillRequest"](url="https://example.invalid/slow.git")
+
+    installed, stall = await _longest_loop_stall(server["install_skill"](request))
+
+    assert installed["name"] == "slow" and "installed" in installed["install_log"]
+    assert stall < 0.5, f"event loop stalled {stall:.2f}s"
+
+
+@pytest.mark.asyncio
+async def test_a_clone_past_its_timeout_is_killed_with_its_children(server, tmp_path, monkeypatch):
+    import asyncio
+
+    pids = tmp_path / "pids"
+    _stub_git(tmp_path, monkeypatch, f"sleep 30 &\necho $$ $! > {pids}\nwait\n")
+    server["_SKILL_CLONE_TIMEOUT"] = 0.5
+    request = server["InstallSkillRequest"](url="https://example.invalid/hangs.git")
+
+    with pytest.raises(HTTPException) as refused:
+        await asyncio.wait_for(server["install_skill"](request), timeout=10)
+
+    assert refused.value.status_code == 504
+    alive = [int(pid) for pid in pids.read_text().split()]
+    for _ in range(100):
+        alive = [pid for pid in alive if _running(pid)]
+        if not alive:
+            break
+        await asyncio.sleep(0.05)
+    assert alive == [], "the clone or its child outlived the timeout"
+    assert not list(server["_test_skills_dir"].iterdir())
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 # --- MCP subprocess environment ---------------------------------------------
 
 def test_mcp_env_denylist_covers_the_server_api_key(server):
@@ -431,6 +516,48 @@ def test_mcp_env_denylist_covers_the_server_api_key(server):
     assert "ANTHROPIC_AUTH_TOKEN" in denylist
     assert "OPENAI_API_KEY" in denylist
     assert "ALIBABA_CLOUD_ACCESS_KEY_SECRET" in denylist
+
+
+# --- MCP tool call deadline ---------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_tool_call_that_never_answers_ends_at_the_server_deadline(server):
+    """The call itself had no bound: the desktop held the session after the backend gave up."""
+    import asyncio
+    import time
+    from contextlib import asynccontextmanager
+
+    manager = server["ContainerMcpManager"]()
+    manager.add_server("stuck", {"type": "remote", "url": "http://mcp.invalid", "timeout": 0.2})
+    manager._servers["stuck"] = {"status": "connected", "error": None}
+    closed = []
+
+    class Silent:
+        async def call_tool(self, name, arguments):
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def session(name):
+        try:
+            yield Silent()
+        finally:
+            closed.append(name)
+
+    manager._session = session
+    server["mcp_manager"] = manager
+    started = time.monotonic()
+    result = await asyncio.wait_for(
+        server["call_mcp_tool"]("stuck", "search", server["CallMcpToolRequest"]()), timeout=3)
+
+    assert time.monotonic() - started < 1.5
+    assert result["isError"] and "timed out" in result["content"][0]["text"]
+    assert closed == ["stuck"]
+
+
+def test_the_desktop_call_deadline_ends_before_the_backend_budget(server):
+    from sandbox.client import MCP_CALL_TIMEOUT_SECONDS
+
+    assert server["ContainerMcpManager"].CALL_DEADLINE_CEILING < MCP_CALL_TIMEOUT_SECONDS
 
 
 # --- MCP SDK field-name compatibility -----------------------------------------

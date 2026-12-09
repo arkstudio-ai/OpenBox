@@ -42,7 +42,7 @@ async def metered(key: str) -> bool:
 @asynccontextmanager
 async def admit(user_workspace: str, session: str | None, price: media.MediaQuote, step: str, *,
                 user: str, already_admitted: bool = False):
-    """Hold ``price`` while the body calls the provider; yields the key the body's ``settle(hold=...)`` consumes.
+    """Hold ``price`` while the body calls the provider; yields the ``media.Hold`` the body's ``settle(hold=...)`` consumes.
 
     No billing lock is held across the provider call (``media.hold_call``).
     ``already_admitted`` settles an output an earlier attempt already produced, without a new admission.

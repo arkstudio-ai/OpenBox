@@ -10,12 +10,11 @@ ValueError to HTTP 400, the tool prints it verbatim).
 """
 from __future__ import annotations
 
-import ipaddress
-import socket
-from urllib.parse import urlparse
+import httpx
 
 from core.log import create_logger
-from cron.types import CronJobCreate, CronJobUpdate, CronSchedule
+from core.public_address import PrivateAddressError, require_public_url, url_target
+from cron.types import CronDeliveryConfig, CronJobCreate, CronJobUpdate, CronSchedule
 
 log = create_logger("cron.validation")
 
@@ -41,6 +40,7 @@ def validate_create_fields(create: CronJobCreate) -> None:
 async def validate_create(user_id: str, create: CronJobCreate) -> None:
     from core.config import get_config
     validate_create_fields(create)
+    await _check_webhook_lookup(create.delivery)
     config = get_config()
     await _check_project(user_id, create.project_id)
     if create.session_id:
@@ -72,6 +72,7 @@ def validate_update_fields(patch: CronJobUpdate) -> None:
 
 async def validate_update(user_id: str, job_id: str, patch: CronJobUpdate) -> None:
     validate_update_fields(patch)
+    await _check_webhook_lookup(patch.delivery)
 
 
 async def ensure_not_cron_session(session_id: str) -> None:
@@ -131,7 +132,12 @@ def validate_template(template: dict | None) -> None:
 
 
 def validate_delivery(delivery: dict | None) -> None:
-    """Delivery config must be one we can actually honor."""
+    """Delivery config must be one we can actually honor.
+
+    No DNS lookup here: this also runs inside a locked transaction (durable
+    schedule commands). ``validate_create``/``validate_update`` resolve a
+    webhook's host afterwards with ``check_webhook_url``.
+    """
     if not delivery:
         return
     mode = delivery.get("mode", "none")
@@ -141,55 +147,37 @@ def validate_delivery(delivery: dict | None) -> None:
         url = delivery.get("webhook_url")
         if not url:
             raise ValueError("Webhook delivery requires webhook_url")
-        check_webhook_url(url)
+        try:
+            url_target(url)
+        except (PrivateAddressError, httpx.InvalidURL) as exc:
+            raise ValueError(f"Webhook URL is not allowed: {exc}") from exc
         return
     if mode == "channel":
         raise ValueError("Channel delivery is not implemented yet; use webhook or none")
     raise ValueError(f"Unknown delivery mode: {mode}")
 
 
-def check_webhook_url(url: str) -> None:
+async def check_webhook_url(url: str) -> None:
     """Refuse webhook targets inside our own network (SSRF).
 
     The backend, Redis, Postgres, and the Wuying tunnel all listen on
     loopback/private addresses; a user-supplied webhook must never be able to
-    reach them. Hostnames are resolved so DNS names for private IPs are caught
-    too. Unresolvable hosts are allowed through — they fail at delivery time
-    without touching anything internal.
+    reach them. The host name is resolved, so a name for a private address is
+    refused when the job is saved; an unresolvable one is allowed through.
+    Delivery checks again when it sends (cron.delivery), since the name may
+    later resolve elsewhere.
     """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("Webhook URL must use http or https")
-    host = parsed.hostname
-    if not host:
-        raise ValueError("Webhook URL has no host")
-
-    if host.lower() in ("localhost",) or host.lower().endswith(".localhost"):
-        raise ValueError("Webhook URL must not target the local machine")
-
-    candidates: list[str] = []
     try:
-        candidates.append(str(ipaddress.ip_address(host)))
-    except ValueError:
-        try:
-            infos = socket.getaddrinfo(host, None)
-            candidates.extend(info[4][0] for info in infos)
-        except OSError:
-            return  # unresolvable now; delivery will fail harmlessly later
+        await require_public_url(url)
+    except (PrivateAddressError, httpx.InvalidURL) as exc:
+        raise ValueError(f"Webhook URL is not allowed: {exc}") from exc
+    except OSError:
+        return  # Unresolvable now.
 
-    from core.public_address import is_public_address
 
-    for addr in candidates:
-        try:
-            ipaddress.ip_address(addr)
-        except ValueError:
-            continue
-        # Only globally routable unicast: this also refuses the 100.64.0.0/10
-        # shared range that holds the cloud metadata service (100.100.100.200).
-        if not is_public_address(addr):
-            raise ValueError(
-                "Webhook URL resolves to a private or local address, which is not allowed"
-            )
+async def _check_webhook_lookup(delivery: CronDeliveryConfig | None) -> None:
+    if delivery is not None and delivery.mode == "webhook" and delivery.webhook_url:
+        await check_webhook_url(delivery.webhook_url)
 
 
 # ---------------------------------------------------------------------------

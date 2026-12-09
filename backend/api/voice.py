@@ -9,6 +9,7 @@ import dataclasses
 import json
 import time
 from decimal import Decimal
+from uuid import uuid4
 from contextlib import aclosing, suppress
 
 import anyio
@@ -16,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from pydantic import BaseModel, Field
 
 from auth.middleware import get_current_user, is_auth_enabled
-from billing.media import settle_voice_call, voice_credit_room
+from billing.media import admit_voice_call, settle_voice_call
 from billing.service import BillingError
 from auth.socket_access import SocketAccess
 from auth.ticket import consume_ticket
@@ -30,7 +31,7 @@ from voice.progress import Progress, RoomProgress
 from voice.control_notes import ControlWatcher
 from voice.reports import ReportWatcher
 from voice.room import RoomWatcher
-from voice.updates import CallUpdates
+from voice.updates import CallUpdates, fallback_seconds
 from voice.provider import RealtimeProvider
 
 log = create_logger("api.voice")
@@ -77,16 +78,17 @@ async def voice_websocket(websocket: WebSocket, ticket: str = Query(default=""))
     workspace_id, main_id = await main_session(access.user_id, access.workspace_id)
     if not workspace_id or not main_id:
         return await _close(websocket, 4404 if workspace_id else 4003)
-    if not await calls.acquire_lock(access.user_id):
+    lock = uuid4().hex
+    if not await calls.acquire_lock(access.user_id, lock):
         return await _close(websocket, 4009)
     try:
         try:
-            await _call(websocket, access, config, workspace_id, main_id)
+            await _call(websocket, access, config, workspace_id, main_id, lock)
         except BillingError:
             return await _close(websocket, 4029)  # out of credits (docs/VOICE_CALL_SPEC.md §5.5)
     finally:
         with anyio.CancelScope(shield=True):
-            await calls.release_lock(access.user_id)
+            await calls.release_lock(access.user_id, lock)
 
 
 class VoiceChoice(BaseModel):
@@ -125,11 +127,10 @@ async def choose_voice(body: VoiceChoice, current_user: dict = Depends(get_curre
         raise HTTPException(422, {"code": "VOICE_UNKNOWN", "message": "Pick one of the listed voices"})
 
 
-async def _call(websocket, access, config, workspace_id, main_id):
+async def _call(websocket, access, config, workspace_id, main_id, lock):
     """Start and meter one admitted call."""
     from core.device_locale import for_user, mobile_request_locale
     from core.config import PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
-    from db.base import get_db_session
 
     user_id = access.user_id
     locale = await for_user(user_id, mobile_request_locale.get())
@@ -140,10 +141,13 @@ async def _call(websocket, access, config, workspace_id, main_id):
     choice = await voices.user_selection(user_id, config)
     config = config.model_copy(update={"model": choice["model"], "voice": choice["selected"]})
     prices = call_prices(config.model)
-    async with get_db_session() as db:
-        room = await voice_credit_room(workspace_id, db=db)
-        call_id = await calls.create_call(user_id=user_id, workspace_id=workspace_id, main_session_id=main_id,
-                                          client=access.client or "web", model=config.model, voice=config.voice, db=db)
+
+    async def open_call(db):
+        return await calls.create_call(user_id=user_id, workspace_id=workspace_id, main_session_id=main_id,
+                                       client=access.client or "web", model=config.model, voice=config.voice, db=db)
+    # The call's spend is reserved as it goes, so every other paid admission of the workspace sees it.
+    call_id, credit = await admit_voice_call(workspace_id, user_id=user_id, session_id=main_id, model=config.model,
+                                             open_call=open_call)
     provider = provider_factory(config, debug=config.debug_transcripts)
     context = asyncio.create_task(prompt.front_context(user_id=user_id, workspace_id=workspace_id,
                                                        main_session_id=main_id))
@@ -161,6 +165,7 @@ async def _call(websocket, access, config, workspace_id, main_id):
             await provider.close()
             await calls.finish_call(call_id, status="failed", end_reason="error", duration_seconds=0, turns=0,
                                     snapshot=CallMeter(prices.rates, price_date=prices.date).snapshot())
+            await credit.release()
             await _send(websocket, events.error("provider_unavailable", lang))
             await _close(websocket, 1011)
         if not isinstance(exc, Exception):
@@ -293,12 +298,13 @@ async def _call(websocket, access, config, workspace_id, main_id):
                 from voice.view_context import session_hint
                 bridge.scope = dataclasses.replace(bridge.scope,
                     viewed_session_id=session_hint(payload.get("session_id")))
-                focused = await task_of_session(bridge.scope.viewed_session_id, user_id)
+                focused = await task_of_session(bridge.scope.viewed_session_id, user_id, workspace_id)
                 if focused is not None:
                     bridge.set_focus_task(focused)
             elif kind == "room":
                 # The task card's 盯现场 switch (VOICE_SEAM_PLAN §12.5): bind the call to that task's room, or leave.
-                target = await task_by_id(payload.get("task_id"), user_id) if payload.get("task_id") else None
+                target = (await task_by_id(payload.get("task_id"), user_id, workspace_id)
+                          if payload.get("task_id") else None)
                 if target is not None:
                     await bridge.enter_room(target)
                 elif not payload.get("task_id"):
@@ -329,14 +335,22 @@ async def _call(websocket, access, config, workspace_id, main_id):
             except GONE:
                 raise CallEnded("network", close=None) from None
 
+    async def record_progress(duration, snapshot):
+        try:
+            await calls.record_progress(call_id, duration_seconds=duration, snapshot=snapshot)
+        except Exception as exc:  # the next one carries it; a call is closed only after STALE_SECONDS without any
+            log.warning("voice call=%s progress not recorded error=%s", call_id, type(exc).__name__)
+
     async def timers():
-        beat = renew = started
+        beat = renew = progress = started
         while True:
             await asyncio.sleep(1)
             now = time.monotonic()
             # Calls have no duration cap; only the available credits can end one here.
-            spent = room is not None and Decimal(bridge.meter.snapshot()["total_yuan"]) >= room
-            if spent:
+            spent = Decimal(bridge.meter.snapshot()["total_yuan"])
+            if credit.due(spent, now):
+                await _complete(credit.top_up(spent, now))
+            if credit.exhausted(spent):
                 await bridge.begin_limit("credits", now - started)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(bridge.limit_done.wait(), LIMIT_WAIT_SECONDS)
@@ -347,7 +361,12 @@ async def _call(websocket, access, config, workspace_id, main_id):
                 bridge.emit(events.heartbeat(now - started))
             if now - renew >= LOCK_RENEW_SECONDS:
                 renew = now
-                await calls.renew_lock(user_id)
+                if not await calls.renew_lock(user_id, lock):
+                    log.warning("voice call=%s lock lapsed and another call of the user holds it", call_id)
+            if now - progress >= calls.PROGRESS_SECONDS:
+                # What a dead worker's call is billed from (voice.calls.finish_stale).
+                progress = now
+                await _complete(record_progress(now - started, bridge.meter.snapshot()))
             await bridge.refresh_room_progress()
             await bridge.fill_idle()
 
@@ -378,7 +397,7 @@ async def _call(websocket, access, config, workspace_id, main_id):
         failures, initialized = 0, False
         while True:
             try:
-                await asyncio.wait_for(updates.cards.wait(), cards.POLL_SECONDS)
+                await asyncio.wait_for(updates.cards.wait(), fallback_seconds(failures))
             except TimeoutError:
                 pass
             updates.cards.clear()
@@ -452,7 +471,7 @@ async def _call(websocket, access, config, workspace_id, main_id):
             duration = (stopped or time.monotonic()) - started if answered else 0.0
             await _end(websocket, bridge, provider, ending, call_id=call_id, user_id=user_id, lang=lang,
                        client=access.client or "web", duration=duration, workspace_id=workspace_id,
-                       main_id=main_id, model=config.model)
+                       main_id=main_id, model=config.model, credit=credit)
             if bridge.spoken.user_lines():  # what this call was about, for the next greeting (background)
                 summary.save_after_call(call_id, bridge.spoken.render(bridge.keeper.covered), bridge.keeper.summary)
 
@@ -501,8 +520,8 @@ def _ending(task: asyncio.Task, call_id: str) -> CallEnded:
     return CallEnded("error", close=1011, error="internal")
 
 
-async def task_by_id(task_id, user_id: str) -> dict | None:
-    """The user's own task by id, as a room binding; None for anything else."""
+async def task_by_id(task_id, user_id: str, workspace_id: str) -> dict | None:
+    """The user's own task of the call's workspace by id, as a room binding; None for anything else."""
     if not isinstance(task_id, str) or not task_id:
         return None
     from sqlalchemy import select
@@ -512,6 +531,7 @@ async def task_by_id(task_id, user_id: str) -> dict | None:
         async with get_db_session() as db:
             task = await db.scalar(select(AssistantTask).where(AssistantTask.id == task_id,
                                                                 AssistantTask.user_id == user_id,
+                                                                AssistantTask.workspace_id == workspace_id,
                                                                 AssistantTask.archived_at.is_(None)))
     except Exception as exc:
         log.warning("voice room lookup failed task=%s error=%s", task_id, type(exc).__name__)
@@ -519,8 +539,8 @@ async def task_by_id(task_id, user_id: str) -> dict | None:
     return {"task_id": task.id, "title": task.title, "session_id": task.execution_session_id} if task else None
 
 
-async def task_of_session(session_id: str | None, user_id: str) -> dict | None:
-    """The task whose room the user is looking at, if that page is a task's execution page."""
+async def task_of_session(session_id: str | None, user_id: str, workspace_id: str) -> dict | None:
+    """The task whose room the user is looking at, if that page is a task's execution page in this workspace."""
     if not session_id:
         return None
     from sqlalchemy import select
@@ -529,7 +549,8 @@ async def task_of_session(session_id: str | None, user_id: str) -> dict | None:
     try:
         async with get_db_session() as db:
             task = await db.scalar(select(AssistantTask).where(AssistantTask.execution_session_id == session_id,
-                                                                AssistantTask.user_id == user_id))
+                                                                AssistantTask.user_id == user_id,
+                                                                AssistantTask.workspace_id == workspace_id))
     except Exception as exc:  # a hint, never a reason to drop the call
         log.warning("voice focus lookup failed session=%s error=%s", session_id, type(exc).__name__)
         return None
@@ -537,7 +558,7 @@ async def task_of_session(session_id: str | None, user_id: str) -> dict | None:
 
 
 async def _end(websocket, bridge, provider, ending: CallEnded, *, call_id, user_id, lang, client, duration,
-               workspace_id, main_id, model):
+               workspace_id, main_id, model, credit):
     """Record and bill the call, then tell a connected client: error (if any), the final cost, ended, close."""
     pending = len(bridge.pending_calls)
     await bridge.close()
@@ -560,9 +581,10 @@ async def _end(websocket, bridge, provider, ending: CallEnded, *, call_id, user_
     try:
         # One usage row per call, keyed on it: the provider's usage at the billing catalogue's prices.
         await settle_voice_call(call_id=call_id, workspace_id=workspace_id, user_id=user_id, session_id=main_id,
-                                model_id=model, snapshot=snapshot, duration_sec=duration)
+                                model_id=model, snapshot=snapshot, duration_sec=duration, hold=credit.hold)
     except Exception as exc:  # the call is over either way; an unbilled call is in the log and in voice_calls
         log.error("voice call=%s not billed error=%s", call_id, type(exc).__name__)
+    await credit.release()  # left only when settlement failed
     log.info("voice call=%s user=%s client=%s duration=%.1fs turns=%s pending=%s tokens=%s yuan=%s end=%s "
              "close=%s connect=%s recoveries=%s", call_id, user_id, client, duration, len(bridge.refs), pending,
              snapshot["tokens"], snapshot["total_yuan"], ending.reason, ending.close,
@@ -575,6 +597,20 @@ async def _end(websocket, bridge, provider, ending: CallEnded, *, call_id, user_
     await _send(websocket, events.ended(ending.reason, duration_seconds=duration, pending_turns=pending,
                                         cost_snapshot=snapshot))
     await _close(websocket, ending.close)
+
+
+async def _complete(write) -> None:
+    """Await a bounded database write to its end even when the pump awaiting it is cancelled.
+
+    Cancelling an in-flight SQLite transaction can leave it holding the lock
+    while hang-up writes the bill.
+    """
+    writing = asyncio.ensure_future(write)
+    try:
+        await asyncio.shield(writing)
+    except asyncio.CancelledError:
+        await asyncio.gather(writing, return_exceptions=True)
+        raise
 
 
 async def _send(websocket, event: dict) -> None:

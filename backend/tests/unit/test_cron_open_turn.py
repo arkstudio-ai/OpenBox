@@ -155,9 +155,13 @@ async def test_a_session_broken_before_this_fix_recovers_on_the_next_message(sta
 
     async def no_gate(*args, **kwargs):
         return True
+
+    async def unblocked(*args, **kwargs):
+        return False
     with monkeypatch.context() as earlier_release:
         earlier_release.setattr(runtime, "turn_closed_locked", no_gate)
-        assert await injector._do_inject("cr1", JOB, "Daily report: all green.", "s1", "u1")
+        earlier_release.setattr(runtime, "admission_blocked_locked", unblocked)
+        assert await injector.flush_pending_cron_results("s1", "u1") == 1
 
     await q.reply(card, [["Yes"]], "u1")
     generation = await apply_answers("s1", "u1")
@@ -171,3 +175,123 @@ async def test_a_session_broken_before_this_fix_recovers_on_the_next_message(sta
     await create_user_message("s1", "Try again", user_id="u1")
     assert await harness.loop.run_loop("s1", "u1") is not None
     assert len(harness.calls) == 2 and (await read(Session, "s1")).status == "idle"
+
+
+# Review 7 (docs/plans/v2-review7-fixes.md, Q1): whatever ends the wait appends what
+# waited for the turn, in queue order, and a newer result never overtakes a queued one.
+
+
+async def _cron_order():
+    async with database.get_db_session() as db:
+        return list((await db.scalars(select(Message.client_message_id).where(
+            Message.session_id == "s1", Message.client_message_id.like("cron:%")).order_by(Message.id))).all())
+
+
+async def test_stop_on_a_waiting_card_appends_the_result_queued_behind_it(state, loop_with_question):
+    from api.sessions import stop_session
+    from cron.injector import try_inject_result
+    from session.session import get_session
+    await _ask(loop_with_question)
+    await _cron_result("cr1")
+    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+
+    await stop_session(await get_session("s1", user_id="u1"), "u1")
+
+    assert (await read(Session, "s1")).status == "idle"
+    assert (await read(CronRun, "cr1")).injected
+    assert await _transcript() == ["user", "assistant", "cron user", "cron assistant"]
+    # The next result follows it.
+    await _cron_result("cr2")
+    assert await try_inject_result("cr2", JOB, "Daily report 2.") is True
+    assert await _cron_order() == ["cron:cr1", "cron:cr2"]
+
+
+async def test_a_newer_result_never_overtakes_one_still_queued(state):
+    """A result left queued (by an earlier release, or a failed append) goes before the one that arrives."""
+    from cron.injector import try_inject_result
+    await create_user_message("s1", "Work", user_id="u1")
+    await _cron_result("cr1")
+    await _cron_result("cr2")
+
+    assert await try_inject_result("cr2", JOB, "Daily report 2.") is True
+
+    assert (await read(CronRun, "cr1")).injected
+    assert await _cron_order() == ["cron:cr1", "cron:cr2"]
+
+
+async def test_a_failed_append_keeps_the_newer_results_behind_it(state, monkeypatch):
+    from cron import injector
+    await create_user_message("s1", "Work", user_id="u1")
+    await _cron_result("cr1")
+    await _cron_result("cr2")
+    commit = injector._commit_injection
+
+    async def first_unavailable(*args, **kwargs):
+        if injector._injection_run.get() == "cr1":
+            raise RuntimeError("database unavailable")
+        return await commit(*args, **kwargs)
+    monkeypatch.setattr(injector, "_commit_injection", first_unavailable)
+    assert await injector.try_inject_result("cr2", JOB, "Daily report 2.") is False
+    assert not (await read(CronRun, "cr1")).injected and not (await read(CronRun, "cr2")).injected
+
+    monkeypatch.setattr(injector, "_commit_injection", commit)
+    assert await injector.flush_pending_cron_results("s1", "u1") == 2
+    assert await _cron_order() == ["cron:cr1", "cron:cr2"]
+
+
+async def test_a_card_that_expires_appends_the_result_queued_behind_it(state, loop_with_question):
+    from cron.injector import try_inject_result
+    from db.models.question import QuestionCheckpoint
+    from question.continuation import expire_questions
+    card = await _ask(loop_with_question)
+    await _cron_result("cr1")
+    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    async with database.get_db_session() as db:
+        await db.execute(update(QuestionCheckpoint).where(QuestionCheckpoint.id == card).values(
+            expires_at=runtime.now() - timedelta(seconds=1)))
+
+    await expire_questions()
+
+    assert (await read(Session, "s1")).status == "idle"
+    assert (await read(CronRun, "cr1")).injected
+    assert await _transcript() == ["user", "assistant", "cron user", "cron assistant"]
+
+
+async def test_an_answer_whose_continuation_fails_appends_the_result_queued_behind_its_card(
+        state, loop_with_question, monkeypatch):
+    from cron.injector import try_inject_result
+    from question import continuation
+    card = await _ask(loop_with_question)
+    await _cron_result("cr1")
+    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    await q.reply(card, [["Yes"]], "u1")
+    generation = (await read(continuation.SessionExecution, "s1")).generation
+
+    async def lost(*args, **kwargs):
+        raise ValueError("Question checkpoint lost its tool call")
+    monkeypatch.setattr(continuation, "apply_answers", lost)
+    await continuation.QuestionContinuationWorker()._resume_candidate("s1", "u1", generation)
+
+    assert (await read(Session, "s1")).status == "error"
+    assert (await read(CronRun, "cr1")).injected
+
+
+async def test_a_result_queued_behind_a_run_that_died_is_appended_when_recovery_ends_its_turn(state):
+    from agent.driver import reserve_run
+    from agent.recovery_service import recover_agent_work_once
+    from cron.injector import try_inject_result
+    await create_user_message("s1", "Work", user_id="u1")
+    lease = await reserve_run("s1", "u1")
+    await lease.stop_monitor()
+    assert await runtime.start_run("s1", "u1", driver_lease=lease) is not None
+    await _cron_result("cr1")
+    assert await try_inject_result("cr1", JOB, "Daily report: all green.") is False
+    # The process running it stops; its lease lapses.
+    async with database.get_db_session() as db:
+        await db.execute(update(AgentDriverState).where(AgentDriverState.session_id == "s1").values(
+            lease_expires_at=runtime.now() - timedelta(seconds=1)))
+
+    await recover_agent_work_once()
+
+    assert (await read(Session, "s1")).status == "error"
+    assert (await read(CronRun, "cr1")).injected

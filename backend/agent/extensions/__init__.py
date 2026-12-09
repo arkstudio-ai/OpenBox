@@ -21,7 +21,7 @@ from .contracts import (
     SessionKindPolicy, SessionStepPolicy, SessionTransactionPolicy, Settlement,
     SettlementParticipant, StageSummary, StepRefused, StoppedReply, TimingPort, ToolBody,
     ToolCall, ToolCatalog, ToolHook, ToolPack, TransientText,
-    TurnBudget, TurnHook, TurnInputRefused, TurnObserver, UnhandledClaim,
+    TurnBudget, TurnClosed, TurnHook, TurnInputRefused, TurnObserver, UnhandledClaim,
     VerifiesAdmissionReceipt, current_turn_budget,
 )
 from .defaults import NULL_CALL_WRAPPER, NULL_RECORDER, _NullCallWrapper

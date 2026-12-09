@@ -6,7 +6,7 @@ from typing import Any, Mapping
 from core.log import create_logger
 from .contracts import (
     ChatRoute, HoldPoint, Outcome, REFUSALS, RecoveryPhase, Refusal, RunFinished,
-    StepRefused, StoppedReply, TurnInputRefused, UnhandledClaim,
+    StepRefused, StoppedReply, TurnClosed, TurnInputRefused, UnhandledClaim,
 )
 from .registry import dispatcher, extensions
 from .validation import _defining, _label
@@ -176,7 +176,7 @@ async def run_stopping(session_id: str, user_id: str) -> None:
 
 
 @dispatcher("open")
-async def observe(fact: RunFinished) -> None:
+async def observe(fact: RunFinished | TurnClosed) -> None:
     """observe: tell every turn hook a fact that is already durable; a failure is logged, never raised.
 
     A run's end stands whatever a notice does: a notice that cannot be sent

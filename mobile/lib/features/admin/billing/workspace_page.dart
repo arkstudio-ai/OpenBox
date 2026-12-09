@@ -404,13 +404,18 @@ class _WorkspaceState extends AdminLoadState<AdminRecord, AdminWorkspacePage> {
           ),
         ),
       ),
+    // One row per meter and status: the video and GPT meters can share a
+    // status, so the meter tells their tiles apart.
     for (final row in usage.records('items'))
       AdminRecordTile(
-        title: adminLabel(
-          i18n,
-          'admin-billing:usageStatus',
-          row.string('status'),
-        ),
+        title: [
+          adminLabel(
+            i18n,
+            'admin-billing:workspace.usage.meters',
+            row.string('meter'),
+          ),
+          adminLabel(i18n, 'admin-billing:usageStatus', row.string('status')),
+        ].join(' · '),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -425,7 +430,11 @@ class _WorkspaceState extends AdminLoadState<AdminRecord, AdminWorkspacePage> {
               row.integer('total_tokens').toString(),
             ),
             AdminField(
-              i18n.t('admin-billing:workspace.usage.credits'),
+              i18n.t(
+                row.string('meter') == 'gpt'
+                    ? 'admin-billing:workspace.usage.usdEquivalent'
+                    : 'admin-billing:workspace.usage.credits',
+              ),
               row.string('credits', '—'),
             ),
           ],

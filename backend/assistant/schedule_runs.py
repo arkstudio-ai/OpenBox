@@ -123,6 +123,16 @@ async def close_abandoned_runs(*, now=None):
     return closed
 
 
+def _reschedule_locked(job, now):
+    """Move a schedule past a slot it will not run; a one-shot ends."""
+    schedule = schedule_from_dict(job.schedule)
+    job.next_run_at = apply_stagger(compute_next_run_at(schedule, now), schedule, job.id) if schedule else None
+    if job.next_run_at is None:
+        job.enabled = False
+        job.revision += 1
+    job.updated_at = now
+
+
 async def _dispatch_one(job_id, *, now):
     published = receipt = None
     async with get_db_session() as db:
@@ -141,24 +151,22 @@ async def _dispatch_one(job_id, *, now):
         due = as_aware_utc(job.next_run_at)
         if not job.enabled or job.running_at is not None or due is None or due > now:
             return False
+        # A slot is the schedule's fire time, whatever revision it was edited
+        # to since: an edit while the slot ran keeps next_run_at (the result
+        # may not overwrite the new revision), and must not run it again.
+        slot = command_digest({"job_id": job.id, "due_at": due.isoformat()})
+        if await db.scalar(select(AssistantCommand.id).where(AssistantCommand.actor_user_id == main.user_id,
+                AssistantCommand.workspace_id == main.workspace_id, AssistantCommand.assistant_session_id == main.id,
+                AssistantCommand.idempotency_key == slot)):
+            _reschedule_locked(job, now)
+            return False
         if not await has_run_capacity_locked(db, main.user_id, now):
             return False
         await validate_configuration(db, main, job)
         from core.config import get_config
         if now - due > timedelta(seconds=get_config().cron_missed_run_max_age_seconds):
-            schedule = schedule_from_dict(job.schedule)
-            job.next_run_at = apply_stagger(compute_next_run_at(schedule, now), schedule, job.id)
-            if job.next_run_at is None:
-                job.enabled = False
-                job.revision += 1
+            _reschedule_locked(job, now)
             job.last_error = "ASSISTANT_SCHEDULE_MISSED"
-            job.updated_at = now
-            return False
-        slot = command_digest({"job_id": job.id, "revision": job.revision, "due_at": due.isoformat()})
-        prior = await db.scalar(select(AssistantCommand).where(AssistantCommand.actor_user_id == main.user_id,
-            AssistantCommand.workspace_id == main.workspace_id, AssistantCommand.assistant_session_id == main.id,
-            AssistantCommand.idempotency_key == slot))
-        if prior:
             return False
         command = AssistantCommand(id=generate_id(), actor_user_id=main.user_id, workspace_id=main.workspace_id,
             assistant_session_id=main.id, idempotency_key=slot, action="schedule_run", target_type="schedule", target_id=job.id,

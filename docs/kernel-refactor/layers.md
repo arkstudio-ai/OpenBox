@@ -11,7 +11,7 @@
 | 层 | 包 | 职责 | 可导入 |
 |---|---|---|---|
 | 基础层（foundation） | `core` `db` `cache` `bus` `blob` `storage` `models` `audit` | 配置、日志、数据库引擎与 ORM 模型、缓存、事件总线、对象与文件存储、审计。 | 基础层 |
-| 内核（kernel） | `agent` `session` `question` `permission` `command` `snapshot` | 回合编排、会话与事件、提问、权限、命令、快照，加上 `tool/` 的根目录兼容入口、框架和平台插件加载器。 | 基础层、内核 |
+| 内核（kernel） | `agent` `session` `question` `permission` `command` `snapshot` | 回合编排、会话与事件、提问、权限、命令、快照，加上 `tool/` 的框架和平台插件加载器。 | 基础层、内核 |
 | 执行与扩展（exec+ext） | `sandbox` `lsp` `mcp` `skill` | 沙箱、LSP、MCP、Skill，以及 `tool/builtin/` 的通用工具。 | 不检查 |
 | 记忆（memory） | `memory` `wiki_compiler` | 记忆的抽取、召回、整理和 wiki 编译。 | 不检查 |
 | 平台服务（platform-services） | `auth` `billing` `trajectory` `cron` `notifications` `project` `assets` `reseller` | 跨产品的账号、计费、轨迹、定时任务、通知、项目与工作区、素材、分销。 | 不检查 |
@@ -26,7 +26,7 @@
 
 | 位置 | 层 |
 |---|---|
-| `tool/` 根目录（`__init__.py`、`legacy_modules.py`） | 内核（kernel） |
+| `tool/` 根目录（`__init__.py`） | 内核（kernel） |
 | `tool/framework/` | 内核（kernel） |
 | `tool/platform_loader/` | 内核（kernel） |
 | `tool/builtin/` | 执行与扩展（exec+ext） |

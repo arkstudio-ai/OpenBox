@@ -3,7 +3,7 @@ import ast
 
 import pytest
 
-from tests.unit.test_kernel_import_direction import BACKEND, NOT_LAYERED, _python_files, _Visitor, canonical_module
+from tests.unit.test_kernel_import_direction import BACKEND, NOT_LAYERED, _python_files, _Visitor
 
 
 def test_registered_interfaces_and_phase_state_stay_bounded():
@@ -138,7 +138,7 @@ def test_all_agent_root_modules_have_a_layer():
 
 
 def _agent_module(name):
-    parts = canonical_module(name).split(".")
+    parts = name.split(".")
     if parts[0] != "agent" or len(parts) < 2:
         return None
     if len(parts) > 2 and parts[-1] == "__init__":
@@ -146,9 +146,10 @@ def _agent_module(name):
     return ".".join(parts[1:3])
 
 
-@pytest.mark.parametrize("former", ["agent.llm", "agent.tool_resolution", "session.image_pref"])
-def test_the_former_flat_agent_and_session_paths_are_gone(former):
-    """Only the tool package keeps former module names, for platform plugins (ADR-0002)."""
+@pytest.mark.parametrize("former", ["agent.llm", "agent.tool_resolution", "session.image_pref",
+                                    "tool.tool", "tool.registry", "tool.bash", "tool.video_production"])
+def test_the_former_flat_module_paths_are_gone(former):
+    """Moved modules are imported by their owning package only (ADR-0003)."""
     from importlib import import_module
 
     with pytest.raises(ModuleNotFoundError):

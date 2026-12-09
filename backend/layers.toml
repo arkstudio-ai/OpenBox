@@ -29,7 +29,7 @@ name = "kernel"
 title = "内核"
 packages = ["agent", "session", "question", "permission", "command", "snapshot"]
 may_import = ["foundation", "kernel"]
-role = "回合编排、会话与事件、提问、权限、命令、快照，加上 `tool/` 的根目录兼容入口、框架和平台插件加载器。"
+role = "回合编排、会话与事件、提问、权限、命令、快照，加上 `tool/` 的框架和平台插件加载器。"
 
 [[layers]]
 name = "exec+ext"
@@ -61,11 +61,10 @@ title = "接口"
 packages = ["api", "main", "kernel_plugins"]
 role = "HTTP 路由、进程入口和生产插件装配。"
 
-# tool/ is classified per subpackage. Its root holds only the lazy compatibility
-# table and its installation (kernel); every file in a subpackage has the
-# subpackage's layer.
+# tool/ is classified per subpackage. Its root holds only the package marker
+# (kernel); every file in a subpackage has the subpackage's layer.
 [tool]
-root_modules = ["__init__", "legacy_modules"]
+root_modules = ["__init__"]
 root_layer = "kernel"
 
 [tool.packages]

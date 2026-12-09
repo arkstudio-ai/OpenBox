@@ -11,12 +11,7 @@ import sys
 from pathlib import Path
 
 KERNEL_TOP = {"agent", "session", "question", "permission", "command", "snapshot"}
-KERNEL_TOOL = {
-    "tool.tool", "tool.registry", "tool.truncation", "tool.argument_repair",
-    "tool.framework", "tool.platform_loader",
-    "tool.batch", "tool.capability_search", "tool.platform_plugins", "tool.plugin_lifecycle",
-    "tool.filetime",
-}
+KERNEL_TOOL = {"tool.framework", "tool.platform_loader"}
 
 
 def kernel_hits(module: str, names: list[str]) -> set[str]:

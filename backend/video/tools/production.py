@@ -690,7 +690,7 @@ async def _resolve_open_submission(
 ) -> dict[str, Any]:
     """Normalize an open request into the same shape an approved segment has.
 
-    The conversation owns the video model and resolution (tool.video_model_card):
+    The conversation owns the video model and resolution (video.tools.model_card):
     the person's composer pick, else the default tier, which the first submit
     locks onto the conversation. A request for anything else files a switch
     card instead of running (``may_ask``), or is refused when no card can be

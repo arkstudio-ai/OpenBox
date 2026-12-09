@@ -1,4 +1,4 @@
-"""PostgreSQL implementation of IUserRepo."""
+"""User account rows: sign-up, sign-in lookups and the failed-login lockout."""
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select, update
@@ -138,15 +138,6 @@ class PgUserRepo:
                 User.id == user_id,
                 User.phone_number.is_distinct_from(phone_number),
             ).values(phone_number=phone_number))
-
-    async def soft_delete(self, user_id: str) -> None:
-        now = datetime.now(timezone.utc)
-        async with get_db_session() as session:
-            await session.execute(
-                update(User).where(User.id == user_id).values(
-                    is_deleted=True, deleted_at=now, updated_at=now
-                )
-            )
 
     async def increment_failed_login(self, user_id: str) -> int:
         async with get_db_session() as session:

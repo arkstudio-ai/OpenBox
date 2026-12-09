@@ -133,7 +133,7 @@ async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
                 })
 
         except Exception as e:
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
             if isinstance(e, RunRevoked):
                 raise
             log.error(f"Failed to inject cron result {run.id}: {e}")
@@ -176,7 +176,7 @@ async def _do_inject(run_id: str, job: dict, result_text: str, session_id: str, 
         return True
 
     except Exception as e:
-        from question.runtime import RunRevoked
+        from agent.run_fence import RunRevoked
         if isinstance(e, RunRevoked):
             raise
         log.error(f"Failed to inject cron result {run_id}: {e}")
@@ -220,7 +220,7 @@ async def _check_and_compact_if_needed(
             await process_compaction(session_id, messages, model_id, auto=True, user_id=user_id,
                                      prefix=RequestPrefix(variant=variant))
         except Exception as e:
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
             if isinstance(e, RunRevoked):
                 raise
             log.warning(f"Pre-injection compaction failed: {e}")

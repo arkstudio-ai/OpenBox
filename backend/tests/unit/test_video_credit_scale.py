@@ -85,8 +85,8 @@ async def test_partner_tool_replays_use_the_recorded_credit_denomination():
     from db.models.session import Session
     from session.session import create_session
     from tests.unit.test_admin_resellers import account
-    from tool.tool import ToolContext
-    from tool.video_production import _tool_transcription_lines
+    from tool.framework.tool import ToolContext
+    from video.tools.production import _tool_transcription_lines
 
     user = await account()
     partner = await create_session(user_id=user["id"])
@@ -114,8 +114,8 @@ async def test_partner_autopilot_reserves_internal_credits_but_displays_cny(vide
     from db.models.session import Session
     from session.session import create_session
     from tests.unit.test_admin_resellers import account
-    from tool.autopilot_run import AutopilotRunArgs, execute
-    from tool.tool import ToolContext
+    from autopilot.run_tool import AutopilotRunArgs, execute
+    from tool.framework.tool import ToolContext
 
     user = await account()
     partner = await create_session(user_id=user["id"])

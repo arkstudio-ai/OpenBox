@@ -61,19 +61,6 @@ KERNEL_PUBLIC: dict[str, object] = {module: names if names == "*" else frozenset
                                     for module, names in DATA["kernel_public"].items()}
 
 
-def _legacy_modules(path: str) -> dict[str, str]:
-    """Read a package's alias declaration without importing application code."""
-    tree = ast.parse((BACKEND / path).read_text())
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "LEGACY_MODULES"
-                                                for t in node.targets):
-            return ast.literal_eval(node.value)
-    raise ValueError(f"Missing LEGACY_MODULES in {path}")
-
-
-MODULE_ALIASES = {f"tool.{old}": target for old, target in _legacy_modules("tool/legacy_modules.py").items()}
-MOVED_MODULE_PACKAGES = {target.rpartition(".")[0] for target in MODULE_ALIASES.values()}
-
 PACKAGE_LAYER = {name: layer for layer, names in LAYERS.items() for name in names}
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules"}
 
@@ -145,7 +132,6 @@ def kernel_files() -> list[Path]:
 
 def layer_of(module: str) -> str | None:
     """Layer of a backend module; None for anything outside backend/ (stdlib, third party)."""
-    module = canonical_module(module)
     parts = module.split(".")
     top = parts[0]
     if top in NOT_LAYERED:
@@ -219,8 +205,9 @@ class _Visitor(ast.NodeVisitor):
         if not module:  # `from .. import x` at the top of backend/: each name is a top-level module
             for name in names:
                 self.found.append((name, node.lineno, self._kind()))
-        elif (("." not in module and module in _PACKAGES) or module in MOVED_MODULE_PACKAGES) and names != ["*"]:
-            # `from light import production, prompt`: one import per name.
+        elif names != ["*"] and (("." not in module and module in _PACKAGES)
+                                 or any(_is_module(f"{module}.{name}") for name in names)):
+            # `from light import production, prompt` or `from video.tools import production`: one import per name.
             for name in names:
                 self.found.append((f"{module}.{name}", node.lineno, self._kind()))
         else:
@@ -242,21 +229,8 @@ def _visit(path: Path) -> _Visitor:
     return visitor
 
 
-def canonical_module(module: str) -> str:
-    """Map legacy module references, including imported attributes, to their current owner."""
-    head, dot, tail = module.partition(".")
-    child, subdot, rest = tail.partition(".")
-    return MODULE_ALIASES.get(head + dot + child, head + dot + child) + subdot + rest
-
-
-def test_legacy_module_aliases_cannot_bypass_their_owners_layer():
-    assert canonical_module("tool.image_gen.execute") == "image.tools.generate.execute"
-    assert layer_of("tool.image_gen") == layer_of("image.tools.generate") == "products"
-
-
 def _resolve(module: str) -> str:
     """An attribute imported from a package belongs to that package's layer."""
-    module = canonical_module(module)
     parts = module.split(".")
     if parts[0] == "tool" and len(parts) > 1:
         candidate = BACKEND / "tool" / parts[1]
@@ -274,7 +248,6 @@ def scan() -> list[Import]:
         for path in files_of(source):
             visitor = _visit(path)
             for module, line, kind in visitor.found:
-                module = canonical_module(module)
                 layer = layer_of(_resolve(module))
                 if layer is not None and layer not in allowed:
                     violations.append(Import(visitor.relative, line, module, layer, kind))
@@ -385,9 +358,8 @@ def reverse_scan() -> list[Import]:
     for path in sorted({path for layer in sources for path in files_of(layer)}):
         visitor = _visit(path)
         for module, name, line, kind in visitor.names:
-            module = canonical_module(module)
-            if name is not None and _is_module(canonical_module(f"{module}.{name}")):
-                module, name = canonical_module(f"{module}.{name}"), None
+            if name is not None and _is_module(f"{module}.{name}"):
+                module, name = f"{module}.{name}", None
             if layer_of(_resolve(module)) != "kernel" or module.split(".")[0] in NOT_LAYERED:
                 continue
             if _private(module, name):

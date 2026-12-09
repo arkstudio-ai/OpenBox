@@ -117,6 +117,7 @@ v2 审查修复（[修复计划](plans/v2-review-fixes.md)）随 v2 一起发布
   - 新 Web 随后端发布。
   - 权限审批改成提问卡片。新 App 上架前，旧 App 照样能按选项文字回答，只是看不到工具和范围。
   - 被拒绝的重新生成和忽略返回 409。
+- **平台插件。** 工具模块的旧路径 `tool.<旧名>` 已删除（[ADR-0003](decisions/0003-import-moved-modules-by-owner.md)）。在每台主机后端工作目录的 `.openbox/plugins/`、`.openbox/tools/`、`.openagent/tools/` 里查 `from tool.`、`import tool.`，按旧路径导入的改成所属包的路径，例如 `tool.tool` 改为 `tool.framework.tool`。漏改的插件加载失败并记警告，其余插件照常加载。
 - **发布时数两个数**，写进本页的发布记录：
   - gw2 上 `permission_rules` 里 `project_id IS NULL` 的规则数，以后是否清理以它为依据；
   - 非终态的 `task_handoffs` 行数。代码已删，表还在。

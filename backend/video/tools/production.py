@@ -24,10 +24,9 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import select, update
 
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError, RunRevoked
 from assets.exposure import transient_output
 from question.question import QuestionSuspended
-from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video import jobs as video_jobs, ready as video_ready, transcription, transfer
@@ -690,7 +689,7 @@ async def _resolve_open_submission(
 ) -> dict[str, Any]:
     """Normalize an open request into the same shape an approved segment has.
 
-    The conversation owns the video model and resolution (tool.video_model_card):
+    The conversation owns the video model and resolution (video.tools.model_card):
     the person's composer pick, else the default tier, which the first submit
     locks onto the conversation. A request for anything else files a switch
     card instead of running (``may_ask``), or is refused when no card can be

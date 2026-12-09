@@ -8,7 +8,8 @@ import pytest
 from sqlalchemy import update
 
 from agent import recovery_service as service_module
-from agent.driver import RecoveredDriver, get_driver_state, reserve_run
+from agent.driver import get_driver_state, reserve_run
+from agent.run_fence import RecoveredDriver
 from agent.recovery import RepairResult
 from agent.recovery_service import AgentRecoveryResult, AgentRecoveryService
 from db.base import get_db_session

@@ -8,9 +8,9 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-import tool.video_compose as vc
-from tool.tool import ToolContext
-from tool.video_compose import VideoComposeArgs, execute_compose
+import video.tools.compose as vc
+from tool.framework.tool import ToolContext
+from video.tools.compose import VideoComposeArgs, execute_compose
 from video.ims_client import ImsJobState
 
 BUCKET = "bossip-media-sh"

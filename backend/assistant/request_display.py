@@ -16,7 +16,7 @@ from assistant.request_reads import get_request, original
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from question import runtime
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import begin_session_write
 
 TTL_SECONDS = 300

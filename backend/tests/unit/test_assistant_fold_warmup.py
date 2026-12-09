@@ -52,7 +52,7 @@ async def test_the_first_turn_after_a_restart_reads_only_new_events(state, monke
     for index in range(3):
         await chat("main", "u3", f"turn {index}")
     await chat("s1", "u1", "an ordinary conversation", agent="build")
-    log.clear_event_fold_cache()  # a restarted process
+    log._FOLD_CACHE.clear()  # a restarted process
 
     assert await fold_warmup.warm_assistant_folds() == 1
     assert ("main", "u3") in log._FOLD_CACHE
@@ -74,7 +74,7 @@ async def test_the_first_turn_after_a_restart_reads_only_new_events(state, monke
     assert surface.messages == oracle_model(await stored_events("main")).messages
 
     # Without the warm-up the same turn replays the whole conversation.
-    log.clear_event_fold_cache()
+    log._FOLD_CACHE.clear()
     starts.clear()
     await chat("main", "u3", "after another restart")
     await load_canonical_model_surface("main", user_id="u3")
@@ -89,7 +89,7 @@ async def test_deleted_empty_and_older_conversations_are_left_cold(state, monkey
     for session_id, user_id, *_ in rows[:3]:
         await chat(session_id, user_id, "hello")
     await settle(*rows)
-    log.clear_event_fold_cache()
+    log._FOLD_CACHE.clear()
 
     # The newest two live ones are the empty one (no events, skipped) and "a-new".
     assert await fold_warmup.warm_assistant_folds(limit=2) == 1
@@ -100,7 +100,7 @@ async def test_deleted_empty_and_older_conversations_are_left_cold(state, monkey
     assert list(log._FOLD_CACHE)[-1] == ("a-new", "u3")
 
     monkeypatch.setattr(log, "FOLD_CACHE_SIZE", 0)  # caching turned off
-    log.clear_event_fold_cache()
+    log._FOLD_CACHE.clear()
     assert await fold_warmup.warm_assistant_folds() == 0
 
 

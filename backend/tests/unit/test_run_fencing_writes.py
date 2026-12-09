@@ -155,8 +155,8 @@ async def _attached(asset_id: str) -> bool:
 
 async def test_detached_video_finalization_attaches_after_finish_but_not_after_supersession(
         state, recording, monkeypatch):
-    from tool import video_production
-    from tool.tool import ToolContext
+    from video.tools import production as video_production
+    from tool.framework.tool import ToolContext
     prompt = await create_user_message("s1", "Make a clip", user_id="u1")
     ticket = await runs.start_run("s1", "u1")
     with acting_as(ticket):
@@ -191,8 +191,8 @@ async def test_detached_video_finalization_attaches_after_finish_but_not_after_s
 async def test_standalone_await_and_concurrent_attach_share_one_final_card_per_user_turn(state, monkeypatch):
     import asyncio
     from dataclasses import replace
-    from tool import video_production as vp
-    from tool.tool import ToolContext
+    from video.tools import production as vp
+    from tool.framework.tool import ToolContext
     from assets.exposure import deliverable_asset_ids
     job = await _finished_video("standalone", final_clip=True)
     prompt = await create_user_message("s1", "One finished clip", user_id="u1")
@@ -322,8 +322,8 @@ async def test_final_parts_roll_back_together_and_publish_only_after_commit(stat
 
 
 async def test_failed_card_write_rolls_back_job_claim_and_can_retry(state, monkeypatch):
-    from tool import video_production as vp
-    from tool.tool import ToolContext
+    from video.tools import production as vp
+    from tool.framework.tool import ToolContext
     job = await _finished_video("retry-final", final_clip=True)
     prompt = await create_user_message("s1", "Make a clip", user_id="u1")
     msg = await create_assistant_message("s1", prompt.id, user_id="u1")

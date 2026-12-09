@@ -26,7 +26,7 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_requests import pending
 from tests.unit.test_assistant_permissions import authorize, call, card, on_card  # noqa: F401
 from tests.unit.test_assistant_reads import call_tool, TOOLS
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 @pytest.fixture(autouse=True)

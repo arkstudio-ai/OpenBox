@@ -33,8 +33,8 @@ from agent.tools.resolution import strip_denied
 from core.config import OpenBoxConfig, ToolExposureConfig
 from light.production_form import restrict_guided_tools
 from permission.permission import Rule
-from tool import registry
-from tool.tool import ToolInfo, ToolResult
+from tool.framework import registry
+from tool.framework.tool import ToolInfo, ToolResult
 
 from tests.unit.test_prompt_structure import referenced_tools
 from tests.support.step_binding import step_binding
@@ -573,7 +573,7 @@ def _guided_menu_render(static):
 
 
 def test_a_guided_step_lists_only_the_names_capability_search_can_fetch(configured, build_tools):
-    from tool.capability_search import _rank
+    from tool.framework.capability_search import _rank
 
     static = build_tools()
     listing = tool_name_listing(static, agent_name="build", model_id=QWEN)

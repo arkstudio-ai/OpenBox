@@ -6,7 +6,8 @@ import pytest
 from core.config import OpenBoxConfig
 from light import silk_road, soda_story, video_tiers
 from light.reference_plan import Shot
-from tool import video_production, video_providers
+from video.tools import production as video_production
+from video.providers import router as video_providers
 
 
 @pytest.fixture

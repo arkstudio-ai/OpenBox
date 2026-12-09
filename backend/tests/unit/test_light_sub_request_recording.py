@@ -14,7 +14,7 @@ import pytest
 from assets.exposure import transient_output
 from tests.unit.test_durable_questions import state  # noqa: F401
 from tests.unit.trajectory_producer_support import recording_spool  # noqa: F401
-from tool.tool import ToolContext, ToolResult
+from tool.framework.tool import ToolContext, ToolResult
 from trajectory import TraceContext
 from trajectory.capture import RequestCapture, call_state, set_call_state, sub_request_context
 
@@ -68,7 +68,7 @@ async def test_a_derived_context_records_its_request_like_a_fresh_call(recording
 
 
 async def _capture_image_contexts(monkeypatch):
-    from tool import image_gen
+    from image.tools import generate as image_gen
     seen = []
 
     async def execute(args, ctx, channel=None):
@@ -79,7 +79,7 @@ async def _capture_image_contexts(monkeypatch):
 
 
 async def test_a_gallery_poster_records_like_a_fresh_call(state, recording_spool, monkeypatch):
-    from tool import light_gallery
+    from light.tools import gallery as light_gallery
     seen = await _capture_image_contexts(monkeypatch)
 
     async def current(_ctx):

@@ -353,7 +353,7 @@ async def test_audience_filters_users_and_turns(trace_db, monkeypatch):
 # -- Labels --
 
 def test_every_registered_tool_has_a_label():
-    import tool.registry as registry
+    import tool.framework.registry as registry
     registry.register_builtin_tools(load_custom=False)
     document = lite.labels()
     unlabeled = sorted(tool_id for tool_id in registry._tools if lite.resolve_tool(tool_id, document)["source"] == "default")

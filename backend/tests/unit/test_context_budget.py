@@ -475,7 +475,7 @@ async def test_tool_output_crosses_the_budget_inside_the_same_run(
 ):
     """Fresh tool bytes, not a fabricated provider usage, trigger the next loop check."""
     from pydantic import BaseModel
-    from tool.tool import ToolResult, define_tool
+    from tool.framework.tool import ToolResult, define_tool
 
     _small_window(monkeypatch, prune=False)
     if old_turns:

@@ -102,7 +102,7 @@ def test_image_generation_config_defaults():
 
 def test_example_images_use_a_runninghub_model_that_runs_on_the_cn_site():
     """2026-10-10: runninghub.cn answers 40310 for Nano Banana / GPT Image 2."""
-    from tool.image_runninghub import MODELS
+    from image.providers.runninghub import MODELS
 
     config = OpenBoxConfig(**_load_json(Path(__file__).parents[2] / "openbox.jsonc.example"))
     settings = config.image_generation
@@ -131,7 +131,7 @@ def test_video_generation_defaults_to_wan_3_at_720p():
 
 
 def test_example_defaults_to_native_wan_3_and_hides_runninghub():
-    from tool.video_providers import resolve_route, selectable_video_models, validate_request
+    from video.providers.router import resolve_route, selectable_video_models, validate_request
 
     path = Path(__file__).parents[2] / "openbox.jsonc.example"
     config = OpenBoxConfig(**_load_json(path))

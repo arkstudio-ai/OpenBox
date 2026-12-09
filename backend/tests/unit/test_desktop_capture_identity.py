@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from sandbox.desktop import OBX_SHOT_SCRIPT
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 @pytest.mark.parametrize('legacy', ['readonly', 'symlink', 'occupied-fallback'])
@@ -45,7 +45,7 @@ def test_capture_preserves_legacy_file_and_reports_its_actual_png(tmp_path, monk
 
 
 async def test_attachment_reads_actual_capture_instead_of_legacy_path(monkeypatch):
-    from tool.computer import _attach_screenshot
+    from tool.builtin.computer import _attach_screenshot
     paths = []
     async def attach(ctx, path, *_args, **_kwargs):
         paths.append(path)

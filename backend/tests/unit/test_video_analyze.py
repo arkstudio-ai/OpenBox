@@ -7,9 +7,9 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-import tool.video_analyze as va
-from tool.tool import ToolContext
-from tool.video_analyze import VideoAnalyzeArgs, execute
+import video.tools.analyze as va
+from tool.framework.tool import ToolContext
+from video.tools.analyze import VideoAnalyzeArgs, execute
 from video.analysis import parse_analysis, AnalysisParseError
 
 pytestmark = pytest.mark.usefixtures("legacy_credit_denomination")
@@ -385,7 +385,7 @@ def test_screen_text_parsing_turns_frames_into_seconds_and_drops_invented_frames
 async def test_screen_text_owned_asset_needs_no_desktop_and_reuses_frames(text_env, monkeypatch):
     from dataclasses import replace
     from video import media_probe
-    from tool import footage_analyze
+    from video.tools import footage_analyze
 
     ctx, aid = await _ctx(None)
     samples = []
@@ -413,7 +413,7 @@ async def test_screen_text_owned_asset_needs_no_desktop_and_reuses_frames(text_e
 
 async def test_visual_only_review_of_owned_take_skips_desktop_and_second_transcription(env, monkeypatch):
     from video import media_probe
-    from tool import footage_analyze
+    from video.tools import footage_analyze
     ctx, aid = await _ctx(None)
     async def meta(asset_id, *, user_id):
         assert asset_id == aid and user_id == ctx.user_id
@@ -429,8 +429,8 @@ async def test_visual_only_review_of_owned_take_skips_desktop_and_second_transcr
 @pytest.mark.parametrize("force", [False, True])
 async def test_owned_visual_analysis_uses_selected_model_and_retries_original_selection(text_env, monkeypatch, action, force):
     from video import media_probe
-    from tool import footage_analyze
-    from tool.tool import ToolContext
+    from video.tools import footage_analyze
+    from tool.framework.tool import ToolContext
 
     ctx, asset = await _ctx(None)
     ctx.model_id = "openai/first-user-model"

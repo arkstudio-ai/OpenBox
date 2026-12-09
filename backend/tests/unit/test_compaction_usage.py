@@ -75,7 +75,7 @@ async def test_the_cut_attempt_and_the_retry_are_both_recorded(state, monkeypatc
 
 async def test_an_error_event_carries_the_usage_it_was_charged_for(monkeypatch):
     from agent.model import llm
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     async def admitted(ctx):
         return None
@@ -189,7 +189,7 @@ def test_usage_of_several_calls_adds_counts_cost_and_exact_credits():
 async def test_interrupted_summary_records_one_receipt_while_owned(state, monkeypatch, end):
     import asyncio
     from agent.model import llm
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from agent.model.stream_deadline import ModelResponseDeadline
 
     await _seed("s1", "u1", turns=5)

@@ -28,7 +28,7 @@ from db.models.part import Part
 from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
 from db.models.user import User
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import begin_session_write
 
 log = create_logger("assistant.control")
@@ -582,7 +582,7 @@ async def rebind_resume_locked(db, execution, state, record):
 async def run_resume(lease):
     """Use strict original attachments and the normal loop/finalizer."""
     from agent.recovery import _run_recovered_prompt, _trigger_state
-    from agent.driver import RecoveredDriver
+    from agent.run_fence import RecoveredDriver
     try:
         async with get_db_session() as db:
             state = await db.get(AgentDriverState, lease.session_id)
@@ -646,7 +646,8 @@ _CONTROL_SCAN_AFTER: str | None = None
 async def recover_controls(*, task_id=None, launch=True, limit=50):
     """Bounded recovery for acceptance-to-wake gaps and stopped observations."""
     global _CONTROL_SCAN_AFTER
-    from agent.driver import DriverBusyError, DriverQuotaExceededError, DriverRecoveryRequiredError, reserve_run
+    from agent.driver import reserve_run
+    from agent.run_fence import DriverBusyError, DriverQuotaExceededError, DriverRecoveryRequiredError
     from agent.inbox import schedule_inbox_wake
     import asyncio
     async with get_db_session() as db:

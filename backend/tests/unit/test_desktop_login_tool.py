@@ -5,11 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from platforms.desktop import service as desktop_service
+from platforms.desktop import login_tool as mod, service as desktop_service
 from platforms.errors import PlatformError
-from tool import desktop_login as mod
-from tool.desktop_login import DesktopLoginArgs, desktop_login_tool, execute_desktop_login
-from tool.tool import ToolContext
+from platforms.desktop.login_tool import DesktopLoginArgs, desktop_login_tool, execute_desktop_login
+from tool.framework.tool import ToolContext
 
 NOW = datetime(2026, 9, 8, 12, 0, tzinfo=timezone.utc)
 
@@ -64,7 +63,7 @@ def test_registered_build_only_and_skill_preface():
     assert desktop_login_tool.sandbox_required is False and desktop_login_tool.parallel_safe is False
     assert "user_id" not in DesktopLoginArgs.model_fields and "workspace_id" not in DesktopLoginArgs.model_fields
     from agent.agent import build_only_tools, get_agent
-    from tool.registry import get_tool, register_builtin_tools
+    from tool.framework.registry import get_tool, register_builtin_tools
 
     register_builtin_tools()
     assert get_tool("desktop_login") is not None

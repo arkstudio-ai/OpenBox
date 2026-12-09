@@ -120,8 +120,8 @@ async def test_only_enforce_refuses_and_resubmits_are_not_charged_again(monkeypa
 async def test_fast_video_reports_credit_shortfall_before_creating_a_job(
     monkeypatch, default_config, balance, available, shortfall,
 ):
-    from tool.tool import ToolContext
-    from tool import video_production as video
+    from tool.framework.tool import ToolContext
+    from video.tools import production as video
 
     monkeypatch.setenv("BILLING_MODE", "enforce")
     sid, uid, wid = await _session(balance)

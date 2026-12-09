@@ -18,7 +18,7 @@ from db.repository.user_repo import PgUserRepo
 from light import mode as light_mode
 from light.entries import light_entries
 from light.prompt import light_mode_fragment
-from tool.question_tool import QuestionArgs, QuestionItem, QuestionOption, to_questions
+from tool.builtin.question_tool import QuestionArgs, QuestionItem, QuestionOption, to_questions
 
 
 async def _user():

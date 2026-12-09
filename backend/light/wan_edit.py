@@ -304,7 +304,7 @@ async def decide(ctx, evidence, url, asset_id, starts, ends, *, references=None)
         except (asyncio.CancelledError,):
             raise
         except Exception as exc:
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
 
             if isinstance(exc, RunRevoked):
                 raise

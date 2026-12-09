@@ -350,7 +350,7 @@ async def wait_for_task(route: Any, task_id: str, *, timeout: float,
             data = await video_providers.status(route, task_id, operation="image_status")
             failures = 0
         except Exception as exc:
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
 
             if isinstance(exc, RunRevoked):
                 raise

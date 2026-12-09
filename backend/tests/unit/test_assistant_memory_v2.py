@@ -37,7 +37,7 @@ from session.session import create_assistant_message, save_part, update_message_
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import MAIN_MESSAGES, assistant, card, finish_turn, main_turn, tool_call
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 GOALS = "目标：做一个贪吃蛇小游戏。\n技术栈：Vue 3 + Vite。\n当前进度：已完成界面。BRIEFCANARY"
 MEMORY_TOOLS = {"memory.remember", "memory.update", "memory.forget", "projects.brief.read", "projects.brief.update"}

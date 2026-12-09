@@ -40,13 +40,13 @@ from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_session
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.assistant_tools import assistant_tools
-from tool.batch import batch_tool
-from tool.creator_context import creator_context_tool
+from assistant.tools.catalog import assistant_tools
+from tool.framework.batch import batch_tool
+from memory.agent_tools.creator_context import creator_context_tool
 from memory.tools import (current_task_state_tool, memory_forget_tool, memory_prepare_tool,
                           memory_read_more_tool, memory_read_sources_tool, memory_search_tool)
-from tool.plan import plan_enter_tool
-from tool.task import task_tool
+from tool.builtin.plan import plan_enter_tool
+from tool.builtin.task import task_tool
 
 
 CANARY = "PERSONAL_CONTEXT_CANARY_CHAIN_8142"

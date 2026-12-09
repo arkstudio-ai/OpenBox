@@ -17,8 +17,8 @@ from agent.tools.resolution import resolve_step_tools
 from core.config import OpenBoxConfig
 from permission.permission import Rule
 from skill.provider import ScopeKey
-from tool import skill_tool as st
-from tool.tool import ToolContext, ToolInfo
+from skill import skill_tool as st
+from tool.framework.tool import ToolContext, ToolInfo
 from tests.support.proxy_tokenizer import production_tokenizer  # noqa: F401
 
 # Pruning counts tool output as the request does; " x" is one token in o200k.
@@ -27,7 +27,7 @@ pytestmark = pytest.mark.usefixtures("production_tokenizer")
 
 @pytest.fixture(autouse=True)
 def registered_tools():
-    from tool.registry import register_builtin_tools
+    from tool.framework.registry import register_builtin_tools
 
     register_builtin_tools(load_custom=False)
 
@@ -333,7 +333,7 @@ async def test_the_compaction_tail_holds_the_newest_copy(monkeypatch):
 
 
 async def test_never_prune_is_honoured(monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     async def run(args, ctx):
         raise AssertionError
@@ -350,7 +350,7 @@ async def test_never_prune_is_honoured(monkeypatch):
 
 async def test_a_tool_declares_how_its_copies_supersede(monkeypatch):
     """The pruner names no tool: a definition's ``Supersedes`` picks the copies and their notes."""
-    from tool import registry
+    from tool.framework import registry
     from tool.framework.tool import Supersedes
 
     async def run(args, ctx):

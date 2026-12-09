@@ -10,7 +10,7 @@
 | 改回合、模型步骤或工具执行 | [loop.py](agent/loop.py) 编排一轮，[processor.py](agent/processor.py) 编排一步，模型和上下文分别在 [model/](agent/model/) 与 [context/](agent/context/)，步内工具选择和调度在 [tools/](agent/tools/)。工具定义、执行包装和公开契约放在 [framework/](tool/framework/)。 |
 | 改落库和读取 | 主库的 ORM 映射在 `db/models/`，迁移在 `db/migrations/versions/`。改表时一并核对读写入口、已有记录，以及会在升级后继续执行的任务。 |
 
-内核包含 `agent/`、`session/`、`question/`、`permission/`、`command/`、`snapshot/` 以及 `tool/framework/`、`tool/platform_loader/` 和工具包根目录的兼容入口。内核新增的仓库内依赖只指向内核或基础层（`core`、`db`、`cache`、`bus`、`blob`、`storage`、`models`、`audit`），基础层只依赖基础层。内核以外的包只导入内核公开接口列出的模块和名字，不导入下划线开头的名字。函数内导入、`TYPE_CHECKING` 和模块名为字面量的动态导入也计入检查。新增后端顶层包或公开接口时，在[分层数据](layers.toml)登记，再生成[分层说明](../docs/kernel-refactor/layers.md)。新增导入使用实现所属子包。旧模块名只用于兼容已有调用者和平台插件。[当前目录与边界](../docs/architecture.md)
+内核包含 `agent/`、`session/`、`question/`、`permission/`、`command/`、`snapshot/` 以及 `tool/framework/`、`tool/platform_loader/`。内核新增的仓库内依赖只指向内核或基础层（`core`、`db`、`cache`、`bus`、`blob`、`storage`、`models`、`audit`），基础层只依赖基础层。内核以外的包只导入内核公开接口列出的模块和名字，不导入下划线开头的名字。函数内导入、`TYPE_CHECKING` 和模块名为字面量的动态导入也计入检查。新增后端顶层包或公开接口时，在[分层数据](layers.toml)登记，再生成[分层说明](../docs/kernel-refactor/layers.md)。导入使用实现所属子包，搬移模块时不保留旧路径（[ADR-0003](../docs/decisions/0003-import-moved-modules-by-owner.md)）。[当前目录与边界](../docs/architecture.md)
 
 ## 新能力接到哪里
 

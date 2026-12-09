@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tool.video_production import VideoGenerateArgs
+from video.tools.production import VideoGenerateArgs
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / '.openbox/skills/video-production/scripts/prepare.py'

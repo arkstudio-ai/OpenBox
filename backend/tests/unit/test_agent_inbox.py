@@ -10,13 +10,8 @@ import pytest
 from sqlalchemy import func, select, update
 
 from agent import inbox
-from agent.driver import (
-    RecoveredDriver,
-    get_driver_state,
-    recover_expired_driver_records,
-    reserve_recovered_run,
-    reserve_run,
-)
+from agent.driver import get_driver_state, recover_expired_driver_records, reserve_recovered_run, reserve_run
+from agent.run_fence import RecoveredDriver
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.agent_driver import AgentDriverState
@@ -28,9 +23,8 @@ from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
 from models.message import MessageInfo, MessageRole
-from session.event_fold import project_agent_events
 from session.request_checkpoint import load_canonical_model_surface
-from tests.unit.event_log_parity import verify_agent_event_parity
+from tests.unit.event_log_parity import project_agent_events, verify_agent_event_parity
 from session.event_range import freeze_fork_event_range
 from session.fork import fork_session
 from session.session import create_assistant_message, update_message_info

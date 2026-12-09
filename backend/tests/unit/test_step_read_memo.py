@@ -8,7 +8,7 @@ async def test_request_preparation_shares_reads_and_tools_do_not(state, no_netwo
     from db import read_memo
     from session import todo
     from session.session import create_user_message, update_session
-    from tool.tool import ToolResult, define_tool
+    from tool.framework.tool import ToolResult, define_tool
 
     harness = _harness(monkeypatch, "baseline")
     await update_session("s1", user_id="u1", title="memo", model="openai/gpt-4o")

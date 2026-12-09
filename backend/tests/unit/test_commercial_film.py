@@ -1336,7 +1336,7 @@ async def test_render_uses_the_calibrated_script_for_filming_review_and_publicat
     from light import production
     from light.commercial import post as commercial_post
     from tests.unit.test_commercial_plan import treatment
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     before = film.recipe.Plan(**treatment(contact="Touch at the waist."))
     after = before.model_copy(update={"contact": "Touch at the upper abdomen."})

@@ -17,10 +17,10 @@ from tests.unit.test_assistant_resource_control import resource, close, drain  #
 from tests.unit.test_assistant_resource_gateway import gateway, new_tool_call  # noqa: F401
 from tests.unit.test_assistant_resource_commands import remote, accept  # noqa: F401
 from tests.unit.test_assistant_sandbox_tool_scope import dispatch
-from tool.apply_patch import apply_patch_tool
-from tool.read import read_tool
-from tool.tool import ToolResult
-from tool.write import write_tool
+from tool.builtin.apply_patch import apply_patch_tool
+from tool.builtin.read import read_tool
+from tool.framework.tool import ToolResult
+from tool.builtin.write import write_tool
 
 
 async def effects_for(ctx):
@@ -183,7 +183,7 @@ async def test_control_change_while_waiting_for_approval_still_blocks_body(probe
 
 
 async def test_nested_batch_probes_belong_to_their_original_children(probes):
-    from tool.batch import batch_tool
+    from tool.framework.batch import batch_tool
     ctx, sent, permissions, _ = probes
     ctx._tool_execution_lookup = {"read": read_tool, "write": write_tool}
     ctx.available_tools = frozenset({"read", "write", "batch"})

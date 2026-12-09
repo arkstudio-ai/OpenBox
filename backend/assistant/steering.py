@@ -62,7 +62,7 @@ async def expire_task_steers_locked(db, session, *, ending_run=None):
         AgentInboxItem.user_id == session.user_id, AgentInboxItem.state == "accepted",
         AgentInboxItem.delivery == "steer",
     ).order_by(AgentInboxItem.created_at, AgentInboxItem.id).with_for_update())).all()
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     now = datetime.now(timezone.utc)
     for item, submission in rows:
         expected = (item.origin_ref or {}).get("expected_run")

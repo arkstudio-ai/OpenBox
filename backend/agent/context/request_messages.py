@@ -184,7 +184,7 @@ def _legacy_tool_aliases(
 
         # MCP v2 adds the complete canonical digest when two old sanitised
         # aliases collide. Recover the old prefix for lazy migration, retaining
-        # every candidate so resolve_tool_part_for_replay can fail closed.
+        # every candidate so resolve_projected_tool_part_for_replay can fail closed.
         if canonical.startswith("mcp:v2:"):
             digest = canonical.removeprefix("mcp:v2:")
             suffix = f"_{digest}"

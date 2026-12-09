@@ -23,7 +23,7 @@ from tests.unit.test_run_fencing_api import (  # noqa: F401
     recording,
     supersede_elsewhere,
 )
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 
 class LabelArgs(BaseModel):
@@ -132,7 +132,7 @@ async def test_title_and_suggestions_may_follow_the_finished_run_but_never_a_new
 
 @pytest.fixture
 def tools(state, monkeypatch):
-    import tool.registry as registry
+    import tool.framework.registry as registry
     from agent.hooks import ToolHooks
     from permission.permission import Rule
     executed = []
@@ -153,7 +153,7 @@ def tools(state, monkeypatch):
 async def test_revoked_run_executes_no_tool_batch_child_or_defined_tool(state, tools):
     import copy
     from tests.unit.test_batch_parallel_safety import _install_batch_dispatcher
-    from tool import batch
+    from tool.framework import batch
 
     async def plain(args, ctx):
         tools.executed.append("plain")

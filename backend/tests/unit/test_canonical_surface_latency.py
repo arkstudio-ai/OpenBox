@@ -192,11 +192,8 @@ async def test_large_replay_allows_another_request_to_progress(state, monkeypatc
 
 def test_normalized_replay_preserves_legacy_digest_and_original_payload():
     from copy import deepcopy
-    from session.event_fold import (
-        event_prefix_digest,
-        json_safe_copy,
-        project_model_agent_events,
-    )
+    from session.event_fold import json_safe_copy, project_model_agent_events
+    from tests.unit.event_fold_oracle import event_prefix_digest
     payload = {
         "version": 1,
         "surface": {"version": 1, "session_id": "s", "messages": []},

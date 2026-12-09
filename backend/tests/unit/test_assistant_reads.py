@@ -27,8 +27,8 @@ from session.session import create_assistant_message, create_session, save_part,
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.assistant_helpers import prepare_report
 from tests.unit.test_assistant_results import result_ready
-from tool.assistant_tools import assistant_tools
-from tool.tool import ToolContext
+from assistant.tools.catalog import assistant_tools
+from tool.framework.tool import ToolContext
 from tests.unit.assistant_source_fixtures import consume_context
 
 TOOLS = {tool.id: tool for tool in assistant_tools}

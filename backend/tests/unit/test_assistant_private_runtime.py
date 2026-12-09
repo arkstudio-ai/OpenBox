@@ -44,7 +44,7 @@ from tests.offline_wuying import install_wuying_offline_guard
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_commands import setup_task
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def asset_for(user, workspace, **changes):
@@ -371,7 +371,7 @@ async def _publish_world(w, monkeypatch):
 
 @pytest.mark.parametrize("source", ["delegated_session", "assistant_file", "both"])
 async def test_publish_from_delegated_work_reaches_the_shared_desktop(world, monkeypatch, source):
-    from tool.desktop_publish import DesktopPublishArgs, execute
+    from publish.desktop_tool import DesktopPublishArgs, execute
     w = world
     await _publish_world(w, monkeypatch)
     session_id = w.shared.id if source == "assistant_file" else w.task["execution_session_id"]
@@ -389,7 +389,7 @@ async def test_publish_from_delegated_work_reaches_the_shared_desktop(world, mon
 
 
 async def test_the_assistant_conversation_itself_cannot_publish_through_the_shared_desktop(world, monkeypatch):
-    from tool.desktop_publish import DesktopPublishArgs, execute
+    from publish.desktop_tool import DesktopPublishArgs, execute
     w = world
     await _publish_world(w, monkeypatch)
     result = await execute(DesktopPublishArgs(action="publish", mode="auto", title="PRIVATE_TITLE_CANARY",

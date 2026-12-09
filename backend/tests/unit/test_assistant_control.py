@@ -6,7 +6,8 @@ import pytest
 from sqlalchemy import func, select
 
 from agent import inbox
-from agent.driver import RecoveredDriver, reserve_recovered_run, reserve_run
+from agent.driver import reserve_recovered_run, reserve_run
+from agent.run_fence import RecoveredDriver
 from assistant.commands import accept_task_command
 from assistant.control import accept_control_command, recover_controls
 from assistant.plugin import resume_claim
@@ -173,7 +174,7 @@ async def test_resume_outbox_survives_wake_loss_and_continues_original_turn(monk
         if not parity.projection_matches:
             from db.models.session import Session
             from session.event_append import _surface_snapshot_locked
-            from session.event_fold import project_agent_events
+            from tests.unit.event_log_parity import project_agent_events
             async with get_db_session() as db:
                 events = (await db.scalars(select(AgentEvent).where(AgentEvent.session_id == lease.session_id)
                     .order_by(AgentEvent.sequence))).all()
@@ -606,7 +607,7 @@ async def test_report_only_runtime_cannot_offer_any_task_control():
     from assistant.runtime import authorize_assistant_tool
     from tests.unit.test_assistant_results import result_ready
     from assistant.results import deliver_task_result
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     assert not {'tasks.pause', 'tasks.resume', 'tasks.cancel'} & REPORT_TOOLS
     owner, workspace, main, task, execution_lease, _ = await result_ready()
     await execution_lease.release()

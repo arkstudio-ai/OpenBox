@@ -14,8 +14,8 @@ from light.mode import LightError
 from light.production_form import TEMPLATES, initial_form
 from light.remake_case import input_fingerprint
 from light.remake import RemakeStopped
-from tool.light_remake import wan_tool_for_action
-from tool.video_runninghub import MODEL, validate as validate_runninghub
+from light.tools.remake import wan_tool_for_action
+from video.providers.runninghub import MODEL, validate as validate_runninghub
 
 
 async def test_product_story_delivers_marked_preview_and_private_original(monkeypatch, tmp_path):
@@ -328,7 +328,7 @@ def test_explicit_retry_refilms_only_rejected_motion_and_keeps_approved_frames()
 
 async def test_brand_renderer_rechecks_new_seam_and_keeps_other_takes(monkeypatch):
     from light import product_story_post
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     plan = locked_plan()
     row = SimpleNamespace(light_entry="video", light_production={"run": {

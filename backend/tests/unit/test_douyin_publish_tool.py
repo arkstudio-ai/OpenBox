@@ -18,9 +18,9 @@ from db.models.workspace import Workspace, WorkspaceMember
 from platforms import service
 from platforms.registry import get_provider, set_provider
 from tests.unit.test_platform_accounts import KEY, NOW, FakeClient, FakeOss, FakeProvider
-from tool import douyin_publish as mod
-from tool.douyin_publish import DouyinPublishArgs, douyin_publish_tool, execute_douyin_publish
-from tool.tool import ToolContext
+from publish import douyin_tool as mod
+from publish.douyin_tool import DouyinPublishArgs, douyin_publish_tool, execute_douyin_publish
+from tool.framework.tool import ToolContext
 
 
 @pytest.fixture
@@ -65,7 +65,7 @@ def test_tool_is_registered_build_only_and_identity_free():
     assert douyin_publish_tool.parallel_safe is False
     assert "user_id" not in DouyinPublishArgs.model_fields and "workspace_id" not in DouyinPublishArgs.model_fields
     from agent.agent import build_only_tools, get_agent
-    from tool.registry import get_tool, register_builtin_tools
+    from tool.framework.registry import get_tool, register_builtin_tools
 
     register_builtin_tools()
     assert get_tool("douyin_publish") is not None

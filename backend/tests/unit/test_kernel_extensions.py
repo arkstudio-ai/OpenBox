@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from agent import extensions as ext
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 from tests.unit.test_run_fencing_api import loop_harness, state, statements  # noqa: F401
 from tests.unit.trajectory_producer_support import recording_spool  # noqa: F401
 

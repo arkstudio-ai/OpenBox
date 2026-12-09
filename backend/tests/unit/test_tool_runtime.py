@@ -9,7 +9,7 @@ from agent.tools.runtime import (
     enforce_serialized_payload_limits,
 )
 from core.config import ToolExposureConfig
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 
 
 class Args(BaseModel):

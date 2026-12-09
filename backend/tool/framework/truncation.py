@@ -379,9 +379,8 @@ async def _prune_overflow(ctx, files, directory: str) -> None:
     try:
         complete = await asyncio.wait_for(prune(), SANDBOX_PRUNE_TIMEOUT_S)
     except Exception as exc:
-        from agent.driver import LeaseLostError
+        from agent.run_fence import LeaseLostError, RunRevoked
         from agent.extensions import stops_tool_call
-        from question.runtime import RunRevoked
         if isinstance(exc, (RunRevoked, LeaseLostError)) or stops_tool_call(exc):
             raise
         log.warning(f"Tool output overflow cleanup in {current} stopped, result unknown: {type(exc).__name__}")
@@ -492,9 +491,8 @@ async def _write_overflow(files, text: str, directory: str) -> str | None:
     try:
         await asyncio.wait_for(files.write_file(path, text), SANDBOX_WRITE_TIMEOUT_S)
     except Exception as exc:
-        from agent.driver import LeaseLostError
+        from agent.run_fence import LeaseLostError, RunRevoked
         from agent.extensions import stops_tool_call
-        from question.runtime import RunRevoked
         if isinstance(exc, (RunRevoked, LeaseLostError)) or stops_tool_call(exc):
             raise
         log.warning(f"Could not write the tool output overflow to the sandbox: {type(exc).__name__}")

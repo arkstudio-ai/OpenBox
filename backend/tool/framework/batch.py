@@ -81,12 +81,6 @@ def check_response_batch(calls, lookup, wire_names=None) -> tuple[ToolResult | N
     return _check_members(members), invalid_calls
 
 
-def batch_rejection(calls, lookup, wire_names=None) -> ToolResult | None:
-    """A single refusal for callers validating one indivisible batch."""
-    aggregate, invalid = check_response_batch(calls, lookup, wire_names)
-    return aggregate or next(iter(invalid.values()), None)
-
-
 def check_batch_children(calls, lookup) -> ToolResult | None:
     """Apply the bound rules to exactly the child slots of an explicit batch."""
     return _check_members(_child_calls(calls, lookup))

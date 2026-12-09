@@ -7,8 +7,8 @@ from agent import effect_ledger as effects
 from db.base import get_db_session
 from db.models.external_effect import ExternalEffect, ExternalEffectEvidence
 from sqlalchemy import select
-from tool import computer
-from tool.tool import ToolResult
+from tool.builtin import computer
+from tool.framework.tool import ToolResult
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_resource_control import resource, prepare, close  # noqa: F401
 from tests.unit.test_assistant_resource_gateway import gateway, invocation, new_computer_call  # noqa: F401

@@ -18,7 +18,7 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_placement import quiet  # noqa: F401
 from tests.unit.test_assistant_pending import saved_request, pause
 from tests.unit.test_assistant_sessions_v2 import main_turn, card, tool_call
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def answered_choice(detached=True, kind="placement", deferred=False, grant=False):

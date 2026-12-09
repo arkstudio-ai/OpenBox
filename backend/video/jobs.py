@@ -15,9 +15,8 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError, RunRevoked
 from core.log import create_logger
-from question.runtime import RunRevoked
 from tool.framework.tool import ToolContext
 from video import ready as video_ready, transfer
 from video.providers import generation
@@ -586,7 +585,7 @@ async def attach_completed(job, ctx: ToolContext, *, redeliver: bool = False) ->
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
     from db.models.video_job import VideoJob
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     try:
         async with get_db_session() as db:

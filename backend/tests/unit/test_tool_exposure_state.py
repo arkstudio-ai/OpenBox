@@ -27,15 +27,23 @@ from session.internal_parts import (
     ToolRevealEvent,
     commit_tool_reveal,
     commit_tool_reveals,
-    get_provider_replay_parts,
-    get_provider_replay_parts_for_binding,
     get_provider_fallback_status,
     get_valid_revealed_ids,
-    rebuild_tool_exposure_state,
     save_internal_part,
     set_provider_fallback_status,
 )
 from session.session import delete_messages_from, delete_session, get_messages, get_session
+
+
+async def _rebuilt_exposure_state(session_id: str, user_id: str, **options) -> dict:
+    """Rebuild the Session's projection from its hidden reveal ledger, as a branch delete does."""
+    from copy import deepcopy
+    from session.internal_parts import _rebuild_projection_locked, begin_session_write, lock_fenced, session_exposure_lock
+    async with session_exposure_lock(session_id):
+        async with get_db_session() as db:
+            await begin_session_write(db)
+            row = await lock_fenced(db, session_id, user_id)
+            return deepcopy(await _rebuild_projection_locked(db, row, **options))
 
 
 def _digest(value: str) -> str:
@@ -236,25 +244,10 @@ async def test_internal_provider_parts_are_owner_bound_and_absent_from_public_ap
         await PgSessionRepo().get(session_id, user_id)
     )
 
-    replay = await get_provider_replay_parts(
-        session_id=session_id,
-        user_id=user_id,
-        binding=binding,
-        response_chain_id="chain-1",
-    )
-    assert [row.data for row in replay] == [{"opaque": "provider-only"}]
-    assert await get_provider_replay_parts(
-        session_id=session_id,
-        user_id=user_id,
-        binding=_binding(account="acct-b"),
-        response_chain_id="chain-1",
-    ) == []
-    assert await get_provider_replay_parts(
-        session_id=session_id,
-        user_id="another-user",
-        binding=binding,
-        response_chain_id="chain-1",
-    ) == []
+    async with get_db_session() as db:
+        stored = (await db.scalars(select(InternalPart).where(InternalPart.session_id == session_id))).all()
+    assert [(row.user_id, row.capability_key_digest, row.response_chain_id, row.data) for row in stored] == [
+        (user_id, binding.digest(), "chain-1", {"opaque": "provider-only"})]
 
     with pytest.raises(LookupError, match="session not found"):
         await save_internal_part(
@@ -306,69 +299,6 @@ async def test_provider_capability_fallback_is_binding_scoped_sticky_and_expires
         capability_key_digest=key_a,
         now=now + timedelta(seconds=61),
     ) is None
-
-
-@pytest.mark.asyncio
-async def test_binding_wide_replay_query_never_crosses_account():
-    user_id, session_id, messages, _ = await _seed_scope(message_count=2)
-    for index, message_id in enumerate(messages):
-        await save_internal_part(
-            session_id=session_id,
-            user_id=user_id,
-            message_id=message_id,
-            kind=PROVIDER_TRANSCRIPT_KIND,
-            data={"type": "tool_search_call" if index == 0 else "tool_search_output"},
-            binding=_binding(),
-            response_chain_id=f"chain-{index}",
-            stream_seq=index,
-            idempotency_key=f"event-{index}",
-        )
-    assert len(await get_provider_replay_parts_for_binding(
-        session_id=session_id,
-        user_id=user_id,
-        binding=_binding(),
-    )) == 2
-    assert await get_provider_replay_parts_for_binding(
-        session_id=session_id,
-        user_id=user_id,
-        binding=_binding(account="acct-b"),
-    ) == []
-
-
-@pytest.mark.asyncio
-async def test_native_replay_isolated_by_full_capability_key_generation():
-    user_id, session_id, messages, _ = await _seed_scope()
-    binding = _binding()
-    old_catalog_key = _digest("native-config:catalog-schema-v1")
-    changed_catalog_key = _digest("native-config:catalog-schema-v2")
-    await save_internal_part(
-        session_id=session_id,
-        user_id=user_id,
-        message_id=messages[0],
-        kind=PROVIDER_TRANSCRIPT_KIND,
-        data={
-            "type": "tool_search_call",
-            "execution": "server",
-            "call_id": "search_1",
-        },
-        binding=binding,
-        capability_key_digest=old_catalog_key,
-        response_chain_id="chain-schema-v1",
-        stream_seq=0,
-    )
-
-    assert len(await get_provider_replay_parts_for_binding(
-        session_id=session_id,
-        user_id=user_id,
-        binding=binding,
-        capability_key_digest=old_catalog_key,
-    )) == 1
-    assert await get_provider_replay_parts_for_binding(
-        session_id=session_id,
-        user_id=user_id,
-        binding=binding,
-        capability_key_digest=changed_catalog_key,
-    ) == []
 
 
 @pytest.mark.asyncio
@@ -503,7 +433,7 @@ async def test_rebuild_fetches_only_reveals_and_keeps_the_whole_session_sequence
         assert head == start + 999
         assert [r.data["canonical_tool_id"] for r in reveals] == (["read"] if with_reveal else [])
 
-    rebuilt = await rebuild_tool_exposure_state(session, user)
+    rebuilt = await _rebuilt_exposure_state(session, user)
     assert rebuilt["next_origin_seq"] == head + 1
     visible = await get_valid_revealed_ids(session_id=session, user_id=user, agent_id="build",
         catalog_generation="generation-1", schema_digests={"read": _digest("schema:read")},
@@ -768,10 +698,10 @@ async def test_reveal_lru_ttl_and_agent_generation_projection():
             max_reveals=2,
             ttl_seconds=60,
         )
-    state = await rebuild_tool_exposure_state(session_id, user_id, max_reveals=2)
+    state = await _rebuilt_exposure_state(session_id, user_id, max_reveals=2)
     assert set(state["agents"]["build"]["revealed"]) == {"two", "three"}
 
-    expired = await rebuild_tool_exposure_state(
+    expired = await _rebuilt_exposure_state(
         session_id,
         user_id,
         now=datetime.now(timezone.utc) + timedelta(minutes=2),
@@ -965,7 +895,7 @@ async def test_regenerate_deletes_branch_events_and_rebuilds_survivors():
         user_id=user_id,
     )
     assert survivor == messages[0]
-    state = await rebuild_tool_exposure_state(session_id, user_id)
+    state = await _rebuilt_exposure_state(session_id, user_id)
     assert set(state["agents"]["build"]["revealed"]) == {"read"}
     async with get_db_session() as db:
         private_messages = set((await db.execute(
@@ -1007,7 +937,7 @@ async def test_delete_vs_reveal_both_lock_interleavings_do_not_resurrect(monkeyp
         release.set()
         await reveal_task
         await delete_task
-    state_a = await rebuild_tool_exposure_state(session_a, user_a)
+    state_a = await _rebuilt_exposure_state(session_a, user_a)
     assert state_a["agents"] == {}
 
     # Interleaving B: delete owns the same lock first.  A delayed reveal must
@@ -1041,7 +971,7 @@ async def test_delete_vs_reveal_both_lock_interleavings_do_not_resurrect(monkeyp
         await delete_task
         with pytest.raises(LookupError, match="message not found"):
             await reveal_task
-    state_b = await rebuild_tool_exposure_state(session_b, user_b)
+    state_b = await _rebuilt_exposure_state(session_b, user_b)
     assert state_b["agents"] == {}
 
 

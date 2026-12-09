@@ -283,7 +283,7 @@ async def test_direct_image_inspection_keeps_low_effort(client, wire, monkeypatc
     from assistant.asset_vision import describe
     from db.models.file_asset import FileAsset
     from question import runtime
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     response = await client.post("/api/assistant/ensure", json=OLD_CHOICES)
     session_id = response.json()["session_id"]
@@ -306,8 +306,8 @@ async def test_direct_image_inspection_keeps_low_effort(client, wire, monkeypatc
 
 
 async def test_video_analysis_keeps_low_effort(state, wire):
-    from tool.video_analyze import _complete
-    from tool.tool import ToolContext
+    from video.tools.analyze import _complete
+    from tool.framework.tool import ToolContext
 
     ctx = ToolContext(user_id="u1", workspace_id="w1", session_id="s1")
     text, _, _ = await _complete(ctx, model=PRODUCT_CHAT_MODEL,
@@ -317,8 +317,8 @@ async def test_video_analysis_keeps_low_effort(state, wire):
 
 
 async def test_image_channel_uses_server_route_with_stored_runninghub_preference(state, monkeypatch):
-    from tool import image_gen
-    from tool.tool import ToolContext
+    from image.tools import generate as image_gen
+    from tool.framework.tool import ToolContext
 
     await PgPreferenceRepo().upsert("u1", extra={"image_generation_provider": "runninghub"})
     target = Mock(side_effect=RuntimeError("test stopped at route selection"))
@@ -394,8 +394,8 @@ async def test_subagent_spawn_and_followup_ignore_model_and_reasoning(client, wi
     from permission.permission import Rule
     from session.session import create_assistant_message, save_part
     from sqlalchemy import select
-    from tool.task import TaskArgs, execute
-    from tool.tool import ToolContext
+    from tool.builtin.task import TaskArgs, execute
+    from tool.framework.tool import ToolContext
 
     cfg = config.get_config()
     cfg.models = [config.ModelConfig(id=PRODUCT_CHAT_MODEL)]

@@ -17,9 +17,9 @@ from core.config import MemoryConfig, OpenBoxConfig
 from assistant.plugin import AssistantPlugin
 from memory.plugin import MemoryCleanup, MemoryPlugin
 from sandbox.plugin import SandboxPlugin
-from tool.builtin_catalog import BuiltinToolsPlugin
-from tool.product_plugin import ProductToolsPlugin
-from tool.tool import ToolResult, define_tool
+from tool.catalogs.builtin import BuiltinToolsPlugin
+from tool.catalogs.products import ProductToolsPlugin
+from tool.framework.tool import ToolResult, define_tool
 from trajectory.plugin import TrajectoryPlugin
 from tests.unit.test_main_trajectory_lifecycle import quiet_backend  # noqa: F401
 from tests.unit.test_run_fencing_api import loop_harness, state, statements  # noqa: F401
@@ -74,7 +74,7 @@ async def test_without_the_feature_plugin_prompts_and_tools_carry_no_memory(monk
     from agent.agent import get_agent
     from agent.loop import _build_system_prompt
     from agent.tools.resolution import resolve_step_tools
-    from tool import registry
+    from tool.framework import registry
 
     config = OpenBoxConfig(memory=MemoryConfig(automatic_knowledge=True, auto_extract=True, v2_write=True,
                                                retrieval_v2=True))

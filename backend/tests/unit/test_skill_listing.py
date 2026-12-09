@@ -8,7 +8,7 @@ import pytest
 
 from core.token import token_estimate
 from permission.permission import Rule
-from tool.skill_tool import (
+from skill.skill_tool import (
     LISTING_BUDGET_TOKENS,
     MAX_DESCRIPTION_CHARS,
     _clip,
@@ -103,7 +103,7 @@ def test_a_tiny_budget_still_lists_every_name():
 def test_pr0_measures_but_does_not_truncate_a_thousand_skill_listing(monkeypatch):
     warnings = []
     monkeypatch.setattr(
-        "tool.skill_tool.log.warning",
+        "skill.skill_tool.log.warning",
         lambda message, *args: warnings.append(message % args),
     )
     skills = catalogue(1_000)
@@ -149,7 +149,7 @@ async def test_a_denied_skill_never_reaches_the_description():
     from skill.provider import ScopeKey
     from skill.registry import SkillRegistry
     from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
-    from tool.skill_tool import skill_tool
+    from skill.skill_tool import skill_tool
 
     scope = ScopeKey(user_id="u")
     registry = SkillRegistry()
@@ -164,7 +164,7 @@ async def test_a_denied_skill_never_reaches_the_description():
 @pytest.mark.asyncio
 async def test_an_unscoped_listing_offers_no_skill_loader():
     from skill.tool_catalog import attach_skill_listing
-    from tool.skill_tool import skill_tool
+    from skill.skill_tool import skill_tool
 
     assert await attach_skill_listing({"skill": skill_tool}, sandbox=None) == {}
 

@@ -16,10 +16,10 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_resource_control import resource, close, drain  # noqa: F401
 from tests.unit.test_assistant_resource_gateway import gateway, new_tool_call  # noqa: F401
 from tests.unit.test_assistant_resource_commands import remote, accept  # noqa: F401
-from tool.bash import bash_tool
-from tool.read import read_tool
-from tool.write import write_tool
-from tool.tool import ToolInfo, ToolResult, define_tool
+from tool.builtin.bash import bash_tool
+from tool.builtin.read import read_tool
+from tool.builtin.write import write_tool
+from tool.framework.tool import ToolInfo, ToolResult, define_tool
 
 
 class EmptyArgs(BaseModel):
@@ -280,7 +280,7 @@ async def test_tool_cannot_switch_to_another_sandbox_client(standalone, monkeypa
 
 
 async def test_parallel_nested_calls_keep_distinct_effects_and_original_parts(standalone, resource, monkeypatch):
-    from tool.batch import batch_tool
+    from tool.framework.batch import batch_tool
     ctx, sent, _ = standalone
     entered, release = asyncio.Event(), asyncio.Event()
     count = 0
@@ -345,7 +345,7 @@ async def test_parallel_nested_calls_keep_distinct_effects_and_original_parts(st
 
 
 async def test_unclassified_nested_tools_keep_serial_execution(standalone, monkeypatch):
-    from tool.batch import batch_tool
+    from tool.framework.batch import batch_tool
     ctx, _, _ = standalone
     order = []
     async def body(_args, context):

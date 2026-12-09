@@ -5,7 +5,7 @@ from db.models.cron import CronRun
 from question import runtime
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from tests.unit.trajectory_producer_support import business_statements, recording_spool  # noqa: F401
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 from trajectory import TraceContext
 
 
@@ -24,7 +24,7 @@ async def test_a_subagent_spawn_records_its_lifecycle_under_the_parent_trajector
     from models.message import ToolPartData, TextPart
     from session.session import (create_user_message, create_assistant_message,
                                  save_part, update_message_info)
-    from tool import task
+    from tool.builtin import task
     from trajectory import bind
 
     prompt = await create_user_message("s1", "Delegate", user_id="u1")

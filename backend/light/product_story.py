@@ -303,7 +303,7 @@ async def _download(ctx, asset_id, path):
 async def _publish(ctx, key, path, plan, request, measured):
     from assets.watermark import delivery_link, publish_video, requires_delivery_watermark
     from core.config import get_config
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
     from trajectory.jobs import record_job_in_tx
 
     asset_id = f"asset_product_{_digest(key)}"

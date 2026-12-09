@@ -90,7 +90,7 @@ async def test_expired_output_stops_recovery_without_resubmitting(monkeypatch):
 async def test_transient_transfer_backoff_survives_reload_and_then_recovers(monkeypatch):
     from db.base import get_db_session
     from db.models.video_job import VideoJob
-    from tool import video_production as vp
+    from video.tools import production as vp
     from video.transfer import TransferError, retry_after
 
     calls, copies = [], []
@@ -187,7 +187,7 @@ async def _insert_asset(user_id: str) -> str:
 async def _insert_job(*, age_seconds: int, **overrides) -> str:
     from db.base import get_db_session
     from db.models.video_job import VideoJob
-    from tool.video_providers import provider_route_fingerprint
+    from video.providers.router import provider_route_fingerprint
 
     user_id = overrides.pop("user_id", "u_" + uuid.uuid4().hex[:8])
     job_id = "vjob_" + uuid.uuid4().hex[:12]
@@ -284,7 +284,7 @@ async def test_stale_in_progress_finalizes_when_provider_done(monkeypatch):
 
 async def test_legacy_runtime_link_does_not_block_domain_recovery(monkeypatch):
     """The removed orchestration ledger no longer owns linked domain rows."""
-    from tool.video_providers import provider_route_fingerprint
+    from video.providers.router import provider_route_fingerprint
 
     _patch_provider(monkeypatch, {"status": "succeeded", "video_url": "https://cdn.example/v.mp4"})
     job_id = await _insert_job(
@@ -332,7 +332,7 @@ async def test_legacy_direct_job_is_not_polled_through_a_new_relay(monkeypatch):
 
 
 async def test_fingerprint_mismatch_is_not_polled_or_mutated(monkeypatch):
-    from tool.video_providers import provider_route_fingerprint
+    from video.providers.router import provider_route_fingerprint
 
     calls: list[str] = []
     monkeypatch.setattr("video.providers.generation.configured_target",
@@ -390,7 +390,7 @@ async def test_legacy_matching_relay_wire_without_fingerprint_is_quarantined(mon
 
 
 async def test_matching_route_fingerprint_still_recovers(monkeypatch):
-    from tool.video_providers import provider_route_fingerprint
+    from video.providers.router import provider_route_fingerprint
 
     _patch_provider(
         monkeypatch,
@@ -412,7 +412,7 @@ async def test_matching_route_fingerprint_still_recovers(monkeypatch):
 
 
 async def test_mismatch_batch_does_not_starve_a_newer_matching_job(monkeypatch):
-    from tool.video_providers import provider_route_fingerprint
+    from video.providers.router import provider_route_fingerprint
 
     calls: list[str] = []
     _patch_provider(
@@ -558,7 +558,7 @@ async def test_provider_failed_settles_job(monkeypatch):
 async def test_other_provider_http_error_remains_retryable(monkeypatch):
     import httpx
 
-    from tool.video_providers import provider_route_fingerprint
+    from video.providers.router import provider_route_fingerprint
 
     calls: list[str] = []
     monkeypatch.setattr("video.providers.generation.configured_target",
@@ -650,7 +650,7 @@ async def test_status_without_job_id_lists_every_shot_of_the_conversation_for_re
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
     from db.models.video_job import VideoJob
-    from tool import video_production as vp
+    from video.tools import production as vp
 
     uid, sid = "u_list_" + uuid.uuid4().hex[:6], "session_list_" + uuid.uuid4().hex[:6]
     done = []
@@ -694,9 +694,9 @@ async def test_attaching_a_clip_by_asset_marks_its_job_shown_so_later_wakes_do_n
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
     from db.models.video_job import VideoJob
-    from tool import asset_delivery
-    from tool import video_production as vp
-    from tool.tool import ToolResult
+    from assets.agent_tools import delivery as asset_delivery
+    from video.tools import production as vp
+    from tool.framework.tool import ToolResult
 
     uid, sid = "u_shown_" + uuid.uuid4().hex[:6], "session_shown_" + uuid.uuid4().hex[:6]
     job_id = await _insert_job(age_seconds=60, user_id=uid, session_id=sid, status="completed",
@@ -728,7 +728,7 @@ async def test_explicit_media_wait_deadline_returns_pending_without_resubmitting
     import asyncio
     from video import ready
     from video.tools import compose, production
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     ctx = ToolContext(session_id=f"media-deadline-{kind}", user_id="owner")
     job_id = await _insert_job(age_seconds=1, kind=kind, session_id=ctx.session_id, user_id=ctx.user_id)
@@ -745,7 +745,7 @@ async def test_explicit_media_wait_deadline_returns_pending_without_resubmitting
 async def test_await_ready_cancels_only_the_wait_and_accounts_for_suspended_time(monkeypatch):
     import asyncio
     from core.timing import current
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     from trajectory.latency import RunTiming
     from video import ready
 
@@ -770,7 +770,7 @@ async def test_await_ready_cancels_only_the_wait_and_accounts_for_suspended_time
 
 async def test_settled_watcher_wakes_all_remaining_waiters(monkeypatch):
     import asyncio
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     from video import ready
     from video.jobs import update_job
 
@@ -814,8 +814,8 @@ async def test_settled_watcher_wakes_all_remaining_waiters(monkeypatch):
 
 async def test_await_ready_returns_first_actionable_owned_shot(monkeypatch):
     import asyncio
-    from tool.tool import ToolContext, ToolResult
-    from tool.video_production import _update_job
+    from tool.framework.tool import ToolContext, ToolResult
+    from video.tools.production import _update_job
     from video import ready
 
     ctx = ToolContext(session_id="ready-group", user_id="owner")
@@ -915,7 +915,7 @@ async def test_delivered_template_cut_consumes_only_its_own_late_receipt():
 
 async def test_await_current_batch_uses_owner_session_run_and_waits_for_all_segments(monkeypatch):
     import asyncio
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     from video import ready
     from video.jobs import update_job
     from video.tools.production import VideoGenerateArgs, execute_generate

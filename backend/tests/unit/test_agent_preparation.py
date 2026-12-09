@@ -14,8 +14,8 @@ async def test_normal_build_projects_once_per_step_and_resolves_fresh_tools(
     from agent.tools import runtime as tool_runtime
     from core.config import get_config
     from session import internal_parts
-    from tool.capability_search import capability_search_tool
-    from tool.tool import ToolResult
+    from tool.framework.capability_search import capability_search_tool
+    from tool.framework.tool import ToolResult
 
     get_config().tool_exposure.mode = "portable"
     long_chat.tools["capability_search"] = capability_search_tool

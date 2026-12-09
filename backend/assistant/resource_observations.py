@@ -169,7 +169,7 @@ async def capture(ctx, asset_id, geometry):
     from agent import effect_ledger as effects
     from db.base import get_db_session
     from db.models.session import Session
-    from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+    from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
     async with get_db_session() as db:
         await effects._assert_agent_fence_locked(db, effects.EffectRunFence.from_tool_context(ctx))
         resource = await controls.validate_locked(db, operation.fence,

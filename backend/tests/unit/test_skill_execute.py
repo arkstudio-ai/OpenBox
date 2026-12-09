@@ -13,8 +13,8 @@ import pytest
 from skill.provider import ScopeKey, SkillDefinition
 from skill.registry import SkillRegistry
 from tests.unit.test_skill_provider_lifecycle import MemoryProvider, candidate
-from tool.skill_tool import SkillArgs, build_skill_tools_with_listing, render_skill
-from tool.tool import ToolContext
+from skill.skill_tool import SkillArgs, build_skill_tools_with_listing, render_skill
+from tool.framework.tool import ToolContext
 
 
 @pytest.fixture
@@ -134,7 +134,7 @@ async def test_conflicting_skill_targets_are_rejected_before_read():
 
 async def test_the_unbound_loader_loads_nothing():
     """Without the step's catalogue there is no trustworthy source to load from."""
-    from tool.skill_tool import skill_tool
+    from skill.skill_tool import skill_tool
 
     result = await skill_tool.execute({"name": "demo"}, ToolContext(session_id="s"))
     assert result.title == "Skill not found: demo"

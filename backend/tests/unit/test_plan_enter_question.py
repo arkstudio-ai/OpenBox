@@ -11,8 +11,8 @@ import asyncio
 import pytest
 
 import question.question as q_mod
-from tool.plan import execute_enter, PlanEnterArgs
-from tool.tool import ToolContext
+from tool.builtin.plan import execute_enter, PlanEnterArgs
+from tool.framework.tool import ToolContext
 
 USER = "01MREALUSER"
 

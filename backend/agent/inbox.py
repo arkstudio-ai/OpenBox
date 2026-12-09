@@ -1335,7 +1335,8 @@ async def _has_waking_input(session_id: str, user_id: str) -> bool:
 async def _reserve_and_claim(session_id: str, user_id: str):
     if not await _has_waking_input(session_id, user_id):
         return None
-    from agent.driver import DriverBusyError, DriverRecoveryRequiredError, reserve_run
+    from agent.driver import reserve_run
+    from agent.run_fence import DriverBusyError, DriverRecoveryRequiredError
     from agent.extensions import Outcome, outcome_of
 
     try:
@@ -2371,11 +2372,8 @@ async def _settle_orphaned_generation(item: AgentInboxItem) -> int:
     finished = latest.error is not None or latest.finish not in (None, "tool_calls", "tool-calls", "compact")
     # There is no live fence left, so settle through a short exact
     # maintenance generation instead of writing lifecycle evidence unfenced.
-    from agent.driver import (
-        DriverBusyError,
-        DriverRecoveryRequiredError,
-        reserve_run,
-    )
+    from agent.driver import reserve_run
+    from agent.run_fence import DriverBusyError, DriverRecoveryRequiredError
 
     try:
         lease = await reserve_run(

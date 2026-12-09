@@ -26,7 +26,7 @@ from memory.session_policy import require_context_memory
 from memory.wiki import service
 from session.session import create_session
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def seed(monkeypatch):

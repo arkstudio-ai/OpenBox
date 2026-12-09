@@ -7,9 +7,9 @@ from agent.tools.resolution import resolve_step_tools
 from permission.permission import Rule
 from skill.provider import ScopeKey, SkillDefinition
 from skill.providers.host import HostFilesystemSkillProvider
-from tool.registry import register_builtin_tools
-from tool.skill_tool import SkillArgs
-from tool.tool import ToolContext
+from tool.framework.registry import register_builtin_tools
+from skill.skill_tool import SkillArgs
+from tool.framework.tool import ToolContext
 
 
 BUILD_ONLY_TOOLS = {
@@ -168,8 +168,8 @@ async def test_explicit_scope_catalogue_uses_the_client_registry_getter_contract
     from types import SimpleNamespace
 
     from skill.provider import ScopeKey
-    from tool.skill_tool import skill_search_tool, skill_tool
-    from tool import registry
+    from skill.skill_tool import skill_search_tool, skill_tool
+    from tool.framework import registry
     from sandbox.client import CatalogueProjectionState
 
     class OrdinaryClient:

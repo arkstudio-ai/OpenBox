@@ -8,7 +8,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from agent.driver import LeaseLostError, reserve_run
+from agent.driver import reserve_run
+from agent.run_fence import LeaseLostError
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.message import Message
@@ -26,12 +27,10 @@ from models.message import (
     ToolPartData,
     ToolStatus,
 )
-from session.event_fold import (
-    AgentEventProjectionError,
-    project_agent_events,
-)
+from session.event_fold import AgentEventProjectionError
 from tests.unit.event_log_parity import (
     bootstrap_agent_event_log,
+    project_agent_events,
     verify_agent_event_parity,
 )
 from session.session import (

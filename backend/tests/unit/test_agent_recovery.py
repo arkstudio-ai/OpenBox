@@ -7,14 +7,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select, update
 
-from agent.driver import (
-    RecoveredDriver,
-    RunLease,
-    get_driver_state,
-    recover_expired_driver_records,
-    reserve_recovered_run,
-    reserve_run,
-)
+from agent.driver import RunLease, get_driver_state, recover_expired_driver_records, reserve_recovered_run, reserve_run
+from agent.run_fence import RecoveredDriver
 from agent import recovery as recovery_module
 from agent.recovery import (
     TOOL_NOT_STARTED,

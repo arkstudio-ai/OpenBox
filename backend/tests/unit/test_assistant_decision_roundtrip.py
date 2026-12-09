@@ -16,7 +16,7 @@ from db.models.agent_event import AgentEvent
 from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def test_real_provider_reads_human_source_proposes_and_commits_a_correction(monkeypatch):

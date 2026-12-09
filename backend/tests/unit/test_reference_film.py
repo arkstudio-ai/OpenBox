@@ -9,9 +9,9 @@ from pydantic import ValidationError
 from light import reference_film as film
 from light import wan_story
 from light.reference_plan import ShotPlan
-from tool.tool import ToolContext, ToolResult
-from tool.video_production import VideoGenerateArgs
-from tool.video_runninghub import INPUT_DOWNLOAD_FAILED
+from tool.framework.tool import ToolContext, ToolResult
+from video.tools.production import VideoGenerateArgs
+from video.providers.runninghub import INPUT_DOWNLOAD_FAILED
 
 
 def plan_data(count=8):
@@ -125,7 +125,7 @@ async def test_remake_resume_does_not_retry_a_failed_refresh_in_the_same_run(mon
 
 async def test_remake_retrieves_the_raw_failure_when_resuming_an_old_1007_job(monkeypatch):
     from light import remake
-    from tool import video_providers
+    from video.providers import router as video_providers
 
     run = {"id": "new-turn", "existing": [{"id": "old-job"}]}
     prior = SimpleNamespace(
@@ -385,7 +385,7 @@ def test_grounded_take_names_visible_speaker_and_reserves_natural_speech_time():
 
 def test_render_button_cannot_advertise_or_accept_a_new_screenplay():
     from light import production_form
-    from tool.light_remake import light_wan_story_tool
+    from light.tools.remake import light_wan_story_tool
 
     session = SimpleNamespace(
         light_entry="video", light_production={"template": "wan_story"}
@@ -412,7 +412,7 @@ def test_only_executed_owned_action_receipt_settles_the_guided_turn():
 
     result = SimpleNamespace(canonical_tool_id="light_wan_story", status="error",
                              metadata={"guided_action_finished": "render", "error": True})
-    from tool.light_remake import light_wan_story_tool
+    from light.tools.remake import light_wan_story_tool
     result.metadata = persisted_tool_metadata(result.metadata, light_wan_story_tool)
     assert finished_guided_action("render", [result]) is result
     assert finished_guided_action("prepare", [result]) is None
@@ -469,7 +469,7 @@ def test_complete_cut_requires_every_approved_shot_and_exact_edit():
 
 
 def test_transcription_tool_returns_measured_word_times_to_the_agent():
-    from tool.video_production import _transcription_lines
+    from video.tools.production import _transcription_lines
 
     measured = [{"text": "我请", "from_sec": 1.76, "to_sec": 2.28}]
     job = SimpleNamespace(

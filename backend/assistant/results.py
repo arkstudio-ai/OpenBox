@@ -25,7 +25,7 @@ from db.models.file_asset import FileAsset
 from db.models.message import Message
 from db.models.part import Part
 from memory.redaction import redact_credentials
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import lock_fenced, begin_session_write
 
 log = create_logger("assistant.results")

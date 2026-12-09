@@ -12,7 +12,7 @@ from memory.packet import ReadBudget, TurnContext
 from memory.read_contract import memory_read_budget, set_memory_read_budget, set_memory_turn
 from tests.unit.test_assistant_reads import call_tool, read_turn
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
-from tool.assistant_tools import read_operation
+from assistant.tools.catalog import read_operation
 
 
 @pytest.mark.parametrize("include_tools", [None, False, True])

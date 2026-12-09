@@ -280,7 +280,7 @@ async def bind(ctx, plan, index, first, anchor, feedback="", *, reference_copy="
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
 
             if isinstance(exc, RunRevoked):
                 raise

@@ -7,9 +7,9 @@ import httpx
 import pytest
 
 from core.config import OpenBoxConfig, VideoGenerationConfig, VideoModelConfig
-from tool import video_production as vp, video_providers as providers
-from tool.tool import ToolContext
-from video.tools import set_guided_video_render
+from video.tools import production as vp, set_guided_video_render
+from video.providers import router as providers
+from tool.framework.tool import ToolContext
 
 
 def route():
@@ -235,7 +235,7 @@ async def test_real_http_client_submits_size_and_reuses_accepted_task(monkeypatc
 @pytest.mark.parametrize('outcome', ['accepted', 'rejected', 'timeout', 'persist_failure'])
 async def test_runninghub_durable_submit_is_single_and_saves_quote(monkeypatch, outcome):
     from billing.media import quote_generation
-    from tool.video_runninghub import MODEL
+    from video.providers.runninghub import MODEL
     entry = VideoModelConfig(id=MODEL, channel='runninghub', resolutions=['480p', '768p'],
                              duration_range=(5, 15), supports_smart_duration=False)
     config = OpenBoxConfig(video_generation=VideoGenerationConfig(model=MODEL, models=[entry],

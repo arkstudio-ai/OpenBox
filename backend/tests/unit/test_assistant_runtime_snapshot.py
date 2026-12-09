@@ -5,7 +5,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import event, select
 
-from agent.driver import LeaseLostError, reserve_run
+from agent.driver import reserve_run
+from agent.run_fence import LeaseLostError
 from assistant import runtime
 from assistant.policy import AssistantError
 from assistant.reporting import read_report_sources

@@ -8,13 +8,13 @@ import pytest
 from PIL import Image
 from pypdf import PdfReader
 
-import tool.image_to_pdf as module
+import image.tools.to_pdf as module
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.part import Part
 from db.repository.user_repo import PgUserRepo
-from tool.image_to_pdf import ImageToPdfArgs, build_pdf, image_to_pdf_tool, page_box, render_jpeg
-from tool.tool import ToolContext
+from image.tools.to_pdf import ImageToPdfArgs, build_pdf, image_to_pdf_tool, page_box, render_jpeg
+from tool.framework.tool import ToolContext
 
 
 def _png(width, height, mode="RGBA"):

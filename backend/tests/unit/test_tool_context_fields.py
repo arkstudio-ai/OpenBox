@@ -3,7 +3,7 @@ import copy
 import dataclasses
 
 from agent.extensions import plugin_state, set_plugin_state
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 #: Former product fields, now read through their product's plugin state key.
 PRODUCT_NAMES = {"origin_session_id", "guided_video_render", "production_output_language", "_assistant_context",

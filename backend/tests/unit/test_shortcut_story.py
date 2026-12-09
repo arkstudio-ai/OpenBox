@@ -7,8 +7,8 @@ from pydantic import ValidationError
 from light import production, production_music, remake_lettering, shortcut_plan, shortcut_review, shortcut_story, shot_editor, wan_story
 from light.production_form import TEMPLATES
 from light.reference_film import timeline_for
-from tool.light_remake import wan_tool_for_action
-from tool.video_runninghub import MODEL
+from light.tools.remake import wan_tool_for_action
+from video.providers.runninghub import MODEL
 from video.music_catalog import MusicTrack
 from video.timeline import Timeline
 

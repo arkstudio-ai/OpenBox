@@ -174,8 +174,8 @@ async def test_cron_tool_defaults_to_shanghai(monkeypatch):
     """Since 7fbdc87f an omitted zone is the person's local time, resolved when
     the job is created: the turn's zone, then the saved one, then Shanghai."""
     from core.device_locale import DeviceLocale
-    from tool import cron_tool
-    from tool.cron_tool import CronToolArgs
+    from tool.builtin import cron_tool
+    from tool.builtin.cron_tool import CronToolArgs
     from tool.framework.tool import ToolContext
 
     args = CronToolArgs(action="add", name="n", schedule="0 9 * * *", task="t")

@@ -15,9 +15,9 @@ import pytest
 
 import agent.effect_ledger as effects
 from core.config import OpenBoxConfig
-from tool import image_runninghub as rh
-from tool.image_gen import ImageGenArgs, ProviderTarget, StoredImage, execute
-from tool.tool import ToolContext
+from image.providers import runninghub as rh
+from image.tools.generate import ImageGenArgs, ProviderTarget, StoredImage, execute
+from tool.framework.tool import ToolContext
 
 BASE = "https://rh.test"
 KEY = "rh-test-only"
@@ -132,7 +132,7 @@ class Gateway:
 @pytest.fixture
 def runninghub(monkeypatch):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
     from billing import media
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -243,7 +243,12 @@ async def test_text_to_image_submits_once_keeps_the_task_receipt_and_bills_its_t
     [effect], _assets = await _ledger(user, [])
     assert (effect.state, effect.provider_handle) == ("succeeded", "rh-task-1")
     assert effect.safe_context["channel"] == "runninghub" and effect.safe_context["billing_tier"] == "1k"
-    phases = [item["phase"] for item in await effects.list_effect_evidence(effect.id)]
+    from sqlalchemy import select
+    from db.base import get_db_session
+    from db.models.external_effect import ExternalEffectEvidence
+    async with get_db_session() as db:
+        phases = list(await db.scalars(select(ExternalEffectEvidence.phase).where(
+            ExternalEffectEvidence.effect_id == effect.id).order_by(ExternalEffectEvidence.sequence)))
     assert phases == ["prepared", "claim_acquired", "submitting", "accepted", "succeeded"]
     assert runninghub.settled[0]["tier"] == "1k" and runninghub.settled[0]["model_id"] == "seedream-v5-pro"
 
@@ -279,7 +284,7 @@ async def test_definite_refusals_fail_without_a_task(runninghub, reply, kind, re
 
 
 async def test_a_task_still_running_at_the_deadline_is_finished_by_its_task_id(runninghub, monkeypatch):
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     finished = runninghub.query_reply
     runninghub.query_reply = lambda _request: httpx.Response(200, json={
@@ -326,7 +331,7 @@ async def test_a_task_still_running_at_the_deadline_is_finished_by_its_task_id(r
 
 
 async def test_a_failed_task_found_by_reconciliation_is_final(runninghub, monkeypatch):
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     runninghub.query_reply = lambda _request: httpx.Response(200, json={
         "taskId": "rh-task-1", "status": "RUNNING", "errorCode": ""})
@@ -460,7 +465,7 @@ def test_the_menu_skill_asks_for_an_a4_size_the_image_model_accepts():
 async def test_camera_waits_for_accepted_picture_inside_the_same_live_turn(runninghub, monkeypatch, terminal):
     from light import wan_remake
     from light.remake import RemakeStopped
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png", dedupe=False)
     target = ProviderTarget("runninghub", "seedream-v5-pro", KEY, BASE, 0, channel="runninghub")
@@ -497,10 +502,10 @@ async def test_camera_waits_for_accepted_picture_inside_the_same_live_turn(runni
 
 async def test_camera_reconciliation_refuses_forged_handles_assets_calls_and_run_fences(runninghub, monkeypatch):
     from dataclasses import replace
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from agent.effect_ledger import EffectRunFence
     from image.recovery import poll_owned_runninghub_image
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     target = ProviderTarget("runninghub", "seedream-v5-pro", KEY, BASE, 0, channel="runninghub")
     settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png", dedupe=False)

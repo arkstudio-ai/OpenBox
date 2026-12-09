@@ -226,7 +226,7 @@ def _allowing_hooks():
 
 @pytest.mark.parametrize("stop", [_Held, _Spent])
 async def test_tool_hooks_re_raise_an_exception_whose_outcome_stops_the_call(stop):
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     async def body(args, ctx):
         raise stop("stopped by a plugin")
@@ -247,8 +247,8 @@ async def test_tool_hooks_re_raise_an_exception_whose_outcome_stops_the_call(sto
 async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call(state):
     from pydantic import BaseModel
     from tests.unit.test_batch_parallel_safety import _batch_ctx
-    from tool.batch import batch_tool
-    from tool.tool import define_tool
+    from tool.framework.batch import batch_tool
+    from tool.framework.tool import define_tool
 
     class Args(BaseModel):
         pass
@@ -263,7 +263,7 @@ async def test_batch_re_raises_a_childs_exception_whose_outcome_stops_the_call(s
 
 
 async def test_the_overflow_write_re_raises_an_exception_whose_outcome_stops_the_call():
-    from tool import truncation
+    from tool.framework import truncation
 
     class Files:
         async def write_file(self, path, text):
@@ -610,7 +610,7 @@ def _packs(*packs):
 
 
 def test_a_pack_that_cannot_list_its_tools_stops_registering_the_built_ins(monkeypatch):
-    from tool import registry as tool_registry
+    from tool.framework import registry as tool_registry
     monkeypatch.setattr(tool_registry, "_tools", {})
     with ext.use(_packs(_Pack("fine", ("fine_tool",)), _Pack("broken", tools_fail=True))):
         with pytest.raises(ImportError, match="broken"):

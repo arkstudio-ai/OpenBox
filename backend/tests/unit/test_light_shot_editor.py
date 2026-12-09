@@ -125,7 +125,7 @@ async def test_silent_shortcut_retake_removes_only_the_replaced_dialogue_caption
 
 
 async def test_tail_edit_sends_two_native_endpoints_instead_of_the_motion_reference(monkeypatch):
-    from tool import video_providers
+    from video.providers import router as video_providers
     from video import media_probe
 
     monkeypatch.setattr(media_probe, "ensure_meta", AsyncMock(return_value={"duration_sec": 8.33}))

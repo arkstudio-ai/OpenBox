@@ -16,7 +16,7 @@ from session.session import (
 )
 from tests.unit.test_durable_questions import checkpoint, state  # noqa: F401
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 
 class NoArgs(BaseModel):
@@ -357,8 +357,8 @@ async def test_canonical_alias_still_obeys_explicit_permissions():
 
 async def test_batch_keeps_legacy_tools_and_runs_unknown_mutations_in_order(state, monkeypatch):
     from tests.unit.test_batch_parallel_safety import _batch_ctx
-    from tool import registry
-    from tool.batch import BatchArgs, Invocation, execute
+    from tool.framework import registry
+    from tool.framework.batch import BatchArgs, Invocation, execute
 
     order = []
 
@@ -401,8 +401,8 @@ async def test_cron_result_survives_model_context_fork_and_read_model_rebuild(st
 
 async def test_batch_uses_advertised_tool_and_cancels_peers_when_run_is_lost(state, monkeypatch):
     from tests.unit.test_batch_parallel_safety import _batch_ctx
-    from tool import registry
-    from tool.batch import BatchArgs, Invocation, execute
+    from tool.framework import registry
+    from tool.framework.batch import BatchArgs, Invocation, execute
 
     started = asyncio.Event()
     canceled = []

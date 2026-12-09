@@ -307,7 +307,7 @@ async def enqueue(task_id):
     from assistant.identities import inbox_key
     from assistant.results import validate_result_source
     from session.internal_parts import begin_session_write
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     async with get_db_session() as db:
         await begin_session_write(db)
         found = await db.get(AssistantTask, task_id)
@@ -424,7 +424,7 @@ async def require_next_submission(db, main, task, execution, source_ref):
 async def next_step(ctx, request):
     from assistant.commands import ToolSource, _authority, accept_task_command, command_digest
     from assistant.continuation_types import NextStepRequest
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
     request = NextStepRequest.model_validate(request)
     digest = command_digest(request.model_dump(mode="json"))
     async with get_db_session() as db:
@@ -472,7 +472,7 @@ async def finish_step(ctx, source, request, digest, task_id, revision):
     from assistant.policy import lock_actor
     from core.identifier import generate_id
     from session.internal_parts import begin_session_write
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     key = inbox_key("assistant-coordinate-command", source.coordination_inbox_id)
     async with get_db_session() as db:
         await begin_session_write(db)
@@ -519,7 +519,7 @@ async def terminal_decision(ctx):
     the consumed provider context, and public projections recheck its sources.
     """
     from assistant.commands import _authority
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
     async with get_db_session() as db:
         main = await prepare_agent_event_write(db, session_id=ctx.session_id,
             user_id=ctx.user_id, run_fence=ctx.run_fence)
@@ -555,7 +555,7 @@ async def terminal_decision(ctx):
 async def cancel_unclaimed_automatic_inputs(db, task):
     from db.models.assistant import TaskSubmission
     from db.models.session import Session
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     execution = await db.get(Session, task.execution_session_id)
     rows = list((await db.scalars(select(AgentInboxItem).where(
         AgentInboxItem.session_id == execution.id, AgentInboxItem.user_id == task.user_id,
@@ -576,7 +576,7 @@ async def cancel_unclaimed_automatic_inputs(db, task):
 
 
 async def control_changed_locked(db, main, task, action, targets):
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     policy = task.continuation_policy
     if not policy:
         return

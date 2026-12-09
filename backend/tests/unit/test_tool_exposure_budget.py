@@ -118,7 +118,7 @@ def test_requested_capability_cannot_bypass_single_or_total_hard_limits():
 def test_video_primary_tool_survives_real_catalogue_budget_after_discovery(monkeypatch, revealed):
     from agent.agent import get_agent
     from agent.tools.exposure import ExposureSignals, build_eligible_catalog, portable_plan
-    from tool import registry
+    from tool.framework import registry
 
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
@@ -173,7 +173,7 @@ def test_storyboard_image_tool_survives_use_and_todo_bookkeeping(monkeypatch):
         continuation_ids,
         portable_plan,
     )
-    from tool import registry
+    from tool.framework import registry
 
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
@@ -651,7 +651,7 @@ def test_any_tool_s_declared_companions_are_requested_kept_and_trimmed_with_it()
 
 
 def test_the_resident_skill_catalogue_has_its_own_small_cap():
-    from tool import skill_tool as st
+    from skill import skill_tool as st
 
     many = [{"name": f"skill-{index:03d}", "description": "does a thing " * 20} for index in range(200)]
     rendered = st._render_resident_catalogue(many, hard_chars=st.RESIDENT_CATALOGUE_HARD_CHARS)
@@ -689,7 +689,7 @@ async def test_the_skill_catalogue_no_longer_takes_definition_room(monkeypatch):
     from agent.tools.runtime import assemble_tool_runtime
     from core.config import MemoryConfig, OpenBoxConfig
     from light.production_form import restrict_guided_tools
-    from tool import registry
+    from tool.framework import registry
 
     model, workspace = "openai/gpt-6.2-sol", "ws_internal"
     cfg = OpenBoxConfig(memory=MemoryConfig(**GW2_MEMORY))

@@ -41,9 +41,9 @@ from session.session import create_assistant_message, save_part, update_message_
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import MAIN_MESSAGES, finish_turn, followup, main_turn, tool_call
 from tests.unit.test_assistant_steering import running
-from tool.desktop_takeover import ANSWER_DONE, ANSWER_SKIP, DesktopTakeoverArgs, execute as takeover
-from tool.question_tool import QuestionArgs, execute as ask_question
-from tool.tool import ToolContext
+from platforms.desktop.takeover_tool import ANSWER_DONE, ANSWER_SKIP, DesktopTakeoverArgs, execute as takeover
+from tool.builtin.question_tool import QuestionArgs, execute as ask_question
+from tool.framework.tool import ToolContext
 from voice.assistant_link import running_tasks
 
 REAL_WAKE = inbox.schedule_inbox_wake

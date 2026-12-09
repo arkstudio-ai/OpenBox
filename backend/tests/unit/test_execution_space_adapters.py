@@ -15,13 +15,13 @@ import pytest
 from pydantic import BaseModel
 
 import core.config as config_mod
-import tool.truncation as truncation
+import tool.framework.truncation as truncation
 from agent import execution_space as es
 from core.config import AgentTuningConfig, OpenBoxConfig
 from sandbox import resource_operation as rop
 from sandbox.client import CommandExit, ResolvedPath, SandboxClient
 from tests.unit.test_tool_output_overflow import LONG, OURS, SESSION, _desktop_with_history, _Files
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 
 @contextmanager
@@ -149,7 +149,7 @@ class _Shell:
 @pytest.mark.parametrize("runner", ["sandbox", "other"])
 async def test_bash_prepares_the_browser_only_on_the_sandbox_its_runner_runs_on(runner, monkeypatch):
     """tool.builtin.bash: the browser of the desktop the command actually runs on."""
-    from tool.bash import BashArgs, execute
+    from tool.builtin.bash import BashArgs, execute
     prepared = []
 
     async def prepare(client, session, mode):

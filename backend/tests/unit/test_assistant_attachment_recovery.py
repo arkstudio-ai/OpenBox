@@ -7,7 +7,8 @@ import pytest
 from sqlalchemy import func, select
 
 from agent import inbox, recovery
-from agent.driver import RecoveredDriver, get_driver_state, reserve_recovered_run, reserve_run
+from agent.driver import get_driver_state, reserve_recovered_run, reserve_run
+from agent.run_fence import RecoveredDriver
 from assistant.control import accept_control_command, recover_controls, run_resume
 from core.identifier import ascending
 from db.base import close_engine, get_db_session, get_engine, init_engine
@@ -174,7 +175,7 @@ async def test_concurrent_terminal_delivery_failure_has_one_public_error(direct,
 
 
 async def test_stale_generation_cannot_record_an_attachment_error(direct):
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     lease, assets, _ = direct
     await lease.preserve_for_recovery(session_status="error")
     successor = await reserve_recovered_run(await record_for(lease), initial_phase="reserved")

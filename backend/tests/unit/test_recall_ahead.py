@@ -100,7 +100,7 @@ async def test_partner_early_recall_uses_the_agent_selected_for_the_turn(monkeyp
 
     monkeypatch.setattr("core.config.get_config", lambda: config)
     monkeypatch.setattr("db.base.get_db_session", session_db)
-    monkeypatch.setattr("session.agent_event_log.load_canonical_model_surface",
+    monkeypatch.setattr("session.request_checkpoint.load_canonical_model_surface",
                         AsyncMock(return_value=SimpleNamespace(messages=[message])))
     monkeypatch.setattr("billing.partner.follows_partner_route", AsyncMock(return_value=True))
     monkeypatch.setattr("assistant.plans.agent_for_turn", AsyncMock(return_value="build"))

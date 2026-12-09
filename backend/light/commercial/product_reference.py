@@ -819,7 +819,7 @@ async def _isolate_one(ctx, ref, appearance, *, evidence=None, language=None):
 
 async def isolate(ctx, refs, appearance, *, language=None):
     """Return owned, verified product-only reference IDs; live-action review keeps its original refs."""
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
 
     original = list(dict.fromkeys(refs))[:2]
     results = await asyncio.gather(
@@ -846,7 +846,7 @@ async def filming_inputs(ctx, plan, *, prefix=None, run=None):
     """Bind every verified card to its camera source, recovering only within that same selected upload."""
     from light.commercial import plan as commercial_plan, product_photograph as commercial_product_photograph
     from light.remake import _material_refs
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
 
     read_errors = (OSError, OssError, OssNotConfigured, RemakeStopped)
     try:

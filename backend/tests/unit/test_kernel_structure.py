@@ -3,7 +3,15 @@ import ast
 
 import pytest
 
-from tests.unit.test_kernel_import_direction import BACKEND, NOT_LAYERED, _python_files, _Visitor, canonical_module
+from tests.unit.test_kernel_import_direction import (
+    BACKEND,
+    NOT_LAYERED,
+    _module_name,
+    _python_files,
+    _visit,
+    _Visitor,
+    kernel_files,
+)
 
 
 def test_registered_interfaces_and_phase_state_stay_bounded():
@@ -119,7 +127,7 @@ def test_compatibility_imports_use_one_registry():
 # independent of the per-step tool, context and model packages.
 _RANK = {
     "__init__": 0, "extensions": 0, "timing": 0, "recording": 0, "step_result": 0,
-    "input_origin": 0, "resource_fence": 0, "schema": 0,
+    "input_origin": 0, "resource_fence": 0, "run_fence": 0, "schema": 0,
     "execution_space": 0, "subagent_authority": 0, "turn_state": 0,
     "model": 1, "vision": 1, "caching": 1, "agent": 1,
     "context": 2, "prompts": 2, "doom_loop": 2, "suggestion_context": 2,
@@ -138,7 +146,7 @@ def test_all_agent_root_modules_have_a_layer():
 
 
 def _agent_module(name):
-    parts = canonical_module(name).split(".")
+    parts = name.split(".")
     if parts[0] != "agent" or len(parts) < 2:
         return None
     if len(parts) > 2 and parts[-1] == "__init__":
@@ -146,9 +154,10 @@ def _agent_module(name):
     return ".".join(parts[1:3])
 
 
-@pytest.mark.parametrize("former", ["agent.llm", "agent.tool_resolution", "session.image_pref"])
-def test_the_former_flat_agent_and_session_paths_are_gone(former):
-    """Only the tool package keeps former module names, for platform plugins (ADR-0002)."""
+@pytest.mark.parametrize("former", ["agent.llm", "agent.tool_resolution", "session.image_pref",
+                                    "tool.tool", "tool.registry", "tool.bash", "tool.video_production"])
+def test_the_former_flat_module_paths_are_gone(former):
+    """Moved modules are imported by their owning package only (ADR-0003)."""
     from importlib import import_module
 
     with pytest.raises(ModuleNotFoundError):
@@ -172,6 +181,53 @@ def reverse_imports():
 def test_internal_reverse_imports_stay_bounded():
     expected = set((BACKEND / "tests/unit/kernel_agent_directions.txt").read_text().splitlines())
     assert reverse_imports() == expected
+
+
+def largest_kernel_cycle() -> list[str]:
+    """The kernel modules of the largest strongly connected import component.
+
+    Every import counts, at the top, in a function or under TYPE_CHECKING:
+    a lazy import still ties the two modules' changes together.
+    """
+    modules = {_module_name(path): path for path in kernel_files()}
+
+    def owner(target):  # `from agent.driver import X` and `import agent.driver` both reach agent.driver
+        while target and target not in modules:
+            target = target.rpartition(".")[0]
+        return target
+
+    graph = {module: {owner(target) for target, _, _ in _visit(path).found} - {"", module}
+             for module, path in modules.items()}
+    index, low, stack, on_stack, largest = {}, {}, [], set(), []
+
+    def connect(module):  # Tarjan; the kernel's import depth is far below the recursion limit
+        nonlocal largest
+        index[module] = low[module] = len(index)
+        stack.append(module)
+        on_stack.add(module)
+        for target in graph[module]:
+            if target not in index:
+                connect(target)
+                low[module] = min(low[module], low[target])
+            elif target in on_stack:
+                low[module] = min(low[module], index[target])
+        if low[module] == index[module]:
+            component = []
+            while not component or component[-1] != module:
+                component.append(stack.pop())
+                on_stack.discard(component[-1])
+            largest = max(largest, component, key=len)
+
+    for module in sorted(graph):
+        if module not in index:
+            connect(module)
+    return sorted(largest)
+
+
+def test_the_largest_kernel_import_cycle_stays_bounded():
+    # 80 of 145 kernel modules on 2026-12-09; the run identity and refusal types
+    # moved to the leaf agent/run_fence.py. Lower the bound when it shrinks.
+    assert len(largest_kernel_cycle()) <= 78
 
 
 #: Event kinds whose fold step writes transcript rows: Message and Part events

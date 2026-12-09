@@ -34,7 +34,7 @@ from tests.unit.test_processor_tool_concurrency import (  # noqa: F401 - process
     tool_events,
     tool_info,
 )
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 from tests.support.step_binding import step_binding
 
 BUDGET_MESSAGE = "个人助理本轮达到工具调用次数上限，已停止。"
@@ -460,7 +460,7 @@ def _refusing(error):
 @pytest.mark.parametrize("kind", KINDS)
 async def test_recovery_leaves_a_held_reserved_prompt_for_tail_repair(kind, monkeypatch):
     from agent import recovery
-    from agent.driver import RecoveredDriver
+    from agent.run_fence import RecoveredDriver
     error = raised(kind)
 
     async def no(*_args, **_kwargs):

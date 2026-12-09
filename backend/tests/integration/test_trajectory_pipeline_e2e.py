@@ -42,7 +42,7 @@ from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 from tests.unit.test_worker_app_harness import INTERNAL_TOKEN, Backend, auth_stores, socket, token  # noqa: F401
 from tests.unit.test_worker_ingest import SpoolWriter, event as spool_event
 from tests.unit.trajectory_producer_support import recording_spool  # noqa: F401
-from tool.tool import ToolResult, define_tool
+from tool.framework.tool import ToolResult, define_tool
 from trajectory import TraceContext, emit
 from trajectory.payload import reset_blob_cache
 from trajectory.storage import MemoryBlobStore

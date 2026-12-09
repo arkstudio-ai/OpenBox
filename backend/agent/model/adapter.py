@@ -238,7 +238,7 @@ class ChannelRun:
 
 def is_run_revoked(error: BaseException) -> bool:
     """A revoked run's exception passes through an adapter unchanged."""
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
     return isinstance(error, RunRevoked)
 
 

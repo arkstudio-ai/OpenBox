@@ -66,10 +66,9 @@ class ReadArgs(BaseModel):
 
 def _stops_run(error: Exception) -> bool:
     """Whether ``error`` stops the run rather than failing this read (as in bash and MCP)."""
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError, RunRevoked
     from agent.extensions import stops_tool_call
     from question.question import QuestionSuspended
-    from question.runtime import RunRevoked
 
     return isinstance(error, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(error)
 

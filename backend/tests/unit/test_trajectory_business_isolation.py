@@ -27,7 +27,7 @@ from tests.unit.test_durable_questions import checkpoint, read, state  # noqa: F
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 from tests.unit.test_run_fencing_execution import resumed_runs, sweep
 from tests.unit.trajectory_producer_support import recording_spool  # noqa: F401
-from tool.tool import ToolResult, define_tool
+from tool.framework.tool import ToolResult, define_tool
 
 
 class _Label(BaseModel):

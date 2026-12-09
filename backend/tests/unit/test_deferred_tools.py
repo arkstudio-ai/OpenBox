@@ -9,15 +9,15 @@ from agent.tools.exposure import build_eligible_catalog
 from agent.tools.resolution import ResolvedStepTools, resolve_step_tools
 from agent.tools.deferred import deferred_tools
 from permission.permission import Rule
-from tool.capability_search import capability_search_tool
-from tool.skill_tool import skill_tool, skill_search_tool
-from tool.tool import ToolContext, ToolResult
+from tool.framework.capability_search import capability_search_tool
+from skill.skill_tool import skill_tool, skill_search_tool
+from tool.framework.tool import ToolContext, ToolResult
 from tool.framework.step_exposure import StepExposure
 
 
 @pytest.fixture(autouse=True)
 def registered_tools():
-    from tool.registry import register_builtin_tools
+    from tool.framework.registry import register_builtin_tools
     register_builtin_tools()
 
 
@@ -110,7 +110,7 @@ async def test_compact_skill_description_keeps_permission_filtered_search():
     from skill.provider import ScopeKey
     from skill.registry import SkillCandidate, SkillRegistry
     from tests.unit.test_skill_provider_lifecycle import MemoryProvider
-    from tool import skill_tool as mod
+    from skill import skill_tool as mod
 
     scope = ScopeKey(user_id="u")
     registry = SkillRegistry()

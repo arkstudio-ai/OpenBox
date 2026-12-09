@@ -18,8 +18,8 @@ from sandbox.client import SandboxClient
 from sandbox.resource_operation import prepare_desktop_tool
 from session.request_checkpoint import checkpoint_model_request, load_canonical_model_surface
 from session.session import create_assistant_message, save_part
-from tool import computer
-from tool.tool import ToolContext, ToolResult
+from tool.builtin import computer
+from tool.framework.tool import ToolContext, ToolResult
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_resource_control import close, drain, resource  # noqa: F401
 

@@ -127,12 +127,8 @@ async def _reserve_prompt_run(session_id: str, user_id: str, *, require_unlinked
     ``idle`` and start independent loops.  A later prompt preempts the current
     generation and retries the fenced claim.
     """
-    from agent.driver import (
-        DriverBusyError,
-        DriverQuotaExceededError,
-        DriverRecoveryRequiredError,
-        reserve_run,
-    )
+    from agent.driver import reserve_run
+    from agent.run_fence import DriverBusyError, DriverQuotaExceededError, DriverRecoveryRequiredError
     from session.status import discard_pending_abort
     from assistant.plugin import UNLINKED
     from assistant.policy import AssistantError
@@ -261,7 +257,7 @@ async def _accept_prompt(session, body: PromptBody, user_id: str, *, check_quota
     from db.base import get_db_session
     from db.models.agent_inbox import AgentInboxItem
     from db.models.message import Message
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
     from session.status import discard_pending_abort
 
     replace_active = body.delivery is None and body.voice_asset_id is None

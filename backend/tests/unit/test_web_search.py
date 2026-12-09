@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from tool.tool import ToolContext, ToolResult
-from tool import web_search
+from tool.framework.tool import ToolContext, ToolResult
+from tool.builtin import web_search
 
 
 @pytest.fixture(autouse=True)

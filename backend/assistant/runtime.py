@@ -1,7 +1,8 @@
 """Assistant authority checked again at every provider and tool boundary."""
 from sqlalchemy import select
 
-from agent.driver import LeaseLostError, _database_now
+from agent.driver import _database_now
+from agent.run_fence import LeaseLostError
 from assistant.secretary import SECRETARY_GUIDANCE
 from assistant.commands import _authority
 from assistant.policy import AssistantError

@@ -20,11 +20,11 @@ from pydantic import BaseModel
 from ulid import ULID
 
 import core.config as config_mod
-import tool.truncation as truncation
-from agent.driver import LeaseLostError
+import tool.framework.truncation as truncation
+from agent.run_fence import LeaseLostError
 from core.config import AgentTuningConfig, OpenBoxConfig
-from tool.tool import ToolContext, ToolResult, define_tool
-from tool.truncation import SANDBOX_OVERFLOW_DIR, bound_tool_output, truncate_output
+from tool.framework.tool import ToolContext, ToolResult, define_tool
+from tool.framework.truncation import SANDBOX_OVERFLOW_DIR, bound_tool_output, truncate_output
 
 LONG = "\n".join(f"line {i}" for i in range(5000))
 

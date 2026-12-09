@@ -12,7 +12,7 @@ async def test_resume_keeps_only_byte_identical_camera_cards_owned_by_the_same_p
     from session.session import create_session
     from tests.unit.test_assistant_assets import asset_for
     from tests.unit.test_assistant_sessions_v2 import assistant
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     user, _, workspace, active = await assistant()
     other = await create_session(user_id=user, workspace_id=workspace, project_id=active.project_id)

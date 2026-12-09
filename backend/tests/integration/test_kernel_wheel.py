@@ -1,4 +1,4 @@
-"""Exercise the public kernel assembly and legacy imports from an installed wheel."""
+"""Exercise the public kernel assembly and canonical module imports from an installed wheel."""
 import json
 import shutil
 import subprocess
@@ -6,7 +6,6 @@ import sys
 import sysconfig
 from importlib import import_module
 from pathlib import Path
-from unittest.mock import patch
 
 
 def test_installed_wheel_can_assemble_the_kernel(tmp_path):
@@ -37,28 +36,8 @@ def _verify_install(installed):
     for name in ("image_gen", "light_production_form", "desktop_takeover", "video_generate", "tasks.get"):
         assert get_tool(name) is not None, name
 
-    alias_count = 0
-    for old, target in import_module("tool").LEGACY_MODULES.items():
-        old_path = f"tool.{old}"
-        module = import_module(target)
-        assert import_module(old_path) is module
-        assert Path(module.__file__).resolve().is_relative_to(installed)
-        marker = object()
-        with patch(f"{old_path}._wheel_probe", marker, create=True):
-            assert module._wheel_probe is marker
-        alias_count += 1
-
-    # These names form the video tool's previous import surface for installed plugins.
-    legacy = import_module("tool.video_production")
-    video = import_module("video.tools.production")
-    for name in (
-        "VideoRefRole", "VideoInputRef", "VideoGenerateArgs", "VideoTranscribeArgs",
-        "VideoProviderTarget", "VideoTranscriptionTarget", "idempotency_conflict_error", "content_hash",
-        "normalize_spoken_text", "resolve_spoken_line", "remaining_daily_submits",
-        "execute_generate", "execute_transcribe", "video_generate_tool", "video_transcribe_tool",
-        "VIDEO_GENERATE_DESCRIPTION", "VIDEO_TRANSCRIBE_DESCRIPTION",
-    ):
-        assert getattr(legacy, name) is getattr(video, name)
+    for name in ("tool.framework.tool", "tool.builtin.bash", "video.tools.production", "image.tools.generate"):
+        assert Path(import_module(name).__file__).resolve().is_relative_to(installed), name
 
     bundle = installed / ".openbox" / "skills" / "minimax-h3"
     metadata, _body = parse_frontmatter((bundle / "SKILL.md").read_text(encoding="utf-8"))
@@ -72,7 +51,7 @@ def _verify_install(installed):
     for graph in (comfyui.WORKFLOW, comfyui.TURBO_WORKFLOW):
         assert graph.is_relative_to(installed / "video/providers")
         assert json.loads(graph.read_text(encoding="utf-8"))
-    print(f"Verified {len(registry.plugins)} plugins and {alias_count} module aliases from the wheel")
+    print(f"Verified {len(registry.plugins)} plugins from the wheel")
 
 
 if __name__ == "__main__":

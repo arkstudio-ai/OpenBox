@@ -31,7 +31,7 @@ def test_different_work_is_not_similar(first, second):
 
 def test_acknowledge_tool_is_registered_and_submit_has_explicit_new_flag():
     from assistant.reporting import ASSISTANT_TOOLS
-    from tool.assistant_tools import SubmitArgs, assistant_tools
+    from assistant.tools.catalog import SubmitArgs, assistant_tools
     ids = {tool.id for tool in assistant_tools}
     assert "tasks.acknowledge_effects" in ids
     assert "tasks.acknowledge_effects" in ASSISTANT_TOOLS

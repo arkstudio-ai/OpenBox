@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from light import production_form, silk_road, wan_story
-from tool.light_remake import wan_tool_for_action
+from light.tools.remake import wan_tool_for_action
 from video.ims_compiler import compile_ims
 from video.timeline import Timeline
 
@@ -130,7 +130,7 @@ def test_silk_road_adapts_the_world_without_leaking_between_shots():
 ])
 def test_native_frame_plan_preserves_the_dish_and_separates_the_reveal(product, setting):
     from light.silk_road_world import endpoint_prompt
-    from tool.light_remake import SilkRoadPrepareRequest
+    from light.tools.remake import SilkRoadPrepareRequest
 
     plan = SilkRoadPrepareRequest(plan={
         "title": "打包留一份", "product": product, "appearance": "按实拍菜品的颜色和容器",

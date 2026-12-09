@@ -28,7 +28,7 @@ from db.models.session import Session
 from models.message import TextPart, ToolPartData, ToolStatus
 from session.request_checkpoint import checkpoint_model_request, load_canonical_model_surface
 from session.session import create_assistant_message, save_part, update_message_info
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def add_task(ctx, key="new-task"):
@@ -245,7 +245,7 @@ async def coordinator(values, task, result_id, *, read=True):
 async def _runtime(monkeypatch):
     from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
     from tests.unit.test_assistant_foundation import accounts
-    from tool.assistant_tools import assistant_tools
+    from assistant.tools.catalog import assistant_tools
     config = _loop_config()
     config.compaction.auto = False
     config.permission = {"*": "allow"}

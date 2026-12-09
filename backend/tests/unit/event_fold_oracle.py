@@ -28,7 +28,6 @@ from session.event_fold import (
     _apply_replacement_projection,
     _canonical_bytes,
     _event_value,
-    _immutable_event_state,
     _json_copy,
     _model_exclusion_ids,
     _validate_model_seed,
@@ -596,11 +595,45 @@ def _outcome(projector):
         return "error", type(exc).__name__
 
 
+def _immutable_event_state(event: AgentEvent | Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "sequence": int(_event_value(event, "sequence")),
+        "event_key": str(_event_value(event, "event_key")),
+        "kind": str(_event_value(event, "kind")),
+        "run_id": _event_value(event, "run_id"),
+        "generation": _event_value(event, "generation"),
+        "turn_id": _event_value(event, "turn_id"),
+        "step_id": _event_value(event, "step_id"),
+        "message_id": _event_value(event, "message_id"),
+        "part_id": _event_value(event, "part_id"),
+        "tool_call_id": _event_value(event, "tool_call_id"),
+        "payload": _json_copy(_event_value(event, "payload")),
+    }
+
+
+def event_prefix_digest(
+    events: Sequence[AgentEvent | Mapping[str, Any]],
+) -> str:
+    """Digest an exact immutable prefix after validating contiguous sequence."""
+    if not events:
+        raise AgentEventProjectionError("Session has no canonical Agent events")
+    expected = 1
+    for event in events:
+        sequence = int(_event_value(event, "sequence"))
+        if sequence != expected:
+            raise AgentEventProjectionError(
+                f"Agent event sequence gap: expected {expected}, got {sequence}"
+            )
+        expected += 1
+    return hashlib.sha256(_canonical_bytes(
+        [_immutable_event_state(event) for event in events]
+    )).hexdigest()
+
+
 async def verify_fold_against_oracle(db, session_row, fold) -> None:
     """Every fold a test loads must equal a full replay of the same prefix."""
     from sqlalchemy import select
     from db.models.agent_event import AgentEvent
-    from session.event_fold import event_prefix_digest
     # Sorted here, not in SQL, so tests that count history scans ignore this check.
     rows = sorted((await db.execute(select(AgentEvent).where(
         AgentEvent.session_id == session_row.id, AgentEvent.user_id == session_row.user_id,

@@ -237,6 +237,20 @@ def shutdown_flag_isolation():
 
 
 @pytest.fixture(autouse=True)
+def memory_orchestrator_bindings():
+    """No reader patched on ``memory.retrieval`` stays bound in ``memory.orchestrator``.
+
+    The orchestrator binds ``search_memory`` and the other retrieval readers
+    when it is first imported. Tests patch them on ``memory.retrieval``; if a
+    test's patch by dotted name (``"memory.orchestrator._stable_background"``)
+    is that first import, the patched reader is bound there for the rest of
+    the process, since monkeypatch restores only ``memory.retrieval``. Import
+    the orchestrator before any test patches.
+    """
+    import memory.orchestrator  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
 def event_fold_isolation():
     """No fold cached in one test is offered to the next.
 
@@ -244,7 +258,7 @@ def event_fold_isolation():
     with a full replay by the frozen projectors (tests/unit/event_fold_oracle).
     """
     from session import fold_cache
-    fold_cache.clear_event_fold_cache()
+    fold_cache._FOLD_CACHE.clear()
     previous = fold_cache._FOLD_VERIFIER, fold_cache.FOLD_CACHE_MIN_EVENTS
     if os.environ.get("OPENBOX_VERIFY_EVENT_FOLD") == "1":
         from tests.unit.event_fold_oracle import verify_fold_against_oracle
@@ -253,7 +267,7 @@ def event_fold_isolation():
         fold_cache.FOLD_CACHE_MIN_EVENTS = 1
     yield
     fold_cache._FOLD_VERIFIER, fold_cache.FOLD_CACHE_MIN_EVENTS = previous
-    fold_cache.clear_event_fold_cache()
+    fold_cache._FOLD_CACHE.clear()
 
 
 @pytest.fixture(scope="session")

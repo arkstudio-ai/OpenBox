@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tool.platform_plugins import (
+from tool.platform_loader.discovery import (
     PlatformPluginError,
     discover_plugin_manifests,
     order_plugin_manifests,
 )
-from tool.plugin_lifecycle import PluginGenerationRetired
+from tool.platform_loader.lifecycle import PluginGenerationRetired
 
 
 def _write_manifest(
@@ -53,7 +53,7 @@ def _tool_source(
     body = execute_body or f'return ToolResult(title="{title}", output=args.value)'
     return f'''
 from pydantic import BaseModel
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 
 class Input(BaseModel):
     value: str = "ok"
@@ -84,7 +84,7 @@ async def _eventually(predicate, *, timeout_seconds: float = 3.0):
 
 @pytest.fixture
 async def isolated_registry(monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     await registry.platform_plugin_watcher.stop()
     monkeypatch.setattr(registry, "_tools", {"bash": object()})
@@ -258,7 +258,7 @@ async def test_setup_cannot_mutate_live_registry_outside_lifecycle_contract(
     manifest = _write_manifest(tmp_path, "side-effect")
     lifecycle = '''
 async def setup(ctx):
-    from tool.registry import register
+    from tool.framework.registry import register
     register(plugin_tool)
 '''
     (manifest.parent / "tools.py").write_text(
@@ -310,7 +310,7 @@ async def test_replace_retires_stale_tool_and_drains_in_flight_call(
     reconcile = None
     diagnostics: list[tuple[object, ...]] = []
     monkeypatch.setattr(
-        "tool.plugin_lifecycle.log.warning",
+        "tool.platform_loader.lifecycle.log.warning",
         lambda *args, **_kwargs: diagnostics.append(args),
     )
     try:

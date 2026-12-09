@@ -175,7 +175,7 @@ async def emit_question_change(db, row, event_type):
     if not binding:
         return
     from db.models.session import Session
-    from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+    from session.event_append import append_agent_event_locked, ensure_surface_seed_locked
     session = await db.get(Session, row.session_id)
     await ensure_surface_seed_locked(db, session)
     await append_agent_event_locked(db, session, kind="assistant.request.changed",

@@ -43,7 +43,7 @@ def _median(values):
 @pytest.mark.parametrize("scenario", ["baseline", "production"])
 async def test_turn_wall_time(scenario, kind, state, no_network, monkeypatch):
     from session.session import create_user_message, update_session
-    from tool.tool import ToolResult, define_tool
+    from tool.framework.tool import ToolResult, define_tool
 
     harness = _harness(monkeypatch, scenario)
     await update_session("s1", user_id="u1", title="budget", model="openai/gpt-4o")

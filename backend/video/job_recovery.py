@@ -529,7 +529,7 @@ async def deliver_superseded(job, *, legacy_workers_stopped=False) -> bool:
     from models.message import TextPart
     from question.runtime import after_commit
     from session import session as session_mod
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
     from tool.framework.tool import ToolContext
 
     marker = video_jobs.DIRECT_CLAIM if legacy_workers_stopped else None
@@ -621,7 +621,7 @@ async def _accept_idle_completion(job, request):
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from light.fixed_template import for_form as fixed_template_for_form
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
     from video.compose_recovery import BUSY_STATUSES
 
     async with get_db_session() as db:

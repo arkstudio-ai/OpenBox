@@ -126,7 +126,7 @@ async def prepare_locked(db, main, binding, command, now):
     from core.identifier import generate_id
     from assistant.identities import inbox_key
     from assistant.linking import _adopt_pending
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     row, session = await target(db, main, binding["request_id"], lock=True)
     driver = await db.scalar(select(AgentDriverState).where(
         AgentDriverState.session_id == session.id).with_for_update())

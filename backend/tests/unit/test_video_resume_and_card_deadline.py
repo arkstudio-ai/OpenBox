@@ -66,8 +66,8 @@ async def test_card_deadline_comes_from_the_session_key_policy(monkeypatch):
     from db.models.session import Session as SessionRow
     from db.models.user import User
     from db.models.workspace import Workspace, WorkspaceMember
-    from tool import question_tool
-    from tool.tool import ToolContext
+    from tool.builtin import question_tool
+    from tool.framework.tool import ToolContext
 
     uid, wid = f"u-{uuid4().hex[:8]}", f"w-{uuid4().hex[:8]}"
     now = datetime.now(timezone.utc)

@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from db.models.agent_event import AgentEvent
 from db.models.agent_inbox import AgentInboxItem
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 
 MAX_CONSECUTIVE = {"ordinary": 2, "report_only": 1}
 MAX_WAIT_SECONDS = 30

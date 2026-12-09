@@ -10,6 +10,12 @@ from cron.timer import TimerState, _apply_job_result, _claim_job, _collect_runna
 NOW = lambda: datetime.now(timezone.utc)  # noqa: E731
 
 
+@pytest.fixture(autouse=True)
+def shared_cap(monkeypatch):
+    """Jobs other tests leave running in this database must not take the global cap."""
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
+
+
 def aware(dt):
     """sqlite hands back naive datetimes; production writes are all UTC."""
     return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
@@ -110,7 +116,6 @@ async def test_claim_refuses_disabled_and_deleted():
 
 
 async def test_claim_respects_per_user_concurrency(monkeypatch):
-    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
     user = "u_" + uuid.uuid4().hex[:8]
     cap = get_config().cron_max_concurrent_per_user
     for _ in range(cap):
@@ -228,7 +233,6 @@ async def test_timer_hands_the_executor_the_same_job_as_a_manual_run(quiet_tick,
         return {"status": "ok"}
 
     monkeypatch.setattr(autopilot, "run", pipeline)
-    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
 
     async def execute(job):  # jobs left due by other tests in this database are not under test
         return await execute_cron_job(job) if job["id"] == job_id else {"status": "skipped"}
@@ -248,7 +252,6 @@ async def test_timer_hands_the_executor_the_same_job_as_a_manual_run(quiet_tick,
 async def test_a_running_job_does_not_hold_the_next_tick(quiet_tick, monkeypatch):
     import asyncio
 
-    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
     maintenance = []
 
     async def maintained():
@@ -279,3 +282,45 @@ async def test_a_running_job_does_not_hold_the_next_tick(quiet_tick, monkeypatch
     await asyncio.gather(*state.jobs.values())
     long_row = await _fetch(long_id)
     assert long_row.running_at is None and long_row.last_status == "ok" and not state.jobs
+
+
+async def test_a_restart_during_a_run_retries_the_slot_instead_of_failing(quiet_tick):
+    at = (NOW() - timedelta(minutes=1)).isoformat()
+    job_id = await _insert_job(schedule={"kind": "at", "at": at}, delete_after_run=True)
+    due = (await _fetch(job_id)).next_run_at
+    state = TimerState()
+
+    async def execute(job):
+        if job["id"] != job_id:
+            return {"status": "skipped"}
+        quiet_tick.stop_timer(state)  # the deploy stops the scheduler, then aborts agent loops
+        return {"status": "error", "error": "Agent stopped without a completed result"}
+
+    state.execute_job = execute
+    await run_tick(state)
+
+    row = await _fetch(job_id)
+    assert (row.enabled, row.is_deleted, row.running_at) == (True, False, None)
+    assert (row.consecutive_errors, row.total_failures, row.total_runs) == (0, 0, 0)
+    assert row.next_run_at == due  # the same slot runs again after the restart
+
+
+async def test_a_running_job_renews_its_claim(quiet_tick, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(quiet_tick, "RUNNING_RENEW_MS", 20)
+    job_id = await _insert_job()
+    seen = []
+
+    async def execute(job):
+        if job["id"] == job_id:
+            seen.append((await _fetch(job_id)).running_at)
+            await asyncio.sleep(0.2)
+            seen.append((await _fetch(job_id)).running_at)
+        return {"status": "ok"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await run_tick(state)
+    claimed, renewed = seen
+    assert renewed > claimed and (await _fetch(job_id)).running_at is None

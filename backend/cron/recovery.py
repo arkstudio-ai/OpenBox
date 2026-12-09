@@ -1,4 +1,4 @@
-"""Startup recovery — clean stuck jobs and replay missed jobs.
+"""Startup recovery: close interrupted runs and replay missed jobs.
 
 Called once during CronService.start() before the timer is armed.
 """
@@ -12,81 +12,62 @@ log = create_logger("cron.recovery")
 
 
 async def recover_on_startup() -> None:
-    """Full startup recovery sequence."""
+    """Full startup recovery sequence.
+
+    Running markers are left alone: another live process may own them. A
+    marker whose lease lapsed is taken over by the next claim, which closes
+    the dead run's record (cron.timer._claim_job).
+    """
     log.info("Running cron startup recovery...")
 
-    interrupted_ids = await _clear_stuck_running_markers()
-    await _mark_interrupted_runs()
-    missed_count = await _replay_missed_jobs(skip_ids=interrupted_ids)
+    from db.base import get_db_session
+    async with get_db_session() as db:
+        interrupted = await close_dead_runs_locked(db, datetime.now(timezone.utc))
+    missed_count = await _replay_missed_jobs()
 
     log.info(
-        f"Recovery complete: {len(interrupted_ids)} stuck markers cleared, "
+        f"Recovery complete: {interrupted} interrupted run(s) closed, "
         f"{missed_count} missed jobs replayed"
     )
 
 
-async def _clear_stuck_running_markers() -> set[str]:
-    """Clear running_at markers left by a previous crash.
+async def close_dead_runs_locked(db, now, *, job_id: str | None = None) -> int:
+    """Close legacy run records no live process is executing, in the caller's transaction.
 
-    Returns the set of job IDs that were interrupted (to skip from replay).
+    A run is dead when its job holds no live lease: the marker is gone or
+    lapsed (crash, lost worker). Runs of a job whose lease is live belong to
+    the process renewing it, possibly another replica.
     """
-    from db.base import get_db_session
-    from db.models.cron import CronJob
-    from sqlalchemy import select, update
+    from db.models.cron import CronJob, CronRun
+    from sqlalchemy import and_, exists, select, update
+    from cron.types import RUNNING_LEASE_MS
 
-    async with get_db_session() as db:
-        result = await db.execute(
-            select(CronJob.id).where(CronJob.running_at.isnot(None), CronJob.assistant_session_id.is_(None))
-        )
-        stuck_ids = {row[0] for row in result.all()}
-
-        if stuck_ids:
-            await db.execute(
-                update(CronJob)
-                .where(CronJob.id.in_(stuck_ids))
-                .values(running_at=None)
-            )
-            for jid in stuck_ids:
-                log.warning(f"Cleared stale running marker for job {jid}")
-
-    return stuck_ids
-
-
-async def _mark_interrupted_runs() -> None:
-    """Mark cron_runs that were running when the server crashed."""
-    from db.base import get_db_session
-    from db.models.cron import CronRun
-    from sqlalchemy import select, update
-
-    now = datetime.now(timezone.utc)
+    live = exists(select(CronJob.id).where(
+        CronJob.id == CronRun.job_id,
+        CronJob.running_at >= now - timedelta(milliseconds=RUNNING_LEASE_MS)))
+    dead = and_(CronRun.status == "running", CronRun.assistant_task_id.is_(None), ~live,
+                *([CronRun.job_id == job_id] if job_id else []))
 
     from trajectory import TraceContext, enabled, record
-    async with get_db_session() as db:
-        # The rows are read only to report their runs; the facts wait for the commit.
-        interrupted = ((await db.scalars(select(CronRun).where(CronRun.status == "running", CronRun.assistant_task_id.is_(None)))).all()
-                       if enabled() else [])
-        result = await db.execute(
-            update(CronRun)
-            .where(CronRun.status == "running", CronRun.assistant_task_id.is_(None))
-            .values(
-                status="error",
-                error_message="Server restarted during execution",
-                ended_at=now,
-            )
-        )
-        for run in interrupted:
-            context = TraceContext.parse(run.trace_context) if run.trace_context else None
-            if context is not None:
-                await record("job.finished", {"job_id": run.id, "status": "unknown",
-                    "reason": "process_restarted", "last_known_status": "running"}, context=context, db=db,
-                    event_id=f"cron:{run.id}:interrupted")
-                await record("recording.gap", {"job_id": run.id, "reason": "process_restarted",
-                    "result_availability": "unknown"}, context=context, db=db)
-        if result.rowcount > 0:
-            log.warning(f"Marked {result.rowcount} interrupted cron run(s) as error")
+    # The rows are read only to report their runs; the facts wait for the commit.
+    interrupted = (await db.scalars(select(CronRun).where(dead))).all() if enabled() else []
+    result = await db.execute(update(CronRun).where(dead).values(
+        status="error", error_message="Server restarted during execution", ended_at=now,
+    ).execution_options(synchronize_session=False))
+    for run in interrupted:
+        context = TraceContext.parse(run.trace_context) if run.trace_context else None
+        if context is not None:
+            await record("job.finished", {"job_id": run.id, "status": "unknown",
+                "reason": "process_restarted", "last_known_status": "running"}, context=context, db=db,
+                event_id=f"cron:{run.id}:interrupted")
+            await record("recording.gap", {"job_id": run.id, "reason": "process_restarted",
+                "result_availability": "unknown"}, context=context, db=db)
+    if result.rowcount > 0:
+        log.warning(f"Marked {result.rowcount} interrupted cron run(s) as error")
+    return result.rowcount
 
 
-async def _replay_missed_jobs(skip_ids: set[str]) -> int:
+async def _replay_missed_jobs() -> int:
     """Detect and replay missed cron jobs (one execution per missed job, not per slot).
 
     A job is "missed" if: enabled, next_run_at < now, and last_run_at < next_run_at.
@@ -122,9 +103,6 @@ async def _replay_missed_jobs(skip_ids: set[str]) -> int:
     from cron.schedule import as_aware_utc
 
     for job in candidates:
-        if job.id in skip_ids:
-            continue
-
         # Check if it was actually missed (last_run_at < next_run_at)
         if job.last_run_at and job.next_run_at:
             if job.last_run_at >= job.next_run_at:

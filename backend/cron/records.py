@@ -21,14 +21,14 @@ async def lock_run_admission(db):
 def executing(now):
     """Jobs whose run is really executing now, the ones the shared caps count.
 
-    A legacy run holds its slot until it reports, at most STUCK_RUN_MS. A
+    A legacy run holds its slot while its process renews the lease. A
     private schedule's run lives in its Task conversation: it counts while
     queued for a bounded time or while a live Driver run holds that
     conversation. A run waiting on the user, paused, or whose conversation
     was deleted or archived keeps its own schedule from overlapping
     (running_at) but holds no shared slot.
     """
-    from cron.types import STUCK_RUN_MS
+    from cron.types import RUNNING_LEASE_MS, STUCK_RUN_MS
     from db.models.agent_driver import AgentDriverState
     from db.models.assistant import AssistantTask
     from db.models.cron import CronRun
@@ -44,7 +44,8 @@ def executing(now):
             AssistantTask.archived_at.is_(None), Session.is_deleted.is_(False),
             or_(and_(CronRun.status == "queued", CronRun.started_at >= fresh), live_driver)))
     return and_(CronJob.is_deleted.is_(False), CronJob.running_at.isnot(None), or_(
-        and_(CronJob.assistant_session_id.is_(None), CronJob.running_at >= fresh),
+        and_(CronJob.assistant_session_id.is_(None),
+             CronJob.running_at >= now - timedelta(milliseconds=RUNNING_LEASE_MS)),
         and_(CronJob.assistant_session_id.isnot(None), private_run)))
 
 

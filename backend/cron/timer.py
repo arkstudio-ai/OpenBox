@@ -5,6 +5,7 @@ Core loop: arm_timer → on_timer → collect_runnable → execute → apply_res
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import re
 import time
 from datetime import datetime, timezone, timedelta
@@ -13,12 +14,14 @@ from typing import Any
 from core.log import create_logger
 from cron.types import (
     BACKOFF_SCHEDULE_MS, MAX_TIMER_DELAY_MS, MIN_REFIRE_GAP_MS,
-    STUCK_RUN_MS, TRANSIENT_PATTERNS, CronJobStatus,
+    RUNNING_LEASE_MS, RUNNING_RENEW_MS, SERVER_SHUTDOWN, TRANSIENT_PATTERNS,
 )
 from cron.schedule import compute_next_run_at
 from cron import internal_tasks
 
 log = create_logger("cron.timer")
+# The scheduler whose claimed job the current task executes (see shutting_down).
+_running_for: contextvars.ContextVar["TimerState | None"] = contextvars.ContextVar("cron_running_for", default=None)
 
 
 class TimerState:
@@ -153,8 +156,16 @@ def start_job(state: TimerState, job: dict, *, manual: bool = False) -> asyncio.
     return task
 
 
+def shutting_down() -> bool:
+    """Whether the scheduler running the current job is stopping (a restart, not a failure)."""
+    state = _running_for.get()
+    return state is not None and state.stopping
+
+
 async def _run_claimed(state: TimerState, job: dict, *, manual: bool) -> None:
     job_id = job["id"]
+    _running_for.set(state)
+    renewal = asyncio.get_running_loop().create_task(_renew_claim(job_id))
     start = time.time()
     try:
         if state.execute_job:
@@ -165,11 +176,47 @@ async def _run_claimed(state: TimerState, job: dict, *, manual: bool) -> None:
         result = {"status": "error", "error": "Job execution timed out"}
     except Exception as e:
         result = {"status": "error", "error": str(e)}
+    finally:
+        renewal.cancel()
     result["duration_ms"] = int((time.time() - start) * 1000)
     try:
-        await _apply_job_result(state, job_id, result, manual=manual)
+        if result.get("status") == "interrupted" or (state.stopping and result.get("status") == "error"):
+            # A shutdown aborted the run: retry the same slot after the
+            # restart instead of counting a failure (or ending a one-shot).
+            await _release_interrupted(job_id, result)
+        else:
+            await _apply_job_result(state, job_id, result, manual=manual)
     except Exception as e:
         log.error(f"Failed to apply result for job {job_id}: {e}")
+
+
+async def _renew_claim(job_id: str) -> None:
+    from db.base import get_db_session
+    from db.models.cron import CronJob
+    from sqlalchemy import update
+
+    while True:
+        await asyncio.sleep(RUNNING_RENEW_MS / 1000)
+        try:
+            async with get_db_session() as db:
+                await db.execute(update(CronJob).where(CronJob.id == job_id, CronJob.running_at.isnot(None))
+                                 .values(running_at=datetime.now(timezone.utc)))
+        except Exception as exc:
+            log.warning("Cron claim renewal failed job=%s error=%s", job_id, type(exc).__name__)
+
+
+async def _release_interrupted(job_id: str, result: dict) -> None:
+    from db.base import get_db_session
+    from db.models.cron import CronJob, CronRun
+    from sqlalchemy import update
+
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        await db.execute(update(CronJob).where(CronJob.id == job_id).values(running_at=None, updated_at=now))
+        if result.get("run_id"):
+            await db.execute(update(CronRun).where(CronRun.id == result["run_id"]).values(
+                status="skipped", error_message=SERVER_SHUTDOWN, ended_at=now))
+    log.info("Cron job %s interrupted by shutdown; its slot runs again after the restart", job_id)
 
 
 def stop_timer(state: TimerState) -> None:
@@ -244,7 +291,7 @@ async def _collect_runnable_jobs(state: TimerState) -> list[dict]:
     from sqlalchemy import or_, select
 
     now = datetime.now(timezone.utc)
-    stuck_cutoff = now - timedelta(milliseconds=STUCK_RUN_MS)
+    lease_cutoff = now - timedelta(milliseconds=RUNNING_LEASE_MS)
 
     async with get_db_session() as db:
         result = await db.execute(
@@ -254,12 +301,11 @@ async def _collect_runnable_jobs(state: TimerState) -> list[dict]:
                 CronJob.assistant_session_id.is_(None),
                 CronJob.is_deleted == False,
                 CronJob.next_run_at <= now,
-                # A running marker older than STUCK_RUN_MS belongs to a run
-                # that died without reporting (crash, lost worker); reclaim it
-                # instead of blocking the job until the next process restart.
+                # A lapsed lease belongs to a run whose process died without
+                # reporting (crash, lost worker); reclaim it.
                 or_(
                     CronJob.running_at.is_(None),
-                    CronJob.running_at < stuck_cutoff,
+                    CronJob.running_at < lease_cutoff,
                 ),
             )
             .order_by(CronJob.next_run_at.asc())
@@ -312,8 +358,9 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
 
     The conditional UPDATE either wins the row (rowcount 1) or loses it to a
     concurrent claimer (rowcount 0) — the single-statement write is what makes
-    running two backend replicas safe. A stale marker past STUCK_RUN_MS counts
-    as claimable so a crashed run cannot pin its job forever.
+    running two backend replicas safe. A marker whose lease lapsed counts as
+    claimable so a crashed run cannot pin its job; that run's open record is
+    closed in the same transaction.
     """
     from db.base import get_db_session
     from db.models.cron import CronJob
@@ -323,7 +370,7 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
     from session.policy import active_membership
 
     now = datetime.now(timezone.utc)
-    stuck_cutoff = now - timedelta(milliseconds=STUCK_RUN_MS)
+    lease_cutoff = now - timedelta(milliseconds=RUNNING_LEASE_MS)
 
     async with get_db_session() as db:
         await begin_session_write(db)
@@ -342,6 +389,8 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
             return False
         if not await has_run_capacity_locked(db, user_id, now):
             return False
+        from cron.recovery import close_dead_runs_locked
+        await close_dead_runs_locked(db, now, job_id=job_id)
         result = await db.execute(
             update(CronJob)
             .where(
@@ -351,7 +400,7 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
                 CronJob.is_deleted == False,  # noqa: E712
                 or_(
                     CronJob.running_at.is_(None),
-                    CronJob.running_at < stuck_cutoff,
+                    CronJob.running_at < lease_cutoff,
                 ),
             )
             .values(running_at=now)

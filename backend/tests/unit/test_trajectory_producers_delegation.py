@@ -78,7 +78,7 @@ async def test_a_subagent_spawn_records_its_lifecycle_under_the_parent_trajector
 
 async def test_cron_recovery_reports_interrupted_runs_and_reads_no_rows_while_recording_is_off(
         state, recording_spool, business_statements, monkeypatch):
-    from cron.recovery import _mark_interrupted_runs
+    from cron.recovery import recover_on_startup
     from db.base import get_db_session
 
     async def running(run_id: str) -> None:
@@ -88,7 +88,7 @@ async def test_cron_recovery_reports_interrupted_runs_and_reads_no_rows_while_re
                            trace_context=TraceContext("u1", "s1", turn_id=run_id).to_dict()))
 
     await running("run-crashed")
-    await _mark_interrupted_runs()
+    await recover_on_startup()
     events = recording_spool.events()
     assert [(item["type"], item["turn_id"]) for item in events] == [("job.finished", "run-crashed"),
                                                                      ("recording.gap", "run-crashed")]
@@ -99,7 +99,7 @@ async def test_cron_recovery_reports_interrupted_runs_and_reads_no_rows_while_re
     await running("run-unrecorded")
     monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "false")
     business_statements.clear()
-    await _mark_interrupted_runs()
+    await recover_on_startup()
     assert not [statement for statement in business_statements
                 if statement.lstrip().upper().startswith("SELECT") and "cron_runs" in statement]
     assert (await read(CronRun, "run-unrecorded")).status == "error"

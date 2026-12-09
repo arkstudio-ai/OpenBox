@@ -296,3 +296,29 @@ async def test_desktop_not_ready_skips_before_summary_and_without_retry(monkeypa
     assert run.status == "skipped"
     assert run.temp_session_id is None
     assert run.error_message == "DESKTOP_NOT_READY: not_provisioned"
+
+
+async def test_a_restart_that_aborts_the_run_is_neither_delivered_nor_logged_as_a_failure(stubbed_pipeline, monkeypatch):
+    from cron import timer
+    from cron.types import SERVER_SHUTDOWN
+
+    async def aborted(tsid, uid, job, locale="zh-CN"):
+        raise RuntimeError("Agent stopped without a completed result")
+
+    delivered = AsyncMock()
+    monkeypatch.setattr(executor, "_run_agent_loop", aborted)
+    monkeypatch.setattr(executor, "_dispatch_delivery", delivered)
+    stopping = timer.TimerState()
+    stopping.stopping = True  # the deploy stopped the scheduler before aborting agent loops
+    token = timer._running_for.set(stopping)
+    try:
+        result = await executor.execute_cron_job(_job_dict(delivery={"mode": "webhook",
+                                                                     "webhook_url": "https://example.org/hook"}))
+    finally:
+        timer._running_for.reset(token)
+
+    assert result["status"] == "interrupted"
+    run = await _run_entry(result["run_id"])
+    assert (run.status, run.error_message) == ("skipped", SERVER_SHUTDOWN)
+    delivered.assert_not_awaited()
+    assert stubbed_pipeline == []  # nothing written to the daily log

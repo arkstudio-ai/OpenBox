@@ -71,6 +71,8 @@ async def _execute_cron_job(job: dict) -> dict:
 
     started_at = datetime.now(timezone.utc)
     run_id = ascending("cron_run")
+    from cron.timer import shutting_down
+    from cron.types import SERVER_SHUTDOWN
 
     from cron.i18n import is_silent, resolve_locale
     from trajectory import bind, enabled
@@ -214,6 +216,10 @@ async def _execute_cron_job(job: dict) -> dict:
         # which used to leave the row in status=running until the next restart.
         ended_at = datetime.now(timezone.utc)
         duration_ms = int((ended_at - started_at).total_seconds() * 1000)
+        if shutting_down():
+            await _update_run_entry(run_id, job_id, temp_session_id, status="skipped",
+                                    error_message=SERVER_SHUTDOWN, ended_at=ended_at, duration_ms=duration_ms)
+            raise
         await _update_run_entry(
             run_id, job_id, temp_session_id,
             status="error",
@@ -237,6 +243,14 @@ async def _execute_cron_job(job: dict) -> dict:
             # Never turn a revoked run into a best-effort summary, webhook
             # delivery or another external execution path.
             raise
+        if shutting_down():
+            # The restart aborted the agent loop: not a failure to deliver,
+            # log or count. The scheduler retries the slot after the restart.
+            ended_at = datetime.now(timezone.utc)
+            duration_ms = int((ended_at - started_at).total_seconds() * 1000)
+            await _update_run_entry(run_id, job_id, temp_session_id, status="skipped",
+                                    error_message=SERVER_SHUTDOWN, ended_at=ended_at, duration_ms=duration_ms)
+            return {"status": "interrupted", "error": SERVER_SHUTDOWN, "run_id": run_id}
         from sandbox.wuying_desktop_service import DesktopNotReady
 
         ended_at = datetime.now(timezone.utc)

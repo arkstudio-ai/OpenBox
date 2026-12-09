@@ -165,6 +165,13 @@ IDLE_TIMEOUT = 60   # Seconds without output before triggering idle check
 MAX_IDLE_JUDGES = 5  # Max LLM judgment calls before force kill (~5 min total idle)
 MAX_TIMEOUT = 600   # Longest timeout a call may ask for (10 min)
 JUDGE_OUTPUT_TOKENS = 4000  # Reasoning plus a one-word answer
+#: The idle judge found a long-running server that had started; bash stopped it.
+SERVER_STOPPED = (
+    "\n[Stopped after {seconds}s: this looks like a server that started and kept running. "
+    "bash returns only when its command ends, so the server is no longer running. To keep a "
+    "server running, start it in the background (for example `nohup <command> > server.log 2>&1 &`) "
+    "and read its log.]\n"
+)
 
 # Protected commands: they would cut the backend off from the sandbox, whose
 # Action Server is the only channel between them. Each check takes the first
@@ -406,9 +413,12 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                         await ctx.update_output(collected_output)
                     elif decision in ("kill", "success"):
                         log.info(f"LLM idle judgment: {decision}")
-                        suffix = "completed successfully" if decision == "success" else "killed (idle)"
-                        collected_output += await _stop(processes, notice.pid, timeout) or (
-                            f"\n[Process {suffix} after {notice.total_seconds}s]\n")
+                        # bash returns when its command ends and the Action Server
+                        # stops a command nobody reads, so a server that started
+                        # in the foreground is stopped too: say so.
+                        stopped = (SERVER_STOPPED.format(seconds=notice.total_seconds) if decision == "success"
+                                   else f"\n[Process killed (idle) after {notice.total_seconds}s]\n")
+                        collected_output += await _stop(processes, notice.pid, timeout) or stopped
                         await ctx.update_output(collected_output)
                     else:
                         log.info(f"LLM idle judgment: {decision}")

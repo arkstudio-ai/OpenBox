@@ -12,8 +12,11 @@ A tool reads and writes files through ``ctx.files`` and runs commands through
 describe operations implemented by the sandbox client over the shipped Action
 Server routes. Modification time and removal also belong to the file system,
 so file tools never run a shell in a different namespace to inspect a file.
-Which objects a call gets is the provider's ``files`` and ``processes``; with
-none registered both are the call's ``ctx.sandbox``.
+Which objects a call gets is the provider's ``files`` and ``processes``: narrow
+adapters (``SpaceFiles``, ``SpaceProcesses``) that offer the protocol and
+nothing else of the space. A check that must know where a call runs compares
+``space_of`` the service, never the adapter. With no provider registered both
+are the call's ``ctx.sandbox``.
 
 The kernel never imports the sandbox package: the value types a caller builds
 (``PathTarget``, ``SpaceRefusal``, ``AssetDeliveryError``) live here, and the
@@ -308,9 +311,11 @@ class ExecutionSpaceProvider(Protocol):
     async def release(self, session_id: str, user_id: str) -> None:
         """The session is deleted: drop what this process holds for it in its space."""
 
-    def files(self, ctx) -> FileSystem | None: ...
+    def files(self, ctx) -> FileSystem | None:
+        """The call's file system: a narrow adapter (``SpaceFiles``) over the space, None without one."""
 
-    def processes(self, ctx) -> ProcessRunner | None: ...
+    def processes(self, ctx) -> ProcessRunner | None:
+        """The call's process runner: a narrow adapter (``SpaceProcesses``) over the space, None without one."""
 
 
 #: The kind of a call that has neither a file system nor a process runner.

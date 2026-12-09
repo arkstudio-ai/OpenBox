@@ -7,11 +7,13 @@ from agent.execution_space import FileSystem, ProcessRunner
 
 
 # Keep the function identity across directory moves. A new call even in the
-# same file (or a copy moved to another owner) increases its count. The
-# computer tool drives the physical desktop it prepared; every other command
-# runs through the call's process runner (``ctx.processes``).
+# same file (or a copy moved to another owner) increases its count. Every
+# other command runs through the call's narrow process runner (``ctx.processes``),
+# which offers nothing else of the client.
 _LEGACY = {
+    # Checks the desktop tools that ensure_desktop_tools installed through this same client.
     ("tool.builtin.computer", "_prepare", "execute"): 1,
+    # Sends input to the desktop whose screenshots the tool takes through this same client.
     ("tool.builtin.computer", "_execute_locked", "execute"): 1,
 }
 _OPERATIONS = {name for protocol in (FileSystem, ProcessRunner) for name, method in vars(protocol).items()
@@ -50,3 +52,23 @@ def test_direct_sandbox_calls_can_only_decrease():
             if ".sandbox" in source:
                 _SandboxCalls(path.relative_to(backend), counts).visit(ast.parse(source, filename=str(path)))
     assert counts == _LEGACY, "Use the bound execution space for new calls; remove retired exceptions"
+
+
+def test_the_sandbox_hands_tools_its_protocols_and_nothing_else_of_the_client():
+    """The type is the guard: what a tool reaches through ctx.files and ctx.processes."""
+    from sandbox.client import SandboxClient
+    from sandbox.plugin import SandboxExecutionSpace
+    from tool.tool import ToolContext
+
+    def protocol(cls):
+        return {name for name, member in vars(cls).items() if not name.startswith("_") and callable(member)}
+
+    space, client = SandboxExecutionSpace(), SandboxClient("desktop.invalid", 80, "key")
+    ctx = ToolContext(sandbox=client)
+    # PermissionPathProbe and the read's instruction scope: the fences a desktop read crosses.
+    fences = {"resolve_permission_paths", "load_read_instructions"}
+    for service, offered in ((space.files(ctx), protocol(FileSystem) | fences),
+                             (space.processes(ctx), protocol(ProcessRunner))):
+        assert service is not client
+        assert {name for name in dir(service) if not name.startswith("_")} == offered
+    assert space.files(ToolContext()) is None and space.processes(ToolContext()) is None

@@ -224,6 +224,20 @@ async def test_the_permission_probe_runs_only_on_the_runs_own_desktop(scopes):
     assert own.probes == [{"instruction_root": "/workspace"}] and scopes == ["permission_paths"]
 
 
+async def test_the_sandboxs_own_file_system_still_crosses_the_clients_fence(scopes):
+    """The provider's SandboxFiles: the kernel's probe reaches the fence on the client behind it."""
+    from sandbox.plugin import SandboxFiles
+    own = _desktop("d-own")
+    ctx = _fenced_ctx(own)
+    targets = [es.PathTarget("/workspace/a.txt")]
+    assert isinstance(ctx.files, SandboxFiles)
+    await es.resolve_permission_paths(ctx, "read", {}, targets)
+    assert own.probes == [{"instruction_root": "/workspace"}] and scopes == ["permission_paths"]
+    with _bound(ctx, SandboxFiles(_desktop("d-other"))), pytest.raises(ValueError, match="desktop bound to this run"):
+        await es.resolve_permission_paths(ctx, "read", {}, targets)
+    assert scopes == ["permission_paths"]
+
+
 async def test_an_instruction_candidate_is_probed_inside_the_reads_own_scope(scopes):
     """sandbox.resource_operation.resolve_permission_paths, inside the read's directory_instructions scope."""
     own, other = _desktop("d-own"), SimpleNamespace(resolve_paths=AsyncMock(return_value=[

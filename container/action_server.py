@@ -3269,6 +3269,10 @@ class ContainerMcpManager:
     #: Seconds allowed for initialize() before a server is declared unreachable.
     #: A stdio server that never speaks used to hang the request forever.
     DEFAULT_TIMEOUT = 60
+    #: Ceiling for one tool call, session setup included. The backend gives the
+    #: call MCP_CALL_TIMEOUT_SECONDS (180 s, sandbox/client.py); ending first
+    #: here lets the caller read which server was too slow.
+    CALL_DEADLINE_CEILING = 150
 
     def __init__(self):
         self._servers: dict[str, dict] = {}  # name -> {"status", "error"}
@@ -3591,8 +3595,17 @@ class ContainerMcpManager:
             raise KeyError(f"MCP server '{name}' is not connected")
 
     async def call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
-        """Call a tool on a connected MCP server."""
+        """Call a tool on a connected MCP server.
+
+        Session setup is held to the server's timeout by ``_session``; the call
+        gets what remains of twice that. Without a bound, a server that never
+        answered kept its session (a stdio child) open after the backend gave up.
+        """
         self._require_connected(server_name)
+        deadline = min(2 * self._timeout(self._server_config(server_name)), self.CALL_DEADLINE_CEILING)
+        return await asyncio.wait_for(self._call_tool(server_name, tool_name, arguments), timeout=deadline)
+
+    async def _call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
         async with self._session(server_name) as session:
             if isinstance(session, RawStreamableHttpSession):
                 result = await session.call_tool(tool_name, arguments)

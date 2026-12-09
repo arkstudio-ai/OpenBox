@@ -518,6 +518,48 @@ def test_mcp_env_denylist_covers_the_server_api_key(server):
     assert "ALIBABA_CLOUD_ACCESS_KEY_SECRET" in denylist
 
 
+# --- MCP tool call deadline ---------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_tool_call_that_never_answers_ends_at_the_server_deadline(server):
+    """The call itself had no bound: the desktop held the session after the backend gave up."""
+    import asyncio
+    import time
+    from contextlib import asynccontextmanager
+
+    manager = server["ContainerMcpManager"]()
+    manager.add_server("stuck", {"type": "remote", "url": "http://mcp.invalid", "timeout": 0.2})
+    manager._servers["stuck"] = {"status": "connected", "error": None}
+    closed = []
+
+    class Silent:
+        async def call_tool(self, name, arguments):
+            await asyncio.Event().wait()
+
+    @asynccontextmanager
+    async def session(name):
+        try:
+            yield Silent()
+        finally:
+            closed.append(name)
+
+    manager._session = session
+    server["mcp_manager"] = manager
+    started = time.monotonic()
+    result = await asyncio.wait_for(
+        server["call_mcp_tool"]("stuck", "search", server["CallMcpToolRequest"]()), timeout=3)
+
+    assert time.monotonic() - started < 1.5
+    assert result["isError"] and "timed out" in result["content"][0]["text"]
+    assert closed == ["stuck"]
+
+
+def test_the_desktop_call_deadline_ends_before_the_backend_budget(server):
+    from sandbox.client import MCP_CALL_TIMEOUT_SECONDS
+
+    assert server["ContainerMcpManager"].CALL_DEADLINE_CEILING < MCP_CALL_TIMEOUT_SECONDS
+
+
 # --- MCP SDK field-name compatibility -----------------------------------------
 
 class _Mcp1Tool:

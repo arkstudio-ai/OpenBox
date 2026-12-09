@@ -7,13 +7,14 @@ a model that was told "the task is done only when the finished piece exists"; th
 refused. The card stands until the person says something new in the conversation (their own message, or
 their assistant relaying one): that is the only thing that can change what they want.
 """
-from sqlalchemy import select
+from sqlalchemy import JSON, or_, select, type_coerce
 
 from agent import extensions as ext
 from db.models.message import Message
 from db.models.part import Part
 from db.models.question import QuestionCheckpoint
 from db.models.session import Session
+from question.approvals import KIND
 
 WORDS = {"human", "assistant_delegation"}
 FAILURE_CODE = "question_skipped"
@@ -52,10 +53,14 @@ async def standing_skip(db, session_id: str, user_id: str) -> str | None:
     session = await db.get(Session, session_id)
     if session is None or session.kind != "normal":
         return None
+    kind = type_coerce(QuestionCheckpoint.continuation, JSON)["kind"].as_string()
     card = (await db.scalars(select(QuestionCheckpoint).where(
         QuestionCheckpoint.session_id == session_id, QuestionCheckpoint.user_id == user_id,
         QuestionCheckpoint.detached.is_(False),
         QuestionCheckpoint.status.in_(("pending", "answered", "rejected", "expired")),
+        # An approval card asks about one tool call, not about what to make: it neither stands
+        # as a skip nor lifts the skip of the card before it.
+        or_(kind.is_(None), kind != KIND),
     ).order_by(QuestionCheckpoint.created_at.desc(), QuestionCheckpoint.id.desc()).limit(1))).first()
     if card is None or card.status not in ("rejected", "expired"):
         return None

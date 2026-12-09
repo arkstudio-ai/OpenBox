@@ -18,7 +18,8 @@ every command here is therefore serialised per store.
 
 Every operation is one shell request to the space. A snapshot's request also
 looks after the store: it creates the store (and its exclude file) when either
-is missing or stale, and removes an index lock a killed command left behind.
+is missing or stale, removes an index lock a killed command left behind, and,
+in the default store, prunes snapshots older than the revert window once a day.
 """
 import asyncio
 import re
@@ -44,11 +45,19 @@ EXCLUDE = [
     "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.zip", "*.tar", "*.gz",
 ]
 
+#: How long a snapshot of the default store stays restorable. Once a day a
+#: snapshot prunes objects older than this that no newer object, revert point
+#: or the store's index still uses. Bounded snapshots keep 7 days as well
+#: (snapshot/storage.py).
+REVERT_WINDOW_DAYS = 7
+
 #: Every command here runs with this timeout, and the Action Server kills a
 #: command's process group when it expires: a lock file older than that has
 #: no writer left.
 _COMMAND_TIMEOUT = 120
 _STALE_LOCK_MINUTES = _COMMAND_TIMEOUT // 60 + 1
+#: The daily prune is cut off after this; what it removed so far stays removed.
+_PRUNE_SECONDS = 20
 
 #: The full diff reads at most this much patch text from the space and keeps at
 #: most this many hunk lines of one file and of all files. Counts and statuses
@@ -178,6 +187,22 @@ def _unlock_script(store: Store) -> str:
             f"if [ $? -eq 1 ]; then find {lock} -mmin +{_STALE_LOCK_MINUTES} -exec rm -f {{}} +; fi; fi")
 
 
+def _prune_script(store: Store) -> str:
+    """Shell that prunes the default store once a day, before a snapshot.
+
+    The default store writes trees without refs, so nothing else ever removes
+    them. ``git prune`` keeps what refs (revert points), the index (the
+    project as last snapshotted) and objects newer than the window reach, and
+    removes the rest once it is older than the window. The marker is touched
+    first, so a prune cut off by its time limit is not retried until tomorrow.
+    """
+    marker = shlex.quote(store.gitdir + "/openbox-pruned")
+    prune = shlex.join(["git", f"--git-dir={store.gitdir}", "prune", f"--expire={REVERT_WINDOW_DAYS}.days.ago"])
+    return (f'if [ -z "$(find {marker} -mmin -1440 2>/dev/null)" ]; then touch {marker}; '
+            f"if command -v timeout >/dev/null 2>&1; then timeout {_PRUNE_SECONDS} {prune}; else {prune}; fi "
+            f">/dev/null 2>&1; fi")
+
+
 @dataclass
 class FileDiff:
     path: str
@@ -225,7 +250,7 @@ async def _write_tree_locked(sandbox, store: Store) -> str | None:
     if getattr(sandbox, "bounded_snapshots", False):
         script = upkeep + managed_snapshot_command(store.gitdir, store.workdir)
     else:
-        script = f"{upkeep}{store.git('add', '-A')} && {store.git('write-tree')}"
+        script = f"{upkeep}{_prune_script(store)}; {store.git('add', '-A')} && {store.git('write-tree')}"
     result = await _run(sandbox, store, script)
     if result.exit_code != 0:
         log.warning(f"Snapshot staging/write-tree failed: {result.stderr}")

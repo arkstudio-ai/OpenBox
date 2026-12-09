@@ -191,3 +191,38 @@ async def test_paths_with_shell_characters_are_quoted(tmp_path, monkeypatch):
     assert await snapshot.restore(first, "s", sandbox, newer=second)
     assert (workdir / "a.txt").read_text() == "one\n"
     assert not any(path.name.startswith("pwned") for path in tmp_path.rglob("*"))
+
+
+async def test_a_long_session_diffs_from_its_first_step_inside_the_revert_window(monkeypatch):
+    """Older snapshots may be pruned; diffing from one would show nothing at all."""
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from api import sessions as routes
+    from db.base import get_db_session
+    from db.models.message import Message
+    from db.models.part import Part
+    from tests.unit.test_event_range_compaction_fork import _seed_session
+
+    user_id, session_id = await _seed_session()
+    monkeypatch.setattr(routes, "_require_session_owned", AsyncMock())
+    diff_full = AsyncMock(return_value=[])
+    monkeypatch.setattr(snapshot, "diff_full", diff_full)
+    now = datetime.now(timezone.utc)
+    window = timedelta(days=snapshot.REVERT_WINDOW_DAYS)
+    steps = (("step-start", "1" * 40, now - window - timedelta(days=3)),
+             ("step-finish", "2" * 40, now - window - timedelta(days=3)),
+             ("step-start", "3" * 40, now - timedelta(days=2)),
+             ("step-finish", "4" * 40, now - timedelta(days=2)),
+             ("step-start", "5" * 40, now - timedelta(minutes=1)),
+             ("step-finish", "6" * 40, now))
+    async with get_db_session() as db:
+        message_id = "diff-message-" + uuid4().hex
+        db.add(Message(id=message_id, session_id=session_id, user_id=user_id, role="assistant",
+                       created_at=now - window - timedelta(days=3)))
+        await db.flush()
+        for kind, tree, created_at in steps:
+            db.add(Part(id="diff-part-" + uuid4().hex, message_id=message_id, session_id=session_id,
+                        user_id=user_id, type=kind, data={"snapshot": tree}, created_at=created_at))
+
+    await routes.get_diff(session_id, True, {"user_id": user_id})
+    diff_full.assert_awaited_once_with("3" * 40, "6" * 40, session_id=session_id, user_id=user_id)

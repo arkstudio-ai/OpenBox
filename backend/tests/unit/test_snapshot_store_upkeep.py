@@ -1,4 +1,4 @@
-"""A snapshot store heals what a killed command or a cleanup left (review 7, E2).
+"""A snapshot store heals what a killed command or a cleanup left, and prunes itself (review 7, E2/E3).
 
 These drive real git through a local stand-in for the desktop's shell, the way
 the Action Server runs a snapshot command.
@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from snapshot import snapshot
+
+DAY = 86400
 
 
 async def _execute(command, *, workdir, **kwargs):
@@ -42,6 +44,11 @@ def _age(path: Path, seconds: float) -> None:
 
 def _has_object(gitdir: Path, oid: str) -> bool:
     return subprocess.run(["git", f"--git-dir={gitdir}", "cat-file", "-e", oid]).returncode == 0
+
+
+def _blob(gitdir: Path, text: str) -> str:
+    return subprocess.run(["git", f"--git-dir={gitdir}", "hash-object", "--stdin"], input=text.encode(),
+                          capture_output=True, check=True).stdout.decode().strip()
 
 
 async def test_a_lock_left_by_a_killed_command_is_removed_once_it_is_stale(project):
@@ -91,3 +98,53 @@ async def test_a_removed_store_is_created_again_without_a_restart(project):
     again = await snapshot.track("s1", project.sandbox)
     assert again and _has_object(project.gitdir, again)
     assert (project.gitdir / "info" / "exclude").read_text().splitlines() == snapshot.EXCLUDE
+
+
+async def test_the_default_store_prunes_old_snapshots_nothing_keeps(project):
+    """Without refs or gc the store kept every version of every file for good."""
+    file = project.dir / "results.csv"
+    trees = {}
+    for version in ("v1", "v2", "v3", "v4"):
+        file.write_text(f"{version}\n" * 100)
+        trees[version] = await snapshot.track("s1", project.sandbox)
+        if version == "v1":
+            # A revert point keeps its tree for the undo, however old.
+            assert await snapshot.save_revert_point("s1", trees["v1"], project.sandbox, last_message_id="m1")
+    for path in (project.gitdir / "objects").rglob("*"):
+        _age(path, 10 * DAY)
+    marker = project.gitdir / "openbox-pruned"
+    marker.touch()
+    _age(marker, 2 * DAY)
+
+    # The project as it stands (v4) is the index's: the next snapshot reuses its tree.
+    assert await snapshot.track("s1", project.sandbox) == trees["v4"]
+
+    assert _has_object(project.gitdir, trees["v1"]) and _has_object(project.gitdir, _blob(project.gitdir, "v1\n" * 100))
+    assert _has_object(project.gitdir, trees["v4"]) and _has_object(project.gitdir, _blob(project.gitdir, "v4\n" * 100))
+    for version in ("v2", "v3"):
+        assert not _has_object(project.gitdir, trees[version])
+        assert not _has_object(project.gitdir, _blob(project.gitdir, f"{version}\n" * 100))
+    assert await snapshot.restore(trees["v1"], "s1", project.sandbox)
+    assert file.read_text() == "v1\n" * 100
+
+
+async def test_pruning_runs_at_most_once_a_day_and_spares_recent_snapshots(project):
+    file = project.dir / "results.csv"
+    file.write_text("old\n")
+    old = await snapshot.track("s1", project.sandbox)
+    file.write_text("recent\n")
+    recent = await snapshot.track("s1", project.sandbox)
+    file.write_text("current\n")
+    for path in (project.gitdir / "objects").rglob("*"):
+        _age(path, 10 * DAY)
+    # Pruned within the day: the marker says so, nothing goes.
+    (project.gitdir / "openbox-pruned").touch()
+    assert await snapshot.track("s1", project.sandbox)
+    assert _has_object(project.gitdir, old)
+
+    # Due again: only what is older than the revert window goes.
+    _age(project.gitdir / "openbox-pruned", 2 * DAY)
+    for path in (project.gitdir / "objects").rglob("*"):
+        _age(path, (snapshot.REVERT_WINDOW_DAYS - 1) * DAY if recent[2:] in str(path) else 10 * DAY)
+    assert await snapshot.track("s1", project.sandbox)
+    assert not _has_object(project.gitdir, old) and _has_object(project.gitdir, recent)

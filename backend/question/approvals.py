@@ -9,10 +9,11 @@ offers 「允许一次」「始终允许」「拒绝」 and is answered like any
 While the run lives, the call waits here (``authorize``): a ``question.replied``,
 ``question.rejected`` or ``question.cancelled`` for the card (from any worker on
 the bus) wakes the wait to read the card, and it reads it every
-``POLL_SECONDS`` in case no wake comes. The waiter applies the answer itself, in one transaction under the Session lock and
-the run's live Driver lease: a product re-verifies the decision it bound, an
-"always" writes its ``permission_rules`` rows, and the card is ``applied``. The
-same call then goes on. The wait ends at ``continuation.live_deadline``
+``POLL_SECONDS`` in case no wake comes. The waiter applies the answer itself, in
+one transaction under the Session lock and the run's live Driver lease: a
+product re-verifies the decision it bound, an "always" writes its
+``permission_rules`` rows, and the card is ``applied``. The same call then goes
+on. The wait ends at ``continuation.live_deadline``
 (the card ``expired``) or with the run's abort.
 
 Once the run is dead, its recovery (or the end of its run) leaves a durable card

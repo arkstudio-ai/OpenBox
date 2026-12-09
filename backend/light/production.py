@@ -524,6 +524,9 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, includ
     from core.config import get_config
 
     config = get_config()
+    # A reviewer's trial confirms through the review queue, not the author's route.
+    admin_trials = await media_templates.admin_trial_sessions(db, [
+        row.id for row in rows if _form(row).get("media_template_trial")]) if include_shots else set()
     tiers = video_tiers.available_tiers(config) if include_shots and any(
         row.light_entry in {"video", "footage_edit"} for row in rows) else []
     result = []
@@ -586,6 +589,8 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, includ
                 "template_script_review": _review_old_script(form)}
                if include_shots and row.light_entry == "video" else {}),
             **({"shot_editor": editor} if editor else {}),
+            **({"media_template_admin_trial": row.id in admin_trials}
+               if include_shots and form.get("media_template_trial") else {}),
             **({"available_video_tiers": offered} if include_shots and row.light_entry in {"video", "footage_edit"} else {}),
             **({"video_tier": offered[0] if offered else None}
                if constrained and form.get("video_tier") and form["video_tier"] not in offered else {}),

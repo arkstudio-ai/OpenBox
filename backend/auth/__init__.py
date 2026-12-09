@@ -3,7 +3,6 @@ from auth.jwt import init_auth
 from auth.ticket import init_ticket_store
 from auth.middleware import init_blacklist
 from auth.routes import init_auth_routes
-from auth.preview_token import init_preview_store
 
 
 def setup_auth(config, cache):
@@ -13,4 +12,3 @@ def setup_auth(config, cache):
         init_ticket_store(cache)
         init_blacklist(cache)
         init_auth_routes(cache)
-        init_preview_store(cache)

@@ -8,6 +8,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from core.log import create_logger
+from core.public_address import PrivateAddressError, PublicTransport
 
 log = create_logger("cron.delivery")
 
@@ -61,14 +62,6 @@ async def _deliver_webhook(
     if not url:
         return DeliveryResult(success=False, error="No webhook_url configured")
 
-    # Re-check at send time: creation-time validation cannot stop a DNS record
-    # that later starts resolving to something inside our network.
-    try:
-        from cron.validation import check_webhook_url
-        check_webhook_url(url)
-    except ValueError as e:
-        return DeliveryResult(success=False, error=str(e))
-
     token = config.get("webhook_token")
     headers = {"Content-Type": "application/json"}
     if token:
@@ -86,11 +79,20 @@ async def _deliver_webhook(
 
     try:
         import httpx
-        async with httpx.AsyncClient(timeout=30.0) as client:
+
+        # Checked at send time, since creation-time validation cannot stop a
+        # name that later resolves inside our network, and connected to only
+        # as checked: a second lookup could answer differently (DNS rebinding).
+        # Redirects are not followed.
+        transport = PublicTransport()
+        async with httpx.AsyncClient(transport=transport, timeout=30.0) as client:
+            await transport.vet(url)
             resp = await client.post(url, json=payload, headers=headers)
             if resp.is_success:
                 return DeliveryResult(success=True)
             else:
                 return DeliveryResult(success=False, error=f"Webhook returned {resp.status_code}")
+    except PrivateAddressError as e:
+        return DeliveryResult(success=False, error=f"Webhook URL is not allowed: {e}")
     except Exception as e:
         return DeliveryResult(success=False, error=str(e))

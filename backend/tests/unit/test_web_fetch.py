@@ -7,6 +7,7 @@ paragraphs from the middle of the page as if it were the end, and then
 web_fetch's own marker.
 """
 import re
+import zlib
 from types import SimpleNamespace
 
 import pytest
@@ -37,10 +38,30 @@ def _public_dns(monkeypatch):
 
 
 def _transport(monkeypatch, handler):
+    """Requests reach ``handler``; the body of its response arrives as a stream, as from the network.
+
+    A Response built from content is read when it is constructed, and
+    web_fetch reads the stream itself.
+    """
     import httpx
+
+    class Received(httpx.AsyncByteStream):
+        def __init__(self, body: bytes):
+            self.body = body
+
+        async def __aiter__(self):
+            yield self.body
+
+    def network(request):
+        response = handler(request)
+        if response.is_stream_consumed:
+            return httpx.Response(response.status_code, headers=response.headers,
+                                  stream=Received(response.content), request=request)
+        return response
+
     client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
-                        lambda **kwargs: client(**{**kwargs, "transport": httpx.MockTransport(handler)}))
+                        lambda **kwargs: client(**{**kwargs, "transport": httpx.MockTransport(network)}))
 
 
 def _serve(monkeypatch, body: str, content_type: str = "text/html; charset=utf-8"):
@@ -496,6 +517,82 @@ def test_pdf_character_limit_counts_only_emitted_separators(monkeypatch):
         document_parser.parse(data, "notice.pdf")
 
 
+# ─── Compressed bodies ───
+# The size limit applies to the decoded body before it exists. One 64 KiB
+# network read of gzip can expand a thousandfold, and one of zstd (which httpx
+# offers when zstandard is installed) to a gigabyte.
+
+def _serve_encoded(monkeypatch, body: bytes, coding: str, sent: list | None = None):
+    """``body`` as received, in the 64 KiB reads httpcore makes, with Content-Encoding ``coding``."""
+    import httpx
+
+    class Reads(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for start in range(0, len(body), 65536):
+                yield body[start:start + 65536]
+
+    def reply(request):
+        if sent is not None:
+            sent.append(request)
+        return httpx.Response(200, headers={"Content-Type": "text/plain", "Content-Encoding": coding}, stream=Reads())
+    _transport(monkeypatch, reply)
+
+
+def _deflate(data: bytes, wbits: int) -> bytes:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, wbits)
+    return compressor.compress(data) + compressor.flush()
+
+
+_CODINGS = {"gzip": 31, "x-gzip": 31, "deflate": 15, "headerless deflate": -15}
+
+
+@pytest.mark.parametrize("coding", list(_CODINGS))
+async def test_a_compressed_page_is_decoded(monkeypatch, coding):
+    text = "".join(f"line {i} of a compressed page\n" for i in range(1000))
+    sent = []
+    _serve_encoded(monkeypatch, _deflate(text.encode(), _CODINGS[coding]), coding.split()[-1], sent)
+    result = await _fetch()
+    assert not result.metadata.get("error"), result.output
+    assert result.output.startswith("line 0 of") and "line 999 of a compressed page" in result.output
+    assert sent[0].headers["Accept-Encoding"] == "gzip, deflate"
+
+
+async def _peak_memory(call):
+    """``call()``'s result and the most memory Python held during it, in bytes."""
+    import tracemalloc
+    tracemalloc.start()
+    try:
+        result = await call()
+        return result, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate"])
+async def test_a_compression_bomb_is_refused_before_it_is_decoded(monkeypatch, coding):
+    from tool.builtin import web_fetch
+    bomb = _deflate(b"\0" * (128 << 20), _CODINGS[coding])  # 128 MiB in about 128 KB
+    _serve_encoded(monkeypatch, bomb, coding)
+    result, peak = await _peak_memory(_fetch)
+    assert result.metadata["error"] is True and "byte limit" in result.output
+    # The body and one decoded piece, each at most the limit (it held 64 MiB per read).
+    assert peak < 3 * web_fetch.MAX_RESPONSE_SIZE, peak
+
+
+@pytest.mark.parametrize("coding", ["zstd", "br", "gzip, gzip", "compress"])
+async def test_a_coding_web_fetch_does_not_decode_is_refused_unread(monkeypatch, coding):
+    import zstandard
+    from tool.builtin import web_fetch
+    compressor = zstandard.ZstdCompressor(level=3).compressobj()
+    block = b"\0" * (16 << 20)
+    bomb = b"".join([compressor.compress(block) for _ in range(8)] + [compressor.flush()])  # 128 MiB in one frame
+    _serve_encoded(monkeypatch, bomb, coding)
+    result, peak = await _peak_memory(_fetch)
+    assert result.metadata["error_code"] == "unsupported_encoding" and coding in result.output
+    assert result.metadata["http_status"] == 200
+    assert peak < web_fetch.MAX_RESPONSE_SIZE, peak
+
+
 # ─── Server-side request forgery ───
 # web_fetch runs in the backend process, next to Redis, PostgreSQL, the desktop
 # tunnels and the cloud metadata service. None of them may be read through it.
@@ -505,6 +602,8 @@ def test_pdf_character_limit_counts_only_emitted_separators(monkeypatch):
     "http://100.100.100.200/latest/meta-data/", "http://169.254.169.254/latest/meta-data/",
     "http://[::1]/", "http://[::ffff:127.0.0.1]/", "http://[fd00::1]/", "http://0.0.0.0/",
     "http://localhost:6379/", "http://api.localhost/",
+    # NAT64: 10.0.0.1 and the metadata service 100.100.100.200, and the local-use prefix.
+    "http://[64:ff9b::a00:1]/", "http://[64:ff9b::6464:64c8]/", "http://[64:ff9b:1::808:808]/",
 ])
 async def test_private_and_local_targets_are_refused_before_any_request(monkeypatch, url):
     import httpx
@@ -513,6 +612,15 @@ async def test_private_and_local_targets_are_refused_before_any_request(monkeypa
     result = await web_fetch_tool.execute({"url": url}, ToolContext())
     assert result.metadata["error"] is True and result.metadata["error_code"] == "private_address"
     assert "secret" not in result.output and sent == []
+
+
+@pytest.mark.parametrize("address, public", [
+    ("64:ff9b::808:808", True), ("64:ff9b::a00:1", False), ("64:ff9b::6464:64c8", False),
+    ("64:ff9b::7f00:1", False), ("64:ff9b:1::808:808", False), ("2606:4700::1111", True),
+])
+def test_a_nat64_address_is_judged_by_the_ipv4_address_it_carries(address, public):
+    from core.public_address import is_public_address
+    assert is_public_address(address) is public
 
 
 async def test_a_name_that_resolves_to_a_private_address_is_refused(monkeypatch):
@@ -528,6 +636,22 @@ async def test_a_name_that_resolves_to_a_private_address_is_refused(monkeypatch)
         result = await web_fetch_tool.execute({"url": url}, ToolContext())
         assert result.metadata["error_code"] == "private_address"
     assert sent == []
+
+
+async def test_an_international_name_is_checked_under_the_name_it_is_requested_by(monkeypatch):
+    """getaddrinfo encodes straße.de with IDNA 2003 as strasse.de, another domain; httpx sends xn--strae-oqa.de."""
+    import httpx
+    import core.public_address as public_address
+    checked, sent = [], []
+
+    async def resolve(host, port):
+        checked.append(host)
+        return ["93.184.216.34"]
+    monkeypatch.setattr(public_address, "_resolve", resolve)
+    _transport(monkeypatch, lambda request: sent.append(request.url.raw_host) or httpx.Response(200, text="page"))
+    result = await web_fetch_tool.execute({"url": "https://straße.de/"}, ToolContext())
+    assert result.output == "page"
+    assert checked == ["xn--strae-oqa.de"] and sent == [b"xn--strae-oqa.de"]
 
 
 @pytest.mark.parametrize("location", [
@@ -574,15 +698,20 @@ _PROXY_VARIABLES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "A
 
 
 class _Recorder:
-    """A local HTTP server that records each request target and Host header and answers with ``reply``."""
+    """A local HTTP server that records each request target and Host header (and POST body) and answers with ``reply``."""
 
     def __init__(self, reply):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         self.requests = []
+        self.bodies = []
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                recorder.bodies.append(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+                self.do_GET()
+
             def do_GET(self):
                 recorder.requests.append((self.path, self.headers.get("Host")))
                 status, headers, body = reply(self.path)
@@ -699,6 +828,35 @@ async def test_through_a_proxy_every_target_is_checked_before_it_is_sent(monkeyp
 
 async def test_a_host_that_was_not_checked_is_never_connected_to():
     from core.public_address import PrivateAddressError
-    from tool.builtin.web_fetch import _VettedNetwork
+    from core.public_address import _VettedNetwork
     with pytest.raises(PrivateAddressError):
         await _VettedNetwork().connect_tcp("unchecked.example.test", 80)
+
+
+async def test_the_connect_timeout_covers_every_address_of_a_host():
+    """A name with eight addresses that never answer took the timeout eight times."""
+    import asyncio
+    import time
+    import httpcore
+    from core.public_address import _VettedNetwork
+
+    class Network:
+        def __init__(self):
+            self.attempts = []
+
+        async def connect_tcp(self, host, port, timeout=None, **kwargs):
+            self.attempts.append((host, timeout))
+            if host == "93.184.216.1":
+                raise httpcore.ConnectError("refused")  # The next address is tried at once.
+            await asyncio.sleep(timeout)
+            raise httpcore.ConnectTimeout("no answer")
+
+    network = _VettedNetwork()
+    network._backend = Network()
+    network.vetted["slow.example.test"] = [f"93.184.216.{i}" for i in range(1, 9)]
+    started = time.monotonic()
+    with pytest.raises(httpcore.ConnectTimeout):
+        await network.connect_tcp("slow.example.test", 443, timeout=0.3)
+    assert time.monotonic() - started < 0.5
+    assert [host for host, _ in network._backend.attempts] == ["93.184.216.1", "93.184.216.2"]
+    assert sum(timeout for _, timeout in network._backend.attempts) <= 0.6

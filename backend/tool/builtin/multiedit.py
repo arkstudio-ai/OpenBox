@@ -1,14 +1,12 @@
 """MultiEdit tool: apply multiple find-and-replace edits to a single file.
 
 Reduces token waste when multiple locations in the same file need editing.
-Reuses the 9-strategy progressive matching from edit.py.
+Reuses the progressive matching from edit.py.
 """
-import asyncio
-
 from pydantic import BaseModel, Field
 
 from core.log import create_logger
-from tool.builtin.edit import join_newlines, read_editable_text, recorded_text, replace, split_newlines
+from tool.builtin.edit import join_newlines, read_editable_text, recorded_text, replace_off_loop, split_newlines
 from tool.framework.filetime import modified_since_read, record_modification_time
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.permission_subjects import file_path_subjects
@@ -62,8 +60,7 @@ async def execute(args: MultiEditArgs, ctx: ToolContext) -> ToolResult:
     results = []
     for i, edit in enumerate(args.edits):
         try:
-            # Matching is CPU work on the whole file: off the event loop.
-            content = await asyncio.to_thread(replace, content, edit.old_string, edit.new_string)
+            content = await replace_off_loop(content, edit.old_string, edit.new_string)
             results.append(f"Edit {i + 1}: OK")
         except ValueError as e:
             results.append(f"Edit {i + 1}: FAILED — {e}")

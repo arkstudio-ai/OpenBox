@@ -26,6 +26,21 @@ def is_auth_enabled() -> bool:
     return _auth_enabled
 
 
+def accept_api_keys(app) -> None:
+    """Let ``app`` authenticate partner API keys.
+
+    Only the ``/v1`` application calls this: its dependencies enforce a key's
+    scopes, workspace binding and rate limit. Every other route refuses keys.
+    """
+    app.state.accepts_api_keys = True
+
+
+def _accepts_api_keys(request: Request) -> bool:
+    # A mounted application is the request's ``app``: /v1 requests carry the
+    # sub-application, /api requests the main one.
+    return bool(getattr(request.app.state, "accepts_api_keys", False))
+
+
 # Default user for single-user mode (no auth)
 _SINGLE_USER = {"user_id": "default", "role": "admin"}
 
@@ -51,6 +66,8 @@ async def get_optional_current_user(
         # Machine credential for the public API. It carries its own workspace,
         # so downstream routes see the same dict shape as a JWT user plus the
         # key's binding; a bad key fails closed exactly like a bad JWT.
+        if not _accepts_api_keys(request):
+            raise HTTPException(status_code=401, detail="API keys are accepted only by the /v1 API")
         identity = await authenticate_api_key(token)
         if identity is None:
             raise HTTPException(status_code=401, detail="Invalid or revoked API key")

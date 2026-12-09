@@ -6,15 +6,15 @@ Cloudflare challenge retry, size limits, and proper HTML stripping.
 import codecs
 import json
 import re
+import zlib
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
-import httpcore
 import httpx
 from pydantic import BaseModel, Field
 
 from core.document_parser import DocumentError, parse_isolated
-from core.public_address import PrivateAddressError, require_public_url
+from core.public_address import PrivateAddressError, PublicTransport
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.truncation import MAX_BYTES, MAX_LINES, head_within
 from tool.framework.permission_subjects import PermissionSubjects
@@ -22,6 +22,10 @@ from tool.framework.permission_subjects import PermissionSubjects
 MAX_RESPONSE_SIZE = 5 * 1024 * 1024  # 5MB
 #: Redirects are followed one hop at a time so that every target is checked.
 MAX_REDIRECTS = 10
+#: The content codings web_fetch asks for and decodes itself. httpx would
+#: decode a whole network read in one call, and with zstandard installed it
+#: offers zstd, whose 32 KB can expand to a gigabyte before any size check.
+ACCEPT_ENCODING = "gzip, deflate"
 #: Ends a page that was cut. web_fetch shows the page's beginning, in one
 #: piece, and stays within the generic tool-output limits with this marker,
 #: so the generic head-and-tail cut never runs over a page (it kept a "tail"
@@ -88,6 +92,36 @@ def _response_encoding(body, content_type, header_charset):
         if declaration.encoding:
             return declaration.encoding
     return "utf-8"
+
+
+class _UnsupportedCoding(Exception):
+    """The response body uses a content coding web_fetch does not decode."""
+
+
+class _BodyDecoder:
+    """Decodes a response body sent with Content-Encoding gzip, deflate or none, in bounded pieces."""
+
+    def __init__(self, content_encoding: str):
+        codings = [c for c in (part.strip().lower() for part in content_encoding.split(","))
+                   if c not in ("", "identity")]
+        if len(codings) > 1 or (codings and codings[0] not in ("gzip", "x-gzip", "deflate")):
+            raise _UnsupportedCoding(content_encoding)
+        self._headerless_deflate = codings == ["deflate"]
+        # wbits | 32 reads a gzip or a zlib header; deflate should carry the zlib one.
+        self._zlib = zlib.decompressobj(zlib.MAX_WBITS | 32) if codings else None
+
+    def decode(self, data: bytes, limit: int) -> bytes:
+        """``data`` decoded, at most ``limit`` (>= 1) bytes of it: a result of ``limit`` bytes may have more behind it."""
+        if self._zlib is None:
+            return data
+        if self._headerless_deflate:
+            self._headerless_deflate = False
+            try:
+                return self._zlib.decompress(data, limit)
+            except zlib.error:
+                # Some servers send deflate without the zlib header; httpx reads that too.
+                self._zlib = zlib.decompressobj(-zlib.MAX_WBITS)
+        return self._zlib.decompress(data, limit)
 
 
 class _PageText(HTMLParser):
@@ -289,85 +323,6 @@ def _static_history(ctx: ToolContext, url: str, format: str) -> tuple[bool, bool
     return False, nearby
 
 
-def _env_proxy(url: str) -> str | None:
-    """The environment proxy (HTTP(S)_PROXY, ALL_PROXY less NO_PROXY) that carries a request to ``url``."""
-    import urllib.request
-
-    parts = urlsplit(url)
-    proxies = urllib.request.getproxies_environment()
-    proxy = proxies.get(parts.scheme) or proxies.get("all")
-    if not proxy or urllib.request.proxy_bypass_environment(parts.hostname or ""):
-        return None
-    return proxy
-
-
-class _VettedNetwork(httpcore.AsyncNetworkBackend):
-    """Connects a host only to the addresses ``_PublicTransport.vet`` checked for it.
-
-    httpx would resolve the name again when it connects, and a DNS server can
-    answer the check with a public address and the connection with a private
-    one (DNS rebinding). The request keeps its URL, so the Host header, TLS SNI
-    and certificate verification still use the name.
-    """
-
-    def __init__(self):
-        self._backend = httpcore.AnyIOBackend()
-        self.vetted: dict[str, list[str]] = {}
-
-    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        addresses = self.vetted.get(host)
-        if not addresses:
-            raise PrivateAddressError("The address of this host was not checked")
-        error = None
-        for address in addresses:
-            try:
-                return await self._backend.connect_tcp(address, port, timeout=timeout,
-                                                       local_address=local_address, socket_options=socket_options)
-            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
-                error = exc
-        raise error
-
-    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
-        raise PrivateAddressError("web_fetch connects only to internet addresses")
-
-    async def sleep(self, seconds):
-        await self._backend.sleep(seconds)
-
-
-class _PublicTransport(httpx.AsyncBaseTransport):
-    """Sends a request to the vetted addresses of its host, or through the environment proxy."""
-
-    def __init__(self):
-        self._network = _VettedNetwork()
-        ssl_context = httpx.create_ssl_context()
-        self._direct = httpx.AsyncHTTPTransport(verify=ssl_context)
-        # httpx takes no network backend; the httpcore pool it wraps does.
-        self._direct._pool = httpcore.AsyncConnectionPool(ssl_context=ssl_context, network_backend=self._network)
-        self._proxied: dict[str, httpx.AsyncHTTPTransport] = {}
-
-    async def vet(self, url: str) -> None:
-        """Check ``url`` before it is requested; a direct request connects only to the addresses checked here.
-
-        Through a proxy the proxy resolves the name again, so a rebinding
-        answer between the two lookups reaches whatever the proxy can reach. A
-        deployment that sets a proxy relies on it to refuse private destinations.
-        """
-        addresses = await require_public_url(url)
-        self._network.vetted[httpx.URL(url).raw_host.decode("ascii")] = addresses
-
-    async def handle_async_request(self, request):
-        proxy = _env_proxy(str(request.url))
-        if proxy is None:
-            return await self._direct.handle_async_request(request)
-        if proxy not in self._proxied:
-            self._proxied[proxy] = httpx.AsyncHTTPTransport(proxy=proxy)
-        return await self._proxied[proxy].handle_async_request(request)
-
-    async def aclose(self):
-        for transport in (self._direct, *self._proxied.values()):
-            await transport.aclose()
-
-
 async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
     """Fetch a web page and extract content."""
     url = args.url
@@ -388,6 +343,7 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept-Encoding": ACCEPT_ENCODING,
     }
     if args.format == "markdown":
         headers["Accept"] = "text/markdown, text/html;q=0.9, */*;q=0.8"
@@ -402,7 +358,7 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
         # The tool runs in the backend process, next to internal services and
         # the cloud metadata endpoint. The URL and every redirect target are
         # checked before they are requested, and connected to only as checked.
-        transport = _PublicTransport()
+        transport = PublicTransport()
         await transport.vet(url)
         async with httpx.AsyncClient(transport=transport, follow_redirects=False, timeout=timeout) as client:
             target, hops, challenged = url, 0, False
@@ -429,11 +385,25 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
                                             metadata={**metadata, "error": True})
                     if length.isascii() and length.isdecimal() and int(length) > MAX_RESPONSE_SIZE:
                         return size_error
-                    body = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        if len(body) + len(chunk) > MAX_RESPONSE_SIZE:
+                    try:
+                        decoder = _BodyDecoder(resp.headers.get("content-encoding", ""))
+                    except _UnsupportedCoding as exc:
+                        return ToolResult(
+                            title="Unsupported content encoding",
+                            output=(f"The server sent this page with Content-Encoding: {exc}, which web_fetch "
+                                    f"does not decode (it asks for {ACCEPT_ENCODING})."),
+                            metadata={**metadata, "error": True, "error_code": "unsupported_encoding"})
+                    # Both the bytes received and the bytes decoded stay within the limit;
+                    # a decoded piece one byte over it ends the read before more is decoded.
+                    received, body = 0, bytearray()
+                    async for chunk in resp.aiter_raw():
+                        received += len(chunk)
+                        if received > MAX_RESPONSE_SIZE:
                             return size_error
-                        body.extend(chunk)
+                        decoded = decoder.decode(chunk, MAX_RESPONSE_SIZE - len(body) + 1)
+                        if len(body) + len(decoded) > MAX_RESPONSE_SIZE:
+                            return size_error
+                        body.extend(decoded)
                     content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
                     redirected = hops > 0
                     break

@@ -43,11 +43,14 @@ def test_secret_shape_and_hash_are_stable():
     assert keys.is_api_key(secret) and not keys.is_api_key("eyJhbGciOi")
 
 
-def test_policy_defaults_fill_in_and_scopes_are_validated():
-    policy = keys.normalize_policy({"interaction_timeout_s": 600, "allowed_tools": None})
-    assert policy["interaction_timeout_s"] == 600
-    assert policy["question"] == "auto_reject"
-    assert policy["allowed_tools"] == []
+def test_policy_keeps_only_enforced_limits_and_scopes_are_validated():
+    # Rows issued earlier carry permission/question/allowed_tools that nothing
+    # enforced; reads no longer pass them on, and issuance refuses them.
+    stored = {"permission": "auto_allow", "question": "auto_reject", "interaction_timeout_s": 300,
+              "allowed_tools": [], "max_concurrent_sessions": None}
+    assert keys.normalize_policy(stored) == {"interaction_timeout_s": 300, "max_concurrent_sessions": 5}
+    with pytest.raises(ValueError, match="allowed_tools"):
+        keys.validate_policy({"allowed_tools": ["bash"]})
     assert keys.validate_scopes(["files:read", "sessions:read", "files:read"]) == ["files:read", "sessions:read"]
     with pytest.raises(ValueError):
         keys.validate_scopes(["admin:*"])
@@ -77,6 +80,12 @@ async def test_issue_refuses_non_members():
     uid, wid = await seed_scope(member=False)
     with pytest.raises(LookupError):
         await keys.issue_key(user_id=uid, workspace_id=wid, name="x")
+
+
+async def test_issue_refuses_policy_keys_nothing_enforces():
+    uid, wid = await seed_scope()
+    with pytest.raises(ValueError, match="permission"):
+        await keys.issue_key(user_id=uid, workspace_id=wid, name="p", policy={"permission": "auto_allow"})
 
 
 async def test_revoked_expired_and_inactive_keys_fail_closed():
@@ -109,18 +118,61 @@ async def test_membership_loss_revokes_the_key_in_effect():
     assert await keys.authenticate(secret) is None
 
 
+def _request_to(*, v1: bool) -> SimpleNamespace:
+    app = SimpleNamespace(state=SimpleNamespace())
+    if v1:
+        middleware.accept_api_keys(app)
+    return SimpleNamespace(app=app)
+
+
 async def test_middleware_routes_obx_prefix_to_key_auth(monkeypatch):
     monkeypatch.setattr(middleware, "_auth_enabled", True)
     uid, wid = await seed_scope()
     row, secret = await keys.issue_key(user_id=uid, workspace_id=wid, name="mw")
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=secret)
-    identity = await middleware.get_optional_current_user(SimpleNamespace(), creds)
+    identity = await middleware.get_optional_current_user(_request_to(v1=True), creds)
     assert identity["auth_kind"] == "api_key" and identity["api_key_id"] == row.id
 
     bad = HTTPAuthorizationCredentials(scheme="Bearer", credentials="obx_sk_nope")
     with pytest.raises(HTTPException) as exc:
-        await middleware.get_optional_current_user(SimpleNamespace(), bad)
+        await middleware.get_optional_current_user(_request_to(v1=True), bad)
     assert exc.value.status_code == 401
+    with pytest.raises(HTTPException) as exc:
+        await middleware.get_optional_current_user(_request_to(v1=False), creds)
+    assert exc.value.status_code == 401
+
+
+async def test_a_key_is_a_credential_only_on_v1(monkeypatch):
+    """Scopes, the workspace binding and the rate limit live in the /v1 layer.
+
+    A files:read key used to list, delete and answer through every /api route
+    and to mint WebSocket tickets. The web surface now refuses keys outright.
+    """
+    import httpx
+    from api.v1 import files as files_api
+    from main import create_app
+    from session import session as session_mod
+
+    monkeypatch.setattr(middleware, "_auth_enabled", True)
+    monkeypatch.setattr(files_api, "_oss_or_503", lambda: SimpleNamespace())
+    uid, wid = await seed_scope()
+    _, secret = await keys.issue_key(user_id=uid, workspace_id=wid, name="partner", scopes=["files:read"])
+    chat = await session_mod.create_session(model="m", agent="build", title="t", user_id=uid, workspace_id=wid)
+    headers = {"Authorization": f"Bearer {secret}"}
+    app = create_app()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        for method, path in (("GET", "/api/agent/session"), ("DELETE", f"/api/agent/session/{chat.id}"),
+                             ("GET", "/api/agent/question"), ("GET", "/api/workspaces")):
+            refused = await client.request(method, path, headers=headers)
+            assert refused.status_code == 401, (method, path, refused.text)
+        # The same key keeps working on /v1, where its scope is enforced.
+        missing = await client.get("/v1/files/fil_absent/content", headers=headers)
+        assert missing.status_code == 404 and missing.json()["error"]["code"] == "NOT_FOUND"
+        unscoped = await client.get("/v1/sessions", headers=headers)
+        assert unscoped.status_code == 403 and unscoped.json()["error"]["code"] == "SCOPE_REQUIRED"
+    async with get_db_session() as db:
+        from db.models.session import Session as SessionRow
+        assert (await db.get(SessionRow, chat.id)).is_deleted is False
 
 
 async def test_workspace_dependency_ignores_header_for_keys():

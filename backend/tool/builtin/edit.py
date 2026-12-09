@@ -1,6 +1,6 @@
 """Edit tool: find-and-replace editing in sandbox files.
 
-Implements 9 progressive replacer strategies matching opencode's replacer.ts:
+Implements progressive replacer strategies after opencode's replacer.ts:
 1. SimpleReplacer - exact match
 2. LineTrimmedReplacer - right-trim lines
 3. BlockAnchorReplacer - Levenshtein similarity on line blocks
@@ -9,12 +9,15 @@ Implements 9 progressive replacer strategies matching opencode's replacer.ts:
 6. EscapeNormalizedReplacer - unescape \n \t etc
 7. TrimmedBoundaryReplacer - trim leading/trailing whitespace
 8. ContextAwareReplacer - match by first/last line anchors
-9. MultiOccurrenceReplacer - yield all exact matches
+opencode's MultiOccurrenceReplacer only yields old_string again, which the
+exact match has already tried, so it is left out. Strategies 2-8 share one
+work budget (FUZZY_MATCH_BUDGET).
 """
 import asyncio
 import bisect
 import itertools
 import re
+import threading
 import unicodedata
 from typing import Generator
 
@@ -56,17 +59,56 @@ def join_newlines(text: str, newline: str) -> str:
     return text if newline == "\n" else text.replace("\r\n", "\n").replace("\n", newline)
 
 
-# ─── Levenshtein distance for BlockAnchorReplacer ───
+# ─── The work approximate matching may spend ───
 #
-# replace() runs in a worker thread (execute below), and the work it may spend
-# on approximate matching is bounded: a large file with many anchor-bounded
-# blocks once held the event loop for over a minute.
+# Every strategy after the exact one scans the file, several of them for each
+# line old_string could start at: a large file once held the event loop for over
+# a minute, and then a worker thread for many seconds after the call was
+# cancelled. replace() runs in a worker thread (replace_off_loop), and its
+# strategies share one budget, checked inside their loops together with the
+# caller's cancellation.
 
-#: Levenshtein work one replace() may spend comparing anchored blocks, in
-#: _comparison_cost units (about 20-40 million a second in CPython). Past it the
-#: replacer gives up and the edit reports old_string not found.
-FUZZY_COMPARISON_BUDGET = 10_000_000
+#: Work one replace() may spend on approximate matching, in units of about one
+#: character that C code joins, normalizes, compares or scans: 0.3-3 ns each
+#: for every strategy on an M-series Mac, so at most about half a second.
+#: Past it the search stops and the edit reports old_string not found.
+FUZZY_MATCH_BUDGET = 160_000_000
+#: What examining one candidate (a block, a line) costs before its text: the
+#: Python calls, slices and joins around it.
+CANDIDATE_UNITS = 512
+#: What Python code costs for each line or escape it handles, beyond the characters.
+LINE_UNITS = 64
+#: What C code costs for each line it joins, slices or compares, beyond its characters.
+JOINED_LINE_UNITS = 4
+#: What one _comparison_cost unit of _levenshtein costs (26-52 ns).
+LEVENSHTEIN_UNITS = 16
 
+
+class _Exhausted(Exception):
+    """The fuzzy-match budget ran out, or the caller cancelled the call."""
+
+
+class _Budget:
+    def __init__(self, units: int, stop: threading.Event | None = None):
+        self.left = units
+        self._stop = stop
+
+    def spend(self, units: int) -> None:
+        self.left -= units
+        if self.left < 0 or (self._stop is not None and self._stop.is_set()):
+            raise _Exhausted
+
+    def lines(self, offsets: list[int], start: int, count: int, per_line: int = LINE_UNITS) -> None:
+        """Pay for a candidate of ``count`` lines from line ``start`` (``offsets`` from _line_offsets)."""
+        self.spend(CANDIDATE_UNITS + offsets[start + count] - offsets[start] + per_line * count)
+
+
+def _line_offsets(lines: list[str]) -> list[int]:
+    """Where each line starts in the text the lines were split from, then the text's length plus one."""
+    return list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
+
+
+# ─── Levenshtein distance for BlockAnchorReplacer ───
 
 def _levenshtein(s1: str, s2: str) -> int:
     """Levenshtein edit distance, bit-parallel (Hyyrö 2003) over Python integers.
@@ -103,8 +145,13 @@ def _levenshtein(s1: str, s2: str) -> int:
 
 
 def _comparison_cost(len1: int, len2: int) -> int:
-    """What _levenshtein spends on strings of these lengths: scanned characters × 64-bit words."""
-    return min(len1, len2) * (max(len1, len2) // 64 + 1)
+    """What _levenshtein spends on strings of these lengths.
+
+    For each scanned character, a few Python operations plus one per 64-bit
+    word of the longer string; and a pass over the longer one for its bit masks.
+    """
+    shorter, longer = sorted((len1, len2))
+    return shorter * (longer // 64 + 9) + longer
 
 
 def _similarity_bound(len1: int, len2: int) -> float:
@@ -142,27 +189,30 @@ def _anchored_ends(stripped: list[str], first: str, last: str) -> Generator[tupl
 BLOCK_ANCHOR_SIMILARITY = 0.5
 
 
-def simple_replacer(content: str, find: str) -> Replacer:
+def simple_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 1: exact substring match."""
     if find in content:
         yield find
 
 
-def line_trimmed_replacer(content: str, find: str) -> Replacer:
+def line_trimmed_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 2: trim each line before matching, yield original text."""
     find_lines = find.split("\n")
     content_lines = content.split("\n")
     trimmed_find = [l.strip() for l in find_lines]
     trimmed = [l.strip() for l in content_lines]
+    offsets = _line_offsets(content_lines)
     size = len(find_lines)
 
     # Try to find a contiguous block in content where trimmed lines match
     for i in range(len(content_lines) - size + 1):
-        if trimmed[i] == trimmed_find[0] and trimmed[i:i + size] == trimmed_find:
-            yield "\n".join(content_lines[i:i + size])
+        if trimmed[i] == trimmed_find[0]:
+            budget.lines(offsets, i, size, per_line=JOINED_LINE_UNITS)  # A slice and a list comparison.
+            if trimmed[i:i + size] == trimmed_find:
+                yield "\n".join(content_lines[i:i + size])
 
 
-def block_anchor_replacer(content: str, find: str) -> Replacer:
+def block_anchor_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 3: anchor-based matching using first/last lines + Levenshtein.
 
     Like opencode's BlockAnchorReplacer, the first and last lines (trimmed)
@@ -177,7 +227,7 @@ def block_anchor_replacer(content: str, find: str) -> Replacer:
     content_lines = content.split("\n")
     stripped = [line.strip() for line in content_lines]
     # Where each line starts: a block's middle length without joining it.
-    offsets = list(itertools.accumulate((len(line) + 1 for line in content_lines), initial=0))
+    offsets = _line_offsets(content_lines)
     middle_find = "\n".join(find_lines[1:-1])
 
     # Blocks bounded by the anchors (the first end below each start) that can
@@ -187,14 +237,16 @@ def block_anchor_replacer(content: str, find: str) -> Replacer:
     for start, end in _anchored_ends(stripped, find_lines[0].strip(), find_lines[-1].strip()):
         middle_len = offsets[end] - offsets[start + 1] - 1
         if _similarity_bound(len(middle_find), middle_len) >= BLOCK_ANCHOR_SIMILARITY:
-            candidates.append((start, end))
-            cost += _comparison_cost(len(middle_find), middle_len)
-    if cost > FUZZY_COMPARISON_BUDGET:
-        return  # Too many comparable blocks to tell apart in bounded time.
+            candidates.append((start, end, CANDIDATE_UNITS
+                               + _comparison_cost(len(middle_find), middle_len) * LEVENSHTEIN_UNITS))
+            cost += candidates[-1][2]
+    if cost > budget.left:
+        return  # Too many comparable blocks to tell apart; the later strategies may still match.
 
     best_sim = -1.0
     best_block = None
-    for start, end in candidates:
+    for start, end, block_cost in candidates:
+        budget.spend(block_cost)
         sim = _similarity(middle_find, "\n".join(content_lines[start + 1:end]))
         if sim > best_sim:
             best_sim = sim
@@ -203,42 +255,46 @@ def block_anchor_replacer(content: str, find: str) -> Replacer:
         yield best_block
 
 
-def whitespace_normalized_replacer(content: str, find: str) -> Replacer:
+def whitespace_normalized_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 4: collapse all whitespace before matching."""
     def normalize_ws(text: str) -> str:
-        return re.sub(r"\s+", " ", text).strip()
+        # re.sub(r"\s+", " ", text).strip(), several times faster: str.split
+        # and \s take the same whitespace characters.
+        return " ".join(text.split())
 
     normalized_find = normalize_ws(find)
     lines = content.split("\n")
     normalized_lines = [normalize_ws(line) for line in lines]
+    words = find.split()
+    pattern = None
 
     # Single line matches
     for line, normalized_line in zip(lines, normalized_lines):
         if normalized_line == normalized_find:
             yield line
-        else:
-            if normalized_find in normalized_line:
-                # Find the actual substring via regex
-                words = find.strip().split()
-                if words:
-                    pattern = r"\s+".join(re.escape(w) for w in words)
-                    m = re.search(pattern, line)
-                    if m:
-                        yield m.group(0)
+        elif words and normalized_find in normalized_line:
+            budget.spend(CANDIDATE_UNITS + len(line))
+            # Find the actual substring via regex
+            pattern = pattern or re.compile(r"\s+".join(re.escape(w) for w in words))
+            m = pattern.search(line)
+            if m:
+                yield m.group(0)
 
     # Multi-line matches
     find_lines = find.split("\n")
     if len(find_lines) > 1:
+        offsets = _line_offsets(lines)
         for i in range(len(lines) - len(find_lines) + 1):
             # A block that matches begins with its first line's text, when it has any.
             if normalized_lines[i] and not normalized_find.startswith(normalized_lines[i]):
                 continue
+            budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
             block = lines[i:i + len(find_lines)]
             if normalize_ws("\n".join(block)) == normalized_find:
                 yield "\n".join(block)
 
 
-def indentation_flexible_replacer(content: str, find: str) -> Replacer:
+def indentation_flexible_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 5: strip common leading indentation before comparing."""
     def remove_indent(text: str) -> str:
         text_lines = text.split("\n")
@@ -253,18 +309,20 @@ def indentation_flexible_replacer(content: str, find: str) -> Replacer:
 
     normalized_find = remove_indent(find)
     content_lines = content.split("\n")
+    offsets = _line_offsets(content_lines)
     find_lines = find.split("\n")
     first = find_lines[0].strip()
 
     for i in range(len(content_lines) - len(find_lines) + 1):
         if content_lines[i].strip() != first:
             continue  # Removing indentation never changes a line's text.
+        budget.lines(offsets, i, len(find_lines))
         block = "\n".join(content_lines[i:i + len(find_lines)])
         if remove_indent(block) == normalized_find:
             yield block
 
 
-def escape_normalized_replacer(content: str, find: str) -> Replacer:
+def escape_normalized_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 6: unescape common escape sequences before comparing."""
     _escape_map = {
         "n": "\n", "t": "\t", "r": "\r",
@@ -286,15 +344,23 @@ def escape_normalized_replacer(content: str, find: str) -> Replacer:
 
     # Block-level matching
     lines = content.split("\n")
+    offsets = _line_offsets(lines)
     find_lines = unescaped_find.split("\n")
 
     for i in range(len(lines) - len(find_lines) + 1):
+        # Unescaping leaves a line without a backslash as it is, so such a
+        # line starts a match only as old_string's first unescaped line.
+        if lines[i] != find_lines[0] and "\\" not in lines[i]:
+            continue
+        # A join and a substitution in C, which calls repl in Python for each escape.
+        budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
+        budget.spend(LINE_UNITS * content.count("\\", offsets[i], offsets[i + len(find_lines)]))
         block = "\n".join(lines[i:i + len(find_lines)])
         if unescape(block) == unescaped_find:
             yield block
 
 
-def trimmed_boundary_replacer(content: str, find: str) -> Replacer:
+def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 7: trim leading/trailing whitespace from find."""
     trimmed = find.strip()
     if trimmed == find:
@@ -305,15 +371,21 @@ def trimmed_boundary_replacer(content: str, find: str) -> Replacer:
 
     # Block-level: find blocks where trimmed content matches
     lines = content.split("\n")
+    offsets = _line_offsets(lines)
     find_lines = find.split("\n")
 
     for i in range(len(lines) - len(find_lines) + 1):
+        # A block that matches begins with its first line's text, when it has any.
+        text = lines[i].strip()
+        if text and not trimmed.startswith(text):
+            continue
+        budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
         block = "\n".join(lines[i:i + len(find_lines)])
         if block.strip() == trimmed:
             yield block
 
 
-def context_aware_replacer(content: str, find: str) -> Replacer:
+def context_aware_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 8: use first/last lines as anchors, fuzzy-match middle."""
     find_lines = find.split("\n")
     if len(find_lines) < 3:
@@ -325,39 +397,28 @@ def context_aware_replacer(content: str, find: str) -> Replacer:
 
     content_lines = content.split("\n")
     stripped = [line.strip() for line in content_lines]
+    offsets = _line_offsets(content_lines)
 
     # Only the first matching last line below each first line is checked.
     for i, j in _anchored_ends(stripped, find_lines[0].strip(), find_lines[-1].strip()):
-        block_lines = content_lines[i:j + 1]
-
         # Check if same line count and >= 50% middle lines match
-        if len(block_lines) == len(find_lines):
-            matching = 0
-            total_non_empty = 0
-            for k in range(1, len(block_lines) - 1):
-                bl = block_lines[k].strip()
-                fl = find_lines[k].strip()
-                if bl or fl:
-                    total_non_empty += 1
-                    if bl == fl:
-                        matching += 1
+        if j + 1 - i != len(find_lines):
+            continue
+        budget.lines(offsets, i, len(find_lines))
+        block_lines = content_lines[i:j + 1]
+        matching = 0
+        total_non_empty = 0
+        for k in range(1, len(block_lines) - 1):
+            bl = block_lines[k].strip()
+            fl = find_lines[k].strip()
+            if bl or fl:
+                total_non_empty += 1
+                if bl == fl:
+                    matching += 1
 
-            if total_non_empty == 0 or matching / total_non_empty >= 0.5:
-                yield "\n".join(block_lines)
-                return  # Only first occurrence
-
-
-def multi_occurrence_replacer(content: str, find: str) -> Replacer:
-    """Strategy 9: yield all exact occurrences (for replace_all)."""
-    if not find:
-        return  # "" occurs at every position: the search below would never advance.
-    start = 0
-    while True:
-        idx = content.find(find, start)
-        if idx < 0:
-            break
-        yield find
-        start = idx + len(find)
+        if total_non_empty == 0 or matching / total_non_empty >= 0.5:
+            yield "\n".join(block_lines)
+            return  # Only first occurrence
 
 
 # Ordered list of all replacer strategies
@@ -370,15 +431,16 @@ ALL_REPLACERS = [
     escape_normalized_replacer,
     trimmed_boundary_replacer,
     context_aware_replacer,
-    multi_occurrence_replacer,
 ]
 
 
-def replace(content: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
+def replace(content: str, old_string: str, new_string: str, replace_all: bool = False, *,
+            stop: threading.Event | None = None) -> str:
     """Replace old_string with new_string using progressive matching.
 
-    Tries each replacer strategy in order until one finds a match.
-    Raises ValueError if not found or ambiguous.
+    Tries each replacer strategy in order until one finds a match. Raises
+    ValueError if not found or ambiguous, and also when approximate matching
+    runs out of FUZZY_MATCH_BUDGET or ``stop`` is set (the caller gave up).
     """
     if old_string == new_string:
         raise ValueError("No changes to apply: oldString and newString are identical.")
@@ -391,24 +453,30 @@ def replace(content: str, old_string: str, new_string: str, replace_all: bool = 
         return new_string  # An empty file: the new text becomes its content.
 
     not_found = True
+    budget = _Budget(FUZZY_MATCH_BUDGET, stop)
 
-    for replacer in ALL_REPLACERS:
-        for search in replacer(content, old_string):
-            if not search:
-                # A whitespace-only old_string can loosen to "": it would match
-                # between every two characters.
-                continue
-            idx = content.find(search)
-            if idx < 0:
-                continue
-            not_found = False
-            if replace_all:
-                return content.replace(search, new_string)
-            # Check uniqueness: only one occurrence allowed
-            last_idx = content.rfind(search)
-            if idx != last_idx:
-                continue  # Multiple matches, try next replacer
-            return content[:idx] + new_string + content[idx + len(search):]
+    try:
+        for replacer in ALL_REPLACERS:
+            for search in replacer(content, old_string, budget):
+                if not search:
+                    # A whitespace-only old_string can loosen to "": it would match
+                    # between every two characters.
+                    continue
+                if replacer is not simple_replacer:
+                    budget.spend(CANDIDATE_UNITS + len(content) // 8)  # find and rfind scan the file.
+                idx = content.find(search)
+                if idx < 0:
+                    continue
+                not_found = False
+                if replace_all:
+                    return content.replace(search, new_string)
+                # Check uniqueness: only one occurrence allowed
+                last_idx = content.rfind(search)
+                if idx != last_idx:
+                    continue  # Multiple matches, try next replacer
+                return content[:idx] + new_string + content[idx + len(search):]
+    except _Exhausted:
+        pass  # Reported as below: what the strategies found before the budget ran out.
 
     if not_found:
         raise ValueError(
@@ -419,6 +487,19 @@ def replace(content: str, old_string: str, new_string: str, replace_all: bool = 
         "Found multiple matches for oldString. "
         "Provide more surrounding context to make the match unique."
     )
+
+
+async def replace_off_loop(content: str, old_string: str, new_string: str, replace_all: bool = False) -> str:
+    """replace() in a worker thread: matching is CPU work on the whole file.
+
+    Cancelling the call (Stop, a lost lease) stops the worker at its next
+    budget check instead of leaving it to run to the end.
+    """
+    stop = threading.Event()
+    try:
+        return await asyncio.to_thread(replace, content, old_string, new_string, replace_all, stop=stop)
+    finally:
+        stop.set()
 
 
 # ─── Tool Definition ───
@@ -456,8 +537,7 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
     content, newline = split_newlines(original)
 
     try:
-        # Matching is CPU work on the whole file: off the event loop.
-        new_content = await asyncio.to_thread(replace, content, args.old_string, args.new_string, args.replace_all)
+        new_content = await replace_off_loop(content, args.old_string, args.new_string, args.replace_all)
     except ValueError as e:
         return ToolResult(
             title="Edit failed",

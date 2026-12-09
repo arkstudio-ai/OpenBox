@@ -79,11 +79,8 @@ async def configure(ctx, *, enabled: bool, time: str | None = None, time_zone: s
                 enabled=enabled, local_time=time or DEFAULT_TIME,
                 time_zone=time_zone or getattr(ctx, "timezone", None) or DEFAULT_ZONE,
                 revision=1, created_at=now, updated_at=now)
-            # Turning it on after today's time does not send a briefing right away.
-            local = now.astimezone(ZoneInfo(row.time_zone))
-            if local.strftime("%H:%M") >= row.local_time:
-                row.last_sent_on = local.date().isoformat()
             db.add(row)
+            changed = True
         else:
             changed = (row.enabled != enabled or (time and time != row.local_time)
                        or (time_zone and time_zone != row.time_zone))
@@ -93,6 +90,13 @@ async def configure(ctx, *, enabled: bool, time: str | None = None, time_zone: s
             if changed:
                 row.revision += 1
                 row.updated_at = now
+        if changed and row.enabled:
+            # A slot set after today's time starts tomorrow: turning the
+            # briefing on, back on or to a time already past never sends one
+            # right away.
+            local = now.astimezone(ZoneInfo(row.time_zone))
+            if local.strftime("%H:%M") >= row.local_time:
+                row.last_sent_on = local.date().isoformat()
         await db.flush()
         return {"state": "saved", **_view(row),
                 "note": "The briefing arrives in this conversation every day at that local time."

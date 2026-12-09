@@ -526,9 +526,45 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
         yield
 
 
+#: ``image_charge_reservations`` key prefix of a held provider call: no outputs, dropped by its own settlement.
+HELD_PREFIX = "held:"
+
+
+@dataclass
+class Hold:
+    """A held reservation's key; ``released`` once a committed transaction dropped it."""
+    key: str
+    released: bool = False
+
+    async def release(self) -> None:
+        """Drop the hold unless its settlement already did; a failure leaves it to expire."""
+        if self.released:
+            return
+        from db.base import get_db_session
+        try:
+            async with get_db_session() as db:
+                await _drop_hold(db, self.key)
+            self.released = True
+        except Exception:
+            # Room only: the row stops counting after HOLD_WINDOW and recovery deletes it.
+            log.warning("Held call release deferred key=%s", self.key, exc_info=True)
+
+
+def _held_row(key: str, *, workspace_id: str, user_id: str, session_id: str | None, price: MediaQuote,
+              now: datetime):
+    from db.models.billing import ImageChargeReservation
+
+    return ImageChargeReservation(
+        key=key, workspace_id=workspace_id, user_id=user_id, session_id=session_id or "",
+        first_asset_id="", asset_ids=[], model=price.model_id, tier=price.tier, credits=price.credits,
+        credits_per_cny=snapshot_ratio(price.snapshot),
+        price={"model_id": price.model_id, "tier": price.tier, "snapshot": price.snapshot, "cost": None},
+        created_at=now, check_after=now + HOLD_WINDOW)
+
+
 @asynccontextmanager
 async def hold_call(session_id: str | None, *, workspace_id: str, user_id: str, price: MediaQuote, step: str,
-                    already_admitted: bool = False) -> AsyncIterator[str | None]:
+                    already_admitted: bool = False) -> AsyncIterator[Hold | None]:
     """Admit one paid provider call against the workspace's room, then run it without the balance lock.
 
     ``hold_for_submit`` keeps the lock while its body writes a job row. A
@@ -536,14 +572,14 @@ async def hold_call(session_id: str | None, *, workspace_id: str, user_id: str, 
     the workspace wait with it (and, on PostgreSQL, every model step that
     locks the same balance row). Here the room check writes a held
     reservation that ``workspace_in_flight`` counts, and commits before the
-    body runs. The body passes the yielded key to ``settle(hold=...)``, which
-    drops the hold in the transaction that books the actual price; leaving
+    body runs. The body passes the yielded hold to ``settle(hold=...)``,
+    which drops it in the transaction that books the actual price; leaving
     the block releases a hold that was not consumed. A worker that dies
     mid-call leaves the row: it stops counting after ``HOLD_WINDOW`` and
     ``ImageChargeRecovery`` then deletes it, charging nothing.
 
     Enforce mode only; elsewhere, and for an ``already_admitted`` call whose
-    output exists, nothing is held and the key is None.
+    output exists, nothing is held and the hold is None.
     """
     if billing_mode() != "enforce" or already_admitted:
         yield None
@@ -551,28 +587,17 @@ async def hold_call(session_id: str | None, *, workspace_id: str, user_id: str, 
     from uuid import uuid4
 
     from db.base import get_db_session
-    from db.models.billing import ImageChargeReservation
 
-    key = f"held:{uuid4().hex}"
+    hold = Hold(f"{HELD_PREFIX}{uuid4().hex}")
     async with _workspace_lock(workspace_id), get_db_session() as db:
         account = await lock_balance(db, workspace_id)
         await check_room_locked(db, account, step, price.credits, session_id=session_id)
-        now = datetime.now(timezone.utc)
-        db.add(ImageChargeReservation(
-            key=key, workspace_id=workspace_id, user_id=user_id, session_id=session_id or "",
-            first_asset_id="", asset_ids=[], model=price.model_id, tier=price.tier, credits=price.credits,
-            credits_per_cny=snapshot_ratio(price.snapshot),
-            price={"model_id": price.model_id, "tier": price.tier, "snapshot": price.snapshot, "cost": None},
-            created_at=now, check_after=now + HOLD_WINDOW))
+        db.add(_held_row(hold.key, workspace_id=workspace_id, user_id=user_id, session_id=session_id, price=price,
+                         now=datetime.now(timezone.utc)))
     try:
-        yield key
+        yield hold
     finally:
-        try:
-            async with get_db_session() as db:
-                await _drop_hold(db, key)
-        except Exception:
-            # Room only: the row stops counting after HOLD_WINDOW and recovery deletes it.
-            log.warning("Held call release deferred key=%s", key, exc_info=True)
+        await hold.release()
 
 
 async def _drop_hold(db, key: str) -> None:
@@ -773,27 +798,32 @@ async def settle_hot_trends(*, snapshot_id: str, source: str, workspace_id: str,
 async def settle(*, key: str, workspace_id: str, user_id: str, session_id: str | None, price: MediaQuote,
                  kind: str, quantity_known: bool, tokens: dict[str, Any], default_title: str,
                  title: str | None = None, admitted_at: datetime | None = None,
-                 hold: str | None = None) -> Decimal | None:
+                 hold: Hold | None = None, db=None) -> Decimal | None:
     """One ``usage_events`` row per key; ledger post only in enforce.
 
     Status: ``unreported`` when the billable quantity never arrived (visible,
     never free), ``unpriced`` when the size/model has no verified price,
     else ``charged`` (enforce) or ``shadow``. Returns credits for
-    charged/shadow, None otherwise. ``hold`` is the key ``hold_call`` gave
+    charged/shadow, None otherwise. ``hold`` is what ``hold_call`` gave
     this call; it is dropped in the same transaction, under the balance lock,
-    so the room never counts the price twice or not at all.
+    so the room never counts the price twice or not at all. With ``db`` the
+    caller's transaction books it and the caller commits.
     """
+    from contextlib import nullcontext
+
     from db.base import get_db_session
 
     if billing_mode() == "off" or not workspace_id:
         return None
-    async with get_db_session() as db:
-        amount = await settle_locked(db, None, key=key, workspace_id=workspace_id, user_id=user_id,
+    async with (get_db_session() if db is None else nullcontext(db)) as session:
+        amount = await settle_locked(session, None, key=key, workspace_id=workspace_id, user_id=user_id,
                                      session_id=session_id, price=price, kind=kind, quantity_known=quantity_known,
                                      tokens=tokens, default_title=default_title, title=title, admitted_at=admitted_at)
         if hold:
-            await _drop_hold(db, hold)
-        return amount
+            await _drop_hold(session, hold.key)
+    if hold and db is None:
+        hold.released = True  # committed: the holder's exit has nothing left to drop
+    return amount
 
 
 async def settle_locked(db, account, *, key: str, workspace_id: str, user_id: str, session_id: str | None,

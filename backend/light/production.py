@@ -33,7 +33,7 @@ from session.agent_event_log import prepare_agent_event_write
 from session.internal_parts import _lock_fenced
 from tool.video_template import GALLERY_WISHES, GALLERY_WISHES_VERSION
 
-_IN_FLIGHT = {"queued", "submitting", "in_progress", "generating", "finalizing", "transfer_failed"}
+_IN_FLIGHT = {"waiting_dispatch", "queued", "submitting", "in_progress", "generating", "finalizing", "transfer_failed"}
 _COMPOSITIONS = {"compose", "render"}
 _BUSY = {"working", "blocked"}
 _ENTRY_IDS = tuple(forms.TEMPLATES)
@@ -351,7 +351,12 @@ def _work_view(row: Session, receipt, jobs: list, output, question: bool) -> dic
     form = _form(row)
     run = form.get("run") or {}
     action = run.get("action")
-    active = any(job.status in _IN_FLIGHT for job in jobs)
+    active_states = _IN_FLIGHT.intersection(job.status for job in jobs)
+    waiting_dispatch = "waiting_dispatch" in active_states
+    # Existing mobile builds poll working and translate the agent phase locally.
+    if active_states == {"waiting_dispatch"}:
+        return {"status": "working", "phase": "agent", "queue_status": "queued"}
+    active = bool(active_states)
     # Deferred media receipts may briefly wake the chat after the guide has
     # delivered its pinned IMS result. Keep that result playable in the App.
     if (output and (form.get("template_ref") or form.get("builtin_h3") or form.get("agent_recipe")) and action == "render" and receipt and receipt.state == "settled"
@@ -359,7 +364,7 @@ def _work_view(row: Session, receipt, jobs: list, output, question: bool) -> dic
         return {"status": "completed"}
     # A settled director cannot advance a grouped take. Retry rejoins its original provider job.
     if run.get("remake_version") in wan_story.VERSIONS and receipt and receipt.state == "settled":
-        active = False
+        active = waiting_dispatch
     if row.status in {"busy", "compacting", "retry", "queued"} or active or (receipt and receipt.state in {"accepted", "claimed"}):
         if action == "prepare" and receipt and receipt.state in {"accepted", "claimed"}:
             phase = "recognize" if row.light_entry == "menu" else "copy"
@@ -372,7 +377,8 @@ def _work_view(row: Session, receipt, jobs: list, output, question: bool) -> dic
         else:
             phase = "agent"
         progress = _shot_progress(run, jobs, phase)
-        return {"status": "working", "phase": phase, **({"shot_progress": progress} if progress else {})}
+        return {"status": "working", "phase": phase, **({"shot_progress": progress} if progress else {}),
+                **({"queue_status": "queued"} if waiting_dispatch else {})}
     if any(((job.result_data or {}).get("submit_error") or {}).get("submission_outcome") == "ambiguous"
            for job in jobs):
         return {"status": "blocked", "phase": "compose"}

@@ -789,6 +789,51 @@ def test_video_progress_uses_the_composition_receipt_instead_of_one_shot():
     assert production._output_candidates(row, [job], [partial]) == ["ims-result"]
 
 
+async def test_production_and_shot_status_follow_the_provider_queue(monkeypatch):
+    from db.models.video_job import VideoJob
+
+    owner = await _user()
+    monkeypatch.setattr(
+        mode, "_workspace_facts",
+        AsyncMock(return_value={"plan_id": "free", "paid_plan": False, "desktop": False, "bound": set()}),
+    )
+    root = "/api/light/productions"
+    async with _client(owner) as client:
+        created = await client.post(root, json={"entry_id": "video", "brief": "排队测试"})
+        assert created.status_code == 201, created.text
+        session_id = created.json()["session_id"]
+        job_id = uuid4().hex
+        now = datetime.now(timezone.utc)
+        async with get_db_session() as db:
+            row = await db.get(Session, session_id)
+            row.status = "idle"
+            row.light_production = {
+                **row.light_production,
+                "run": {"action": "render", "id": uuid4().hex, "job_prefix": "queue-status"},
+            }
+            db.add(VideoJob(
+                id=job_id, user_id=owner["id"], session_id=session_id, kind="segment",
+                idempotency_key="queue-status:shot1", status="waiting_dispatch", model="Metaso-MiniMax-H3",
+                request_data={"shot": 1}, result_data={}, created_at=now, updated_at=now,
+            ))
+
+        for job_status, view_status, phase, queue_status, shot_status in (
+            ("waiting_dispatch", "working", "agent", "queued", "waiting"),
+            ("in_progress", "working", "video", None, "generating"),
+            ("failed", "failed", "render", None, "failed"),
+        ):
+            async with get_db_session() as db:
+                job = await db.get(VideoJob, job_id)
+                job.status = job_status
+            detail = (await client.get(f"{root}/{session_id}")).json()
+            history = (await client.get(root)).json()["items"][0]
+            for view in (detail, history):
+                assert (view["status"], view["phase"], view.get("queue_status")) == (
+                    view_status, phase, queue_status,
+                )
+            assert detail["shot_editor"]["shots"][0]["status"] == shot_status
+
+
 def test_writing_copy_exposes_only_preparation_tools():
     names = ("light_production_form", "footage_analyze", "video_generate", "image_gen",
              "video_compose", "desktop_publish")
@@ -864,6 +909,10 @@ async def test_wan_intermediate_does_not_attach_or_wake_a_second_director():
     session = SimpleNamespace(light_entry="video", light_production=form, status="error")
     row.status, row.result_data = "in_progress", {}
     assert production._work_view(session, SimpleNamespace(state="settled"), [row], None, False)["status"] == "failed"
+    row.status = "waiting_dispatch"
+    assert production._work_view(session, SimpleNamespace(state="settled"), [row], None, False) == {
+        "status": "working", "phase": "agent", "queue_status": "queued",
+    }
 
 
 def test_wan_copy_guides_the_director_and_only_adapted_lines_go_to_the_camera():

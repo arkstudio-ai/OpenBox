@@ -21,7 +21,7 @@ from db.models.video_job import VideoJob
 from light.mode import LightError
 
 KEY_PREFIX = "light-shot-edit:"
-ACTIVE = {"dispatching", "submitting", "queued", "in_progress", "finalizing", "transfer_failed"}
+ACTIVE = {"waiting_dispatch", "dispatching", "submitting", "queued", "in_progress", "finalizing", "transfer_failed"}
 FRAME_ROLES = ("first_frame", "last_frame")
 Id = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 
@@ -488,11 +488,12 @@ async def project(db, row, jobs, output_ids, oss, *, advanced_turns=None):
         displayed = latest or next((v for v in versions if committed and v["id"] == committed.id), None) or accepted or (versions[-1] if versions else None)
         attempt = next(iter(reversed(edits.get(index) or group)), None)
         active = bool(attempt and attempt.status in ACTIVE)
+        waiting_dispatch = bool(attempt and attempt.status == "waiting_dispatch")
         failed = bool(attempt and attempt.status in {"failed", "cancelled"})
         exact = (attempt.request_data or {}) if attempt else {}
         model = next((job.model for job in all_versions if displayed and job.id == displayed["id"]), None)
         card = {"index": index, "title": labels.get(index) or "", "status": (
-            "generating" if active else "failed" if failed else "ready" if displayed else
+            "waiting" if waiting_dispatch else "generating" if active else "failed" if failed else "ready" if displayed else
             "generating" if exact or initial else "waiting"),
             "editable": bool(displayed and not active and master)
                         and index in used and bool(model == row.video_model),

@@ -9,8 +9,9 @@ import pytest
 from PIL import Image
 
 from core.config import OpenBoxConfig
-from tool import video_production as vp, video_providers as providers
-from tool.video_runninghub import FrameValidationError, MODEL, PREFIX, prepare_frame_assets
+from video.tools import production as vp
+from video.providers import router as providers
+from video.providers.runninghub import FrameValidationError, MODEL, PREFIX, prepare_frame_assets
 
 
 @pytest.fixture
@@ -140,7 +141,7 @@ def test_other_media_cannot_be_used_as_frames(route, mime):
 ])
 async def test_wide_and_tall_frames_are_prepared_without_restricting_user_images(config, route, monkeypatch, action, role, source_size):
     from unittest.mock import Mock
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     data = {key: _frame(source_size if key == role else (100, 250)) for key in ('first_frame', 'last_frame')}
     async def owned(asset_id, _ctx):
@@ -188,7 +189,7 @@ async def test_wide_and_tall_frames_are_prepared_without_restricting_user_images
 
 
 def test_preparation_compresses_large_files_and_preserves_edges(monkeypatch):
-    from tool import video_runninghub
+    from video.providers import runninghub as video_runninghub
 
     image = Image.new('RGB', (150, 50), 'white')
     image.paste('green', (0, 0, 16, 50))
@@ -283,7 +284,7 @@ async def test_query_auth_error_is_not_terminal_task_failure(route, monkeypatch)
 def test_runninghub_preserves_a_safe_retry_reason_only_for_terminal_input_download_failures(
     route, state, reason, retryable,
 ):
-    from tool.video_runninghub import INPUT_DOWNLOAD_FAILED
+    from video.providers.runninghub import INPUT_DOWNLOAD_FAILED
 
     data = {"taskId": "task-one", "status": state, "errorCode": "1007", "errorMessage": reason}
     failure = vp._provider_failure(route, data, "failed", {"usage": {"units": 1}})
@@ -312,7 +313,7 @@ def test_status_contract_never_finishes_without_a_video(route, data, expected):
     (['first_frame'], True), (['last_frame', 'first_frame'], True),
 ])
 async def test_validate_checks_explicit_intent_and_reports_asset_bindings(config, route, monkeypatch, roles, valid):
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     # Actual asset IDs are resolved before routing; list order does not decide
     # which of the pictures becomes the start or end of the shot.
     rows = {

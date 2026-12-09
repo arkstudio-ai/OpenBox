@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.config import VideoGenerationConfig, VideoModelConfig
-from tool.video_production import _model_capability_lines
+from video.tools.production import _model_capability_lines
 from sandbox import skill_runtime
 
 SCRIPTS = Path(__file__).resolve().parents[2] / ".openbox/skills/video-production/scripts"

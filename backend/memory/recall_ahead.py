@@ -138,7 +138,7 @@ async def _recall_claimed(entry: _Early, lease, message_id: str) -> dict[str, An
     from db.base import get_db_session
     from db.models.session import Session
     from memory.session_policy import memory_isolated
-    from session.agent_event_log import load_canonical_model_surface
+    from session.request_checkpoint import load_canonical_model_surface
     config = get_config()
     user_id = lease.user_id
     if not config.memory.enabled("retrieval_v2", user_id):

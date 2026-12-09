@@ -104,7 +104,7 @@ def quiet_backend(monkeypatch, tmp_path):
     # This suite tests the lifespan wiring, not live SQL recovery or provider
     # warm-up. Otherwise an inherited local .env can start real consumers.
     from agent.recovery_service import agent_recovery_service
-    from tool.registry import platform_plugin_watcher
+    from tool.framework.registry import platform_plugin_watcher
     for service in (agent_recovery_service, platform_plugin_watcher):
         monkeypatch.setattr(service, "start", AsyncMock())
         monkeypatch.setattr(service, "stop", AsyncMock())

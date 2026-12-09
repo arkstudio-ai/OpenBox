@@ -369,16 +369,6 @@ def route_explicit_intent_packs(
     return (table or registered_intent_packs()).requested(intent_request(signals))
 
 
-def route_intent_packs(
-    signals: ExposureSignals, table: IntentPackTable | None = None,
-) -> tuple[str, ...]:
-    """Compatibility union of explicit intent and durable product state."""
-    active_table = table or registered_intent_packs()
-    packs = set(route_explicit_intent_packs(signals, active_table))
-    packs.update(route_product_state_packs(signals, active_table))
-    return tuple(name for name in active_table.names if name in packs)
-
-
 def _pack_member_allowed(entry: CatalogEntry | None) -> bool:
     return entry is not None and entry.plane == "platform" and entry.source == "builtin"
 

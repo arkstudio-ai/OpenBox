@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError
 from core.oss import OssNotConfigured
 from tool.builtin.view_image import ViewImageArgs, execute
 from tool.framework.tool import ToolContext

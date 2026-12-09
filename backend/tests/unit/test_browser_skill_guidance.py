@@ -4,11 +4,11 @@ from types import SimpleNamespace
 import pytest
 
 from skill.provider import SkillDefinition
-from tool.bash import bash_tool
-from tool.browser_action import browser_action_tool
-from tool.skill_tool import SkillArgs, _execute_skill
-from tool.tool import ToolContext
-from tool.view_image import view_image_tool
+from tool.builtin.bash import bash_tool
+from tool.builtin.browser_action import browser_action_tool
+from skill.skill_tool import SkillArgs, _execute_skill
+from tool.framework.tool import ToolContext
+from tool.builtin.view_image import view_image_tool
 
 
 @pytest.fixture
@@ -94,8 +94,8 @@ async def test_browser_prepares_only_for_the_documented_client_invocation(invoca
     from unittest.mock import AsyncMock
 
     from sandbox.client import CommandExit
-    from tool.bash import BashArgs, execute
-    from tool.browser_action import BrowserActionArgs, _script_command
+    from tool.builtin.bash import BashArgs, execute
+    from tool.builtin.browser_action import BrowserActionArgs, _script_command
 
     calls = []
 
@@ -138,7 +138,7 @@ async def test_browser_prepares_only_for_the_documented_client_invocation(invoca
 async def test_readiness_failure_leaves_requested_script_unsent(monkeypatch):
     from unittest.mock import AsyncMock, Mock
 
-    from tool.bash import BashArgs, execute
+    from tool.builtin.bash import BashArgs, execute
     shell = SimpleNamespace(desktop_lease=Mock(),
                             execute_stream=Mock(side_effect=AssertionError("script must not be sent")))
     ctx = ToolContext(sandbox=shell, session_id="s")

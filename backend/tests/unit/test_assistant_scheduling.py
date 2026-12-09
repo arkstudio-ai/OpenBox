@@ -10,8 +10,8 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from agent import inbox
-from agent.driver import (RecoveredDriver, bind_current_lease, reserve_recovered_run,
-                          reserve_run, reset_current_lease)
+from agent.driver import bind_current_lease, reserve_recovered_run, reserve_run, reset_current_lease
+from agent.run_fence import RecoveredDriver
 from assistant.commands import accept_task_command
 from assistant.scheduling import TaskSchedulingHeld, task_hold
 from db.base import get_db_session
@@ -26,7 +26,7 @@ from session.session import create_session
 from tests.unit.test_assistant_commands import setup_task
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_steering import running, terminal
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 
 async def hold(task_id, state='paused'):

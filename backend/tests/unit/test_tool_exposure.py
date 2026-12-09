@@ -13,12 +13,11 @@ from agent.tools.exposure import (
     portable_plan,
     provider_tools_for_plan,
     route_explicit_intent_packs,
-    route_intent_packs,
     route_product_state_packs,
     step_executable_ids,
 )
 from agent.tools.exposure_budget import ExposureBudgets, apply_exposure_budget
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 
 
 class Args(BaseModel):
@@ -187,10 +186,10 @@ def test_custom_search_has_no_discovery_frontier_without_deferred_tools():
 
 
 def test_automation_intent_is_direct_but_ordinary_code_is_not():
-    assert "automation" in route_intent_packs(
+    assert "automation" in route_explicit_intent_packs(
         ExposureSignals(user_task_text="每天上午 9 点提醒我提交日报")
     )
-    assert "automation" not in route_intent_packs(
+    assert "automation" not in route_explicit_intent_packs(
         ExposureSignals(user_task_text="修复这个 Python 函数")
     )
 
@@ -201,14 +200,14 @@ def test_source_citation_request_routes_research_from_the_first_step():
 
 
 def test_loading_video_skill_alone_does_not_route_video_pack():
-    packs = route_intent_packs(ExposureSignals(
+    packs = route_explicit_intent_packs(ExposureSignals(
         user_task_text="只加载并总结 video-production skill，不执行视频",
     ))
     assert "video" not in packs
 
 
 def test_negative_skill_clause_does_not_erase_real_video_task_on_same_line():
-    packs = route_intent_packs(ExposureSignals(
+    packs = route_explicit_intent_packs(ExposureSignals(
         user_task_text=(
             "不要加载任何 skill。请直接创建一个视频项目并发起脚本审批。"
         ),
@@ -217,7 +216,7 @@ def test_negative_skill_clause_does_not_erase_real_video_task_on_same_line():
 
 
 def test_english_negative_skill_sentence_keeps_following_real_task():
-    packs = route_intent_packs(ExposureSignals(
+    packs = route_explicit_intent_packs(ExposureSignals(
         user_task_text="Do not load the video skill. Create a video project.",
     ))
     assert "video" in packs
@@ -230,7 +229,6 @@ def test_active_video_state_routes_even_without_video_words():
     )
     assert "video" in route_product_state_packs(signals)
     assert "video" not in route_explicit_intent_packs(signals)
-    assert "video" in route_intent_packs(signals)
 
 
 def test_product_state_and_text_intent_get_distinct_plan_reasons():

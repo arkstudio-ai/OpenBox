@@ -137,7 +137,8 @@ class ToolHooks(ToolPermissionPolicy):
         requested_recorded = getattr(ctx, "_requested_part_id", None) == part_id
         from agent import recording
         from agent.recording import bind, context_for_tool, public_value, record, requested_tool_schema
-        from question.runtime import current_run, is_revoked
+        from question.runtime import current_run
+        from agent.run_fence import is_revoked
         from core.identifier import ascending
         context = await context_for_tool(ctx)
         if context is not None:
@@ -167,7 +168,7 @@ class ToolHooks(ToolPermissionPolicy):
             except BaseException as exc:
                 self._cleanup_prepared(prepared)
                 from question.question import QuestionSuspended
-                from question.runtime import RunRevoked
+                from agent.run_fence import RunRevoked
                 from agent.extensions import stops_tool_call
                 # A refusal that stops the call (Task hold, turn budget) stops
                 # the tool like an aborted one, as a revoked run does.
@@ -443,7 +444,7 @@ class ToolHooks(ToolPermissionPolicy):
         if prepared.blocked_result is not None:
             return ToolDispatchOutcome(prepared.blocked_result)
 
-        from question.runtime import RunRevoked
+        from agent.run_fence import RunRevoked
         tool_id = prepared.tool_id
         execute_fn, args = prepared.execute_fn, prepared.args
         part_id = prepared.part_id
@@ -502,7 +503,7 @@ class ToolHooks(ToolPermissionPolicy):
                 else:
                     result = await run_body()
         except Exception as e:
-            from agent.driver import LeaseLostError
+            from agent.run_fence import LeaseLostError
             # A refusal that stops the call (agent.extensions.stops_tool_call) is
             # not this tool's error: it reaches the processor, which closes the card.
             if isinstance(e, (RunRevoked, LeaseLostError)) or stops_tool_call(e):

@@ -9,7 +9,7 @@ import pytest
 
 from light import reference_film, reference_quality as quality, wan_story
 from light.reference_plan import ShotPlan
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 @pytest.mark.parametrize("chosen", ["openai/gpt-6.2-sol", "openai/gemini-4-neon-xhigh",

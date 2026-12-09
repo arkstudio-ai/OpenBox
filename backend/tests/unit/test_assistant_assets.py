@@ -34,7 +34,7 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_reads import call_tool, read_turn
 from tests.unit.assistant_helpers import prepare_report
 from tests.unit.test_assistant_results import result_ready
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def asset_for(user, workspace, **changes):

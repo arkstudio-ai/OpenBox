@@ -18,7 +18,8 @@ from core.log import create_logger
 from db.models.message import Message
 from db.models.part import Part
 from models.message import NextStepSuggestion, SuggestionsPart
-from question.runtime import RunTicket, transaction
+from question.runtime import transaction
+from agent.run_fence import RunTicket
 from session import transcript_writer
 from tool.framework.tool import ToolContext
 

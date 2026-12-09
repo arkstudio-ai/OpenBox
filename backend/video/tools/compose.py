@@ -26,7 +26,7 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from question.runtime import RunRevoked
+from agent.run_fence import RunRevoked
 from core.log import create_logger
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from video import compose_receipts, ims_client

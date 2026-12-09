@@ -44,7 +44,8 @@ async def test_kill_reaches_the_sandbox_after_the_run_is_revoked(state, monkeypa
 
 
 async def test_kill_after_a_lost_driver_lease_is_still_sent(state):
-    from agent.driver import LeaseLostError, bind_current_lease, reset_current_lease
+    from agent.driver import bind_current_lease, reset_current_lease
+    from agent.run_fence import LeaseLostError
     sent = []
 
     def respond(request):

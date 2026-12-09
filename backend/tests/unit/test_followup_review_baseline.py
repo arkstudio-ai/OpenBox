@@ -11,7 +11,7 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_requests_v2 import ask_in
 from tests.unit.test_assistant_sessions_v2 import assistant, conversation, quiet_runtime  # noqa: F401
 from tests.unit.test_revision_review_guard import Adapter, ARGS
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def displayed_review():

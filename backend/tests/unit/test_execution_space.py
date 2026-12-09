@@ -11,7 +11,7 @@ import pytest
 from agent import extensions as ext
 from agent import execution_space as es
 from sandbox import client as sandbox_client
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 def _parameters(function):
@@ -192,14 +192,14 @@ class TestSpace(LocalSpace):
 
 async def test_real_tools_read_check_mtime_and_modify_the_selected_fs(monkeypatch):
     from collections import OrderedDict
-    from tool.apply_patch import apply_patch_tool
-    from tool.edit import edit_tool
+    from tool.builtin.apply_patch import apply_patch_tool
+    from tool.builtin.edit import edit_tool
     from tool.framework import filetime
-    from tool.glob_tool import glob_tool
-    from tool.grep import grep_tool
-    from tool.multiedit import multiedit_tool
-    from tool.read import read_tool
-    from tool.write import write_tool
+    from tool.builtin.glob_tool import glob_tool
+    from tool.builtin.grep import grep_tool
+    from tool.builtin.multiedit import multiedit_tool
+    from tool.builtin.read import read_tool
+    from tool.builtin.write import write_tool
 
     fs = MemoryFiles()
     registry = ext.KernelExtensions()
@@ -227,7 +227,7 @@ async def test_real_tools_read_check_mtime_and_modify_the_selected_fs(monkeypatc
 async def test_path_approval_and_queued_body_use_the_same_selected_files(monkeypatch):
     from agent.hooks import ToolHooks
     from permission.permission import Rule
-    from tool.glob_tool import glob_tool
+    from tool.builtin.glob_tool import glob_tool
     from unittest.mock import AsyncMock
 
     first, replacement = MemoryFiles(), MemoryFiles()
@@ -258,7 +258,7 @@ async def test_path_approval_and_queued_body_use_the_same_selected_files(monkeyp
 @pytest.mark.parametrize("stop", ["kill", "abort"])
 async def test_bash_owns_stream_idle_judgment_and_cancellation_on_the_selected_runner(monkeypatch, stop):
     import asyncio
-    from tool import bash
+    from tool.builtin import bash
     from tests.unit.test_bash_idle_judgment import CommandStream, until
 
     runner = CommandStream()

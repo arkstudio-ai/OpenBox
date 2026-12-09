@@ -8,9 +8,9 @@ import httpx
 import pytest
 
 from sandbox.client import SandboxClient
-from tool.glob_tool import GlobArgs, execute as glob_execute
-from tool.grep import GrepArgs, execute as grep_execute
-from tool.tool import ToolContext
+from tool.builtin.glob_tool import GlobArgs, execute as glob_execute
+from tool.builtin.grep import GrepArgs, execute as grep_execute
+from tool.framework.tool import ToolContext
 
 
 @pytest.fixture

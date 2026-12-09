@@ -28,9 +28,13 @@ from session.event_fold import (
     AgentEventProjectionError,
     EventFold,
     model_excluded_message_ids,
-    project_agent_events,
 )
 from session.tail_repair import _terminal_message_state
+
+
+def project_agent_events(events) -> dict:
+    """The public Message/Part Surface of a full replay of ``events``."""
+    return EventFold.replay(events, model=False).public_surface()
 
 
 class AgentEventParityReport(BaseModel):

@@ -111,7 +111,7 @@ async def test_nonprogress_checks_do_not_write_and_stale_turn_still_fails(state)
 async def test_combined_tool_boundary_keeps_both_fences_fresh(state, change):
     from question import runtime
     from db.models.question import SessionExecution
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     from sqlalchemy import delete
     import db.base as database
     user_id, session_id = "u1", "s1"

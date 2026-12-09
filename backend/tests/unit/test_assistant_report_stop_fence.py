@@ -1,7 +1,10 @@
 """Explicit report stop is atomic with ticket revocation and refuses late writers."""
+from collections import OrderedDict
+
 import pytest
 from sqlalchemy import func, select
 
+from agent import run_fence
 from agent.driver import request_abort
 from assistant.results import deliver_task_result
 from db.base import get_db_session
@@ -42,7 +45,7 @@ async def test_stop_closes_original_report_and_revokes_late_provider_writes(monk
         # The Driver has not released yet: SQL ticket revocation itself must
         # stop a late completion, not just an in-process abort Event.
         # A different worker has no local revocation cache.
-        monkeypatch.setattr(runtime, "_revoked", runtime._Recent())
+        monkeypatch.setattr(run_fence, "_revoked", OrderedDict())
         token = runtime.current_run.set(ticket)
         try:
             message.finish = "stop"

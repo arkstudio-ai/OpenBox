@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from assets.exposure import TRANSIENT_OUTPUT_KEY
-from tool.image_gen import (
+from image.tools.generate import (
     ImageGenArgs,
     InputImage,
     ProviderTarget,
@@ -17,7 +17,7 @@ from tool.image_gen import (
     _validate_size,
     execute,
 )
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 @pytest.mark.parametrize("model", ["gpt-image-2", "gpt-image-2.6"])
@@ -73,7 +73,7 @@ def test_image_gen_is_a_build_only_agent_tool():
 
 
 def test_image_gen_accepts_parallel_independent_calls():
-    from tool.image_gen import image_gen_tool
+    from image.tools.generate import image_gen_tool
 
     assert image_gen_tool.parallel_safe is True
 
@@ -168,7 +168,7 @@ async def test_provider_call_selects_edits_and_preserves_input_order(monkeypatch
 async def test_storing_output_creates_agent_resource_and_chat_file_part(monkeypatch, message_id, transient):
     import db.base
     import session.session
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
     from project.workspace import asset_sandbox_path
 
     rows = []
@@ -237,7 +237,7 @@ async def test_storing_output_creates_agent_resource_and_chat_file_part(monkeypa
 @pytest.mark.asyncio
 async def test_execute_returns_oss_asset_ids_for_generation(monkeypatch):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     target = ProviderTarget("openai", "gpt-image-2", "secret", "https://gateway.test/v1", 600)
     settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png")
@@ -271,7 +271,7 @@ async def test_execute_returns_oss_asset_ids_for_generation(monkeypatch):
 
 
 def test_fingerprint_is_content_addressed():
-    from tool.image_gen import _fingerprint
+    from image.tools.generate import _fingerprint
 
     base = dict(
         op="edit", model="gpt-image-2", prompt="p", size="auto", quality="medium",
@@ -289,7 +289,7 @@ def test_fingerprint_is_content_addressed():
 
 async def test_execute_settles_one_image_charge_per_call(monkeypatch):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
     from billing import media
 
     target = ProviderTarget("openai", "gpt-image-2", "secret", "https://gateway.test/v1", 600)
@@ -331,7 +331,7 @@ async def test_execute_settles_one_image_charge_per_call(monkeypatch):
 
 
 def test_gpt_image_2_sizes_snap_to_the_16px_grid_keeping_their_shape():
-    from tool.image_gen import _align_size
+    from image.tools.generate import _align_size
 
     assert _align_size("gpt-image-2", "1920x1080")[0] == "1920x1088"
     assert _align_size("gpt-image-2", "1080x1920")[0] == "1088x1920"
@@ -353,7 +353,7 @@ def test_gpt_image_2_sizes_snap_to_the_16px_grid_keeping_their_shape():
 
 async def test_execute_aligns_a_gpt_image_2_size_and_says_so(monkeypatch):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
 
     target = ProviderTarget("openai", "gpt-image-2", "secret", "https://gateway.test/v1", 600)
     settings = SimpleNamespace(default_size="auto", default_quality="medium", output_format="png")
@@ -432,7 +432,7 @@ def _answers(status, **content):
     (_answers(200, json={"created": 1, "error": {"message": "upstream failed"}}), False, "unknown"),
 ])
 async def test_real_sdk_failures_split_into_refusals_and_unknown_outcomes(monkeypatch, handler, definite, kind):
-    from tool.image_gen import _classify_provider_failure
+    from image.tools.generate import _classify_provider_failure
 
     _mock_openai_transport(monkeypatch, handler)
     with pytest.raises(Exception) as caught:
@@ -451,7 +451,7 @@ async def test_real_sdk_failures_split_into_refusals_and_unknown_outcomes(monkey
 
 
 def test_provider_text_is_redacted_and_bounded():
-    from tool.image_gen import _redact_provider_text
+    from image.tools.generate import _redact_provider_text
 
     text = _redact_provider_text(
         "size must be <= 3840 and >= 16; see https://cdn.example/x.png?Signature=SECRET "
@@ -500,7 +500,7 @@ async def _seed_image_run(prefix: str):
 @pytest.fixture
 def fenced_image_env(monkeypatch):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
     from sqlalchemy import update
@@ -639,7 +639,7 @@ async def test_timeout_after_send_stays_an_unknown_outcome(fenced_image_env, mon
 
 async def test_a_refusal_the_worker_cannot_settle_is_reconciled_as_failed(fenced_image_env, monkeypatch):
     import agent.effect_ledger as effects_module
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
 
     user, lease, context = await _seed_image_run("image-unsettled")
     original_settle = effects_module.settle_effect

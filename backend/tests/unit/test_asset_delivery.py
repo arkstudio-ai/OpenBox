@@ -4,11 +4,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-import tool.asset_delivery as delivery
-import tool.video_production as vp
-from tool.share_file import ShareFileArgs, share_file_tool
-from tool.tool import ToolContext
-from tool.video_production import VideoGenerateArgs
+import assets.agent_tools.delivery as delivery
+import video.tools.production as vp
+from tool.builtin.share_file import ShareFileArgs, share_file_tool
+from tool.framework.tool import ToolContext
+from video.tools.production import VideoGenerateArgs
 
 
 def _asset(**over):

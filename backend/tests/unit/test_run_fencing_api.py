@@ -19,6 +19,7 @@ import db.base as database
 from db.models.agent_driver import AgentDriverState
 from db.models.question import SessionExecution
 from db.models.session import Session
+from agent.run_fence import is_revoked
 from question import runtime
 from tests.support import runs
 from session import status
@@ -146,7 +147,7 @@ def test_run_revoked_is_not_an_ordinary_error_and_revokes_its_run():
     assert not isinstance(error, (ValueError, TrajectoryError))
     assert (error.ticket, error.reason, error.boundary) == (ticket, "superseded", "write")
     # A handler that swallows it still leaves the run revoked for its next boundary.
-    assert runtime.is_revoked(ticket.run_id)
+    assert is_revoked(ticket.run_id)
 
 
 def test_write_rule_outlives_the_run_while_the_start_rule_needs_the_live_lease():
@@ -223,8 +224,8 @@ async def test_a_takeover_refuses_the_old_runs_request_and_dispatch_in_one_state
     """验收「两个后端争同一会话」: the stalled run's next side effect is refused by the statement that checks it."""
     from agent import loop
     from agent.context.budget import RequestPrefix
-    from agent.driver import LeaseLostError
-    from tool.tool import ToolContext
+    from agent.run_fence import LeaseLostError
+    from tool.framework.tool import ToolContext
     old, ticket, new = await taken_over(monkeypatch)
     ctx = ToolContext(session_id="s1", user_id="u1", _assert_current=old.assert_current,
                       _assert_all_current=old.assert_tool_current)
@@ -259,7 +260,8 @@ async def test_a_sandbox_request_after_the_lease_moved_makes_one_check_and_a_sto
     """验收「租约转移后的沙箱写入」: the request is refused before it is sent; stopping a command is cleanup."""
     from unittest.mock import AsyncMock
     import httpx
-    from agent.driver import LeaseLostError, bind_current_lease, reset_current_lease
+    from agent.driver import bind_current_lease, reset_current_lease
+    from agent.run_fence import LeaseLostError
     from sandbox.client import SandboxClient
     old, ticket, new = await taken_over(monkeypatch)
     # What the run fence is checked before: the tenant and resource checks of every request.
@@ -455,7 +457,7 @@ async def test_driver_monitor_extends_the_lease_and_stops_a_run_superseded_elsew
         await asyncio.wait_for(lease.abort.wait(), timeout=5)
     finally:
         await lease.release()
-    assert runtime.is_revoked(ticket.run_id)
+    assert is_revoked(ticket.run_id)
     with acting_as(ticket), pytest.raises(runtime.RunRevoked) as refused:
         await runtime.assert_current("tool")
     assert refused.value.reason == "superseded"

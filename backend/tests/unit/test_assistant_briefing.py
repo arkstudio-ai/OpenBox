@@ -23,7 +23,7 @@ from memory import service as memories
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import MAIN_MESSAGES, assistant, finish_turn, main_turn, tool_call
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 #: 2026-10-06 09:00 in Shanghai.
 MORNING = datetime(2026, 10, 6, 1, 0, tzinfo=timezone.utc)

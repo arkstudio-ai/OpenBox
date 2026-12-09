@@ -14,11 +14,19 @@ from sqlalchemy.dialects import postgresql, sqlite
 from agent import driver
 import agent.effect_ledger as effects
 from db.base import get_db_session
-from db.models.external_effect import ExternalEffect
+from db.models.external_effect import ExternalEffect, ExternalEffectEvidence
 from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
 from db.models.workspace import Workspace
+
+
+async def _evidence(effect_id: str) -> list[dict]:
+    """The effect's evidence rows, oldest first."""
+    async with get_db_session() as db:
+        rows = (await db.scalars(select(ExternalEffectEvidence).where(ExternalEffectEvidence.effect_id == effect_id)
+                                 .order_by(ExternalEffectEvidence.sequence))).all()
+    return [{"phase": row.phase, "evidence": dict(row.evidence or {})} for row in rows]
 
 
 async def _seed(prefix: str = "effect"):
@@ -312,7 +320,7 @@ async def test_receipt_and_projection_rollback_together_when_projector_fails():
     assert after_failure.provider_receipt == {"version": 1}
     assert after_failure.projection is None
     assert after_failure.safe_context == {"text": "Unicode 路径/你好😀"}
-    phases = [item["phase"] for item in await effects.list_effect_evidence(prepared.snapshot.effect_id)]
+    phases = [item["phase"] for item in await _evidence(prepared.snapshot.effect_id)]
     assert "succeeded" not in phases
 
     settled = await effects.settle_effect(
@@ -454,7 +462,7 @@ async def test_stale_prepared_intent_closes_as_definite_no_send():
     assert await effects.recover_effect_once(prepared.snapshot.effect_id) == "failed_before_dispatch"
     snapshot = await effects.get_effect(prepared.snapshot.effect_id)
     assert snapshot.state == "failed"
-    phases = await effects.list_effect_evidence(prepared.snapshot.effect_id)
+    phases = await _evidence(prepared.snapshot.effect_id)
     assert phases[-1]["evidence"]["provider_called"] is False
 
 
@@ -481,7 +489,7 @@ async def test_owner_acknowledgment_releases_only_parked_desktop_effects_and_nev
     for adapter, expected in (("sandbox_tool", "failed"), ("computer", "failed"),
                               ("image_gen_fixture", "manual_review"), ("sandbox_runtime", "outcome_unknown")):
         assert (await effects.get_effect(rows[adapter])).state == expected
-    phases = await effects.list_effect_evidence(rows["sandbox_tool"])
+    phases = await _evidence(rows["sandbox_tool"])
     assert phases[-1]["phase"] == "acknowledged"
     assert phases[-1]["evidence"]["command_id"] == "ack-command"
     assert phases[-1]["evidence"]["outcome_verified"] is False
@@ -639,10 +647,10 @@ def test_dispatch_cas_keeps_all_caller_identity_values_bound_on_sqlite_and_postg
 @pytest.mark.asyncio
 async def test_image_adapter_runs_prepare_receipt_and_projection_end_to_end(monkeypatch):
     import core.oss
-    import tool.image_gen as image_mod
+    import image.tools.generate as image_mod
     from db.models.file_asset import FileAsset
-    from tool.image_gen import ImageGenArgs, ProviderTarget, StoredImage
-    from tool.tool import ToolContext
+    from image.tools.generate import ImageGenArgs, ProviderTarget, StoredImage
+    from tool.framework.tool import ToolContext
 
     user, project, session, lease, fence = await _seed("image-e2e")
     # A single OSS/materialization phase may exceed the normal effect TTL.
@@ -719,7 +727,7 @@ async def test_image_adapter_runs_prepare_receipt_and_projection_end_to_end(monk
     assert ledger.state == "succeeded"
     assert ledger.attempt_count == 1
     assert ledger.projection["asset_ids"] == result.metadata["asset_ids"]
-    phases = [item["phase"] for item in await effects.list_effect_evidence(ledger.id)]
+    phases = [item["phase"] for item in await _evidence(ledger.id)]
     assert phases == ["prepared", "claim_acquired", "submitting", "accepted", "succeeded"]
     await lease.release(session_status="idle")
 

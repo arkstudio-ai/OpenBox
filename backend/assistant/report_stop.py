@@ -55,7 +55,7 @@ async def stop_report_locked(db, main, *, expected_run_id: str) -> bool:
         return False
     from assistant.reporting import mark_report_failed
     from session import transcript_writer
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     fence = (main.id, driver.run_id, driver.generation)
     now = datetime.now(timezone.utc)
     message_ids = select(AgentEvent.message_id).where(

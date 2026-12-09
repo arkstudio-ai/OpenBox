@@ -178,7 +178,7 @@ async def send_message(
     except ApiError as exc:
         refusal = exc
     from billing.credit_cap import lock_reservation, parse_max_credits, set_cap_locked
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     try:
         async with get_db_session() as db:

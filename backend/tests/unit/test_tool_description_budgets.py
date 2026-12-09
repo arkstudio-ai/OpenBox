@@ -5,11 +5,11 @@ import json
 import pytest
 
 from agent.model.tool_payload import build_tool_definitions
-from tool.bash import bash_tool
-from tool.batch import batch_tool
-from tool.computer import computer_tool
-from tool.task import task_tool
-from tool.todo_tool import todo_write_tool
+from tool.builtin.bash import bash_tool
+from tool.framework.batch import batch_tool
+from tool.builtin.computer import computer_tool
+from tool.builtin.task import task_tool
+from tool.builtin.todo_tool import todo_write_tool
 
 
 def _responses_item(tool) -> dict:

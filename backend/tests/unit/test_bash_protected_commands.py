@@ -12,7 +12,7 @@ import time
 import pytest
 
 from tool.builtin.bash import BashArgs, _check_protected_command, execute
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 #: The rules as they were written, in their order: the oracle for the verdicts.
 ORIGINAL_RULES = [

@@ -25,8 +25,8 @@ from db.models.resource_control import ResourceControlLease
 from sandbox.client import SandboxClient
 from sandbox.resource_operation import prepare_desktop_tool
 from session.request_checkpoint import load_canonical_model_surface
-from tool import computer
-from tool.tool import ToolContext
+from tool.builtin import computer
+from tool.framework.tool import ToolContext
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_resource_control import drain, resource  # noqa: F401
 from tests.unit.test_assistant_resource_gateway import new_tool_call

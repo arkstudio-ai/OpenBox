@@ -75,7 +75,7 @@ async def cancel_suspended_locked(db, session):
     fence = (session.id, original.run_id, original.generation)
     from question import runtime
     from session import transcript_writer
-    from session.agent_event_log import append_agent_event_locked
+    from session.event_append import append_agent_event_locked
     # Invalidating the question appends to the log before the reply is written.
     await transcript_writer.prepare(db, session)
     invalidated = await runtime.invalidate_locked(db, execution, "cancelled")

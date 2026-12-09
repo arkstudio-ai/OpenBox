@@ -4,9 +4,8 @@ import uuid
 
 import pytest
 from db.repository.user_repo import PgUserRepo
-from tool.skill_manage import SkillManageArgs, SkillResource, _validation_error
-from tool.skill_manage import execute
-from tool.tool import ToolContext
+from skill.skill_manage import SkillManageArgs, SkillResource, _validation_error, execute
+from tool.framework.tool import ToolContext
 from skill.provider import ScopeKey
 from skill.providers.host import HostFilesystemSkillProvider
 from tests.unit.test_user_skill_library import snapshot_zip

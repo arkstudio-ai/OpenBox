@@ -215,7 +215,7 @@ class ScriptedTools:
 
     def body(self, tool_id: str):
         async def replay_body(args, ctx):
-            from tool.tool import ToolResult
+            from tool.framework.tool import ToolResult
             actual_args = args.model_dump(mode="json", exclude_unset=True) if hasattr(args, "model_dump") else args
             call = f"{tool_id}({json.dumps(actual_args, ensure_ascii=False)})"
             # The first unused entry for this tool and these arguments: calls from
@@ -239,8 +239,8 @@ class ScriptedTools:
 
 def install_registry(monkeypatch, scripted: ScriptedTools) -> None:
     """The real built-in registry, with replay bodies for every tool not in REAL_TOOLS."""
-    import tool.registry as registry
-    from tool.tool import define_tool
+    import tool.framework.registry as registry
+    from tool.framework.tool import define_tool
 
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)

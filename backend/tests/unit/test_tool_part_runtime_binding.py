@@ -12,7 +12,7 @@ from agent.context import pressure as context_pressure
 from agent.model.llm import build_responses_input, provider_tool_binding
 from agent.loop import _legacy_tool_aliases, _to_llm_messages
 from core.config import ProviderConfig
-from tool.tool import ToolResult
+from tool.framework.tool import ToolResult
 from tests.support.step_binding import step_binding
 
 

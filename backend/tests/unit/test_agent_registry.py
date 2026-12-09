@@ -11,7 +11,7 @@ from pydantic import BaseModel
 import agent.agent as mod
 from agent.tools.runtime import assemble_tool_runtime, effective_exposure_mode
 from core.config import AgentOverride, AgentTuningConfig
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 
 
 class _Args(BaseModel):

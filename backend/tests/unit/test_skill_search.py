@@ -18,11 +18,11 @@ from permission.permission import Rule
 from skill.provider import ScopeKey, SkillDefinition
 from skill.registry import SkillCandidate, SkillRegistry
 from tests.unit.test_skill_provider_lifecycle import MemoryProvider
-from tool.batch import BatchArgs, Invocation, execute as execute_batch
+from tool.framework.batch import BatchArgs, Invocation, execute as execute_batch
 from tests.unit.test_batch_parallel_safety import _batch_ctx, state  # noqa: F401
-from tool.capability_search import capability_search_tool
-from tool.mcp_tool import create_mcp_tools
-from tool.skill_tool import (
+from tool.framework.capability_search import capability_search_tool
+from mcp.mcp_tool import create_mcp_tools
+from skill.skill_tool import (
     LISTING_HARD_CHARS_DEFAULT,
     RESIDENT_CATALOGUE_HARD_CHARS,
     SKILL_SEARCH_MAX_RESULTS,
@@ -31,7 +31,7 @@ from tool.skill_tool import (
     skill_search_tool,
     skill_tool,
 )
-from tool.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 from tool.framework.step_exposure import StepExposure
 
 
@@ -77,7 +77,7 @@ class CatalogueSandbox:
 @pytest.fixture(autouse=True)
 def stable_hard_cap(monkeypatch):
     monkeypatch.setattr(
-        "tool.skill_tool._listing_hard_chars",
+        "skill.skill_tool._listing_hard_chars",
         lambda: LISTING_HARD_CHARS_DEFAULT,
     )
 

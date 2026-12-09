@@ -128,7 +128,7 @@ async def test_author_review_pin_and_cross_workspace_use(monkeypatch):
 
 
 async def test_h3_runtime_reference_is_available_on_existing_desktops():
-    from tool.skill_tool import _host_bundle_note
+    from skill.skill_tool import _host_bundle_note
     from skill.provider import ScopeKey, skill_registry_for
     registry = skill_registry_for(None)
     snapshot = await registry.snapshot(ScopeKey())

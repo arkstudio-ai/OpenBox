@@ -473,9 +473,9 @@ async def test_active_video_production_is_detected_without_video_words(monkeypat
     assert result.has_active_video_production is True
     assert result.signal_errors == ()
 
-    from agent.tools.exposure import route_intent_packs
+    from agent.tools.exposure import route_product_state_packs
 
-    assert "video" in route_intent_packs(result)
+    assert "video" in route_product_state_packs(result)
 
 
 @pytest.mark.asyncio

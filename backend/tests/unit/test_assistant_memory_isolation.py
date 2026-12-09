@@ -13,9 +13,9 @@ from memory.policy import MemoryAccessDenied
 from memory.session_policy import memory_extraction_eligible, require_context_memory
 from session.session import create_session
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.creator_context import CreatorContextArgs, execute_creator_context
+from memory.agent_tools.creator_context import CreatorContextArgs, execute_creator_context
 from memory.tools import _access
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def test_isolation_is_enforced_by_direct_tool_services_and_completion_worker(monkeypatch):

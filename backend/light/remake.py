@@ -63,7 +63,7 @@ def _reference_id(ctx, key):
 
 
 async def _reference_asset(ctx: ToolContext, key: str, data: bytes, *, mime: str = "image/jpeg") -> str:
-    from session.agent_event_log import prepare_agent_event_write
+    from session.event_append import prepare_agent_event_write
 
     asset_id = _reference_id(ctx, key)
     async with get_db_session() as db:

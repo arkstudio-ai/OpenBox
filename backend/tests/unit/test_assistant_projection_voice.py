@@ -21,7 +21,7 @@ from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message
 from tests.unit.assistant_helpers import finish, no_task_dispatch  # noqa: F401
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 from voice.prompt import VOICE_TURN_BLOCK, voice_turn_block
 
 VOICE = "assistant:voice-turn"

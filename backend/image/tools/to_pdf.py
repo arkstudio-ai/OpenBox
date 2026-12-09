@@ -23,9 +23,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError, RunRevoked
 from core.log import create_logger
-from question.runtime import RunRevoked
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from image.tools import IMAGE_RESULT_METADATA
 

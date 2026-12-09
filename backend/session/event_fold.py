@@ -30,7 +30,7 @@ writer's constant to N.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
@@ -410,7 +410,7 @@ class EventFold:
     """The canonical projections of one Event prefix, built one event at a time.
 
     Replaying a whole prefix through ``apply`` is exactly what
-    ``project_agent_events`` and ``project_model_agent_events`` do. The fold
+    ``EventFold.replay`` and ``project_model_agent_events`` do. The fold
     also keeps what the next event needs, so a long-lived Session (the
     personal assistant's single conversation) is not replayed from its first
     event for every model step: ``load_event_fold_locked`` resumes the fold of
@@ -792,7 +792,7 @@ class EventFold:
         ]
 
     def public_surface(self) -> dict[str, Any]:
-        """Exactly ``project_agent_events`` of this prefix, detached from the fold."""
+        """The public Message/Part Surface of this prefix, detached from the fold."""
         if not self.sequence:
             raise AgentEventProjectionError("Session has no canonical Agent events")
         return {
@@ -1025,48 +1025,6 @@ class EventFold:
             for message_id, (run, fallback) in self.last_started_ref.items()
         }
         return turns_by_run, message_turn, started_by_message
-
-
-def project_agent_events(
-    events: Iterable[AgentEvent | Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Purely rebuild the canonical public Message/Part Surface."""
-    return EventFold.replay(events, model=False).public_surface()
-
-
-def _immutable_event_state(event: AgentEvent | Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "sequence": int(_event_value(event, "sequence")),
-        "event_key": str(_event_value(event, "event_key")),
-        "kind": str(_event_value(event, "kind")),
-        "run_id": _event_value(event, "run_id"),
-        "generation": _event_value(event, "generation"),
-        "turn_id": _event_value(event, "turn_id"),
-        "step_id": _event_value(event, "step_id"),
-        "message_id": _event_value(event, "message_id"),
-        "part_id": _event_value(event, "part_id"),
-        "tool_call_id": _event_value(event, "tool_call_id"),
-        "payload": _json_copy(_event_value(event, "payload")),
-    }
-
-
-def event_prefix_digest(
-    events: Sequence[AgentEvent | Mapping[str, Any]],
-) -> str:
-    """Digest an exact immutable prefix after validating contiguous sequence."""
-    if not events:
-        raise AgentEventProjectionError("Session has no canonical Agent events")
-    expected = 1
-    for event in events:
-        sequence = int(_event_value(event, "sequence"))
-        if sequence != expected:
-            raise AgentEventProjectionError(
-                f"Agent event sequence gap: expected {expected}, got {sequence}"
-            )
-        expected += 1
-    return hashlib.sha256(_canonical_bytes(
-        [_immutable_event_state(event) for event in events]
-    )).hexdigest()
 
 
 def _validate_model_seed(value: Any) -> dict[str, Any]:

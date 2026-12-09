@@ -20,7 +20,7 @@ from db.models.agent_inbox import AgentInboxItem
 from db.models.part import Part
 from tests.unit.test_assistant_budget import run, runtime
 from tests.unit.test_assistant_foundation import assistant_database, stranger  # noqa: F401
-from tool import argument_repair
+from tool.framework import argument_repair
 
 PROMISE = "定时任务没建起来，参数格式没通过。你先别急，我这就重试，好了第一时间告诉你。"
 HONEST = "试了另一种写法还是没通过，「测试」项目里还没有这个定时任务；你想换成每小时一次吗？"
@@ -336,7 +336,7 @@ def test_a_json_object_sent_as_a_string_is_decoded_where_an_object_was_expected(
 
 
 def test_the_real_schedule_tool_accepts_the_arguments_that_failed_six_times():
-    from tool.assistant_tools import ScheduleCreateArgs
+    from assistant.tools.catalog import ScheduleCreateArgs
     args = {"name": "每五分钟回复hello", "schedule": '{"kind": "every", "every_ms": 300000}',
             "project_id": "01M3X58NCSAWD6WFC9Q469AADY", "instructions": "回复一句 hello。",
             "source_message_ids": ["message_01M4CXND4EP5ACX7R62TZ5DN7K"]}
@@ -346,7 +346,7 @@ def test_the_real_schedule_tool_accepts_the_arguments_that_failed_six_times():
 def test_a_union_of_objects_is_advertised_as_an_object():
     """The root cause: schedules.create's ``schedule`` was a bare oneOf, and qwen3.8-flash filled it with text."""
     from agent.model.llm import _simplify_schema, _tool_parameters_schema
-    from tool.assistant_tools import assistant_tools
+    from assistant.tools.catalog import assistant_tools
     tools = {tool.id: tool for tool in assistant_tools}
     create = _tool_parameters_schema(tools["schedules.create"])["properties"]["schedule"]
     assert create["type"] == "object" and len(create["oneOf"]) == 3
@@ -359,7 +359,7 @@ def test_a_union_of_objects_is_advertised_as_an_object():
 
 
 def test_gateway_repr_question_is_decoded_without_changing_strings_or_schema():
-    from tool.question_tool import QuestionArgs
+    from tool.builtin.question_tool import QuestionArgs
     question = {"question": "新的脚本可以吗？", "header": "脚本确认", "custom": True,
                 "options": [{"label": "可以", "description": "只确认脚本"}]}
     args = {"questions": repr([question])}

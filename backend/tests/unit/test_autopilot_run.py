@@ -7,8 +7,8 @@ import pytest
 
 from autopilot import ledger
 from autopilot.template import AutopilotTemplate
-from tool.autopilot_run import AutopilotRunArgs, execute
-from tool.tool import ToolContext
+from autopilot.run_tool import AutopilotRunArgs, execute
+from tool.framework.tool import ToolContext
 
 TPL = AutopilotTemplate(credits_cap_per_run="9000", videos_per_run=2, model_tier="medium", topics_blocklist=["政治", "医疗"],
                         content_forms=["口播", "画面+旁白"]).public()

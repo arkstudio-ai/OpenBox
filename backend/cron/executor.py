@@ -245,7 +245,7 @@ async def _execute_cron_job(job: dict) -> dict:
         raise
 
     except Exception as e:
-        from question.runtime import RunRevoked
+        from agent.run_fence import RunRevoked
         if isinstance(e, RunRevoked):
             # Never turn a revoked run into a best-effort summary, webhook
             # delivery or another external execution path.

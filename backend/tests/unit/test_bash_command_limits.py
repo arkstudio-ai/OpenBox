@@ -2,9 +2,9 @@
 import pytest
 
 from sandbox.client import CommandExit, OutputChunk
-from tool.bash import bash_tool
+from tool.builtin.bash import bash_tool
 from tool.builtin import bash
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 class Recorder:

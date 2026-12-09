@@ -17,7 +17,7 @@ from memory.policy import resolve_access_scope
 from memory.providers.common import MemoryProviderError
 from tests.unit.test_memory_pipeline import _seed, pipeline_database  # noqa: F401
 from memory import tools
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 async def seed_tools(monkeypatch):
@@ -139,7 +139,7 @@ async def test_memory_tools_are_resident_and_respect_explicit_allowlists(monkeyp
     from agent.agent import AgentDef, get_agent
     from agent.tools.exposure import build_eligible_catalog, portable_plan
     from agent.tools.resolution import resolve_step_tools
-    from tool import registry
+    from tool.framework import registry
 
     seed = await seed_tools(monkeypatch)
     config_module.get_config().memory.semantic_recall = True

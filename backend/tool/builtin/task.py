@@ -234,7 +234,8 @@ async def execute(args: TaskArgs, ctx: ToolContext) -> ToolResult:
 
 async def _dispatch_activation(ctx: ToolContext, activation, *, project_id: str) -> ToolResult:
     """Foreground dispatcher; losing the exact claim becomes an outbox wait."""
-    from agent.driver import DriverBusyError, DriverRecoveryRequiredError, reserve_run
+    from agent.driver import reserve_run
+    from agent.run_fence import DriverBusyError, DriverRecoveryRequiredError
     from agent.subagent_runtime import (
         abandon_claim,
         activation_completion_disposition,

@@ -15,8 +15,8 @@ from memory.providers.common import MemoryProviderError
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_revisions import setup
 from tests.unit.test_assistant_sessions_v2 import quiet_runtime, tool_call  # noqa: F401
-from tool.question_tool import QuestionArgs, execute
-from tool.tool import ToolContext
+from tool.builtin.question_tool import QuestionArgs, execute
+from tool.framework.tool import ToolContext
 
 
 ARGS = QuestionArgs.model_validate({"questions": [{"purpose": "review",

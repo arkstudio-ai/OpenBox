@@ -128,7 +128,7 @@ async def _submit(database: Path, provider_url: str) -> dict:
     await _open_database(database, create=True)
     video = _patch_runtime(provider_url)
 
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     result = await video.execute_generate(
         video.VideoGenerateArgs(
@@ -156,7 +156,7 @@ async def _recover(database: Path, provider_url: str) -> dict:
 
     # Model a reconnect racing startup recovery: the persisted in-progress row
     # must win before the sweep has had a chance to poll the provider.
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     replay_before_recovery = await video.execute_generate(
         video.VideoGenerateArgs(
@@ -225,7 +225,7 @@ async def _recover(database: Path, provider_url: str) -> dict:
 
 async def _ims_interruption(database: Path, provider_url: str, phase: str) -> dict:
     from core import oss
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
     from video import ims_client
     from video.tools.compose import VideoComposeArgs, execute_compose
 

@@ -59,10 +59,9 @@ def _stops_run(error: Exception) -> bool:
     The sandbox request's fence raises these; swallowed here, the tool would
     go on to its next request as if the run were still current.
     """
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError, RunRevoked
     from agent.extensions import stops_tool_call
     from question.question import QuestionSuspended
-    from question.runtime import RunRevoked
 
     return isinstance(error, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(error)
 

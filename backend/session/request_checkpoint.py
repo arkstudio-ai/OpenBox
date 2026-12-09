@@ -139,29 +139,6 @@ async def _read_model_surface(
     ))
 
 
-def model_tool_schema_digest(tools: Mapping[str, Any]) -> str:
-    """Hash provider-visible tool schemas without storing the schemas again."""
-    payload: dict[str, Any] = {}
-    for name, tool in sorted(tools.items()):
-        if hasattr(tool, "model_dump"):
-            state = tool.model_dump(mode="json")
-        elif hasattr(tool, "to_json"):
-            state = tool.to_json()
-        elif isinstance(tool, Mapping):
-            state = dict(tool)
-        else:
-            parameters = getattr(tool, "parameters", {})
-            if hasattr(parameters, "model_json_schema"):
-                parameters = parameters.model_json_schema()
-            state = {
-                "name": getattr(tool, "name", name),
-                "description": getattr(tool, "description", ""),
-                "parameters": getattr(tool, "raw_schema", None) or parameters,
-            }
-        payload[str(name)] = _json_copy(state)
-    return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
-
-
 def content_digest(value: Any) -> str:
     """SHA-256 of a value's canonical JSON: the key a request body is cited and stored by."""
     return hashlib.sha256(_canonical_bytes(value)).hexdigest()
@@ -195,8 +172,7 @@ def model_tool_definition_digest(
 ) -> str:
     """Hash the exact ordered tool definitions handed to the provider.
 
-    ``model_tool_schema_digest`` is useful before provider serialization.  A
-    request checkpoint needs the stricter boundary of ``model_tool_definitions``.
+    A request checkpoint hashes the boundary of ``model_tool_definitions``.
     ``model.requested`` carries only this digest; the set itself is stored once
     under it (``model_request_contents``).
     """

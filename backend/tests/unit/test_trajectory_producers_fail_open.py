@@ -15,7 +15,7 @@ from models.message import TextPart
 from question import runtime
 from session.session import create_assistant_message, create_user_message, save_part, update_message_info
 from tests.unit.test_durable_questions import read, state  # noqa: F401
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 from trajectory import TraceContext, bind
 
 
@@ -124,7 +124,7 @@ async def test_paid_dispatch_and_media_submit_reach_the_provider(state, failing_
     import httpx
     from trajectory.capture import register_owned_media_inputs, retain_derived_media_inputs, service_scope
     from db.models.file_asset import FileAsset
-    from tool import video_production
+    from video.tools import production as video_production
     monkeypatch.setattr("core.oss.get_oss", lambda: SimpleNamespace(host="bucket.oss.example"))
     job_id = uuid4().hex
     async with database.get_db_session() as db:
@@ -172,7 +172,7 @@ async def test_paid_dispatch_and_media_submit_reach_the_provider(state, failing_
 
 
 async def test_bash_streams_its_output_without_falling_back(state, failing_emitter):
-    from tool import bash
+    from tool.builtin import bash
 
     class Sandbox:
         executed = False

@@ -418,7 +418,7 @@ async def run_loop(
     5. Records snapshots at step start/finish
     6. Prunes old tool outputs when done
     """
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from question import runtime as question_runtime
     # Without the deployment's plugins a turn would run with no Task hold, no
     # credit metering and plain session rules, and nothing would say so.
@@ -525,7 +525,8 @@ async def _open_run(r: _Run, expected_generation: int | None) -> bool:
     """
     from question import runtime as question_runtime
     if r.lease is None:
-        from agent.driver import DriverBusyError, reserve_run
+        from agent.driver import reserve_run
+        from agent.run_fence import DriverBusyError
         if await get_session(r.session_id, user_id=r.user_id) is None:
             return False
         # Direct command/cron/question callers have already committed input.
@@ -603,7 +604,7 @@ async def _start_run(r: _Run) -> bool:
 
     Returns False when the Session is gone (its lease is already settled).
     """
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from agent.driver import bind_current_lease
     from question import runtime as question_runtime
     r.lease_context = bind_current_lease(r.lease)
@@ -721,7 +722,7 @@ async def _roll_history(r: _Run, request: "_StepRequest | None") -> None:
     revocation or cancellation propagates. The summary itself is
     ``agent.context.pressure.roll_history``.
     """
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from agent.extensions import current_turn_budget
     from question import runtime as question_runtime
     try:
@@ -2420,7 +2421,7 @@ async def _close_turn_budget(r: _Run):
 
 async def _finalize_run(r: _Run, request: "_StepRequest | None"):
     """Let turn hooks append what waited for the run, clean up, settle the Inbox and the Session status."""
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from agent.extensions import run_stopping
     from question import runtime as question_runtime
     # Before the Session goes idle, so a racing prompt never meets it
@@ -2506,7 +2507,7 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
 
 async def _post_loop_cleanup(r: _Run) -> None:
     """Close dangling tool cards and running Todos, then prune old tool output."""
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from question import runtime as question_runtime
     # Clean up any pending/running tool parts (matching opencode's processor cleanup)
     surface = None
@@ -2591,7 +2592,7 @@ async def _on_run_cancelled(r: _Run):
 
 async def _on_turn_failed(r: _Run, refusal):
     """Close the turn on a refusal of its input (``Outcome.FAIL_TURN``: a changed plan approval)."""
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     r.failed = True
     try:
         await r.lease.assert_current()

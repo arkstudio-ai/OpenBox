@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tool.platform_plugins import (
+from tool.platform_loader.discovery import (
     PlatformPluginError,
     discover_plugin_manifests,
     load_platform_plugin,
@@ -14,7 +14,7 @@ from tool.platform_plugins import (
 
 TOOL_SOURCE = '''
 from pydantic import BaseModel
-from tool.tool import ToolInfo, ToolResult
+from tool.framework.tool import ToolInfo, ToolResult
 
 class Input(BaseModel):
     value: str = "ok"
@@ -246,11 +246,11 @@ def test_legacy_plugin_name_is_reserved(tmp_path: Path):
 
 
 def test_registry_rejects_plugin_side_effect_registration(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     manifest_path = write_manifest(tmp_path)
     (manifest_path.parent / "tools.py").write_text(
-        TOOL_SOURCE + "\nfrom tool.registry import register\nregister(plugin_tool)\n",
+        TOOL_SOURCE + "\nfrom tool.framework.registry import register\nregister(plugin_tool)\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
@@ -264,11 +264,11 @@ def test_registry_rejects_plugin_side_effect_registration(tmp_path: Path, monkey
 
 
 def test_direct_loader_rejects_plugin_side_effect_registration(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     manifest_path = write_manifest(tmp_path, name="direct-side-effect")
     (manifest_path.parent / "tools.py").write_text(
-        TOOL_SOURCE + "\nfrom tool.registry import register\nregister(plugin_tool)\n",
+        TOOL_SOURCE + "\nfrom tool.framework.registry import register\nregister(plugin_tool)\n",
         encoding="utf-8",
     )
     original = registry._tools
@@ -282,7 +282,7 @@ def test_direct_loader_rejects_plugin_side_effect_registration(tmp_path: Path, m
 
 
 def test_registry_unloads_plugin_when_manifest_is_disabled(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     manifest_path = write_manifest(tmp_path, name="disable-me")
     (manifest_path.parent / "tools.py").write_text(TOOL_SOURCE, encoding="utf-8")
@@ -308,7 +308,7 @@ def test_registry_unloads_plugin_when_manifest_is_disabled(tmp_path: Path, monke
 
 
 def test_registry_repeated_startup_is_idempotent(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     manifest_path = write_manifest(tmp_path, name="start-once")
     source = (
@@ -350,7 +350,7 @@ def test_lookup_keeps_one_generation_when_a_publish_splits_the_names(monkeypatch
 
 
 def test_registry_unloads_plugin_when_manifests_disappear(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     manifest_path = write_manifest(tmp_path, name="remove-me")
     (manifest_path.parent / "tools.py").write_text(TOOL_SOURCE, encoding="utf-8")
@@ -368,7 +368,7 @@ def test_registry_unloads_plugin_when_manifests_disappear(tmp_path: Path, monkey
 
 
 def test_legacy_entrypoint_set_reconciles_in_the_same_process(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     legacy_dir = tmp_path / ".openbox" / "tools"
     legacy_dir.mkdir(parents=True)
@@ -394,7 +394,7 @@ def test_legacy_entrypoint_set_reconciles_in_the_same_process(tmp_path: Path, mo
 
 
 def test_failed_legacy_reload_keeps_the_previous_generation(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     legacy_dir = tmp_path / ".openbox" / "tools"
     legacy_dir.mkdir(parents=True)
@@ -418,7 +418,7 @@ def test_failed_legacy_reload_keeps_the_previous_generation(tmp_path: Path, monk
 
 
 def test_disabled_modern_plugin_releases_its_tool_id_to_legacy(tmp_path: Path, monkeypatch):
-    from tool import registry
+    from tool.framework import registry
 
     manifest_path = write_manifest(tmp_path, name="modern")
     (manifest_path.parent / "tools.py").write_text(
@@ -452,7 +452,7 @@ async def test_modern_plugin_wins_duplicate_tool_added_after_legacy_startup(
     tmp_path: Path,
     monkeypatch,
 ):
-    from tool import registry
+    from tool.framework import registry
 
     legacy_dir = tmp_path / ".openbox" / "tools"
     legacy_dir.mkdir(parents=True)
@@ -484,7 +484,7 @@ async def test_modern_plugin_wins_duplicate_tool_added_after_legacy_startup(
 def test_unload_does_not_remove_an_untracked_replacement(tmp_path: Path, monkeypatch):
     from dataclasses import replace
 
-    from tool import registry
+    from tool.framework import registry
 
     manifest_path = write_manifest(tmp_path, name="owned")
     (manifest_path.parent / "tools.py").write_text(TOOL_SOURCE, encoding="utf-8")
@@ -505,11 +505,11 @@ def test_unload_does_not_remove_an_untracked_replacement(tmp_path: Path, monkeyp
 
 
 def test_collision_does_not_mutate_an_imported_builtin_tool(tmp_path: Path):
-    from tool.read import read_tool
+    from tool.builtin.read import read_tool
 
     manifest_path = write_manifest(tmp_path)
     (manifest_path.parent / "tools.py").write_text(
-        "from tool.read import read_tool\n",
+        "from tool.builtin.read import read_tool\n",
         encoding="utf-8",
     )
     before = (
@@ -601,7 +601,7 @@ async def test_define_tool_plugin_uses_the_same_runtime_call_contract(tmp_path: 
     (manifest_path.parent / "tools.py").write_text(
         '''
 from pydantic import BaseModel
-from tool.tool import ToolResult, define_tool
+from tool.framework.tool import ToolResult, define_tool
 
 class Input(BaseModel):
     value: str

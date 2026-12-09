@@ -19,7 +19,7 @@ from db.models.assistant import AssistantTask
 from db.models.message import Message
 from db.models.part import Part
 from memory.redaction import redact_credentials
-from session.agent_event_log import prepare_agent_event_write, strip_memory_text
+from session.event_append import prepare_agent_event_write, strip_memory_text
 
 
 def _cursor_key() -> bytes:

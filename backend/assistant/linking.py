@@ -22,7 +22,7 @@ from db.models.message import Message
 from db.models.part import Part
 from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
-from session.agent_event_log import append_agent_event_locked
+from session.event_append import append_agent_event_locked
 from session.internal_parts import begin_session_write
 
 

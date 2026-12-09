@@ -366,8 +366,8 @@ async def test_pre_inbox_history_cannot_be_resent_or_preempt_a_linked_run():
 async def test_only_persisted_human_tool_authority_can_link(origin):
     from assistant.commands import ToolSource, tool_command_key
     from assistant.reporting import ASSISTANT_TOOLS, REPORT_TOOLS
-    from tool.assistant_tools import LinkArgs, assistant_tools
-    from tool.tool import ToolContext
+    from assistant.tools.catalog import LinkArgs, assistant_tools
+    from tool.framework.tool import ToolContext
     import json
     scope, _, main, session = await setup()
     owner = scope["user_id"]

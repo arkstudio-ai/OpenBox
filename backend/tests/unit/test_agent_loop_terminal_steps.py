@@ -537,8 +537,8 @@ async def test_guided_action_settles_once_and_keeps_the_persisted_reason(
     from agent.tools.resolution import ResolvedStepTools
     from light.production_form import initial_form
     from models.message import TextPart, ToolPartData
-    from tool.tool import ToolInfo, ToolResult
-    from tool.video_template import GALLERY_WISHES
+    from tool.framework.tool import ToolInfo, ToolResult
+    from video.storyboard_template import GALLERY_WISHES
 
     config = _loop_config()
     form = initial_form(entry, "Test shop", "Poster copy")

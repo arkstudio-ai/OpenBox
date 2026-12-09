@@ -807,7 +807,7 @@ async def test_guided_video_prepare_checks_owned_materials_without_desktop(monke
 
 
 def test_remake_preserves_eyelines_serving_endpoints_and_store_card():
-    from tool import video_runninghub
+    from video.providers import runninghub as video_runninghub
     from video.timeline import Timeline
 
     adaptation = remake_case.Adaptation(product="麻辣小龙虾", reveal_copy="刚出锅，趁热吃。", end_copy="趁热吃")
@@ -939,8 +939,8 @@ def test_wan_edit_uses_real_audio_and_rejects_a_single_packshot():
 
 async def test_wan_intermediate_does_not_attach_or_wake_a_second_director():
     from light import wan_story
-    from tool.video_production import _attach_completed
-    from tool.tool import ToolContext
+    from video.tools.production import _attach_completed
+    from tool.framework.tool import ToolContext
     from video.job_recovery import resume_conversation
     row=SimpleNamespace(kind="segment",idempotency_key=f"light:s:5:{wan_story.VERSION}:shot3",
                         session_id="s",user_id="u",output_asset_id="pack")
@@ -1034,7 +1034,7 @@ async def test_new_review_contract_rechecks_old_cuts_and_preserves_its_own_progr
     from db.models.session import Session
     from light import wan_story
     from light.mode import LightError
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     owner = await _user()
     monkeypatch.setattr(mode, "_workspace_facts", AsyncMock(return_value={"plan_id": "free", "paid_plan": False, "desktop": False, "bound": set()}))
@@ -1063,7 +1063,7 @@ async def test_out_of_order_reference_cuts_survive_reload_and_require_a_complete
     from light import reference_quality, wan_story
     from light.mode import LightError
     from session.session import create_session
-    from tool.tool import ToolContext
+    from tool.framework.tool import ToolContext
 
     owner = await _user()
     run = {"job_prefix": "film", "remake_version": wan_story.VERSION, "wan_review_version": "review",
@@ -1193,7 +1193,7 @@ def test_guided_receipt_requires_the_tool_and_action_bound_to_this_button(entry,
     from types import SimpleNamespace
     from light.workflow import ProductionTurn
     from models.message import TextPart
-    from tool.video_template import GALLERY_WISHES
+    from video.storyboard_template import GALLERY_WISHES
 
     session = SimpleNamespace(light_entry=entry, light_production={"template": GALLERY_WISHES if template else ""})
     user = SimpleNamespace(parts=[TextPart(text="button", origin="human",
@@ -1263,7 +1263,7 @@ def test_button_keeps_only_its_allowed_tool_resident(template, tool_id):
     from light.tool_catalog import LightToolCatalog
     from light.workflow import ProductionTurn
     from models.message import TextPart
-    from tool.video_template import GALLERY_WISHES
+    from video.storyboard_template import GALLERY_WISHES
 
     session = SimpleNamespace(light_entry="video",
                               light_production={"template": GALLERY_WISHES if template == "gallery" else template})

@@ -51,7 +51,7 @@ def test_heard_line_matches_across_case_and_unicode_form():
     wrong = compare.compare(LINE, LINE.replace("phở bò", "phở bỏ"))
     assert wrong["verdict"] == "suspect"
 
-    from tool.video_production import normalize_spoken_text
+    from video.tools.production import normalize_spoken_text
     assert normalize_spoken_text("Hôm nay!") == normalize_spoken_text(unicodedata.normalize("NFD", "hôm nay"))
     assert normalize_spoken_text("今天，嗯，上新了。") == "今天上新了"
 
@@ -92,7 +92,7 @@ def test_default_address_follows_the_chosen_interface_language():
 async def test_recogniser_is_told_the_users_language(monkeypatch):
     import httpx
     import core.ui_language as ui
-    from tool import video_production as vp
+    from video.tools import production as vp
 
     assert [ui.speech_language(lang) for lang in ("zh-CN", "en-US", "vi-VN", None)] == ["zh", "en", "vi", "zh"]
 

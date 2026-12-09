@@ -123,7 +123,7 @@ async def _settle_run_status(
     """Atomically clear a live driver and publish its terminal Session state."""
     matched = await lease.release(session_status=status.value)
     if not matched:
-        from agent.driver import LeaseLostError
+        from agent.run_fence import LeaseLostError
 
         raise LeaseLostError(
             f"agent lease lost while settling {session_id} "
@@ -190,7 +190,7 @@ async def record_step_changes(
     cannot say which turn made a change. Only a lost lease or revocation
     propagates; any other failure is logged.
     """
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from question import runtime as question_runtime
     bus.publish(SESSION_DIFF, {
         "userId": user_id,

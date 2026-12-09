@@ -27,9 +27,9 @@ from tests.unit.test_assistant_report_binding_acceptance import (
     counts, main_events, read_call, result_for, run, setup, task,
 )
 from tests.unit.test_assistant_report_recovery_acceptance import _execution_facts
-from tool.assistant_tools import assistant_tools
-from tool.batch import batch_tool
-from tool.desktop_publish import desktop_publish_tool
+from assistant.tools.catalog import assistant_tools
+from tool.framework.batch import batch_tool
+from publish.desktop_tool import desktop_publish_tool
 
 
 HUMAN_REQUEST = (

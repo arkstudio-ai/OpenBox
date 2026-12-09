@@ -47,7 +47,7 @@ def test_every_work_type_a_helper_can_get_has_its_guidance():
     """2026-11-03 (QWH): other_video reached a helper with a bare brief; it planned and stopped."""
     from assistant.commands import VIDEO_WORKFLOW_GUIDANCE, VIDEO_WORKFLOWS
     from light.work_types import WORKFLOWS as LIGHT_WORKFLOWS
-    from tool.assistant_tools import SubmitArgs
+    from assistant.tools.catalog import SubmitArgs
     work_types = set(typing.get_args(SubmitArgs.model_fields["work_type"].annotation))
     # The same map tasks.submit uses (tool/assistant_tools.py), whichever entry the request came through:
     # a phone call, the text conversation and a Light home entry all end in tasks.submit.

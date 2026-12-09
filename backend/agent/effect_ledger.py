@@ -789,33 +789,6 @@ async def get_effect(effect_id: str, tenant_id: str | None = None) -> EffectSnap
         return _snapshot(row) if row is not None else None
 
 
-async def list_effect_evidence(
-    effect_id: str, tenant_id: str | None = None
-) -> list[dict[str, Any]]:
-    async with get_db_session() as db:
-        query = (
-            select(ExternalEffectEvidence)
-            .join(ExternalEffect, ExternalEffect.id == ExternalEffectEvidence.effect_id)
-            .where(ExternalEffectEvidence.effect_id == effect_id)
-            .order_by(ExternalEffectEvidence.sequence)
-        )
-        if tenant_id is not None:
-            query = query.where(ExternalEffect.tenant_id == tenant_id)
-        result = await db.execute(query)
-        rows = list(result.scalars())
-        result.close()
-        return [
-            {
-                "sequence": row.sequence,
-                "claim_generation": row.claim_generation,
-                "phase": row.phase,
-                "evidence": dict(row.evidence or {}),
-                "created_at": _aware(row.created_at).isoformat(),
-            }
-            for row in rows
-        ]
-
-
 async def claim_effect_for_dispatch(
     effect_id: str,
     fence: EffectRunFence,

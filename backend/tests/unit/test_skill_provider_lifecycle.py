@@ -24,8 +24,8 @@ from skill.provider import (
     SkillSnapshotStale,
     catalogue_observation,
 )
-from tool.skill_tool import build_skill_tools_with_listing, skill_tool
-from tool.tool import ToolContext
+from skill.skill_tool import build_skill_tools_with_listing, skill_tool
+from tool.framework.tool import ToolContext
 
 
 class MemoryProvider:

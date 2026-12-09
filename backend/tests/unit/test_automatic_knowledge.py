@@ -297,13 +297,13 @@ async def test_old_tool_candidate_cannot_preempt_verified_extraction(monkeypatch
 @pytest.mark.parametrize("action", ["write_memory"])
 async def test_legacy_tool_uses_background_processing_without_confirmation(monkeypatch, action):
     from tests.unit.test_memory_pipeline import _seed
-    from tool.creator_context import CreatorContextArgs, execute_creator_context
-    from tool.tool import ToolContext
+    from memory.agent_tools.creator_context import CreatorContextArgs, execute_creator_context
+    from tool.framework.tool import ToolContext
     data = await _seed(monkeypatch)
     runtime_config.get_config().memory.automatic_knowledge = True
     async def forbidden(*args, **kwargs):
         raise AssertionError("Consumer conversation must not open a memory confirmation card")
-    monkeypatch.setattr("tool.creator_context.question_mod.ask", forbidden)
+    monkeypatch.setattr("memory.agent_tools.creator_context.question_mod.ask", forbidden)
     args = CreatorContextArgs(action=action, scope="LONG_TERM", type="PREFERENCE", owner="USER_CONFIRMED",
         value={"summary": "用户喜欢中文"}, summary="用户喜欢中文")
     result = await execute_creator_context(args, ToolContext(user_id=data[0], workspace_id=data[1],
@@ -316,8 +316,8 @@ async def test_legacy_tool_uses_background_processing_without_confirmation(monke
 @pytest.mark.asyncio
 async def test_content_the_assistant_wrote_is_kept_only_through_a_confirmation_card(monkeypatch):
     from tests.unit.test_memory_pipeline import _seed
-    from tool.creator_context import CreatorContextArgs, execute_creator_context
-    from tool.tool import ToolContext
+    from memory.agent_tools.creator_context import CreatorContextArgs, execute_creator_context
+    from tool.framework.tool import ToolContext
     data = await _seed(monkeypatch)
     runtime_config.get_config().memory.automatic_knowledge = True
     asked = []
@@ -328,7 +328,7 @@ async def test_content_the_assistant_wrote_is_kept_only_through_a_confirmation_c
     async def ask(**kwargs):
         asked.append(kwargs)
         raise Suspended()
-    monkeypatch.setattr("tool.creator_context.question_mod.ask", ask)
+    monkeypatch.setattr("memory.agent_tools.creator_context.question_mod.ask", ask)
     ctx = ToolContext(user_id=data[0], workspace_id=data[1], project_id=data[2], session_id=data[3],
                       message_id="m1", part_id="p1")
     plan = "三天跑步入门计划：第一天快走慢跑交替，第二天慢跑加快走，第三天匀速慢跑15分钟。"

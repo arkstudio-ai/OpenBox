@@ -161,13 +161,8 @@ async def abort_session_turn(
         raise ValueError("exact turn abort requires run_id and generation")
 
     from session import session as session_mod
-    from agent.driver import (
-        StaleRecoveryError,
-        get_driver_state,
-        request_abort,
-        reserve_aborted_run_settlement,
-        wait_for_generation_end,
-    )
+    from agent.driver import get_driver_state, request_abort, reserve_aborted_run_settlement, wait_for_generation_end
+    from agent.run_fence import StaleRecoveryError
 
     target_run_id = expected_run_id
     target_generation = expected_generation

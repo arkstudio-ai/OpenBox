@@ -31,7 +31,7 @@ from tests.unit.assistant_helpers import finish
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
 from tests.unit.test_assistant_reads import call_tool, read_turn
 from tests.unit.assistant_helpers import prepare_report
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def job_for(user, workspace, project, **changes):
@@ -119,8 +119,8 @@ async def test_cron_rest_list_counts_details_and_runs_share_owner_and_workspace_
 
 
 async def test_legacy_cron_tool_does_not_project_workspace_peers_prompts():
-    from tool.cron_tool import CronToolArgs, execute
-    from tool.tool import ToolContext
+    from tool.builtin.cron_tool import CronToolArgs, execute
+    from tool.framework.tool import ToolContext
     owner, other, workspace, main, _ = await setup_task()
     await job_for(owner, workspace, main.project_id, name="Own job", task_prompt="Own prompt")
     await job_for(other, workspace, main.project_id)

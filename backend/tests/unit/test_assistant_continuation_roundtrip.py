@@ -21,7 +21,7 @@ from db.models.assistant import AssistantCommand, AssistantTask, TaskResult, Tas
 from tests.unit.event_log_parity import verify_agent_event_parity
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def test_retained_human_authority_coordinates_two_original_task_runs(monkeypatch):

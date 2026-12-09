@@ -7,8 +7,8 @@ import re
 
 import pytest
 
-import tool.truncation as truncation
-from tool.truncation import truncate_output
+import tool.framework.truncation as truncation
+from tool.framework.truncation import truncate_output
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +96,7 @@ async def test_the_default_note_suggests_no_second_call():
 async def test_only_a_narrowable_tool_is_told_to_call_it_again(narrowable):
     from pydantic import BaseModel
 
-    from tool.tool import ToolContext, ToolResult, define_tool
+    from tool.framework.tool import ToolContext, ToolResult, define_tool
 
     class Args(BaseModel):
         pass
@@ -113,7 +113,7 @@ async def test_only_a_narrowable_tool_is_told_to_call_it_again(narrowable):
 
 
 def test_the_narrowing_advice_goes_to_read_grep_and_glob_only(monkeypatch):
-    import tool.registry as registry
+    import tool.framework.registry as registry
 
     monkeypatch.setattr(registry, "_tools", {})
     registry.register_builtin_tools(load_custom=False)
@@ -164,7 +164,7 @@ async def test_a_task_result_is_not_cut_again_and_keeps_its_mark(text):
     from pydantic import BaseModel
 
     from agent.subagent_runtime import _project_result
-    from tool.tool import ToolContext, ToolResult, define_tool
+    from tool.framework.tool import ToolContext, ToolResult, define_tool
 
     projected = await _project_result({"output": text, "metadata": {}})
     assert projected["metadata"]["truncated"] is True

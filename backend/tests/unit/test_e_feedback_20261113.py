@@ -32,7 +32,7 @@ def test_a_review_card_is_recognised_whatever_shape_the_model_sent(raw, expected
 
 def test_new_review_cards_carry_their_purpose_and_keep_the_light_step():
     from assistant.review_baseline import is_review
-    from tool.question_tool import QuestionArgs, to_questions
+    from tool.builtin.question_tool import QuestionArgs, to_questions
     args = QuestionArgs.model_validate({"questions": [{"question": "请确认视频方案：", "purpose": "review",
         "review_content": "画面：老友粉特写", "step_id": "confirm", "options": [{"label": "就这样，开始做"}]}]})
     stored = [item.model_dump() for item in to_questions(args)]
@@ -223,7 +223,7 @@ def test_a_brief_that_wants_someone_speaking_is_not_a_light_clip(brief, word):
 
 def test_the_assistant_is_told_what_the_light_clip_cannot_do():
     from light.prompt import ASSISTANT_LIGHT_RULES
-    from tool.assistant_tools import SubmitArgs
+    from assistant.tools.catalog import SubmitArgs
     # Wording since 2c9dcb34: a dispatched light_video is one close-up with the
     # shop name; spoken and multi-shot pieces go to the other work types.
     rules = "".join(ASSISTANT_LIGHT_RULES)

@@ -12,12 +12,12 @@ from agent.tools.exposure import (
     RevealBudgetExceeded,
     build_eligible_catalog,
 )
-from tool.capability_search import (
+from tool.framework.capability_search import (
     CapabilitySearchArgs,
     capability_search_tool,
     execute_capability_search,
 )
-from tool.tool import ToolContext, ToolInfo, ToolResult
+from tool.framework.tool import ToolContext, ToolInfo, ToolResult
 from tool.framework.step_exposure import StepExposure
 
 

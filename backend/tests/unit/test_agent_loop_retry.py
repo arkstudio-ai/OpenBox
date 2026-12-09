@@ -448,7 +448,7 @@ async def test_dispatch_matches_its_durable_checkpoint_after_prefix_drift_and_tr
     from session import request_checkpoint as events
     from session.session import save_part
     from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime, _seed_session
-    from tool.read import read_tool
+    from tool.builtin.read import read_tool
 
     config = _loop_config()
     config.permission = {"*": "allow"}

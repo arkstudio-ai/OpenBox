@@ -125,7 +125,7 @@ async def _source_occurred_at(db, access: MemoryAccessScope, source) -> datetime
             and_(AgentEvent.kind == "message.created", AgentEvent.message_id == source.message_id),
             and_(AgentEvent.part_id == source.part_id, AgentEvent.kind.in_(("part.created", "part.updated")))),
     ).order_by(AgentEvent.sequence))).all())
-    from session.agent_event_log import model_excluded_message_ids
+    from session.event_fold import model_excluded_message_ids
     if source.message_id in model_excluded_message_ids(events):
         return None
     revisions = [event for event in events if event.part_id == source.part_id

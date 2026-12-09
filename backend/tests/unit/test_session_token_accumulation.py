@@ -96,7 +96,7 @@ async def test_update_session_tokens_writes_only_under_its_run_fence():
     import pytest
 
     from agent import driver
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from tests.unit.test_agent_driver import _seed
 
     user_id, session_id = await _seed()
@@ -120,7 +120,7 @@ async def test_a_step_finish_and_its_session_tokens_commit_together():
     import pytest
 
     from agent import driver
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from db.base import get_db_session
     from db.models.message import Message as MessageORM
     from session.session import create_assistant_message, create_user_message, update_message_info

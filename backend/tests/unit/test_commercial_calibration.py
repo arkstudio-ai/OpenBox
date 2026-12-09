@@ -8,7 +8,7 @@ import pytest
 from light import production
 from light.commercial import calibration, plan as commercial_plan
 from tests.unit.test_commercial_plan import treatment
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 def _plan():

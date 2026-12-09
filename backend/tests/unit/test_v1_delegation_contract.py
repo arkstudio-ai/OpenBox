@@ -29,8 +29,9 @@ from tests.unit.test_reasoning_contract import client, run_accepted  # noqa: F40
 from tests.unit.test_run_fencing_api import loop_harness  # noqa: F401
 from tests.unit.test_v1_routes import client as partner_client, key_identity
 from tests.unit.test_video_compose import FakeIms, _timeline
-from tool import cron_tool, task, video_compose
-from tool.tool import ToolContext
+from tool.builtin import cron_tool, task
+from video.tools import compose as video_compose
+from tool.framework.tool import ToolContext
 
 PARTNER_MODEL = "openai/qwen3.8-max"
 PARTNER_WIRE = ("qwen3.8-max", "xhigh")
@@ -150,8 +151,8 @@ async def test_v1_task_child_composes_without_watermark_or_transcode(partner_chi
     monkeypatch.setattr(video_compose.ims_client, "submit_media_producing_job", ims.submit)
     monkeypatch.setattr(video_compose.ims_client, "get_media_producing_job", ims.get)
     monkeypatch.setattr("video.compose_recovery.watch", lambda _: None)
-    monkeypatch.setattr("tool.video_production._attach_completed", AsyncMock(return_value=False))
-    monkeypatch.setattr("tool.video_production._try_materialize", AsyncMock(return_value=None))
+    monkeypatch.setattr("video.tools.production._attach_completed", AsyncMock(return_value=False))
+    monkeypatch.setattr("video.tools.production._try_materialize", AsyncMock(return_value=None))
     publish = AsyncMock(side_effect=AssertionError("Partner composition must publish original bytes"))
     monkeypatch.setattr("assets.watermark.publish_video", publish)
 

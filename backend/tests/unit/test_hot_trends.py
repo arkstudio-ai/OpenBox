@@ -7,8 +7,8 @@ import pytest
 from pydantic import ValidationError
 
 import trends.service as ts
-from tool.hot_trends import HotTrendsArgs, execute
-from tool.tool import ToolContext
+from trends.tool import HotTrendsArgs, execute
+from tool.framework.tool import ToolContext
 from trends import desktop_page
 from trends.sources import DOUHOT, DOUYIN_PUBLIC, SourceError, get_source, pick_media_url
 
@@ -290,7 +290,7 @@ def test_args_validation_and_registration():
     from tool.framework.registry import register_builtin_tools
     register_builtin_tools()
     from agent.tools.intent_packs import registered_intent_packs
-    from tool.hot_trends import hot_trends_tool
+    from trends.tool import hot_trends_tool
     assert "hot_trends" in build_only_tools() and "hot_trends" in get_agent("build").tools
     assert "hot_trends" in registered_intent_packs().members("video")
     assert hot_trends_tool.sandbox_required is False and hot_trends_tool.parallel_safe is False

@@ -102,7 +102,8 @@ async def current_input_assets(db, turn):
     from db.models.part import Part
     from db.models.session import Session
     from memory.readers import authority
-    from session.agent_event_log import AgentEventProjectionError, load_event_fold_locked
+    from session.event_fold import AgentEventProjectionError
+    from session.fold_cache import load_event_fold_locked
     if not turn.session_id or not turn.turn_id:
         return ()
     rows = list((await db.scalars(select(Part).where(Part.user_id == turn.user_id,

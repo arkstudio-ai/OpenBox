@@ -26,7 +26,7 @@ from question.continuation import apply_answers
 from session.session import create_assistant_message, get_session, save_part, update_message_info, update_session
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_sessions_v2 import MAIN_MESSAGES, assistant, card, conversation
-from tool import example_pick as ep
+from light.tools import example_pick as ep
 
 
 def _now():
@@ -120,7 +120,7 @@ async def _call(session, owner, *, _tool="example_pick", _run=None, **arguments)
                                                  model_id="test/model", user_id=owner, run_fence=fence)
         part = ToolPartData(session_id=session.id, message_id=message.id, tool=_tool, status="running")
         await save_part(part, is_new=True, user_id=owner, run_fence=fence)
-        from tool.tool import ToolContext
+        from tool.framework.tool import ToolContext
         ctx = ToolContext(session_id=session.id, user_id=owner, message_id=message.id, part_id=part.id,
                           run_id=lease.run_id, run_generation=lease.generation,
                           workspace_id=getattr(session, "workspace_id", "") or "")
@@ -311,7 +311,7 @@ async def test_no_card_without_examples_outside_a_guided_chat_or_with_nobody_the
     assert (await _row(session.id)).light_example_id == examples.SKIPPED  # recorded, so the server does not look again
 
     await _example("poster", "团购大字报", scene="groupbuy")
-    monkeypatch.setattr("tool.video_model_card.unattended", lambda session, session_id: True)
+    monkeypatch.setattr("video.tools.model_card.unattended", lambda session, session_id: True)
     result, waiting = await _call(session, owner, scene="holiday")
     assert waiting is None and "nobody is here" in result.output
     assert "example_pick" not in await light_mode_fragment(owner, await get_session(session.id, user_id=owner))
@@ -375,7 +375,7 @@ def test_example_step_controls_both_prompt_and_capability_discovery(entry, form,
 
 def test_entries_skills_and_the_registry_carry_the_example_step():
     from pathlib import Path
-    from tool.registry import get_tool, register_builtin_tools
+    from tool.framework.registry import get_tool, register_builtin_tools
     for lang in ("zh-CN", "en-US", "vi-VN"):
         config = light_entries(lang)
         assert config.entry("poster").step_ids() == ["purpose", "example", "copy", "title", "deliver"]
@@ -622,7 +622,7 @@ async def test_console_keeps_a_look_and_drops_it_when_the_picture_changes():
 # --- the server keeps the step (light/example_gate.py) ------------------------------------------
 
 def _ask(step_id, text="核对一下"):
-    from tool import question_tool as qt
+    from tool.builtin import question_tool as qt
 
     async def run(ctx):
         return await qt.execute(qt.QuestionArgs(questions=[qt.QuestionItem(question=text, step_id=step_id)]), ctx)
@@ -723,7 +723,7 @@ async def test_nobody_there_means_no_gate(monkeypatch):
     from light import example_gate
     owner, session = await _guided("menu", light_scene="menu_red")
     await _example("menu", "韩料模板", scene="menu_red")
-    monkeypatch.setattr("tool.video_model_card.unattended", lambda session, session_id: True)
+    monkeypatch.setattr("video.tools.model_card.unattended", lambda session, session_id: True)
     ctx = SimpleNamespace(session_id=session.id, user_id=owner, message_id="m", part_id="p")
     assert await example_gate.before(ctx, tool="image_gen") is None
     assert (await _row(session.id)).light_example_id is None
@@ -775,7 +775,7 @@ async def test_the_skill_gate_leaves_ordinary_and_unattended_conversations_alone
 
     owner, session = await _guided("menu")
     _NO_SKILL.add(session.id)
-    monkeypatch.setattr("tool.video_model_card.unattended", lambda session, session_id: True)
+    monkeypatch.setattr("video.tools.model_card.unattended", lambda session, session_id: True)
     ctx = SimpleNamespace(session_id=session.id, user_id=owner, message_id="m", part_id="p")
     assert await example_gate.before(ctx, tool="image_gen") is None
 

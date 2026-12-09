@@ -6,7 +6,8 @@ import pytest
 from sqlalchemy import func, select
 
 from agent import inbox, loop, processor
-from agent.driver import LeaseLostError, request_abort, reserve_run
+from agent.driver import request_abort, reserve_run
+from agent.run_fence import LeaseLostError
 from agent.tools.resolution import ResolvedStepTools
 from assistant.commands import accept_task_command, command_digest
 from assistant.delivery import reconcile_report, recover_assistant_results
@@ -26,7 +27,7 @@ from tests.unit.event_log_parity import verify_agent_event_parity
 from session.session import create_assistant_message, get_messages, update_message_info
 from tests.unit.test_agent_loop_terminal_steps import _loop_config, _patch_real_loop_runtime
 from tests.unit.test_assistant_foundation import accounts, assistant_database  # noqa: F401
-from tool.assistant_tools import assistant_tools
+from assistant.tools.catalog import assistant_tools
 
 
 async def _execution_facts(task_id):

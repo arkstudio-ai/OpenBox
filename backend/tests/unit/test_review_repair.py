@@ -36,7 +36,7 @@ async def test_same_provider_batch_cannot_run_diagnostics_after_review_rejection
     from agent import processor as p
     from agent.agent import AgentDef
     from tests.unit.test_processor_outcomes import Info, Ctx, NotAborted, fake_stream
-    from tool.tool import ToolResult
+    from tool.framework.tool import ToolResult
     calls = []
     async def question(args, ctx):
         calls.append("question")

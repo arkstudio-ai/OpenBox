@@ -16,7 +16,7 @@ from agent.context.budget import AttemptMeasurement, RequestPrefix, measure_requ
 from agent.model.tool_payload import FrozenProviderTools
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
-from session.fold_cache import clear_event_fold_cache
+from session.fold_cache import _FOLD_CACHE
 from session.request_checkpoint import load_canonical_model_surface
 from session.session import create_assistant_message
 from tests.unit.test_durable_questions import state  # noqa: F401
@@ -53,7 +53,7 @@ async def test_checkpoint_storage(state, monkeypatch, interval):
             rows = (await db.scalars(select(AgentEvent.payload).where(
                 AgentEvent.part_id == part_id).order_by(AgentEvent.sequence))).all()
         texts = [row["part"]["data"]["text"] for row in rows]
-        clear_event_fold_cache()
+        _FOLD_CACHE.clear()
         surface = await load_canonical_model_surface(session.id, user_id=user)
         stored = next(p for m in surface.messages for p in m.parts if p.id == part_id)
         produced = getattr(step, "collected_" + channel)

@@ -37,7 +37,7 @@ from typing import Mapping
 from agent.agent import get_agent
 from agent.context.pressure import compact_after_overflow
 from agent.doom_loop import DOOM_LOOP_THRESHOLD, is_repeat_of_recent
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError
 from agent.extensions import Outcome, outcome_of, refusal_of
 from agent.hooks import ToolHooks
 from agent.model.llm import stream_llm
@@ -503,7 +503,7 @@ async def process_step(
     retries reuse it. `doom_loop_history` is read, never written — new parts
     come back on the result so the caller stays the only writer.
     """
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
     s = _Step(
         session_id=session_id,
         user_id=user_id,
@@ -601,7 +601,7 @@ async def _open_step(s: _Step, attempt_parts: StreamAttemptParts | None) -> None
 
 def _stop_requested(s: _Step) -> bool:
     """A revoked run stops dispatching exactly like an aborted one (0 SQL)."""
-    from question.runtime import is_revoked
+    from agent.run_fence import is_revoked
     return s.abort.is_set() or (s.run_ticket is not None and is_revoked(s.run_ticket.run_id))
 
 
@@ -1699,7 +1699,7 @@ async def _on_scheduling_held(s: _Step) -> None:
 
 async def _on_step_error(s: _Step, e: Exception, *, interrupted: bool = False) -> StepResult | None:
     """Checkpoint partial output and classify the failure as RETRY or ERROR."""
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
     if s.reasoning_part_id and s.collected_reasoning:
         try:
             await _persist_part(s, ReasoningPart(id=s.reasoning_part_id, text=s.collected_reasoning,

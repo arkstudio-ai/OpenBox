@@ -26,7 +26,7 @@ from question import runtime
 from tests.unit.test_durable_questions import read, state  # noqa: F401
 from tests.unit.test_run_fencing_api import acting_as, emitted, loop_harness, statements  # noqa: F401
 from tests.unit.test_run_fencing_api import facts as trace_facts
-from tool.tool import ToolContext, ToolResult, define_tool
+from tool.framework.tool import ToolContext, ToolResult, define_tool
 
 MIGRATION = "db.migrations.versions.rl7c4e1a9d35_run_facts_on_driver"
 NO_FACTS = (None, None, False)
@@ -229,7 +229,8 @@ async def test_a_started_run_names_its_turn_on_the_driver_row(state):
 
 
 async def test_a_lease_lost_at_start_admits_nothing(state, monkeypatch):
-    from agent.driver import LeaseLostError, RunLease, reserve_run
+    from agent.driver import RunLease, reserve_run
+    from agent.run_fence import LeaseLostError
 
     lease = await reserve_run("s1", "u1")
     await lease.stop_monitor()  # Only the admission may notice the loss.
@@ -253,7 +254,8 @@ async def test_a_lease_lost_at_start_admits_nothing(state, monkeypatch):
 async def test_a_refused_admission_checks_the_lease_before_it_writes(state, refusal):
     """No check runs before the admission's transaction: a refusal checks the lease inside it."""
     from datetime import datetime, timezone
-    from agent.driver import LeaseLostError, reserve_run
+    from agent.driver import reserve_run
+    from agent.run_fence import LeaseLostError
     from db.models.session import Session
 
     lease = await reserve_run("s1", "u1")

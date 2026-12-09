@@ -10,7 +10,7 @@ import pytest
 import agent.model.llm as llm
 from agent.model.llm import _inline_refs, _tool_parameters_schema
 from agent.model.tool_payload import build_tool_definitions
-from tool.registry import get_tool, register_builtin_tools
+from tool.framework.registry import get_tool, register_builtin_tools
 
 
 PERMANENT_MEDIA_TOOLS = (

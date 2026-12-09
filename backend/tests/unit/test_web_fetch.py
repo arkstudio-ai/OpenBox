@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-import tool.truncation as truncation
-from tool.tool import ToolContext
-from tool.web_fetch import web_fetch_tool
+import tool.framework.truncation as truncation
+from tool.framework.tool import ToolContext
+from tool.builtin.web_fetch import web_fetch_tool
 from tool.framework.step_exposure import StepExposure
 
 
@@ -164,7 +164,7 @@ async def test_empty_page_discovery_reveals_the_complete_browser_operation(monke
     from tool.builtin.bash import bash_tool
     from tool.builtin.browser_action import browser_action_tool
     from tool.builtin.view_image import view_image_tool
-    from tool.capability_search import CapabilitySearchArgs, execute_capability_search
+    from tool.framework.capability_search import CapabilitySearchArgs, execute_capability_search
 
     _serve(monkeypatch, '<title>Article</title><script src="/app.js"></script>')
     tools = {tool.id: tool for tool in (browser_action_tool, bash_tool, view_image_tool)}

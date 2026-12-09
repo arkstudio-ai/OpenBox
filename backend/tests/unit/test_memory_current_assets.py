@@ -26,7 +26,7 @@ from tests.unit.test_assistant_foundation import assistant_database  # noqa: F40
 from tests.unit.test_assistant_memory_reads import seed
 from tests.unit.test_assistant_observation_replay import IMAGE_TEXT, vision  # noqa: F401
 from tests.unit.test_assistant_reads import call_tool
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 @pytest.fixture(autouse=True)

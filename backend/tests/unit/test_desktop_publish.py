@@ -12,8 +12,8 @@ import publish.desktop_policy as policy
 import publish.desktop_service as svc
 from publish import desktop_script as script
 from publish.desktop_service import run_script_on_desktop as real_run_script_on_desktop
-from tool.desktop_publish import DesktopPublishArgs, execute
-from tool.tool import ToolContext
+from publish.desktop_tool import DesktopPublishArgs, execute
+from tool.framework.tool import ToolContext
 
 SH = policy.SHANGHAI
 
@@ -448,7 +448,7 @@ async def test_registration_and_skill():
     from tool.framework.registry import register_builtin_tools
     register_builtin_tools()
     from agent.tools.intent_packs import registered_intent_packs
-    from tool.desktop_publish import desktop_publish_tool
+    from publish.desktop_tool import desktop_publish_tool
 
     assert "desktop_publish" in build_only_tools() and "desktop_publish" in get_agent("build").tools
     assert "desktop_publish" in registered_intent_packs().members("video")
@@ -597,8 +597,8 @@ async def test_running_publication_cannot_be_settled_by_a_readonly_probe(world, 
 
 
 async def test_publishing_hints_route_a_plain_request_to_the_desktop_skill():
-    from tool.douyin_publish import DOUYIN_PUBLISH_DESCRIPTION
-    from tool.desktop_publish import DESKTOP_PUBLISH_DESCRIPTION
+    from publish.douyin_tool import DOUYIN_PUBLISH_DESCRIPTION
+    from publish.desktop_tool import DESKTOP_PUBLISH_DESCRIPTION
 
     from skill.provider import ScopeKey, skill_registry_for
 

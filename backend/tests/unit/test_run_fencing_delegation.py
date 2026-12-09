@@ -17,6 +17,7 @@ from db.models.part import Part
 from db.models.question import SessionExecution
 from db.models.session import Session
 from models.message import ToolPartData, ToolStatus
+from agent.run_fence import is_revoked
 from question import runtime
 from tests.support import runs
 from tests.unit.test_durable_questions import read, state  # noqa: F401
@@ -30,7 +31,7 @@ from tests.unit.test_run_fencing_api import (  # noqa: F401
     statements,
     supersede_elsewhere,
 )
-from tool.tool import ToolContext
+from tool.framework.tool import ToolContext
 
 
 def endless_provider(monkeypatch, processor) -> asyncio.Event:
@@ -54,7 +55,8 @@ async def test_child_delivery_and_provider_follow_the_parent_route(state, loop_h
     from permission.permission import Rule
     from session.session import create_assistant_message, create_user_message, save_part
     from tests.unit.test_delivery_watermark import Oss
-    from tool import task, video_production as vp
+    from tool.builtin import task
+    from video.tools import production as vp
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -141,7 +143,7 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
     config.provider["openai"] = ProviderConfig(api_key="test-key", base_url="https://provider.invalid/v1")
     monkeypatch.setattr("core.config.get_config", lambda: config)
     from session.session import create_assistant_message, create_user_message, save_part, update_part_data
-    from tool import task
+    from tool.builtin import task
     # The parent's lease monitor renews, and so notices that its turn moved, five times a second.
     monkeypatch.setattr("agent.driver.HEARTBEAT_SECONDS", 0.2)
     child_streaming = endless_provider(monkeypatch, loop_harness.processor)
@@ -181,7 +183,7 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
         # Bound: one renewal of the parent's lease plus the child's unwinding.
         assert time.monotonic() - revoked_at < 5
         # Read before the release below, which clears the run's abort signal.
-        assert parent_abort.is_set() and runtime.is_revoked(parent.run_id)
+        assert parent_abort.is_set() and is_revoked(parent.run_id)
     finally:
         delegation.cancel()
         await asyncio.gather(delegation, return_exceptions=True)
@@ -197,7 +199,7 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
 
 
 async def test_parent_superseded_elsewhere_spawns_no_subagent(state, monkeypatch):
-    from tool import task
+    from tool.builtin import task
     spawned = []
 
     async def run_child(ctx, child_id):

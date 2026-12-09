@@ -190,8 +190,8 @@ async def test_assistant_document_supplement_is_bounded_and_transient(monkeypatc
     from assistant.runtime import _authorize_tool_scope
     from assistant.policy import AssistantError
     from session.event_append import strip_memory_text
-    from tool.assistant_tools import assistant_tools
-    from tool.tool import ToolContext
+    from assistant.tools.catalog import assistant_tools
+    from tool.framework.tool import ToolContext
     config, turn = await native_context(monkeypatch, decision("documents_only", "access"))
     turn = replace(turn, read_policy="documents_only", time_intent={"choice": "none", "expression": "", "confidence": 1})
     ctx = ToolContext(user_id=turn.user_id, workspace_id=turn.workspace_id, session_id=turn.session_id,
@@ -202,7 +202,7 @@ async def test_assistant_document_supplement_is_bounded_and_transient(monkeypatc
     async def authorize(ctx, operation, arguments):
         _authorize_tool_scope({"mode": "ordinary", "tool_ids": ASSISTANT_TOOLS}, operation, arguments)
         calls.append(operation)
-    monkeypatch.setattr("tool.assistant_tools.authorize_assistant_tool", authorize)
+    monkeypatch.setattr("assistant.tools.catalog.authorize_assistant_tool", authorize)
     tool = next(tool for tool in assistant_tools if tool.id == "memory.read_more")
     result = await tool.execute(tool.parameters.model_validate({"reads": [{"kind": "documents"}]}), ctx)
     payload = json.loads(result.output)

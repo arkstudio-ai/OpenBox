@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from question.runtime import RunRevoked
+from agent.run_fence import RunRevoked
 from core.log import create_logger
 from sandbox.desktop import (
     SHOT_PATH,

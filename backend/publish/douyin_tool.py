@@ -239,7 +239,7 @@ async def _authorize(ctx: ToolContext) -> ToolResult:
             kind="qr_code",
         )
     except Exception as exc:
-        from question.runtime import RunRevoked
+        from agent.run_fence import RunRevoked
         if isinstance(exc, RunRevoked):
             raise
         log.warning("could not attach the Douyin authorize QR code", exc_info=True)
@@ -307,7 +307,7 @@ async def _publish(args: DouyinPublishArgs, ctx: ToolContext) -> ToolResult:
             kind="qr_code",
         )
     except Exception as exc:
-        from question.runtime import RunRevoked
+        from agent.run_fence import RunRevoked
         if isinstance(exc, RunRevoked):
             raise
         log.warning("could not attach the Douyin publish QR code", exc_info=True)

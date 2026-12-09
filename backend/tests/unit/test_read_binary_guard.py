@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tool.read import ReadArgs, execute
-from tool.tool import ToolContext
+from tool.builtin.read import ReadArgs, execute
+from tool.framework.tool import ToolContext
 
 
 @pytest.mark.parametrize("path,image", [("/workspace/frame.PNG", True),

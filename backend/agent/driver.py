@@ -34,6 +34,14 @@ from agent.extensions import (
     run_released_locked,
     run_reserved_locked,
 )
+from agent.run_fence import (
+    DriverBusyError,
+    DriverQuotaExceededError,
+    DriverRecoveryRequiredError,
+    LeaseLostError,
+    RecoveredDriver,
+    StaleRecoveryError,
+)
 from bus import bus
 from bus.events import SESSION_STATUS
 from core.log import create_logger
@@ -57,70 +65,6 @@ HOLD_OBSERVE_SECONDS = 5.0
 
 _PROCESS_NONCE = uuid.uuid4().hex[:12]
 WORKER_ID = f"{socket.gethostname()}:{os.getpid()}:{_PROCESS_NONCE}"
-
-
-class DriverBusyError(RuntimeError):
-    """Another non-expired generation currently owns this conversation."""
-
-    def __init__(self, session_id: str, run_id: str | None, generation: int):
-        super().__init__(f"session {session_id} is already running")
-        self.session_id = session_id
-        self.run_id = run_id
-        self.generation = generation
-
-
-class DriverQuotaExceededError(DriverBusyError):
-    """A provider-capable generation would exceed the durable cluster quota."""
-
-    def __init__(self, session_id: str, *, user_id: str, used: int, limit: int):
-        super().__init__(session_id, None, 0)
-        self.user_id = user_id
-        self.used = used
-        self.limit = limit
-        self.args = (f"concurrent Agent quota exceeded for {user_id}: {used}/{limit}",)
-
-
-class LeaseLostError(RuntimeError):
-    """This worker is stale and must not make another external dispatch."""
-
-
-class StaleRecoveryError(RuntimeError):
-    """An expired marker changed before this recovery worker could claim it."""
-
-
-@dataclass(frozen=True, slots=True)
-class RecoveredDriver:
-    """Durable wake metadata captured before an expired owner is fenced out.
-
-    ``turn_epoch``, ``run_origin`` and ``run_progress`` are the facts of the
-    run it leased. The takeover ends that run before it clears them
-    (``question.runtime.end_expired_run_locked``), and a repair settles the
-    run's turn from them (``question.runtime.recover_turn_locked``).
-    """
-
-    session_id: str
-    user_id: str
-    run_id: str | None
-    generation: int
-    phase: str
-    trigger_message_id: str | None
-    abort_requested: bool = False
-    turn_epoch: int | None = None
-    run_origin: str | None = None
-    run_progress: bool = False
-
-
-class DriverRecoveryRequiredError(DriverBusyError):
-    """An expired non-idle generation must be repaired before replacement.
-
-    Ordinary callers are deliberately not allowed to overwrite the durable
-    marker.  It is the only identity recovery can use to close an open
-    Assistant step and classify pending/running tool outcomes honestly.
-    """
-
-    def __init__(self, record: RecoveredDriver):
-        super().__init__(record.session_id, record.run_id, record.generation)
-        self.record = record
 
 
 @dataclass(slots=True)

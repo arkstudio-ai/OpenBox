@@ -184,8 +184,8 @@ async def test_a_file_choice_with_the_users_own_files_names_them_and_delivers_th
 async def test_a_watched_tasks_file_choice_goes_through_the_versioned_command_with_its_files():
     from db.models.session import Session
     from tests.unit.test_assistant_steering import running
-    from tool.question_tool import QuestionArgs, execute
-    from tool.tool import ToolContext
+    from tool.builtin.question_tool import QuestionArgs, execute
+    from tool.framework.tool import ToolContext
     args, created, lease, batch = await running()
     owner, workspace = args["user_id"], args["workspace_id"]
     ticket = await runtime.start_run(lease.session_id, owner, driver_lease=lease)
@@ -286,7 +286,7 @@ async def test_risk_is_card_metadata_not_incidental_words_in_a_title():
 
 async def test_takeover_completion_uses_semantic_decision_and_verified_human_provenance():
     from db.models.part import Part
-    from tool.desktop_takeover import ANSWER_DONE
+    from platforms.desktop.takeover_tool import ANSWER_DONE
     owner, _, workspace, main = await assistant()
     target = await conversation(owner, workspace, main, "测试登录", visibility="private")
     request_id = await ask(target, owner, question="请在页面完成操作", options=[{"label": ANSWER_DONE}],

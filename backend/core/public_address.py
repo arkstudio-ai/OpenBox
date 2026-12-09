@@ -34,10 +34,12 @@ async def _resolve(host: str, port: int) -> list[str]:
     return [info[4][0] for info in infos]
 
 
-async def require_public_url(url: str) -> None:
-    """Raise PrivateAddressError unless ``url`` is http(s) and every address of its host is public.
+async def require_public_url(url: str) -> list[str]:
+    """The public addresses of ``url``'s host; PrivateAddressError unless it is http(s) and all are public.
 
     A name that does not resolve raises ``socket.gaierror``: the request could not succeed anyway.
+    Connect to the returned addresses only: resolving the name again may answer
+    a private address (DNS rebinding).
     """
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https"):
@@ -54,3 +56,4 @@ async def require_public_url(url: str) -> None:
         addresses = await _resolve(host, parts.port or (443 if parts.scheme == "https" else 80))
     if not addresses or not all(is_public_address(address) for address in addresses):
         raise PrivateAddressError("The URL points to a private, local or reserved network address")
+    return list(dict.fromkeys(addresses))

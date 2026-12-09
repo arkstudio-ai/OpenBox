@@ -1,6 +1,7 @@
 """Bash tool: execute shell commands in the sandbox with real-time output streaming."""
 import asyncio
 import re
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -160,40 +161,150 @@ class BashArgs(BaseModel):
     description: str = Field(default="", description="Description of what this command does")
 
 
-MAX_STREAM_OUTPUT = 100_000  # Max characters to stream (prevent memory overflow)
+MAX_STREAM_OUTPUT = 100_000  # Characters kept from each end of the output; the chat preview shows the first ones
 IDLE_TIMEOUT = 60   # Seconds without output before triggering idle check
 MAX_IDLE_JUDGES = 5  # Max LLM judgment calls before force kill (~5 min total idle)
-MAX_TIMEOUT = 600   # Absolute safety cap sent to action server (10 min)
+MAX_TIMEOUT = 600   # Longest timeout a call may ask for (10 min)
 JUDGE_OUTPUT_TOKENS = 4000  # Reasoning plus a one-word answer
+#: The idle judge found a long-running server that had started; bash stopped it.
+SERVER_STOPPED = (
+    "\n[Stopped after {seconds}s: this looks like a server that started and kept running. "
+    "bash returns only when its command ends, so the server is no longer running. To keep a "
+    "server running, start it in the background (for example `nohup <command> > server.log 2>&1 &`) "
+    "and read its log.]\n"
+)
 
-# Protected command patterns — prevent agents from killing the action_server
-# (the only communication channel between backend and container).
-_PROTECTED_CMD_PATTERNS: list[tuple[str, str]] = [
-    (r'\bkill\b[^|;]*\s+(-\w+\s+)*1\b',
+OUTPUT_OMITTED = "\n[... {chars} characters omitted from the middle of the output ...]\n"
+
+
+class _Output:
+    """What bash holds of a command's output: its first and its last ``limit`` characters.
+
+    A command can print far more than the backend may hold (``yes``, ``cat``
+    of a large log): 200 MiB of output used to take 416 MiB. The characters
+    between the two ends are counted and dropped, and ``text`` marks where. As
+    for any tool, the generic overflow (tool.framework.truncation) then bounds
+    the result and keeps what it holds.
+    """
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.head = ""
+        self.omitted = 0
+        self._tail: deque[str] = deque()
+        self._tail_chars = 0
+
+    @property
+    def chars(self) -> int:
+        """Characters received, dropped ones included."""
+        return len(self.head) + self.omitted + self._tail_chars
+
+    def add(self, text: str) -> None:
+        if not self._tail and len(self.head) < self.limit:
+            room = self.limit - len(self.head)
+            self.head += text[:room]
+            text = text[room:]
+        if not text:
+            return
+        self._tail.append(text)
+        self._tail_chars += len(text)
+        excess = self._tail_chars - self.limit
+        while excess > 0:
+            first = self._tail[0]
+            dropped = min(len(first), excess)
+            if dropped == len(first):
+                self._tail.popleft()
+            else:
+                self._tail[0] = first[dropped:]
+            self._tail_chars -= dropped
+            self.omitted += dropped
+            excess -= dropped
+
+    def last(self, chars: int) -> str:
+        """The last ``chars`` characters held."""
+        return ("".join(self._tail) if self.omitted else self.head + "".join(self._tail))[-chars:]
+
+    def text(self) -> str:
+        tail = "".join(self._tail)
+        return self.head + (OUTPUT_OMITTED.format(chars=self.omitted) if self.omitted else "") + tail
+
+
+# Protected commands: they would cut the backend off from the sandbox, whose
+# Action Server is the only channel between them. Each check takes the first
+# command word of a segment (the text between two "|" or ";") and searches
+# forward from it, so a long command costs linear time; one regular expression
+# per check backtracked quadratically (48K characters took seconds on the
+# backend's event loop) and judged the same commands.
+_SEGMENT = re.compile(r"[|;]")
+
+
+def _in_a_segment(*chain: str) -> Callable[[str, list[str]], bool]:
+    """Within one segment, each pattern matches after the previous one, the first at its first match.
+
+    The earliest match leaves the most room for the rest, so one forward pass
+    finds a match whenever any order of matches exists.
+    """
+    patterns = [re.compile(pattern, re.IGNORECASE) for pattern in chain]
+
+    def check(command: str, segments: list[str]) -> bool:
+        for segment in segments:
+            position = 0
+            for pattern in patterns:
+                match = pattern.search(segment, position)
+                if match is None:
+                    break
+                position = match.end()
+            else:
+                return True
+        return False
+    return check
+
+
+_LSOF = re.compile(r"\blsof\b", re.IGNORECASE)
+_PORT = re.compile(r"\b8000\b", re.IGNORECASE)
+_PIPED_KILL = re.compile(r"\s*(xargs\s+)?kill", re.IGNORECASE)
+
+
+def _lsof_port_kill(command: str, segments: list[str]) -> bool:
+    """``lsof ... 8000`` in one pipeline stage, piped on that line into kill (``| xargs kill``)."""
+    reaches_pipe = False  # an `lsof ... 8000` reaches, on its line, the "|" before this stage
+    for stage in command.split("|"):
+        if reaches_pipe and _PIPED_KILL.match(stage):
+            return True
+        lsof, port = _LSOF.search(stage), None
+        if lsof is not None:
+            for port in _PORT.finditer(stage, lsof.end()):
+                pass
+        reaches_pipe = ((port is not None and "\n" not in stage[port.end():])
+                        or (reaches_pipe and "\n" not in stage))
+    return False
+
+
+_SHUTDOWN = re.compile(r"\b(shutdown|poweroff|halt)\b", re.IGNORECASE)
+_PROTECTED_COMMANDS: list[tuple[Callable[[str, list[str]], bool], str]] = [
+    (_in_a_segment(r"\bkill\b", r"\s1\b"),
      "Blocked: cannot kill PID 1 (container init process)"),
-    (r'\bkill\b[^|;]*\s+-1\b',
+    (_in_a_segment(r"\bkill\b", r"\s-1\b"),
      "Blocked: cannot send signals to all processes"),
-    (r'\b(pkill|killall)\b[^|;]*\b(python[23]?|uvicorn|action_server)\b',
+    (_in_a_segment(r"\b(pkill|killall)\b", r"\b(python[23]?|uvicorn|action_server)\b"),
      "Blocked: killing python/uvicorn/action_server would destroy the sandbox execution interface"),
-    (r'\bfuser\b[^|;]*-k[^|;]*\b8000\b',
+    (_in_a_segment(r"\bfuser\b", r"-k", r"\b8000\b"),
      "Blocked: cannot kill processes on port 8000 (sandbox communication port)"),
-    (r'\bfuser\b[^|;]*\b8000\b[^|;]*-k',
+    (_in_a_segment(r"\bfuser\b", r"\b8000\b", r"-k"),
      "Blocked: cannot kill processes on port 8000 (sandbox communication port)"),
-    (r'\blsof\b[^|]*\b8000\b.*\|\s*(xargs\s+)?kill',
+    (_lsof_port_kill,
      "Blocked: cannot kill processes on port 8000 (sandbox communication port)"),
-    (r'\b(rm|mv)\b[^|;]*/opt/action_server',
+    (_in_a_segment(r"\b(rm|mv)\b", r"/opt/action_server"),
      "Blocked: cannot modify /opt/action_server (sandbox execution interface)"),
-    (r'\b(shutdown|poweroff|halt)\b',
+    (lambda command, segments: _SHUTDOWN.search(command) is not None,
      "Blocked: cannot shut down the container"),
 ]
 
 
 def _check_protected_command(command: str) -> str | None:
     """Return error message if command would damage sandbox communication, None if safe."""
-    for pattern, msg in _PROTECTED_CMD_PATTERNS:
-        if re.search(pattern, command, re.IGNORECASE):
-            return msg
-    return None
+    segments = _SEGMENT.split(command)
+    return next((message for check, message in _PROTECTED_COMMANDS if check(command, segments)), None)
 
 
 async def _judge_idle_command(
@@ -257,7 +368,7 @@ Reply with one word only: wait, kill, or success"""
         return "wait"
 
 
-async def _stop(processes, pid: int) -> str:
+async def _stop(processes, pid: int, timeout: int) -> str:
     """Kill an idle command; "" once done, else a note saying it may still be running."""
     try:
         await processes.kill_command(pid)
@@ -269,7 +380,7 @@ async def _stop(processes, pid: int) -> str:
             raise
         log.warning(f"Failed to kill process {pid}: {type(exc).__name__}: {exc}")
         return (f"\n[Could not stop the idle process ({type(exc).__name__}); it may still be running "
-                f"until the {MAX_TIMEOUT}s limit]\n")
+                f"until its {timeout}s timeout]\n")
 
 
 async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
@@ -321,12 +432,12 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
             browser_note += "The user's own Chrome, with their login sessions."
         await ctx.assert_run_current()
 
-    # The action server gets MAX_TIMEOUT as the hard safety cap.
-    # Actual timeout decisions are made by the idle detection + LLM judgment system.
-    # Timeline: idle check at IDLE_TIMEOUT intervals → LLM decides wait/kill/success
-    #           MAX_TIMEOUT is only the absolute backstop.
+    # The Action Server ends the command at the call's timeout (at most
+    # MAX_TIMEOUT). Before that, a command silent for IDLE_TIMEOUT seconds is
+    # shown to the idle judge, which may stop it early.
+    timeout = min(max(args.timeout, 1), MAX_TIMEOUT)
+    collected = _Output(MAX_STREAM_OUTPUT)
     try:
-        collected_output = ""
         exit_code = 0
         stream_output_complete = None
         output_incomplete_reason = None
@@ -335,7 +446,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
             log.info(f"Idle detected ({notice.idle_seconds}s), asking LLM to judge: {args.command[:80]}")
             return await _judge_idle_command(
                 command=args.command,
-                recent_output=collected_output[-2000:],
+                recent_output=collected.last(2000),
                 idle_seconds=notice.idle_seconds,
                 total_seconds=notice.total_seconds,
                 ctx=ctx,
@@ -343,7 +454,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
 
         stream = processes.execute_stream(
             command=args.command,
-            timeout=MAX_TIMEOUT,
+            timeout=timeout,
             idle_timeout=IDLE_TIMEOUT,
             workdir=ctx.workdir,
         )
@@ -353,43 +464,47 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                     notice, decision = chunk.notice, chunk.decision
                     if chunk.forced:
                         log.info(f"Force killing idle process (pid={notice.pid}): {args.command[:80]}")
-                        collected_output += await _stop(processes, notice.pid) or (
-                            f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n")
-                        await ctx.update_output(collected_output)
+                        collected.add(await _stop(processes, notice.pid, timeout) or (
+                            f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n"))
+                        await ctx.update_output(collected.text())
                     elif decision in ("kill", "success"):
                         log.info(f"LLM idle judgment: {decision}")
-                        suffix = "completed successfully" if decision == "success" else "killed (idle)"
-                        collected_output += await _stop(processes, notice.pid) or (
-                            f"\n[Process {suffix} after {notice.total_seconds}s]\n")
-                        await ctx.update_output(collected_output)
+                        # bash returns when its command ends and the Action Server
+                        # stops a command nobody reads, so a server that started
+                        # in the foreground is stopped too: say so.
+                        stopped = (SERVER_STOPPED.format(seconds=notice.total_seconds) if decision == "success"
+                                   else f"\n[Process killed (idle) after {notice.total_seconds}s]\n")
+                        collected.add(await _stop(processes, notice.pid, timeout) or stopped)
+                        await ctx.update_output(collected.text())
                     else:
                         log.info(f"LLM idle judgment: {decision}")
                         await ctx.update_output(
-                            collected_output + f"\n[Waiting... no output for {notice.idle_seconds}s]\n"
+                            collected.text() + f"\n[Waiting... no output for {notice.idle_seconds}s]\n"
                         )
                 elif isinstance(chunk, int):
                     exit_code = int(chunk)
                     stream_output_complete = getattr(chunk, "output_complete", None)
                     output_incomplete_reason = getattr(chunk, "output_incomplete_reason", None)
                 else:
-                    collected_output += chunk.content
+                    previewed = collected.chars <= collected.limit
+                    collected.add(chunk.content)
                     # Push incremental update to frontend
-                    if len(collected_output) <= MAX_STREAM_OUTPUT:
-                        await ctx.update_output(collected_output)
+                    if collected.chars <= collected.limit:
+                        await ctx.update_output(collected.head)
                     else:
                         # The chat preview has a size budget, but observed stdout
                         # remains part of the execution history after that point:
                         # the call's output stream records each further chunk as
-                        # appended text, never the whole output again.
+                        # appended text, never the whole output again. The first
+                        # such chunk brings the output before it, all still held.
                         from trajectory.tool_output import output_stream
-                        await output_stream(ctx, "bash").append(chunk.content, output=collected_output)
+                        await output_stream(ctx, "bash").append(
+                            chunk.content, output=collected.text() if previewed else None)
 
         from agent.recording import retain_full_output
-        retain_full_output(ctx, collected_output)
-        output = collected_output
-        output_truncated = len(output) > MAX_STREAM_OUTPUT
-        if len(output) > MAX_STREAM_OUTPUT:
-            output = output[:MAX_STREAM_OUTPUT] + "\n... (output truncated)"
+        output = collected.text()
+        retain_full_output(ctx, output)
+        output_truncated = collected.omitted > 0
         if stream_output_complete is False:
             output += (
                 "\n[Command exited, but its output is incomplete: the output pipes did not "
@@ -409,7 +524,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
         )
 
     except _BashAborted:
-        output = collected_output + "\n[Process stopped before completion]\n"
+        output = collected.text() + "\n[Process stopped before completion]\n"
         await ctx.update_output(output)
         return ToolResult(
             title="command stopped",
@@ -442,7 +557,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
         # Reissuing it through /execute can duplicate an irreversible action.
         return ToolResult(
             title="command outcome unknown",
-            output=collected_output + "\nThe command stream was interrupted. Inspect the current state before retrying; the command was not sent again.",
+            output=collected.text() + "\nThe command stream was interrupted. Inspect the current state before retrying; the command was not sent again.",
             metadata={"error": True, "outcome_unknown": True, "failure_code": "command_stream_interrupted"},
         )
 

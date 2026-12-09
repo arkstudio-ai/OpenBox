@@ -12,7 +12,7 @@ Skill 和 MCP 的目录带作用域：`tool_ids` 列出它替换的已声明工�
 
 `read` 在本步的 `ctx.files` 上查找所读文件的目录指令，向上止于工作区根，读取记录按回合、消息及文件后端隔离。部署显式配置的指令仍由服务端加载。路径无效和读取失败都是失败的调用。[目录指令](../../backend/session/instruction.py)
 
-MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_tool` 定义，只提供三样：参数模型、权限目标（规范 ID 和发出的参数，另带旧名字作别名），以及把结果渲染成文本的函数（工具结果是原样的 JSON，资源只取正文字段）。校验、授权、限长和溢出文件都走下文的统一流程：超长结果按 `bound_tool_output` 截断，开关 `agent_tuning.tool_output_overflow_in_sandbox` 打开时整份写成会话目录里的 `tool_<ULID>.txt`，由同一处定期清理。调用超时、服务端失败和没有沙箱都是失败的调用；运行被撤销、租约丢失或阶段拒绝时，异常原样抛出。[MCP 工具](../../backend/mcp/mcp_tool.py) · [MCP 回归](../../backend/tests/unit/test_mcp_security.py)
+MCP 的普通工具、`mcp_call_tool` 和 `mcp_read_resource` 都由 `define_tool` 定义，只提供三样：参数模型、权限目标（规范 ID 和发出的参数，另带旧名字作别名），以及把结果渲染成文本的函数（工具结果是原样的 JSON，资源只取正文字段）。校验、授权、限长和溢出文件都走下文的统一流程：超长结果按 `bound_tool_output` 截断，开关 `agent_tuning.tool_output_overflow_in_sandbox` 打开时整份写成会话目录里的 `tool_<ULID>.txt`，由同一处定期清理；不再写入的会话，其目录由同一沙箱上其他会话的清理一并处理。调用超时、服务端失败和没有沙箱都是失败的调用；运行被撤销、租约丢失或阶段拒绝时，异常原样抛出。[MCP 工具](../../backend/mcp/mcp_tool.py) · [MCP 回归](../../backend/tests/unit/test_mcp_security.py)
 
 ### 同一响应中的调用边界
 

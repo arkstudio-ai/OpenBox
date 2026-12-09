@@ -267,7 +267,13 @@ async def test_current_judgment_still_stops_the_exact_idle_pid(monkeypatch, deci
     result = await until(task)
 
     sandbox.kill_command.assert_awaited_once_with(54321)
-    assert ("completed successfully" if decision == "success" else "killed (idle)") in result.output
+    assert result.metadata["exit_code"] == -9
+    if decision == "success":
+        # A server that started is stopped all the same; the result must not call it a success.
+        assert "success" not in result.output
+        assert "the server is no longer running" in result.output and "nohup" in result.output
+    else:
+        assert "killed (idle)" in result.output
 
 
 async def test_wait_budget_is_bounded_and_resets_only_after_new_output(monkeypatch):

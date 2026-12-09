@@ -203,6 +203,15 @@ def quiet_tick(monkeypatch):
     return timer
 
 
+async def run_tick(state):
+    """One tick and the jobs it started, to their applied results."""
+    import asyncio
+    from cron import timer
+
+    await timer.on_timer(state)
+    await asyncio.gather(*state.jobs.values())
+
+
 async def test_timer_hands_the_executor_the_same_job_as_a_manual_run(quiet_tick, monkeypatch):
     """A scheduled make-only Light autopilot takes its fixed pipeline in the job's own project."""
     from cron.executor import execute_cron_job
@@ -226,7 +235,7 @@ async def test_timer_hands_the_executor_the_same_job_as_a_manual_run(quiet_tick,
 
     state = TimerState()
     state.execute_job = execute
-    await quiet_tick.on_timer(state)
+    await run_tick(state)
 
     row = await _fetch(job_id)
     assert len(seen) == 1
@@ -234,3 +243,39 @@ async def test_timer_hands_the_executor_the_same_job_as_a_manual_run(quiet_tick,
     assert seen[0]["template"] == template
     assert (seen[0]["project_id"], seen[0]["workspace_id"]) == (row.project_id, row.workspace_id)
     assert row.last_status == "ok"
+
+
+async def test_a_running_job_does_not_hold_the_next_tick(quiet_tick, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(get_config(), "cron_max_concurrent_jobs", 100)
+    maintenance = []
+
+    async def maintained():
+        maintenance.append(1)
+
+    monkeypatch.setattr("cron.internal_tasks.tick", maintained)
+    long_id = await _insert_job()
+    release, started = asyncio.Event(), []
+
+    async def execute(job):
+        started.append(job["id"])
+        if job["id"] == long_id:
+            await release.wait()
+        return {"status": "ok"}
+
+    state = TimerState()
+    state.execute_job = execute
+    await asyncio.wait_for(quiet_tick.on_timer(state), 5)
+    await asyncio.sleep(0)
+    assert long_id in started and long_id in state.jobs and not state.running
+    later_id = await _insert_job()
+    await asyncio.wait_for(quiet_tick.on_timer(state), 5)  # the next tick, while the long job runs
+    await asyncio.sleep(0)
+    assert later_id in started and len(maintenance) == 2
+    assert (await _fetch(long_id)).running_at is not None
+
+    release.set()
+    await asyncio.gather(*state.jobs.values())
+    long_row = await _fetch(long_id)
+    assert long_row.running_at is None and long_row.last_status == "ok" and not state.jobs

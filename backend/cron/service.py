@@ -26,8 +26,8 @@ class CronService:
         """Start the cron scheduler. Call during app lifespan startup."""
         if self._started:
             return
-        self._started = True
         log.info("Cron scheduler starting...")
+        self._state.stopping = False
 
         # Health baseline: "alive as of start", so a fresh scheduler is not
         # reported unhealthy during the minute before its first tick.
@@ -40,8 +40,10 @@ class CronService:
         # Recompute next_run_at for all enabled jobs
         await self._recompute_all()
 
-        # Arm the timer
+        # Started only once recovery succeeded: a failed start stays retryable
+        # and reports the scheduler as not running.
         arm_timer(self._state)
+        self._started = True
         log.info("Cron scheduler started")
 
     async def stop(self) -> None:
@@ -55,10 +57,6 @@ class CronService:
     def set_executor(self, executor) -> None:
         """Inject the job executor callback (set by executor.py)."""
         self._state.execute_job = executor
-
-    def set_result_handler(self, handler) -> None:
-        """Inject the result handler callback."""
-        self._state.on_job_result = handler
 
     # ── CRUD ──
 
@@ -210,32 +208,11 @@ class CronService:
             return {"ok": False, "reason": "no-executor"}
 
     async def _run_manual(self, job_dict: dict) -> None:
-        """Execute a manual job run (background task)."""
-        import time as _time
-        from cron.timer import _apply_job_result
+        """Claim and run one manual execution as a tracked job of this scheduler."""
+        from cron.timer import _claim_job, start_job
 
-        job_id = job_dict["id"]
-
-        from cron.timer import _claim_job
-        if not await _claim_job(job_id, manual=True):
-            return
-
-        start = _time.time()
-        try:
-            result = await asyncio.wait_for(
-                self._state.execute_job(job_dict),
-                timeout=job_dict.get("timeout_seconds", 1800),
-            )
-        except asyncio.TimeoutError:
-            result = {"status": "error", "error": "Job execution timed out"}
-        except Exception as e:
-            result = {"status": "error", "error": str(e)}
-
-        result["duration_ms"] = int((_time.time() - start) * 1000)
-
-        # Apply result (don't advance schedule for manual runs)
-        async with self._state.lock:
-            await _apply_job_result(self._state, job_id, result)
+        if await _claim_job(job_dict["id"], manual=True):
+            await start_job(self._state, job_dict, manual=True)
 
     async def pause_all(
         self, user_id: str, session_id: str | None = None,

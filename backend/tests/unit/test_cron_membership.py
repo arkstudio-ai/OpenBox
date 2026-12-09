@@ -6,7 +6,7 @@ from starlette.requests import Request
 from core.config import get_config
 from cron.records import MEMBERSHIP_ENDED
 from cron.timer import TimerState
-from tests.unit.test_cron_timer import _fetch, _insert_job, _member, quiet_tick  # noqa: F401
+from tests.unit.test_cron_timer import _fetch, _insert_job, _member, quiet_tick, run_tick  # noqa: F401
 
 
 async def test_a_removed_members_job_is_disabled_at_fire_time_not_run(quiet_tick, monkeypatch):
@@ -25,7 +25,7 @@ async def test_a_removed_members_job_is_disabled_at_fire_time_not_run(quiet_tick
 
     state = TimerState()
     state.execute_job = execute
-    await quiet_tick.on_timer(state)
+    await run_tick(state)
 
     assert job_id not in ran
     row = await _fetch(job_id)

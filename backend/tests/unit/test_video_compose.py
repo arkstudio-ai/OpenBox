@@ -968,6 +968,7 @@ async def test_due_watermark_does_not_hold_the_cron_timer(env, monkeypatch):
 
         state.execute_job = execute
         await asyncio.wait_for(timer.on_timer(state), compose_recovery.SWEEP_TIMEOUT_SECONDS + 0.5)
+        await asyncio.gather(*state.jobs.values())
         assert due in ran and not state.running and not worker.done()
     finally:
         finish.set()

@@ -82,6 +82,31 @@ async def test_pause_and_resume_roundtrip(svc, owned_session):
     assert job["enabled"] is True and job["next_run_at"] is not None
 
 
+async def test_a_failed_start_is_not_reported_as_running_and_can_be_retried(svc, monkeypatch):
+    import cron.recovery as recovery
+
+    calls = []
+
+    async def failing_recovery():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database not ready")
+
+    monkeypatch.setattr(recovery, "recover_on_startup", failing_recovery)
+    monkeypatch.setattr(svc, "_recompute_all", lambda: _done())
+    with pytest.raises(RuntimeError):
+        await svc.start()
+    assert (await svc.status())["running"] is False
+
+    await svc.start()
+    assert len(calls) == 2 and (await svc.status())["running"] is True
+    await svc.stop()
+
+
+async def _done():
+    return None
+
+
 async def test_status_reports_liveness(svc):
     status = await svc.status()
     assert status["running"] is False

@@ -26,20 +26,16 @@ class TimerState:
 
     def __init__(self):
         self.running = False
+        self.stopping = False
         self.timer_handle: asyncio.TimerHandle | None = None
         self.watchdog_handle: asyncio.TimerHandle | None = None
-        self.lock = asyncio.Lock()
         self.last_tick_at_ms: int | None = None
+        # This process's claimed runs. A tick only starts them, so a long job
+        # never holds up the next tick's dispatch and maintenance.
+        self.jobs: dict[str, asyncio.Task] = {}
 
-        # Callbacks (injected by CronService)
+        # Callback (injected by CronService)
         self.execute_job: Any = None  # async (job_row) -> dict
-        self.on_job_result: Any = None  # async (job_id, result) -> None
-
-    @property
-    def max_concurrent_jobs(self) -> int:
-        from core.config import get_config
-
-        return max(1, get_config().cron_max_concurrent_jobs)
 
 
 def arm_timer(state: TimerState) -> None:
@@ -86,7 +82,9 @@ async def _arm_timer_async(state: TimerState, next_wake_coro) -> None:
 
 
 async def on_timer(state: TimerState) -> None:
-    """Main timer tick — collect and execute due jobs."""
+    """Main timer tick: dispatch due work, start claimed jobs, run maintenance."""
+    if state.stopping:
+        return
     if state.running:
         _arm_watchdog(state)
         return
@@ -103,33 +101,13 @@ async def on_timer(state: TimerState) -> None:
             await dispatch_due_briefings()
         except Exception as exc:  # a briefing never holds up scheduled jobs
             log.error(f"daily briefing dispatch error: {exc}")
-        async with state.lock:
-            due_jobs = await _collect_runnable_jobs(state)
-
-        if not due_jobs:
-            return
-
         # Claim jobs atomically: a conditional per-row UPDATE means a second
         # scheduler (another replica, or a manual run racing the timer) loses
-        # the claim instead of executing the same job twice.
-        claimed = []
-        for job in due_jobs:
-            if await _claim_job(job["id"]):
-                claimed.append(job)
-        if not claimed:
-            return
-        due_jobs = claimed
-
-        # Execute with concurrency control
-        results = await _execute_jobs_concurrent(state, due_jobs)
-
-        # Apply results
-        async with state.lock:
-            for job_id, result in results:
-                try:
-                    await _apply_job_result(state, job_id, result)
-                except Exception as e:
-                    log.error(f"Failed to apply result for job {job_id}: {e}")
+        # the claim instead of executing the same job twice. Each claim also
+        # applies the shared caps, so claimed jobs can all start now.
+        for job in await _collect_runnable_jobs(state):
+            if job["id"] not in state.jobs and await _claim_job(job["id"]):
+                start_job(state, job)
 
     except Exception as e:
         log.error(f"on_timer error: {e}")
@@ -157,14 +135,48 @@ async def on_timer(state: TimerState) -> None:
         await internal_tasks.tick()
 
         state.running = False
-        arm_timer(state)
+        if not state.stopping:
+            arm_timer(state)
+
+
+def start_job(state: TimerState, job: dict, *, manual: bool = False) -> asyncio.Task:
+    """Run a job this process has claimed as a tracked background task."""
+    task = asyncio.get_running_loop().create_task(_run_claimed(state, job, manual=manual),
+                                                  name=f"cron-job:{job['id']}")
+    state.jobs[job["id"]] = task
+
+    def forget(done):
+        if state.jobs.get(job["id"]) is done:
+            del state.jobs[job["id"]]
+
+    task.add_done_callback(forget)
+    return task
+
+
+async def _run_claimed(state: TimerState, job: dict, *, manual: bool) -> None:
+    job_id = job["id"]
+    start = time.time()
+    try:
+        if state.execute_job:
+            result = await asyncio.wait_for(state.execute_job(job), timeout=job.get("timeout_seconds") or 1800)
+        else:
+            result = {"status": "error", "error": "No executor configured"}
+    except asyncio.TimeoutError:
+        result = {"status": "error", "error": "Job execution timed out"}
+    except Exception as e:
+        result = {"status": "error", "error": str(e)}
+    result["duration_ms"] = int((time.time() - start) * 1000)
+    try:
+        await _apply_job_result(state, job_id, result)
+    except Exception as e:
+        log.error(f"Failed to apply result for job {job_id}: {e}")
 
 
 def stop_timer(state: TimerState) -> None:
-    """Stop the timer and watchdog."""
+    """Stop ticking; runs already started finish (or are interrupted) on their own."""
+    state.stopping = True
     _cancel_timer(state)
     _cancel_watchdog(state)
-    state.running = False
 
 
 # ---------------------------------------------------------------------------
@@ -347,48 +359,6 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
     return result.rowcount == 1
 
 
-async def _execute_jobs_concurrent(
-    state: TimerState, jobs: list[dict]
-) -> list[tuple[str, dict]]:
-    """Execute jobs with concurrency control (worker pool pattern)."""
-    results: list[tuple[str, dict]] = []
-    cursor = 0
-    cursor_lock = asyncio.Lock()
-
-    async def worker():
-        nonlocal cursor
-        while True:
-            async with cursor_lock:
-                if cursor >= len(jobs):
-                    return
-                idx = cursor
-                cursor += 1
-
-            job = jobs[idx]
-            start = time.time()
-            try:
-                if state.execute_job:
-                    result = await asyncio.wait_for(
-                        state.execute_job(job),
-                        timeout=job.get("timeout_seconds", 1800),
-                    )
-                else:
-                    result = {"status": "error", "error": "No executor configured"}
-            except asyncio.TimeoutError:
-                result = {"status": "error", "error": "Job execution timed out"}
-            except Exception as e:
-                result = {"status": "error", "error": str(e)}
-
-            result["duration_ms"] = int((time.time() - start) * 1000)
-            results.append((job["id"], result))
-
-    concurrency = min(state.max_concurrent_jobs, len(jobs))
-    workers = [asyncio.create_task(worker()) for _ in range(concurrency)]
-    await asyncio.gather(*workers, return_exceptions=True)
-
-    return results
-
-
 async def _apply_job_result(state: TimerState, job_id: str, result: dict) -> None:
     """Apply execution result to job state in DB."""
     from db.base import get_db_session
@@ -436,13 +406,6 @@ async def _apply_job_result(state: TimerState, job_id: str, result: dict) -> Non
             f"Auto-disabled cron job {job_id} ({job.name}) after "
             f"{values.get('consecutive_errors')} consecutive failures"
         )
-
-    # Notify via callback
-    if state.on_job_result:
-        try:
-            await state.on_job_result(job_id, result)
-        except Exception as e:
-            log.error(f"on_job_result callback error: {e}")
 
 
 

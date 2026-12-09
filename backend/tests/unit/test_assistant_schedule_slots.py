@@ -38,3 +38,21 @@ async def test_renaming_a_schedule_while_its_slot_runs_does_not_run_the_slot_aga
         runs = await db.scalar(select(func.count()).select_from(CronRun).where(CronRun.job_id == job.id))
     assert runs == 1
     assert job.enabled and job.running_at is None and as_aware_utc(job.next_run_at) > later
+
+
+async def test_run_now_on_a_future_one_shot_keeps_the_scheduled_run():
+    from assistant.schedule_commands import run_schedule
+    from tests.unit.test_assistant_schedule_commands import run_args
+
+    scope, args = await setup_schedule(enabled=True)
+    at = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0)
+    created = await create_schedule(**{**args, "schedule": {"kind": "at", "at": at.isoformat()}})
+    receipt = await run_schedule(**run_args(scope, created))
+    lease, _ = await finish_run(scope, receipt)
+    await lease.release(session_status="idle")
+
+    async with get_db_session() as db:
+        job = await db.get(CronJob, created["job_id"])
+        run = await db.get(CronRun, receipt["cron_run_id"])
+    assert run.status == "ok" and job.total_runs == 1
+    assert job.enabled and not job.is_deleted and as_aware_utc(job.next_run_at) == at

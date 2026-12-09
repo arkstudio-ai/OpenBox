@@ -38,7 +38,8 @@ async def _finish_locked(db, run, *, status, result_id, now, reason=None):
     command = await db.get(AssistantCommand, submission.command_id)
     result = {"status": status, "duration_ms": elapsed,
               "error": "ASSISTANT_SCHEDULE_EXECUTION_FAILED" if status == "error" else reason}
-    values, _ = job_result_values(job, result, now)
+    # A manual run (keyed by its own command, not a fire time) leaves the schedule as it is.
+    values, _ = job_result_values(job, result, now, manual=run.assistant_slot == command.id)
     # An older execution must not undo a concurrently accepted reconfiguration
     # or restart a disabled schedule. Never apply legacy delete-after-run here.
     if job.revision != command.receipt["schedule_revision"] or not job.enabled:

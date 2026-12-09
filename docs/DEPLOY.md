@@ -102,6 +102,32 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 python -c 'from core.config import get_config; from agent.model.llm import request_output_tokens; print(*[(m.id, request_output_tokens(m.id)) for m in get_config().models], sep="\n")'
 ```
 
+v2 审查修复（[修复计划](plans/v2-review-fixes.md)）随 v2 一起发布，另按下面几项准备。
+
+- **迁移。** 相对 main，v2 多 9 个修订，`alembic upgrade head` 一次升到位：
+  - `va719d3c82ef`、`im24a7c9e31f`、`cb24e8a7d319`、`fx07a3b562cd`，媒体计费；
+  - `mx08d1a4c7e9`、`mg09c4e7a2b1`，合并 main 的分支；
+  - `mr6d2b9e4a17`，新表 `model_request_contents`；
+  - `pg5e2c8a1f93`，`permission_rules.execution_space_kind`；
+  - `rl7c4e1a9d35`，Driver 行记下运行服务的回合与进展。
+
+  按[发布可用性要求](#发布可用性要求)停机切换，活跃执行租约为 0 时新旧进程不重叠。改用蓝绿之前，先读[单租约的新旧版本混用](plans/run-single-lease.md#新旧版本混用)和[持久审批的发布与迁移](plans/durable-approvals.md#发布与迁移)。
+- **桌面镜像。** Action Server 升到 `2026.12.08-exact-read-cancel-kill`。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名一节。
+- **客户端。**
+  - 新 Web 随后端发布。
+  - 权限审批改成提问卡片。新 App 上架前，旧 App 照样能按选项文字回答，只是看不到工具和范围。
+  - 被拒绝的重新生成和忽略返回 409。
+- **发布时数两个数**，写进本页的发布记录：
+  - gw2 上 `permission_rules` 里 `project_id IS NULL` 的规则数，以后是否清理以它为依据；
+  - 非终态的 `task_handoffs` 行数。代码已删，表还在。
+- **可选配置。**
+  - `MAX_ACTIVE_SUBAGENTS_PER_TREE`：一棵子 Agent 树上同时执行的子 Agent 上限，默认 10。
+  - `TRANSCRIPT_PARITY_SAMPLE_RATE`：会话记录抽样比对的比例，默认 0.001，0 关闭。
+- **回退。**
+  - 退回上一版之前，先把未应用的审批卡片标为取消，做法见持久审批的[发布与迁移](plans/durable-approvals.md#发布与迁移)。回退信号见单租约的[回退](plans/run-single-lease.md#回退)。
+  - 数据库升到这些修订后，旧镜像不认识它们。照 12-07 的做法，用认识新修订的回滚镜像，或恢复发布前的转储。
+- **所有环境换完之后**再做三件事：单租约步骤 5（停止镜像写入、删旧列）、重构 15 的第 5 步、持久审批 D2（删旧接口和关闭扫描）。
+
 ### 2026-09-08 19:30：A5 二期 P2（desktop_login 工具 + dev-browser 技能前置检查）
 
 - AWS：`20260908-a5p2-499e8a9`（backend + frontend）；gw2：backend `20260908-a5p2-499e8a9`，frontend 未动（同上一条）。无迁移。

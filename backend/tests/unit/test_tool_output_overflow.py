@@ -223,6 +223,8 @@ class _Desktop:
         self.commands: list[str] = []
         self.listed: list[str] = []
         self.resolves = resolves
+        #: When a deletion last changed a directory.
+        self.changed: dict[str, float] = {}
 
     def put(self, path: str, *, age_days: float = 0.0, content: str = "x") -> None:
         self.files[path] = (content, time.time() - age_days * 86400)
@@ -236,9 +238,14 @@ class _Desktop:
         for full, (content, mtime) in self.files.items():
             if full.startswith(path + "/"):
                 name, _, rest = full[len(path) + 1:].partition("/")
+                if rest:  # A directory changed when an entry was last written or deleted.
+                    mtime = max(mtime, children.get(name, {}).get("mtime", mtime),
+                                self.changed.get(f"{path}/{name}", mtime))
                 children[name] = {"name": name, "is_dir": bool(rest), "size": None if rest else len(content),
+                                  "mtime": mtime,
                                   "modified": datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()}
-        return [children[name] for name in sorted(children)]
+        return [{key: value for key, value in children[name].items() if key != "mtime"}
+                for name in sorted(children)]
 
     async def execute(self, command: str, timeout: int = 120, workdir: str = "/workspace"):
         self.commands.append(command)
@@ -248,6 +255,7 @@ class _Desktop:
             return SimpleNamespace(exit_code=1, stdout="", stderr="")
         for path in shlex.split(match["paths"]):
             self.files.pop(path, None)
+        self.changed[match["dir"]] = time.time()
         return SimpleNamespace(exit_code=0, stdout="", stderr="")
 
 
@@ -279,6 +287,8 @@ def _desktop_with_history(**kwargs) -> tuple[_Desktop, dict[str, str]]:
         desktop.put(path, age_days=0.5 if key in {"fresh", "old_name_touched_since"} else 8)
     # A directory named like an overflow file is not one.
     desktop.put(f"{OURS}/{_name(9)}/inner", age_days=9)
+    # The other session still writes: it prunes its own directory.
+    desktop.put(f"{SANDBOX_OVERFLOW_DIR}/ses_other/{_name(1)}", age_days=1)
     return desktop, paths
 
 
@@ -295,8 +305,9 @@ async def test_cleanup_deletes_only_expired_overflow_files_of_this_session(tunin
     assert set(before) - set(desktop.files) == {paths["expired"]}
     [command] = desktop.commands
     assert command == (f'[ "$(realpath -e -- {OURS})" = {OURS} ] && rm -f -- {paths["expired"]}')
-    # Listed only in this session's directory: once to freeze the targets, once to check.
-    assert desktop.listed == [OURS, OURS]
+    # This session's directory, once to freeze the targets and once to check;
+    # then the sessions' parent directory, where no other one has finished.
+    assert desktop.listed == [OURS, OURS, SANDBOX_OVERFLOW_DIR]
 
 
 async def test_cleanup_runs_at_most_once_per_interval(tuning):
@@ -304,7 +315,7 @@ async def test_cleanup_runs_at_most_once_per_interval(tuning):
     desktop, _paths = _desktop_with_history()
     for _ in range(3):
         await _bound(LONG, _ctx(desktop))
-    assert len(desktop.commands) == 1 and desktop.listed == [OURS, OURS]
+    assert len(desktop.commands) == 1 and desktop.listed == [OURS, OURS, SANDBOX_OVERFLOW_DIR]
 
 
 async def test_an_unconfirmed_cleanup_is_not_retried(tuning, monkeypatch):
@@ -325,7 +336,41 @@ async def test_nothing_is_deleted_without_expired_files_or_with_the_switch_off(t
     assert desktop.listed == [] and desktop.commands == []
     tuning(tool_output_overflow_in_sandbox=True)
     await _bound(LONG, _ctx(desktop))
-    assert desktop.listed == [OURS] and desktop.commands == []
+    assert desktop.listed == [OURS, SANDBOX_OVERFLOW_DIR] and desktop.commands == []
+
+
+async def test_cleanup_reaches_the_expired_files_of_sessions_that_stopped_writing(tuning, monkeypatch):
+    """A session that no longer runs never prunes its own directory: another session's prune does."""
+    tuning(tool_output_overflow_in_sandbox=True)
+    monkeypatch.setattr(truncation, "SANDBOX_PRUNE_MAX_OTHER_DIRS", 2)
+    desktop = _Desktop()
+    finished = {name: f"{SANDBOX_OVERFLOW_DIR}/{name}" for name in ("ses_a", "ses_b", "ses_c")}
+    expired = {}
+    for age, (name, directory) in zip((10, 9, 8), finished.items()):
+        expired[name] = f"{directory}/{_name(age)}"
+        desktop.put(expired[name], age_days=age)
+        desktop.put(f"{directory}/notes.txt", age_days=age)
+    # Still writing (changed a day ago), so it prunes itself: not visited.
+    active = f"{SANDBOX_OVERFLOW_DIR}/ses_active/{_name(8)}"
+    desktop.put(active, age_days=8)
+    desktop.put(f"{SANDBOX_OVERFLOW_DIR}/ses_active/{_name(1)}", age_days=1)
+    # Not a session directory, and not a directory.
+    desktop.put(f"{SANDBOX_OVERFLOW_DIR}/not a session/{_name(8)}", age_days=8)
+    desktop.put(f"{SANDBOX_OVERFLOW_DIR}/{_name(8)}", age_days=8)
+
+    await _bound(LONG, _ctx(desktop))
+    # The two least recently changed finished sessions, by the same rules as one's own directory.
+    assert desktop.commands == [
+        f'[ "$(realpath -e -- {finished[name]})" = {finished[name]} ] && rm -f -- {expired[name]}'
+        for name in ("ses_a", "ses_b")]
+    assert expired["ses_c"] in desktop.files and active in desktop.files
+    assert f"{finished['ses_a']}/notes.txt" in desktop.files
+
+    # The next prune, an interval later, takes the next one.
+    monkeypatch.setattr(truncation, "SANDBOX_PRUNE_INTERVAL_S", 0)
+    await _bound(LONG, _ctx(desktop))
+    assert expired["ses_c"] not in desktop.files and active in desktop.files
+    assert len(desktop.commands) == 3
 
 
 async def test_cleanup_needs_the_file_systems_own_process_runner(tuning, monkeypatch):

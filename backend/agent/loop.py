@@ -57,6 +57,7 @@ from agent.turn_state import (  # noqa: F401 - re-exported for callers and tests
     MessageScan,
     _part_as_dict,
     has_live_tool_calls,
+    is_compaction_control,
     is_orphaned_interrupted_tool,
     resolve_agent_name,
     scan_messages,
@@ -750,6 +751,20 @@ async def _load_rolling_messages(r: _Run) -> list:
     return list(surface.messages)
 
 
+async def _folded_turn_input(r: _Run):
+    """The input of a turn whose compaction folded it into the summary, for a later run of the turn.
+
+    The run that compacted keeps the input it resolved before (``turn_input``).
+    A run that resumes the turn (a question's answer, recovery) sees only the
+    compaction's note: it finds the input by the turn the note belongs to.
+    """
+    from session.session import turn_opening_message
+    opened = await turn_opening_message(r.session_id, r.inputs.last_user.id, user_id=r.user_id)
+    if opened is None or opened.role != "user" or is_compaction_control(opened):
+        return None
+    return opened
+
+
 async def _claim_step_inputs(r: _Run) -> "_StepInputs | _StepFlow":
     """Fence the step, claim Inbox input and load the canonical surface; stop when the turn is over."""
     from question import runtime as question_runtime
@@ -841,7 +856,8 @@ async def _claim_step_inputs(r: _Run) -> "_StepInputs | _StepFlow":
                           if msg.role == "user" and msg.agent != "compaction"), r.inputs.last_user)
     if not r.inputs.last_user:
         return _StepFlow.BREAK
-    r.inputs.turn_input = turn_input(inputs.msgs, r.inputs.turn_input) or r.inputs.last_user
+    r.inputs.turn_input = (turn_input(inputs.msgs, r.inputs.turn_input) or await _folded_turn_input(r)
+                           or r.inputs.last_user)
 
     # A reply that promised later work nothing will do was just given one more step.
     follow_through_due = r.follow_through_nudge is not None and r.follow_through_nudge[0] == r.step

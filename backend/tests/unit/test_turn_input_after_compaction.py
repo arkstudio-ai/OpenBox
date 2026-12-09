@@ -170,3 +170,28 @@ async def test_compaction_keeps_the_memory_recall_key(state, monkeypatch, tmp_pa
                                            config={"memory": MEMORY})
     assert seen[-1] == [turn["user"]]
     assert observed["memory_routed"][-1] == turn["user"]
+
+
+@COMPACTIONS
+async def test_a_turn_resumed_after_a_compaction_keeps_its_input(state, monkeypatch, tmp_path, compaction):
+    """The answer to a question resumes the turn in a new run, which finds the input by the turn.
+
+    The compaction ran in the run that asked. A summarising one leaves only
+    its own note in the model's view, which a resumed run took for the input:
+    the output format and the device locale were gone from the answer's request.
+    """
+    schema = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
+    ask = {"tool_calls": [{"id": "call_question", "name": "question", "arguments": {
+        "questions": [{"question": "只要代号吗？", "header": "范围", "options": [{"label": "只要代号"}]}]}}]}
+    answer = {"tool_calls": [{"id": "call_out", "name": "StructuredOutput", "arguments": {"code": "青鸟"}}]}
+    turn = {"user": "项目代号是什么？", "format": {"type": "json_schema", "schema": schema},
+            "origin_ref": {"device_locale": {"language": "en-US", "timezone": "Asia/Tokyo"}},
+            "replies": [ask, answer], "answers": [[["只要代号"]]]}
+    _, plain = await _answering_request(monkeypatch, tmp_path, turn, compaction=None)
+    _, resumed = await _answering_request(monkeypatch, tmp_path, turn, compaction=compaction)
+    assert "只要代号" in json.dumps(resumed["messages"], ensure_ascii=False)
+    assert plain.get("tool_choice") == "required" and "StructuredOutput" in _tools(plain)
+    assert resumed.get("tool_choice") == plain.get("tool_choice")
+    assert _tools(resumed) == _tools(plain)
+    assert "Asia/Tokyo" in _system(plain)
+    assert _system(resumed) == _system(plain)

@@ -1594,6 +1594,30 @@ async def get_messages(
     return _assemble(session_id, messages, all_parts)
 
 
+async def turn_opening_message(session_id: str, message_id: str, *, user_id: str) -> MessageWithParts | None:
+    """The message that opened the logical turn ``message_id`` belongs to, if another one did.
+
+    A compaction can fold that input out of the model's view. Its row stays,
+    and so do the turn's events: every message names its turn, and the turn's
+    first ``turn.started`` names the message that opened it.
+    """
+    from db.models.agent_event import AgentEvent
+    async with get_db_session(read_only=True) as db:
+        turn = select(AgentEvent.turn_id).where(
+            AgentEvent.session_id == session_id, AgentEvent.user_id == user_id,
+            AgentEvent.message_id == message_id, AgentEvent.turn_id.is_not(None),
+        ).order_by(AgentEvent.sequence).limit(1).scalar_subquery()
+        opened = await db.scalar(select(AgentEvent.message_id).where(
+            AgentEvent.session_id == session_id, AgentEvent.user_id == user_id,
+            AgentEvent.kind == "turn.started", AgentEvent.turn_id == turn,
+            AgentEvent.message_id.is_not(None),
+        ).order_by(AgentEvent.sequence).limit(1))
+    if opened is None or opened == message_id:
+        return None
+    found = await get_messages(session_id, user_id=user_id, message_id=opened)
+    return found[0] if found else None
+
+
 def _assemble(session_id: str, messages, parts) -> list[MessageWithParts]:
     """Attach each message's public part data, keeping both orders as given."""
     from session.event_append import strip_memory_text

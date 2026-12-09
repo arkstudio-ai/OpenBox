@@ -102,7 +102,7 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 python -c 'from core.config import get_config; from agent.model.llm import request_output_tokens; print(*[(m.id, request_output_tokens(m.id)) for m in get_config().models], sep="\n")'
 ```
 
-v2 审查修复（[修复计划](plans/v2-review-fixes.md)）随 v2 一起发布，另按下面几项准备。
+v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-review6-fixes.md)的修复计划）随 v2 一起发布，另按下面几项准备。
 
 - **迁移。** 相对 main，v2 多 9 个修订，`alembic upgrade head` 一次升到位：
   - `va719d3c82ef`、`im24a7c9e31f`、`cb24e8a7d319`、`fx07a3b562cd`，媒体计费；
@@ -116,7 +116,8 @@ v2 审查修复（[修复计划](plans/v2-review-fixes.md)）随 v2 一起发布
 - **客户端。**
   - 新 Web 随后端发布。
   - 权限审批改成提问卡片。新 App 上架前，旧 App 照样能按选项文字回答，只是看不到工具和范围。
-  - 被拒绝的重新生成和忽略返回 409。
+  - 被拒绝的重新生成和忽略返回 409。详情现在是 `{code: "TRANSCRIPT_CONFLICT", message}`，新 Web 和新 App 据此提示并重新加载记录，旧 App 照旧显示通用文案。撤销被新消息取代时返回 409 `REVERT_SUPERSEDED`。
+  - 第六次审查的 App 修复要等新 App 上架才生效，包括：发送时清空输入框（K1）、管理员试用模板（K2）、审核队列与用量卡片（K8–K11）、暂停卡片的倒计时（A3）。审批标题改成纯文本显示（A6）是安全修复，因为标题是模型写的 bash 命令。新 App 上架前，旧 App 仍按 Markdown 渲染它。
 - **平台插件。** 工具模块的旧路径 `tool.<旧名>` 已删除（[ADR-0003](decisions/0003-import-moved-modules-by-owner.md)）。在每台主机后端工作目录的 `.openbox/plugins/`、`.openbox/tools/`、`.openagent/tools/` 里查 `from tool.`、`import tool.`，按旧路径导入的改成所属包的路径，例如 `tool.tool` 改为 `tool.framework.tool`。漏改的插件加载失败并记警告，其余插件照常加载。
 - **发布时数两个数**，写进本页的发布记录：
   - gw2 上 `permission_rules` 里 `project_id IS NULL` 的规则数，以后是否清理以它为依据；

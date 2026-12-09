@@ -162,12 +162,19 @@ async def _learned_rows(user_id: str, workspace_id: str) -> list:
 
 
 async def _learned(user_id: str, workspace_id: str) -> tuple[str, ...]:
+    """The card's learned lines, each a ``TransientText`` naming the memory it was read from.
+
+    A prompt section built from them is marked the same way (assistant/profile.py), so a
+    request checkpoint records which memories it showed, never their text, and the text does
+    not outlive a memory the user removes (session/request_checkpoint.py).
+    """
+    from agent.extensions import TransientText
     items, used = [], 0
     for row in await _learned_rows(user_id, workspace_id):
         text = str((row.value or {}).get("summary") or "").strip()
         if not text or text in items or used + len(text) > LEARNED_CHARS:
             continue
-        items.append(text)
+        items.append(TransientText(text, (f"memory:{row.id}@{row.revision}",)))
         used += len(text)
     return tuple(items)
 

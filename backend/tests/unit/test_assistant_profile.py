@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import select, update
 
+from agent.extensions import TransientText
 from api import assistant as routes
 from assistant import followups, profile
 from assistant.policy import AssistantError
@@ -161,8 +162,8 @@ async def test_the_user_section_brings_how_they_like_to_be_helped_and_plans_that
     from session.session import create_assistant_message, create_user_message, save_part, set_message_reaction
     owner, _, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model")
-    await memories.create_note(user_id=owner, workspace_id=workspace, summary="用户希望先说结论再说原因",
-                               fact_key="personal.style.format")
+    style = await memories.create_note(user_id=owner, workspace_id=workspace, summary="用户希望先说结论再说原因",
+                                       fact_key="personal.style.format")
     # Learned before answer length became a setting: the setting holds that aspect now.
     await memories.create_note(user_id=owner, workspace_id=workspace, summary="用户嫌回答太长",
                                fact_key="personal.style.length")
@@ -187,6 +188,18 @@ async def test_the_user_section_brings_how_they_like_to_be_helped_and_plans_that
     assert shown["reactions"] == [{"reason": "too_long", "count": 2}, {"reason": "wrong", "count": 1}]
     assert "用户周六下午有陶艺课" in section and "杭州" not in section
     assert [memory_id for memory_id, _ in await followups.due(owner, workspace)] == [pottery]
+    # Read from memory, so a request checkpoint records these memories, never the section's text.
+    [learned] = shown["learned"]
+    assert isinstance(section, TransientText) and section.sources == (
+        f"memory:{style['id']}@{learned['revision']}", f"memory:{pottery}")
+    settings = await profile.settings_section(owner, workspace)
+    assert isinstance(settings, TransientText) and settings.sources == (f"memory:{style['id']}@{learned['revision']}",)
+
+
+async def test_a_section_without_learned_lines_or_plans_is_stored_as_text():
+    owner, _, workspace = await accounts()
+    for section in (await profile.user_section(owner, workspace), await profile.settings_section(owner, workspace)):
+        assert section.startswith("# This user") and not isinstance(section, TransientText)
 
 
 async def test_a_call_offers_each_plan_once_and_carries_the_users_settings(monkeypatch):

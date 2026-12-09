@@ -127,6 +127,39 @@ async def test_recalled_memory_is_cited_by_digest_and_sources_and_never_stored(s
     assert all("回忆标记" not in json.loads(body) for body in await _stored_bodies())
 
 
+LEARNED = "Prefers answers that start with LEARNED-STYLE-7f3a"
+
+
+async def test_the_learned_style_card_is_cited_by_its_memories_and_never_stored(state, monkeypatch, tmp_path):
+    """The account settings of a build chat carry the learned style lines, read from memory (assistant/style.py).
+
+    Like recall, the request records the section's digest and those memories, never its text, so the
+    text does not outlive the memory in ``model_request_contents``.
+    """
+    from types import SimpleNamespace
+
+    from assistant import style
+
+    async def learned_rows(user_id, workspace_id):
+        return [SimpleNamespace(id="m9", revision=2, fact_key="personal.style.format", value={"summary": LEARNED})]
+
+    monkeypatch.setattr(style, "_learned_rows", learned_rows)
+    dispatched = _capture_dispatched(monkeypatch)
+    await harness.run_case(harness.load_case("text_only"), monkeypatch, tmp_path / "workdir")
+
+    checkpoints = await _checkpoints()
+    assert len(checkpoints) == len(dispatched) > 0
+    for payload, sent in zip(checkpoints, dispatched):
+        [index] = [index for index, part in enumerate(sent["system"]) if LEARNED in part]
+        assert payload["system"][index] == {"digest": content_digest(sent["system"][index]), "transient": True,
+                                            "sources": ["memory:m9@2"]}
+        assert "LEARNED-STYLE" not in json.dumps(payload)
+        rebuilt = await reconstruct_model_request(harness.SESSION, payload["request_id"], user_id=harness.USER,
+                                                  transient=[sent["system"][index]])
+        assert rebuilt.exact and rebuilt.system == sent["system"]
+    assert not [body for body in await _stored_bodies() if "LEARNED-STYLE" in body]
+
+
 GUIDE = "---\nname: guide\ndescription: A guide.\n---\n# Guide\n\nSELECTED_GUIDE_BODY\n"
 
 

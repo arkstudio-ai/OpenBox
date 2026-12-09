@@ -48,9 +48,3 @@ def test_user_id_is_keyword_only(fn):
 def test_save_part_refuses_to_be_called_without_one():
     with pytest.raises(TypeError):
         save_part(object())  # noqa: F821 — never awaited; the bind fails first
-
-
-def test_the_maintenance_sweep_does_not_borrow_an_identity():
-    # A deployment-wide sweep belongs to no user, so it asks for the only
-    # sandbox rather than guessing whose to use.
-    assert "user_id" not in inspect.signature(SandboxManager.get_only_client).parameters

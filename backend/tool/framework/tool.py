@@ -160,13 +160,13 @@ class ToolContext:
 
     @property
     def files(self):
-        """The call's file system (agent.execution_space.FileSystem); ``sandbox`` unless a plugin chose another."""
+        """The call's file system: the provider's narrow ``FileSystem``, or ``sandbox`` without a provider."""
         from agent.execution_space import files_of
         return files_of(self)
 
     @property
     def processes(self):
-        """The call's process runner (agent.execution_space.ProcessRunner); ``sandbox`` unless a plugin chose another."""
+        """The call's process runner: the provider's narrow ``ProcessRunner``, or ``sandbox`` without a provider."""
         from agent.execution_space import processes_of
         return processes_of(self)
 
@@ -455,7 +455,9 @@ def define_tool(
         staged = claim_staged_call(ctx)
         if getattr(ctx, "sandbox_error", None) and needs_sandbox(sandbox_required, args):
             service = getattr(ctx, execution_service) if execution_service else None
-            if service is None or service is ctx.sandbox:
+            # The unavailable sandbox, wrapped or not; a space a plugin chose instead still serves.
+            from agent.execution_space import space_of
+            if service is None or space_of(service) is ctx.sandbox:
                 return ToolResult(
                     title="Sandbox unavailable",
                     output=ctx.sandbox_error["detail"],

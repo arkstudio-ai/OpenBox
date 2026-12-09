@@ -284,9 +284,12 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
 
     processes = ctx.processes
     browser_note = ""
-    # Prepare only the desktop on which this command will actually execute.
-    if (_BROWSER_COMMAND.match(args.command) and processes is ctx.sandbox
-            and callable(getattr(processes, "desktop_lease", None))):
+    # Prepare only the desktop on which this command will actually execute:
+    # the runner must run on the call's sandbox (agent.execution_space.space_of),
+    # whose own client the browser preparation drives.
+    from agent.execution_space import space_of
+    if (_BROWSER_COMMAND.match(args.command) and space_of(processes) is ctx.sandbox
+            and callable(getattr(ctx.sandbox, "desktop_lease", None))):
         from agent.driver import LeaseLostError
         from question.runtime import RunRevoked
         from sandbox.browser import ensure_browser
@@ -296,7 +299,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
         await ctx.assert_run_current()
         try:
             preference = await get_browser_mode(ctx.user_id)
-            state = await ensure_browser(processes, ctx.session_id, relay_mode(preference))
+            state = await ensure_browser(ctx.sandbox, ctx.session_id, relay_mode(preference))
         except (LeaseLostError, RunRevoked):
             raise
         except Exception as exc:

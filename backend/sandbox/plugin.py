@@ -5,7 +5,8 @@ The tool hook that fences every sandbox request a tool body makes
 ``tool.around`` the body, as ``define_tool`` called it before; the execution
 space provider (``SandboxExecutionSpace``: opening a run's space, reading its
 refusals, preparing the session directory, releasing the managed cache,
-delivering attachments and releasing a deleted session); the effect adapters of the desktop requests it sends; the evidence
+delivering attachments and releasing a deleted session, and handing tools
+the client only as a narrow file system and process runner); the effect adapters of the desktop requests it sends; the evidence
 kind its runtime operations append; and the system prompt's sections about
 the workspace (sandbox/prompt.py). Its lifecycle reconciles the provider,
 starts the desktop activation sweep and Wuying's fleet patrol, and releases
@@ -16,6 +17,8 @@ function runs with the same arguments and a test that patches it still
 reaches it.
 """
 from __future__ import annotations
+
+from agent.execution_space import SpaceFiles, SpaceProcesses
 
 #: The resource scope is the outermost ``tool.around``: the assistant's turn
 #: deadline (assistant.plugin.TURN_DEADLINE_ORDER) runs inside it.
@@ -44,6 +47,24 @@ class DesktopAssigning(Exception):
     def __init__(self, state: str):
         super().__init__(state)
         self.state = state
+
+
+class SandboxFiles(SpaceFiles):
+    """The sandbox client's file system: ``FileSystem``, plus the fences its reads cross on a desktop.
+
+    The permission probe (``agent.execution_space.PermissionPathProbe``) and a
+    read's instruction loading (session/instruction.py) run on the client
+    itself, which hands itself to sandbox.resource_operation's fence. Nothing
+    else of the client is reachable.
+    """
+
+    __slots__ = ()
+
+    async def resolve_permission_paths(self, ctx, tool_id, args, targets):
+        return await self._space.resolve_permission_paths(ctx, tool_id, args, targets)
+
+    async def load_read_instructions(self, ctx, candidates, load):
+        return await self._space.load_read_instructions(ctx, candidates, load)
 
 
 class SandboxExecutionSpace:
@@ -109,10 +130,16 @@ class SandboxExecutionSpace:
         await sandbox_manager.release(session_id, user_id=user_id)
 
     def files(self, ctx):
-        return ctx.sandbox
+        """The run's sandbox as ``FileSystem`` only; the client's own adds the fences its probes cross."""
+        from sandbox.client import SandboxClient
+        client = ctx.sandbox
+        if client is None:
+            return None
+        return SandboxFiles(client) if isinstance(client, SandboxClient) else SpaceFiles(client)
 
     def processes(self, ctx):
-        return ctx.sandbox
+        """The run's sandbox as ``ProcessRunner`` only."""
+        return None if ctx.sandbox is None else SpaceProcesses(ctx.sandbox)
 
     def kind(self, ctx) -> str:
         """A client bound to a user's own cloud desktop, or the provider's sandbox.

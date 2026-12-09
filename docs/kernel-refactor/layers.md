@@ -44,7 +44,7 @@
 | `tool.framework.tool` | 全部公开名字 |
 | `tool.framework.registry` | 全部公开名字 |
 | `tool.framework.permission_subjects` | 全部公开名字 |
-| `agent.execution_space` | `PathTarget`、`SpaceRefusal`、`AssetDeliveryError` |
+| `agent.execution_space` | `PathTarget`、`SpaceRefusal`、`AssetDeliveryError`、`SpaceFiles`、`SpaceProcesses`、`space_of` |
 | `agent.effect_ledger` | 全部公开名字 |
 | `session.session` | `Session`、`create_session`、`get_session`、`get_session_in_workspace`、`list_sessions`、`search_sessions`、`get_messages`、`get_message_window`、`MessageWindow`、`HistoryCursorGone`、`project_id_for`、`plan_path`、`plan_path_for` |
 | `question.runtime` | `RunRevoked`、`assert_current`、`after_commit` |

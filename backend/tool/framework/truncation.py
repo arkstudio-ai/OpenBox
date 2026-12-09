@@ -349,7 +349,10 @@ async def _prune_overflow(ctx, files, directory: str) -> None:
         processes = ctx.processes
     except Exception:
         return
-    if processes is not files or getattr(processes, "execute", None) is None:
+    # The deletion runs as commands: only where the listing was made, the same
+    # space behind both services (agent.execution_space.space_of).
+    from agent.execution_space import space_of
+    if space_of(processes) is not space_of(files) or getattr(processes, "execute", None) is None:
         return
     try:
         complete = await asyncio.wait_for(_delete_expired_overflow(files, processes, directory),
@@ -426,7 +429,8 @@ def _overflow_files(ctx):
         files = ctx.files
     except Exception:
         return None
-    if getattr(ctx, "sandbox_error", None) and files is ctx.sandbox:
+    from agent.execution_space import space_of
+    if getattr(ctx, "sandbox_error", None) and space_of(files) is ctx.sandbox:
         return None
     return files if getattr(files, "write_file", None) is not None else None
 

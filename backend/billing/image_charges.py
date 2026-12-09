@@ -20,14 +20,18 @@ FINAL_OUTPUTS = ("ready", "rejected", "manual_review")
 
 
 async def in_flight(db, *, since=None, workspace_id=None, session_id=None):
-    """Credits held for unsettled image calls since ``since``.
+    """Credits held for unsettled image calls since ``since``: the workspace's room, or one session's cap.
 
     Like an unsettled video job, a hold stops counting after ``HOLD_WINDOW``
     in every budget; ``ImageChargeRecovery`` then settles it from what was delivered.
+    The workspace also holds its held provider calls (``media.hold_call``). A
+    session's cap does not: they settle as kinds the cap never counts
+    (``credit_cap.MEDIA_KINDS``), so held they are not in flight for it either.
     """
     recent = datetime.now(timezone.utc) - media.HOLD_WINDOW
     since = recent if since is None else max(since, recent)
-    scope = Reservation.workspace_id == workspace_id if workspace_id is not None else Reservation.session_id == session_id
+    scope = (Reservation.workspace_id == workspace_id if workspace_id is not None else
+             (Reservation.session_id == session_id) & Reservation.key.not_like(f"{media.HELD_PREFIX}%"))
     query = select(Reservation.credits_per_cny, func.sum(Reservation.credits)).where(
         scope, Reservation.credits.is_not(None), Reservation.created_at >= since).group_by(Reservation.credits_per_cny)
     rows = await db.execute(query)

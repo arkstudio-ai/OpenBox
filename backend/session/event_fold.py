@@ -281,6 +281,8 @@ _PART_EVENT_KINDS = frozenset({
     "tool.result",
 })
 _MODEL_SEED_KINDS = frozenset({"surface.seed", "surface.model_seed", "surface.model_import"})
+#: The seeds whose model versions ``event_append._model_seed_markers`` reads.
+_SEED_MARKER_KINDS = frozenset({"surface.seed", "surface.model_seed"})
 # Lifecycle and provenance records are immutable evidence only.  A
 # compaction replacement describes which projected Surface range its
 # summary shadows, while the compatible SQL Surface continues to keep
@@ -428,7 +430,7 @@ class EventFold:
         "known_message_ids", "unknown_replay_ids", "excluded_message_ids",
         "model_error", "turns_by_run", "turn_refs", "last_turn_ref",
         "last_started_ref", "first_turn_sequence", "parent_turn_refs",
-        "last_turn_event", "last_removal_event_id", "shared",
+        "last_turn_event", "last_removal_event_id", "shared", "seed_markers",
         "_surface", "_projected", "_replayed",
     )
 
@@ -469,6 +471,9 @@ class EventFold:
         self.last_turn_event: dict[str, tuple[int, bool]] = {}
         self.last_removal_event_id: str | None = None
         self.shared = False
+        # The stored model versions of the first two seed events, as the
+        # seed probe reads them (event_append._model_seed_markers).
+        self.seed_markers: tuple[Any, ...] = ()
         # Caches of model_surface (see there); never part of the fold's state.
         self._surface: CanonicalModelSurface | None = None
         self._projected: dict[str, _ProjectedMessage] = {}
@@ -515,6 +520,7 @@ class EventFold:
         copy.last_turn_event = dict(self.last_turn_event)
         copy.last_removal_event_id = self.last_removal_event_id
         copy.shared = False
+        copy.seed_markers = self.seed_markers
         # Shared, not copied: model_surface replaces a fold's caches whole.
         copy._surface = None
         copy._projected = self._projected
@@ -546,6 +552,9 @@ class EventFold:
         payload = _current_format("event", kind, stored)
         if payload is None:
             raise AgentEventProjectionError("unsupported Agent event payload version")
+        if kind in _SEED_MARKER_KINDS and len(self.seed_markers) < 2:
+            model = stored.get("model") if isinstance(stored, Mapping) else None
+            self.seed_markers += (model.get("version") if isinstance(model, Mapping) else None,)
         state_bytes = None
         if self.model:
             # Hash before the public fold takes ownership of payload objects. The

@@ -108,9 +108,18 @@ async def require_runnable_locked(db, session, *, lock=False, resume_command_id=
 async def task_hold(session_id, user_id):
     if not session_id or not user_id:
         return None
-    async with get_db_session() as db:
-        session = await db.scalar(select(Session).where(Session.id == session_id, Session.user_id == user_id))
-        return await held_task_locked(db, session) if session is not None else None
+    async with get_db_session(read_only=True) as db:
+        # The Session and the Task it executes in one read: most Sessions run
+        # none and have no parent, and held_task_locked would find no hold.
+        row = (await db.execute(select(Session, AssistantTask.id).outerjoin(
+            AssistantTask, AssistantTask.execution_session_id == Session.id).where(
+            Session.id == session_id, Session.user_id == user_id))).first()
+        if row is None:
+            return None
+        session, task_id = row
+        if task_id is None and not session.parent_id and not session.is_deleted:
+            return None
+        return await held_task_locked(db, session)
 
 
 async def observe_task_hold(session_id, user_id):

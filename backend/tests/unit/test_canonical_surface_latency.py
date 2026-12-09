@@ -269,3 +269,23 @@ async def test_the_run_cleanup_prunes_from_the_surface_it_read_when_it_wrote_not
     with history_reads() as reads:
         await loop._post_loop_cleanup(run)
     assert len(reads) == 1 and pruned[0] is not None
+
+
+async def test_a_seeded_log_is_repaired_and_read_without_the_seed_probe(state):
+    """The fold carries the seed markers the probe reads, so a seeded log needs no probe."""
+    await closed_turn("Seed already exists")
+    probes = []
+
+    def count(_conn, _cursor, statement, _parameters, _context, _executemany):
+        sql = " ".join(statement.lower().split())
+        if "agent_events.kind in" in sql and " limit " in sql:
+            probes.append(sql)
+    engine = database._engine.sync_engine
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        await repair_canonical_tail("s1", user_id="u1")
+        surface = await load_canonical_model_surface("s1", user_id="u1")
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert probes == []
+    assert surface.messages[-1].parts[0].text == "Answer Seed already exists"

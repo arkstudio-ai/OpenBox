@@ -156,7 +156,7 @@ from models.message import (
     StepStartPart, RetryPart,
 )
 from session.session import (
-    get_session, update_session, set_session_status,
+    get_session, update_session,
     create_assistant_message, update_message_info, save_part, get_messages,
 )
 from snapshot import snapshot
@@ -635,14 +635,8 @@ async def _start_run(r: _Run) -> bool:
         await load_persisted_rules(r.user_id)
     except Exception as e:
         log.debug(f"Could not load persisted permissions: {e}")
-
-    await set_session_status(
-        r.session_id,
-        SessionStatus.BUSY,
-        user_id=r.user_id,
-        generation=r.lease.generation,
-        run_fence=r.run_fence,
-    )
+    # The Session already shows "busy": the admission (question.runtime.start_run)
+    # wrote it with the run's turn and published it with the run's generation.
 
     latency_phase("runtime_acquire")
     from agent.effect_ledger import EffectLedgerError

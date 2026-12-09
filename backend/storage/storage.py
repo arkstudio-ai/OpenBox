@@ -42,7 +42,7 @@ async def _db_read(key: list[str]) -> Any | None:
     from db.base import get_db_session
     from sqlalchemy import text
     db_key = "/".join(key)
-    async with get_db_session() as session:
+    async with get_db_session(read_only=True) as session:
         result = await session.execute(
             text("SELECT value FROM kv_store WHERE key = :key"),
             {"key": db_key},

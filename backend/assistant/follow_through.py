@@ -234,7 +234,7 @@ async def unverified_publication(ctx, message_ids):
     from sqlalchemy import select
     from db.base import get_db_session
     from db.models.part import Part
-    async with get_db_session() as db:
+    async with get_db_session(read_only=True) as db:
         parts = list(await db.scalars(select(Part.data).where(Part.session_id == ctx.session_id,
             Part.user_id == ctx.user_id, Part.type == "tool", Part.message_id.in_(message_ids))
             .order_by(Part.created_at, Part.id)))

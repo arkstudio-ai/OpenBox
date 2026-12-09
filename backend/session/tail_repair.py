@@ -32,6 +32,7 @@ from session import transcript_writer
 from session.event_append import (
     append_agent_event_locked,
     ensure_model_seed_locked,
+    model_seed_folded,
     prepare_agent_event_write,
 )
 from session.event_fold import AgentEventProjectionError, EventFold, RunFence
@@ -179,8 +180,15 @@ async def repair_canonical_tail(
         session_row = await prepare_agent_event_write(
             db, session_id=session_id, user_id=user_id, run_fence=run_fence,
         )
-        await ensure_model_seed_locked(db, session_row)
-        return await repair_canonical_tail_locked(db, session_row, run_fence=run_fence)
+        # The fold carries the seed markers, so a seeded log needs no probe.
+        try:
+            fold = await load_event_fold_locked(db, session_row)
+        except AgentEventProjectionError:
+            fold = None
+        if fold is None or not model_seed_folded(db, session_row, fold):
+            await ensure_model_seed_locked(db, session_row)
+            fold = None
+        return await repair_canonical_tail_locked(db, session_row, run_fence=run_fence, fold=fold)
 
 
 async def repair_canonical_tail_locked(
@@ -190,14 +198,17 @@ async def repair_canonical_tail_locked(
     run_fence: RunFence | None,
     target_user_message_id: str | None = None,
     allow_unanchored_assistant: bool = False,
+    fold: EventFold | None = None,
 ) -> CanonicalTailRepair:
     """Conservatively close an old open tail before model context is served.
 
     The transaction is authorized by the current/maintenance fence, while
     appended lifecycle events retain the interrupted run's logical identity.
     An exact currently-active generation is never repaired underneath itself.
+    ``fold`` is the log this transaction already read, if any.
     """
-    fold = await load_event_fold_locked(db, session_row)
+    if fold is None:
+        fold = await load_event_fold_locked(db, session_row)
     return await _repair_projected_tail_locked(
         db,
         session_row,

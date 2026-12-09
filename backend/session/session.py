@@ -367,7 +367,7 @@ async def get_session(
     workspace_id: str | None = None,
 ) -> Session | None:
     """Get a session by ID (user_id required for ownership check)."""
-    async with get_db_session() as db:
+    async with get_db_session(read_only=True) as db:
         conditions = [
             SessionORM.id == session_id,
             SessionORM.user_id == user_id,

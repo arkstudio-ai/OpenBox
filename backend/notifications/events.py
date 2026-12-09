@@ -46,7 +46,7 @@ async def emit(db, *, user_id, workspace_id, kind, event_key, name="", session_i
     return await enqueue_notification(db, user_id=user_id, workspace_id=workspace_id,
         session_id=session_id, action_id=action_id, event_key=event_key, kind=kind,
         title=title, body=body, notification_id=inbox.id,
-        guard=guard, ttl_seconds=ttl_seconds)
+        guard=guard, ttl_seconds=ttl_seconds, recipient_checked=True)
 
 
 #: A video job in one of these states has nothing left to deliver to the chat.

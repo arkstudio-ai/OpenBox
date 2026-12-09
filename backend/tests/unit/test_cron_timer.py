@@ -80,7 +80,8 @@ async def _insert_job(**overrides) -> str:
         updated_at=now,
     )
     fields.update(overrides)
-    await _member(fields["user_id"], fields["workspace_id"])
+    if fields["workspace_id"] is not None:
+        await _member(fields["user_id"], fields["workspace_id"])
     async with get_db_session() as db:
         db.add(CronJob(**fields))
     return job_id

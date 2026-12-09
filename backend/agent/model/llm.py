@@ -7,8 +7,7 @@ admits the call and the facade settles it exactly once) and its capture.
 ``_stream_litellm_direct`` and ``_stream_responses_api`` resolve one request
 (credentials, the model's profile, reasoning parameters, the output
 allowance) into a ``ModelRequest`` and hand it to the adapter of the profile's
-``channel``: one registered with ``KernelExtensions.add_model_adapter``, else
-the built-in ``agent.model.chat`` (``litellm``: Chat Completions via LiteLLM)
+``channel``: ``agent.model.chat`` (``litellm``: Chat Completions via LiteLLM)
 or ``agent.model.responses`` (``responses``: the OpenAI Responses API). The
 interface and the logic both adapters share are in ``agent.model.adapter``;
 what a model can do is its profile (``agent.model.profile``).
@@ -70,7 +69,7 @@ from agent.model.responses import (  # noqa: F401 - re-exported
     responses_event_error,
     unified_channel_rules_for,
 )
-from agent.extensions import model_adapter, start_model_meter
+from agent.extensions import start_model_meter
 from agent.model.usage import normalize_usage
 from agent.recording import active_request, bind_model_billing, capture_billing
 from tool.framework.tool import ToolContext, ToolInfo
@@ -754,15 +753,15 @@ def _model_request(
     )
 
 
-#: The adapters of the two built-in channels.
-_BUILTIN_ADAPTERS = {CHAT_COMPLETIONS.channel: CHAT_COMPLETIONS, RESPONSES.channel: RESPONSES}
+#: The adapters of the two channels.
+_ADAPTERS = {CHAT_COMPLETIONS.channel: CHAT_COMPLETIONS, RESPONSES.channel: RESPONSES}
 
 
 def _adapter_for(channel: str):
-    """The adapter that sends a request on ``channel``: the registered one, else the built-in one."""
-    adapter = model_adapter(channel) or _BUILTIN_ADAPTERS.get(channel)
+    """The adapter that sends a request on ``channel``."""
+    adapter = _ADAPTERS.get(channel)
     if adapter is None:
-        raise ValueError(f"no model adapter serves channel {channel!r} (KernelExtensions.add_model_adapter)")
+        raise ValueError(f"no model adapter serves channel {channel!r}")
     return adapter
 
 

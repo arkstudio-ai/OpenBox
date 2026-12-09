@@ -29,8 +29,10 @@ def test_registered_interfaces_and_phase_state_stay_bounded():
     # imported from the sandbox (重构 20). The kernel imports no sandbox module.
     # 30 / 170: tool approvals became question cards of kind ``approval``, so ApprovalInteraction
     # and its six members went with the assistant's own approval store (durable-approvals.md, D1).
-    assert len(interfaces) <= 30
-    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 170
+    # 29 / 169: the model adapter registration went; no plugin registered a channel, so the two
+    # built-in adapters are the only ones (agent/model/llm.py).
+    assert len(interfaces) <= 29
+    assert sum(len(i.methods) + len(i.optional) for i in interfaces.values()) <= 169
     for interface in interfaces.values():
         protocol = getattr(contracts, interface.protocol, None)
         if protocol is None:  # Structural ports declared outside this module.

@@ -498,8 +498,9 @@ def edition_instruction(form: dict, action: str) -> str:
         provider_direction = ""
         if model == COMFYUI_H3:
             provider_direction = "读取 minimax-h3 Skill 的 ComfyUI 说明；锁版宣传镜头使用 h3_profile=poster。"
-        elif model == JUSUANHUB_H3:
-            provider_direction = "本次走星海云 H3 云端 API。按 minimax-h3 的云端说明和 video_generate(models) 的星海云参数提交。"
+        elif model in CLOUD_H3:
+            provider = "星海云" if model == JUSUANHUB_H3 else "秘塔"
+            provider_direction = f"本次走{provider} H3 云端 API。按 minimax-h3 的云端说明和 video_generate(models) 的{provider}参数提交。"
         operation = (
             "用当前选定的视频模型和参数，把用户确认的剧本拍成完整广告。" + reference +
             "按需要使用图像生成、视频参考、首尾帧或原生对白，让角色和商品保持连续。"

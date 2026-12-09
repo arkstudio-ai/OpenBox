@@ -15,14 +15,17 @@ from assistant.policy import AssistantError
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.assistant import AssistantCommand, AssistantTask
+from db.models.part import Part
 from db.models.permission import PermissionRule
-from db.models.question import QuestionCheckpoint
+from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
 from models.message import ToolPartData
 from permission import permission as permissions
 from permission.permission import Rule
 from question import approvals, question as q, runtime
+from question.continuation import apply_answers
 from session.session import create_assistant_message, save_part
+from tests.support import runs
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
 from tests.unit.test_assistant_steering import running
 from tool.tool import ToolContext
@@ -116,6 +119,83 @@ async def test_the_assistant_cannot_answer_an_approval_card(call):
                       source_ref={"kind": "assistant", "session_id": call.scope["main_id"]})
     waiting.cancel()
     await asyncio.gather(waiting, return_exceptions=True)
+
+
+# -- The run dies (durable-approvals.md, 运行死了) ----------------------------------------
+# Recovery is the real one: the Driver lease lapses, ``recover_expired`` repairs the turn and
+# parks the card (its countdown goes), and the continuation worker's ``apply_answers`` applies it.
+
+
+async def die(call, waiting):
+    """The run's process is gone: its waiter stops, nothing of it writes again, and its lease lapses."""
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+    runtime.current_run.set(None)
+    await call.lease.stop_monitor()
+    await runs.expire_lease(call.lease.session_id)
+
+
+async def outcome(call, request_id):
+    async with get_db_session() as db:
+        row = await db.get(QuestionCheckpoint, request_id)
+        session = await db.get(Session, call.lease.session_id)
+        execution = await db.get(SessionExecution, call.lease.session_id)
+        command = await db.scalar(select(AssistantCommand).where(AssistantCommand.target_id == request_id))
+        part = await db.get(Part, call.part.id)
+    return SimpleNamespace(card=(row.status, row.applied), grant=row.continuation.get("grant"),
+                           deadline=(row.continuation["live_deadline"], row.questions[0]["detail"]["live_deadline"]),
+                           session=session.status, resume_error=execution.resume_error,
+                           command=(command.state, command.receipt.get("error_code")),
+                           part=(part.data["status"], part.data.get("title")))
+
+
+def allowed(state):
+    """The call got "allowed, not executed yet" and keeps a one-use grant; the Task's decision applied."""
+    assert state.card == ("answered", True)
+    assert state.command == ("applied", None)
+    assert state.part == ("completed", approvals.ALLOWED_TITLE)
+    assert state.grant["consumed_by"] is None and state.grant["input"] == ARGS
+    assert state.session != "error" and state.resume_error is None
+
+
+async def test_an_answer_given_while_the_run_is_dead_applies_after_recovery(call):
+    """The person answers the card they still see (countdown and all) before recovery parks it."""
+    waiting = authorize(call)
+    request = await card(call, waiting)
+    await die(call, waiting)
+    await q.reply(request.id, [["允许一次"]], call.lease.user_id, **on_card(request))
+    await runs.recover_expired()
+    parked = await outcome(call, request.id)
+    # Parking took the countdown away; it did not change what the person decided on.
+    assert (parked.card, parked.deadline, parked.command) == (("answered", False), (None, None), ("accepted", None))
+    assert (await q.get_request(request.id, call.lease.user_id)).assistant == request.assistant
+    assert await apply_answers(call.lease.session_id, call.lease.user_id) is not None
+    allowed(await outcome(call, request.id))
+
+
+async def test_an_answer_given_live_applies_after_the_run_lost_its_lease(call, monkeypatch):
+    """The answer lands in another worker (no local wake) and the waiter stalls past its lease."""
+    monkeypatch.setattr(approvals, "POLL_SECONDS", 5)
+
+    class NoLocalWake(dict):
+        def get(self, *_args):
+            return None
+
+    monkeypatch.setattr(approvals, "_wakers", NoLocalWake())
+    waiting = authorize(call)
+    request = await card(call, waiting)
+    await q.reply(request.id, [["允许一次"]], call.lease.user_id, **on_card(request))
+    runtime.current_run.set(None)
+    await call.lease.stop_monitor()
+    await runs.expire_lease(call.lease.session_id)
+    await runs.recover_expired()
+    # The stalled waiter wakes after recovery took the session: its fences fail and the answer waits.
+    dict.__getitem__(approvals._wakers, request.id).set()
+    with pytest.raises(runtime.RunRevoked):
+        await waiting
+    assert (await outcome(call, request.id)).card == ("answered", False)
+    assert await apply_answers(call.lease.session_id, call.lease.user_id) is not None
+    allowed(await outcome(call, request.id))
 
 
 async def test_permission_requests_of_the_previous_release_are_closed_once(call, monkeypatch):

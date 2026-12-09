@@ -348,8 +348,6 @@ async def _park_locked(db, session, row) -> None:
         row.questions = questions
         row.continuation = {**row.continuation, "live_deadline": None}
         row.updated_at = runtime.now()
-        # A product's binding hashes the card it shows (AssistantQuestions.deadline_changed).
-        ext.question_deadline_changed(row)
     part = await db.get(Part, row.part_id) if row.part_id else None
     if part is None or part.session_id != session.id:
         return

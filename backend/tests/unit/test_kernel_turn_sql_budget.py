@@ -73,11 +73,23 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # no longer marks progress on the execution row as well. Lowered 2026-12-09
 # by one commit per model request: the context bar's refresh reads and writes
 # the token counters in one transaction (it lost tokens added in between).
+# Lowered 2026-12-09 by the lease checks that repeated a fence with no work in
+# between, each its own transaction: 7 statements and 7 commits on a text turn,
+# 14 and 14 on a tool turn (docs/plans/v2-review6-fixes.md, P1). Lowered
+# 2026-12-09 by 3 statements per run, no commit: the prune at the run's end
+# uses the surface the card cleanup read when it wrote nothing (P3). Lowered
+# 2026-12-09 by 14 statements and 10 commits on a text turn, 20 and 15 on a
+# tool turn (P6): surface reads and tail repairs take the seed markers from
+# the fold instead of probing, _start_run no longer rewrites the "busy" its
+# admission wrote, a run-end notice checks its recipient once, a Task hold
+# reads a Session without a Task in one statement, and plain reads (the
+# Session, kv_store, the next-step Inbox check, the publication check, the
+# Task hold) release their snapshot without a commit.
 BUDGET = {
-    ("baseline", "text"): (184, 45),
-    ("baseline", "tool"): (291, 79),
-    ("production", "text"): (223, 53),
-    ("production", "tool"): (331, 88),
+    ("baseline", "text"): (160, 28),
+    ("baseline", "tool"): (254, 50),
+    ("production", "text"): (199, 36),
+    ("production", "tool"): (294, 59),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

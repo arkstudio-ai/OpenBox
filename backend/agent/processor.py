@@ -1058,7 +1058,10 @@ async def _validate_tool_calls(s: _Step) -> None:
     # Validate the complete batch before entering any executor.  A reused
     # provider call id with different payloads is ambiguous on replay; if
     # even one exists, fail the whole batch closed rather than allowing a
-    # safe-looking prefix of calls to cause side effects.
+    # safe-looking prefix of calls to cause side effects. A reply without
+    # calls has nothing to fence here: _finish_response fences its end.
+    if not s.pending_tool_calls:
+        return
     await _assert_current(s)
     original_tool_calls = s.pending_tool_calls
     s.pending_tool_calls, duplicate_indexes, has_call_id_conflict = (
@@ -1184,12 +1187,13 @@ async def _run_tool_calls(s: _Step) -> None:
         await s.before_tools()
     s.ctx.message_id = s.assistant_info.id
 
+    # Every call ends in its fenced commit (_commit_tool_call), and the step
+    # ends in _finish_response's fence: no check of its own follows the batch.
     await run_ordered_tool_calls(
         [_scheduled_call(s, tc_event) for tc_event in s.pending_tool_calls],
         s.abort,
         body_timeout_seconds=s.tool_body_timeout_seconds,
     )
-    await _assert_current(s)
 
 
 def _part_for_call(
@@ -1286,10 +1290,12 @@ async def _prepare_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> 
 
 
 async def _resolve_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict) -> _ToolCallOutcome | None:
-    """Open the call's card and trace; refuse a malformed, waiting or unmaterialized call."""
+    """Open the call's card and trace; refuse a malformed, waiting or unmaterialized call.
+
+    The card's save is fenced; a refusal returned before it is fenced by its commit.
+    """
     from agent import recording
     from agent.recording import record as record_trace
-    await _assert_current(s)
     tool_name = tc_event["tool"]
     tool_args = tc_event["args"]
     canonical_tool_id = state.canonical_id
@@ -1490,7 +1496,7 @@ def _tool_call_body(s: _Step, state: _ToolCallSlot, tc_event: dict):
     hook_prepared = state.hook_prepared
     if hook_prepared is not None:
         async def staged_body() -> _ToolCallOutcome:
-            await _assert_current(s)
+            # dispatch_execute checks the lease and the turn at the dispatch boundary.
             from question.question import QuestionSuspended
             try:
                 hook_outcome = await s.hooks.dispatch_execute(hook_prepared)
@@ -1605,9 +1611,12 @@ async def _time_out_tool_call(s: _Step, state: _ToolCallSlot, tc_event: dict, ti
 
 
 async def _commit_tool_call(s: _Step, state: _ToolCallSlot, outcome: _ToolCallOutcome) -> None:
-    """Commit one call's result in model order: ToolPart, agent switch, finish reason."""
+    """Commit one call's result in model order: ToolPart, agent switch, finish reason.
+
+    The ToolPart's save is the commit's fence; ``finalize_execute`` checks
+    the lease before it publishes a body's terminal event.
+    """
     from agent.recording import record as record_trace
-    await _assert_current(s)
     result = outcome.direct_result
     if result is not None and result.metadata.get("waiting_input"):
         s.finish_reason = "waiting_input"
@@ -1619,7 +1628,6 @@ async def _commit_tool_call(s: _Step, state: _ToolCallSlot, outcome: _ToolCallOu
             outcome.hook_prepared,
             outcome.hook_outcome,
         )
-        await _assert_current(s)
 
     if state.hook_prepared is None and result is None:
         await record_trace("tool.finished", {"tool": outcome.tool_part.tool,
@@ -1788,8 +1796,9 @@ async def _finish_response(s: _Step) -> StepResult:
 
     with recording.bind(recording.context_of(s.ctx)):
         await save_parts(parts, user_id=s.user_id, run_fence=s.run_fence)
-
-    await _assert_current(s)
+    if not parts or s.run_fence is None:
+        # The step ends fenced: a saved reply was its fence, otherwise this check.
+        await _assert_current(s)
     return StepResult(
         outcome=StepOutcome.COMPACT if s.finish_reason == "compact" else StepOutcome.CONTINUE,
         finish_reason=s.finish_reason,

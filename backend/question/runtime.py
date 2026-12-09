@@ -576,6 +576,15 @@ async def turn_closed_locked(db, execution: SessionExecution, *, own_run: bool =
     return await driver_hold_locked(db, execution.session_id) is None
 
 
+async def _lease_held_locked(db, driver_lease) -> None:
+    """Refuse with ``LeaseLostError`` unless ``driver_lease`` is still live; the caller holds the Session lock."""
+    from agent.driver import assert_run_fence_locked
+    await assert_run_fence_locked(
+        db, (driver_lease.session_id, driver_lease.run_id, driver_lease.generation),
+        user_id=driver_lease.user_id, session_locked=True,
+    )
+
+
 async def start_run(session_id: str, user_id: str, *, driver_lease,
                     expected_generation: int | None = None) -> RunTicket | None:
     """Admit ``driver_lease``'s run to the session's current turn, or return None.
@@ -587,16 +596,20 @@ async def start_run(session_id: str, user_id: str, *, driver_lease,
     """
     if driver_lease.session_id != session_id or driver_lease.user_id != user_id:
         raise ValueError("Driver lease does not belong to this execution")
-    await driver_lease.assert_current()
+    # The lease is checked inside the admission's transaction: an admitted run
+    # binds its turn only under the exact live lease (bind_turn_locked), and a
+    # refusal checks it before it returns or writes the session's status.
     async with transaction(session_id, user_id, fence=False) as (db, session, execution):
         # A reconnect or duplicate prompt delivery is not an answer. Only a
         # committed replacement message advances the generation past an ask.
         if await admission_blocked_locked(db, session_id, execution=execution,
                                           resuming=expected_generation is not None):
+            await _lease_held_locked(db, driver_lease)
             session.status = await waiting_status(db, execution)
             return None
         if expected_generation is not None:
             if execution.generation != expected_generation or not execution.resume_pending:
+                await _lease_held_locked(db, driver_lease)
                 return None
         if expected_generation is not None:
             # Answers are accepted even at capacity. Only activation consumes
@@ -611,6 +624,7 @@ async def start_run(session_id: str, user_id: str, *, driver_lease,
                 Session.status.in_(("busy", "compacting")), Session.id != session_id,
             ))
             if busy >= get_config().max_concurrent_agents:
+                await _lease_held_locked(db, driver_lease)
                 session.status = "queued"
                 execution.next_attempt_at = now() + timedelta(seconds=5)
                 return None

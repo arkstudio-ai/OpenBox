@@ -1106,7 +1106,7 @@ async def run_has_claimed_turn(lease, *, db=None) -> bool:
 
 
 async def has_pending_next_step(session_id: str, *, user_id: str) -> bool:
-    async with get_db_session() as db:
+    async with get_db_session(read_only=True) as db:
         value = (
             await db.execute(
                 select(AgentInboxItem.id)

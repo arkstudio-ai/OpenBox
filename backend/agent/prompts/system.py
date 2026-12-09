@@ -178,8 +178,9 @@ def compose_system_prompt(
     from one step's narrowing, so the text stays stable across steps. When it
     is None every section tool is assumed. The runtime supplies
     ``browser_skill_available`` from the loader of the run's first step, before
-    listing truncation, and keeps it for the run
-    (``agent.tools.step_catalogue.TurnToolState.skills_for_prompt``).
+    listing truncation, and keeps it for the run; a session whose steps defer
+    the catalogue always passes False, also on a turn a live reveal keeps from
+    deferring (``agent.tools.step_catalogue.TurnToolState.skills_for_prompt``).
     ``browser_on_demand`` (B2) swaps the browser manual for the short browser
     section.
     """

@@ -156,7 +156,7 @@ from models.message import (
     StepStartPart, RetryPart,
 )
 from session.session import (
-    get_session, update_session, set_session_status,
+    get_session, update_session,
     create_assistant_message, update_message_info, save_part, get_messages,
 )
 from snapshot import snapshot
@@ -385,9 +385,10 @@ class _Run:
         "config", "chat_route", "model_id",
         "inputs",  # _TurnInputs: what the step boundaries claimed for the turn
         "turn_tools",  # agent.tools.step_catalogue.TurnToolState: tool material carried across steps
-        "context_stall", "run_id",
+        "context_stall",
         "pressure",  # agent.context.pressure.ContextPressure: compaction counters and band
         "last_step_info",
+        "system_prompt",  # (its inputs, the parts): the system prompt the run's steps share
         # first set in _on_run_error
         "preserved",
     )
@@ -635,14 +636,8 @@ async def _start_run(r: _Run) -> bool:
         await load_persisted_rules(r.user_id)
     except Exception as e:
         log.debug(f"Could not load persisted permissions: {e}")
-
-    await set_session_status(
-        r.session_id,
-        SessionStatus.BUSY,
-        user_id=r.user_id,
-        generation=r.lease.generation,
-        run_fence=r.run_fence,
-    )
+    # The Session already shows "busy": the admission (question.runtime.start_run)
+    # wrote it with the run's turn and published it with the run's generation.
 
     latency_phase("runtime_acquire")
     from agent.effect_ledger import EffectLedgerError
@@ -688,8 +683,8 @@ async def _start_run(r: _Run) -> bool:
     r.chat_route = await chat_route(r.session)
     r.model_id = PRODUCT_CHAT_MODEL if r.chat_route is None else r.chat_route.model_id
     r.turn_tools = TurnToolState()
+    r.system_prompt = None
     r.context_stall = ContextStallDetector()
-    r.run_id = r.lease.run_id
     # Cleanup is scoped to this generation.  A legacy overlapping worker
     # must never mark another generation's pending tool cards as aborted.
     r.run_message_ids = set()
@@ -714,7 +709,7 @@ async def _start_run(r: _Run) -> bool:
 def _context_turn(r: _Run, user_message, history):
     """The turn as context providers see it (agent.extensions.ContextTurn)."""
     from agent.extensions import ContextTurn
-    return ContextTurn(session=r.session, session_id=r.session_id, user_id=r.user_id, run_id=r.run_id,
+    return ContextTurn(session=r.session, session_id=r.session_id, user_id=r.user_id, run_id=r.lease.run_id,
                        model_id=r.model_id, user_message=user_message, history=history, config=r.config)
 
 
@@ -1009,6 +1004,12 @@ async def _resolve_step_agent(r: _Run, request: _StepRequest) -> "_StepFlow | No
         task.add_done_callback(_background_tasks.discard)
 
 
+def _catalogue_deferrable(r: _Run, request: _StepRequest) -> bool:
+    """Whether this session's steps defer the remote catalogue until the model asks for a capability."""
+    return (request.tools.exposure_mode == "portable" and r.session.kind == "normal"
+            and r.inherited_authority is None)
+
+
 async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | None":
     """Resolve and narrow this step's tools and assemble the provider tool runtime."""
     # Per-agent config is already folded in by get_agent(); applying
@@ -1075,8 +1076,7 @@ async def _assemble_step_tools(r: _Run, request: _StepRequest) -> "_StepFlow | N
             include_discovery=request.tools.exposure_mode
             in {"shadow", "portable", "native_auto"},
             return_catalogue_state=True,
-            defer_remote=(request.tools.exposure_mode == "portable" and r.session.kind == "normal"
-                          and r.inherited_authority is None and not r.turn_tools.remote_requested
+            defer_remote=(_catalogue_deferrable(r, request) and not r.turn_tools.remote_requested
                           and not live_reveals),
             compact_skills=request.tools.exposure_mode in {"portable", "native_auto"},
             catalogue_permissions=request.tools.hooks.permission_planes,
@@ -1158,7 +1158,7 @@ async def _bind_step_context(r: _Run, request: _StepRequest, catalogue: StepCata
 
     r.ctx = ToolContext(
         session_id=r.session_id,
-        run_id=r.run_id,
+        run_id=r.lease.run_id,
         run_generation=r.lease.generation,
         user_id=r.user_id,
         timezone=request.tools.device_locale.timezone,
@@ -1259,9 +1259,7 @@ async def _build_step_system(r: _Run, request: _StepRequest) -> "_StepFlow | Non
     """
     catalogue = request.tools.catalogue
     isolated = context_isolated(r.session)
-    request.system = await _build_system_prompt(
-        request.agent.definition,
-        r.model_id,
+    inputs = dict(
         workdir=request.tools.hooks.workdir,
         user_id=r.user_id,
         project_id=r.session.project_id or "",
@@ -1272,8 +1270,18 @@ async def _build_step_system(r: _Run, request: _StepRequest) -> "_StepFlow | Non
         memory_packet=any(c.carries_settings() for c in request.contributions),
         device_locale=request.tools.device_locale,
         prompt_tool_ids=frozenset(catalogue.prompt.tools),
-        model_invocable_skills=r.turn_tools.skills_for_prompt(catalogue.runtime),
+        model_invocable_skills=r.turn_tools.skills_for_prompt(
+            catalogue.runtime, deferrable=_catalogue_deferrable(r, request)),
     )
+    # Rendered once per run: the sections read the brief, the persona and the
+    # memories from the database, and an edit to them during the run must not
+    # rewrite the message that heads every cached prefix. A step whose inputs
+    # differ (another agent or model, a plan mode switch, a step contribution
+    # that carries the user's context) renders it again.
+    key = (request.agent.definition, r.model_id, *inputs.items())
+    if r.system_prompt is None or r.system_prompt[0] != key:
+        r.system_prompt = key, tuple(await _build_system_prompt(request.agent.definition, r.model_id, **inputs))
+    request.system = list(r.system_prompt[1])
     workflow_fragment, workflow_data = await catalogue.scope.workflow.prompt(
         user_id=r.user_id, language=request.tools.device_locale.language, ctx=r.ctx, first_step=r.step == 1,
         stable=True, include_language=agent_session_kind(request.agent.definition.name) is None,
@@ -1812,7 +1820,9 @@ async def _run_provider_step(r: _Run, request: _StepRequest, provider_step: _Pro
             "timing_source": "producer_monotonic",
         }, context=r.trace.steps[r.step])
         r.trace.finished.add(r.step)
-    await r.lease.assert_current()
+    # No check of its own here: every attempt ended in a fence (the reply's
+    # fenced save or process_step's last check, or the request checkpoint of
+    # an attempt that never dispatched), and what settles the step is fenced.
 
 
 async def _admit_assistant_request(provider_step, *, budget, message_id, current_view, expected_view, single_candidate):
@@ -2429,6 +2439,7 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
         # What a hook could not append waits for the next run.
         log.debug(f"Run stopping skipped: {e}")
 
+    # set_phase writes only under this exact live lease: it is the check.
     await r.lease.set_phase("finalizing")
     bus.publish(SESSION_FINALIZING, {
         "userId": r.user_id,
@@ -2441,10 +2452,9 @@ async def _finalize_run(r: _Run, request: "_StepRequest | None"):
     # still scanning the same transcript; it could then mark the new
     # turn's pending tool cards as interrupted.  Keep the session in the
     # explicit finalizing phase until every read-model cleanup is durable.
-    await r.lease.assert_current()
+    # The cleanup's writes, and the Inbox settlement after it, are fenced.
     latency_phase("finalize_run")
     await _post_loop_cleanup(r)
-    await r.lease.assert_current()
     from agent.inbox import settle_claimed_inbox_items
 
     inbox_error = getattr(r.last_step_info, "error", None) if r.last_step_info else None
@@ -2500,8 +2510,9 @@ async def _post_loop_cleanup(r: _Run) -> None:
     from agent.run_fence import LeaseLostError
     from question import runtime as question_runtime
     # Clean up any pending/running tool parts (matching opencode's processor cleanup)
+    surface = None
     try:
-        await close_dangling_tool_parts(
+        surface = await close_dangling_tool_parts(
             r.session_id, user_id=r.user_id, run_fence=r.run_fence, message_ids=r.run_message_ids,
         )
     except LeaseLostError:
@@ -2531,9 +2542,10 @@ async def _post_loop_cleanup(r: _Run) -> None:
     except Exception as todo_err:
         log.warning(f"Todo settle error: {todo_err}")
 
-    # Post-loop: prune old tool outputs
+    # Post-loop: prune old tool outputs, from the surface the card cleanup
+    # read when it wrote nothing (the Todo settlement writes no event).
     try:
-        await r.pressure.prune_after_run()
+        await r.pressure.prune_after_run(surface)
     except LeaseLostError:
         raise
     except Exception as prune_err:

@@ -649,6 +649,15 @@ async def model_seed_current(db: AsyncSession, session_row: Session) -> bool:
     return _model_seeded(await _model_seed_markers(db, session_row))
 
 
+def model_seed_folded(db: AsyncSession, session_row: Session, fold) -> bool:
+    """``model_seed_current`` from the fold of the log this transaction read, without its statement."""
+    if not _model_seeded(fold.seed_markers):
+        return False
+    # As ensure_model_seed_locked: a later write of this transaction skips its probe.
+    _log_memo(db).logged.add(session_row.id)
+    return True
+
+
 async def ensure_model_seed_locked(
     db: AsyncSession,
     session_row: Session,

@@ -87,11 +87,13 @@ async def enqueue_notification(db, *, user_id: str, event_key: str, kind: str,
                                title: str, body: str, workspace_id: str | None = None,
                                session_id: str | None = None, action_id: str | None = None,
                                ttl_seconds: int = 86400, delay_seconds: int = 3,
-                               guard: dict | None = None, notification_id: str | None = None) -> PushMessage:
+                               guard: dict | None = None, notification_id: str | None = None,
+                               recipient_checked: bool = False) -> PushMessage:
     """Enqueue inside the caller's transaction; never commit or call a provider.
 
     Only explicit business signals should call this, not every session idle or
     WS frame. No delivery is backfilled to a device that logs in later.
+    ``recipient_checked``: the caller's transaction already passed ``can_receive``.
     """
     if kind not in {"system_test", "task_completed", "task_failed", "approval_required", "input_required",
                     "cron_completed", "cron_failed", "platform_auth_expired", "publish_done", "publish_failed",
@@ -106,7 +108,7 @@ async def enqueue_notification(db, *, user_id: str, event_key: str, kind: str,
     ))
     if existing:
         return existing
-    if not await can_receive(db, user_id, workspace_id, session_id):
+    if not recipient_checked and not await can_receive(db, user_id, workspace_id, session_id):
         raise HTTPException(403, detail="Notification recipient cannot access the target")
     message = PushMessage(id=uuid4().hex, user_id=user_id, event_key=event_key,
                           workspace_id=workspace_id, created_at=now(),

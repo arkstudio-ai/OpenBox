@@ -42,6 +42,7 @@ from session.event_append import (
     append_agent_event_locked,
     ensure_model_seed_locked,
     model_seed_current,
+    model_seed_folded,
     prepare_agent_event_write,
 )
 from session.event_fold import (
@@ -98,8 +99,17 @@ async def load_canonical_model_surface(
     """
     async with get_db_session(read_only=True) as db:
         session_row = await _owned_session(db, session_id, user_id)
-        if await model_seed_current(db, session_row):
-            return await _read_model_surface(db, session_row, run_fence)
+        # The fold carries the seed markers, so a seeded log needs no probe.
+        try:
+            fold = await load_event_fold_locked(db, session_row)
+        except AgentEventProjectionError:
+            # A legacy Session may have no event yet; a seeded log raises
+            # here as it would after the seeding below.
+            if await model_seed_current(db, session_row):
+                raise
+        else:
+            if model_seed_folded(db, session_row, fold):
+                return await _read_model_surface(db, session_row, run_fence, fold)
     async with get_db_session() as db:
         session_row = await prepare_agent_event_write(
             db, session_id=session_id, user_id=user_id, run_fence=run_fence,
@@ -113,8 +123,10 @@ async def _read_model_surface(
     db: AsyncSession,
     session_row: Session,
     run_fence: RunFence | None,
+    fold: EventFold | None = None,
 ) -> CanonicalModelSurface:
-    fold = await load_event_fold_locked(db, session_row)
+    if fold is None:
+        fold = await load_event_fold_locked(db, session_row)
     surface = await _project_fold(_fold_model_surface, fold)
     # A read transaction commits nothing, and every event it read was committed.
     _publish_fold(fold)

@@ -444,7 +444,6 @@ class ToolHooks(ToolPermissionPolicy):
         if prepared.blocked_result is not None:
             return ToolDispatchOutcome(prepared.blocked_result)
 
-        from question.runtime import assert_current
         from agent.run_fence import RunRevoked
         tool_id = prepared.tool_id
         execute_fn, args = prepared.execute_fn, prepared.args
@@ -455,7 +454,9 @@ class ToolHooks(ToolPermissionPolicy):
         # tool.before again (it ran when the call was prepared): a hold committed
         # while permission was asked still refuses the body.
         await ctx.assert_dispatch_allowed(call)
-        # The dispatch boundary: the lease check also marks the run's progress.
+        # The dispatch boundary: one statement checks the lease and the run's
+        # turn and marks the run's progress; what follows up to the body reads
+        # and writes only the database.
         await ctx.assert_run_current(progress=True)
         from question.skip_gate import refusal
         blocked = await refusal(tool_id, args, self.session_id, self.user_id)
@@ -465,7 +466,6 @@ class ToolHooks(ToolPermissionPolicy):
         # it reaches runs only the body (agent.extensions.staged_tool_call).
         await admit_tool_call(call)
 
-        await assert_current("tool", progress=True)
         if prepared.before_dispatch is not None:
             # Failure to persist the dispatch boundary belongs to recovery.
             await prepared.before_dispatch()

@@ -43,9 +43,10 @@ async def test_a_tool_calls_later_requests_read_only_the_lease(counted, monkeypa
     await settle_inbox_wake()
 
     # Each request used to cost 4 statements and 3 commits. The first now reads
-    # the lease, the task hold (2) and the conversation's kind; the others only
+    # the lease, the task hold (the Session and its Task in one statement, a
+    # read that commits nothing) and the conversation's kind; the others only
     # the lease and turn.
-    assert [(statements, commits) for statements, commits, _ in per_request] == [(4, 3)] + [(1, 1)] * 4
+    assert [(statements, commits) for statements, commits, _ in per_request] == [(3, 2)] + [(1, 1)] * 4
     for _, _, text in per_request[1:]:
         assert text[0].startswith("SELECT agent_driver_states.lease_expires_at")
 

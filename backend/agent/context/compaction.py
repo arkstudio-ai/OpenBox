@@ -1363,7 +1363,7 @@ async def clear_tool_copies(session_id: str, *, user_id: str, run_fence: tuple[s
 
 async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggressive: bool = False,
                              protect_from_id: str | None = None,
-                             run_fence: tuple[str, str, int] | None = None) -> None:
+                             run_fence: tuple[str, str, int] | None = None, surface=None) -> None:
     """Prune old tool outputs to reduce token usage.
 
     Scans from newest to oldest, protects the most recent PRUNE_PROTECT tokens
@@ -1380,6 +1380,8 @@ async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggres
                     the summarizer, so erasing their output would only recreate
                     the problem the tail exists to solve — an agent that has to
                     re-read the file it just read.
+        surface: The canonical surface the caller read just before, when it
+                    wrote no event since; read here otherwise.
     """
     if not _prune_enabled():
         return
@@ -1389,11 +1391,12 @@ async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggres
     # Cleanup must inspect the same canonical transcript authority as the
     # provider loop. SQL Parts are the mutation target, never a context
     # fallback if the event prefix is missing or corrupt.
-    surface = await load_canonical_model_surface(
-        session_id,
-        user_id=user_id or "default",
-        run_fence=run_fence,
-    )
+    if surface is None:
+        surface = await load_canonical_model_surface(
+            session_id,
+            user_id=user_id or "default",
+            run_fence=run_fence,
+        )
     msgs = list(surface.messages)
 
     to_prune, pruned = _select_prunable_tool_outputs(

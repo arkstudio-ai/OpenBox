@@ -157,10 +157,12 @@ def test_the_prompt_reads_skills_from_whichever_tool_declares_the_loader_exposur
     other = SimpleNamespace(exposure="default", model_invocable_names=frozenset({"ignored"}))
     runtime = SimpleNamespace(step_executable_ids=frozenset({"workflows", "bash", "read"}),
                               execution_lookup={"workflows": loader, "bash": other, "read": other})
-    assert TurnToolState().skills_for_prompt(runtime) == {"poster"}
+    assert TurnToolState().skills_for_prompt(runtime, deferrable=False) == {"poster"}
+    # A session whose steps defer the catalogue names none, even on a step that did not defer.
+    assert TurnToolState().skills_for_prompt(runtime, deferrable=True) == frozenset()
     # The workflows run through the shell; without it the prompt describes none.
     runtime.step_executable_ids = frozenset({"workflows"})
-    assert TurnToolState().skills_for_prompt(runtime) == frozenset()
+    assert TurnToolState().skills_for_prompt(runtime, deferrable=False) == frozenset()
 
 
 def test_nothing_is_listed_without_capability_search(build_tools):
@@ -504,7 +506,8 @@ async def test_loop_keeps_prompt_tools_and_lists_what_a_narrowed_step_can_fetch(
     first, narrowed = steps
     assert narrowed["tools"] == {"bash", "read", "capability_search"}
     assert first["tools"] != narrowed["tools"]
-    assert prompt_tool_ids[0] == prompt_tool_ids[1]
+    # The narrowed step asked for the same prompt: the run rendered it once.
+    assert len(prompt_tool_ids) == 1
     assert {"cron", "web_search", "video_generate"} <= prompt_tool_ids[0]
     assert "light_wan_story" not in prompt_tool_ids[0]
     if tier == "full":

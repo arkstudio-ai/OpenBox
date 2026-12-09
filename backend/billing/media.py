@@ -316,27 +316,14 @@ def quote_voice_call(model_id: str, snapshot: dict, duration_sec: float) -> Medi
     return video_quote(_with_cost(quote, None, None, entry.get("rule_id")), video_ratio(data))
 
 
-async def voice_credit_room(workspace_id: str, *, db=None) -> Decimal | None:
-    """What a call may spend in CNY, the unit of its live token-cost meter."""
-    if billing_mode() != "enforce":
-        return None
-    from contextlib import nullcontext
-
-    from billing.subscriptions import ensure_period_allowance
-    from db.base import get_db_session
-
-    async with (get_db_session() if db is None else nullcontext(db)) as session:
-        account = await lock_balance(session, workspace_id)
-        await ensure_period_allowance(session, account, datetime.now(timezone.utc))
-        from billing.creative_team import is_creative_team
-        if await is_creative_team(session, workspace_id):
-            return None
-        return await require_spendable_balance(session, account) / video_ratio()
-
-
 async def settle_voice_call(*, call_id: str, workspace_id: str, user_id: str, session_id: str | None,
-                            model_id: str, snapshot: dict, duration_sec: float) -> Decimal | None:
-    """Record (and in enforce, charge) one finished call, once (keyed on the call). Nothing said, nothing billed."""
+                            model_id: str, snapshot: dict, duration_sec: float, hold: Hold | None = None,
+                            db=None) -> Decimal | None:
+    """Record (and in enforce, charge) one finished call, once (keyed on the call). Nothing said, nothing billed.
+
+    ``hold`` is the call's reservation (``admit_voice_call``), dropped with the
+    charge; with nothing to charge it stays for the caller to release.
+    """
     price = quote_voice_call(model_id, snapshot, duration_sec)
     if price.credits is not None and price.credits <= 0:
         return None
@@ -344,7 +331,7 @@ async def settle_voice_call(*, call_id: str, workspace_id: str, user_id: str, se
                         price=price, kind=VOICE_KIND, quantity_known=True,
                         tokens={**snapshot.get("tokens", {}), "duration_sec": round(duration_sec, 1),
                                 "call_id": call_id, "model": model_id},
-                        default_title="语音通话", title="语音通话")
+                        default_title="语音通话", title="语音通话", hold=hold, db=db)
 
 
 async def precheck_compose(session_id: str | None) -> None:
@@ -420,13 +407,16 @@ def job_hold(job: Any) -> Decimal:
     return amount * video_ratio() / basis
 
 
-async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | None = None) -> Decimal:
+async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | None = None,
+                              exclude_hold: str | None = None) -> Decimal:
     """Credits of this workspace's paid jobs that were submitted but are not settled yet.
 
     Generation and compose are charged when the job finishes, minutes after
     submit, and the video skill submits every shot of a round at once. So
     the balance alone says nothing about what is already committed: 11-11 a
     workspace with 252 credits passed seven concurrent 72-credit submits.
+    Held calls count too, live voice calls among them; ``exclude_hold`` is
+    the key of the one asking for more.
     """
     from sqlalchemy import func, select
 
@@ -443,7 +433,7 @@ async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | No
     )).scalars().all()
     jobs = [job for job in jobs if job.id != exclude_job_id]
     from billing.image_charges import in_flight
-    image_hold = await in_flight(db, workspace_id=workspace_id)
+    image_hold = await in_flight(db, workspace_id=workspace_id, exclude_key=exclude_hold)
     if not jobs:
         return image_hold
     keys = [SETTLE_KEY_PREFIX[job.kind] + job.id for job in jobs]
@@ -608,19 +598,138 @@ async def _drop_hold(db, key: str) -> None:
     await db.execute(delete(ImageChargeReservation).where(ImageChargeReservation.key == key))
 
 
-async def check_room_locked(db, account, step, credits, exclude_job_id=None, *, legacy_partner_weekly=False,
-                            session_id: str | None = None):
+#: What a live voice call reserves at a time, in CNY like its meter: several
+#: minutes of the dearer realtime model. Before the call has spent its
+#: reservation it reserves the next window, as far as the workspace's room goes.
+VOICE_HOLD_YUAN = Decimal("1")
+#: After a top-up the room could not fill, ask again no sooner than this.
+VOICE_TOP_UP_RETRY_SECONDS = 30.0
+
+
+def voice_hold_key(call_id: str) -> str:
+    """The call's reservation is keyed on the call, so whoever settles the call drops it too."""
+    return f"{HELD_PREFIX}voice:{call_id}"
+
+
+@dataclass
+class CallCredit:
+    """What a live voice call may spend (CNY, its meter's unit) before it must reserve more.
+
+    ``limit`` None: nothing is reserved and nothing ends the call for credits
+    (shadow or off, or a creative team). Otherwise ``hold`` is the
+    reservation every other admission of the workspace counts in flight.
+    """
+    workspace_id: str
+    user_id: str
+    session_id: str
+    model: str
+    hold: Hold | None = None
+    limit: Decimal | None = None
+    retry_at: float = 0.0
+
+    def exhausted(self, spent: Decimal) -> bool:
+        return self.limit is not None and spent >= self.limit
+
+    def due(self, spent: Decimal, now: float) -> bool:
+        """Less than half a window left, and not just refused by the room."""
+        return self.limit is not None and self.limit - spent < VOICE_HOLD_YUAN / 2 and now >= self.retry_at
+
+    def _row(self, amount: Decimal, now: datetime):
+        ratio = video_ratio()
+        return _held_row(self.hold.key, workspace_id=self.workspace_id, user_id=self.user_id,
+                         session_id=self.session_id, now=now,
+                         price=MediaQuote(self.model, "voice_call", 0, amount * ratio, {"credits_per_cny": str(ratio)}))
+
+    async def top_up(self, spent: Decimal, now: float) -> None:
+        """Reserve up to a window past ``spent`` out of what the rest of the workspace leaves; never shrinks.
+
+        Each top-up re-admits the reservation, so a call longer than
+        ``HOLD_WINDOW`` keeps it counted (and a row recovery already
+        removed is written again).
+        """
+        from db.base import get_db_session
+        from db.models.billing import ImageChargeReservation
+
+        try:
+            target = self.limit
+            async with _workspace_lock(self.workspace_id), get_db_session() as db:
+                account = await lock_balance(db, self.workspace_id)
+                room = await _room_locked(db, account, exclude_hold=self.hold.key)
+                if room is not None:
+                    balance, others = room
+                    target = max(self.limit, min(spent + VOICE_HOLD_YUAN, (balance - others) / video_ratio()))
+                if target > self.limit:
+                    fresh = self._row(target, datetime.now(timezone.utc))
+                    row = await db.get(ImageChargeReservation, self.hold.key)
+                    if row is None:
+                        db.add(fresh)
+                    else:
+                        for column in ("credits", "credits_per_cny", "price", "created_at", "check_after"):
+                            setattr(row, column, getattr(fresh, column))
+            self.limit = target  # committed
+        except Exception:
+            log.warning("Voice call top-up deferred key=%s", self.hold.key, exc_info=True)
+        if self.limit - spent < VOICE_HOLD_YUAN / 2:
+            self.retry_at = now + VOICE_TOP_UP_RETRY_SECONDS
+
+    async def release(self) -> None:
+        if self.hold is not None:
+            await self.hold.release()
+
+
+async def admit_voice_call(workspace_id: str, *, user_id: str, session_id: str, model: str,
+                           open_call) -> tuple[str, CallCredit]:
+    """Admit a call: its row and its first reservation in one transaction, under the balance lock.
+
+    ``open_call(db)`` writes the call row and returns its id. In enforce mode
+    the call is refused when nothing is left after what the workspace has in
+    flight; otherwise it reserves up to ``VOICE_HOLD_YUAN`` of what is.
+    """
+    from contextlib import nullcontext
+
+    from db.base import get_db_session
+
+    credit = CallCredit(workspace_id, user_id, session_id, model)
+    enforce = billing_mode() == "enforce"
+    async with (_workspace_lock(workspace_id) if enforce else nullcontext()), get_db_session() as db:
+        room = None
+        if enforce:
+            room = await _room_locked(db, await lock_balance(db, workspace_id))
+        if room is not None:
+            balance, in_flight = room
+            if balance <= 0 or balance <= in_flight:
+                raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
+            credit.limit = min((balance - in_flight) / video_ratio(), VOICE_HOLD_YUAN)
+        call_id = await open_call(db)
+        if credit.limit is not None:
+            credit.hold = Hold(voice_hold_key(call_id))
+            db.add(credit._row(credit.limit, datetime.now(timezone.utc)))
+    return call_id, credit
+
+
+async def _room_locked(db, account, *, exclude_job_id=None, exclude_hold=None,
+                       legacy_partner_weekly=False) -> tuple[Decimal, Decimal] | None:
+    """(balance less pending refunds, in flight) under the caller's balance lock; None: never refused for room."""
     from billing.subscriptions import ensure_period_allowance
     await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=legacy_partner_weekly)
-    need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
     from billing.creative_team import is_creative_team
     if await is_creative_team(db, account.workspace_id):
         # A creative team is metered at normal prices but never refused for room.
-        return
+        return None
     from billing.refunds import held_video_credits
 
     balance = account.balance - await held_video_credits(db, account.workspace_id)
-    in_flight = await workspace_in_flight(db, account.workspace_id, exclude_job_id=exclude_job_id)
+    return balance, await workspace_in_flight(db, account.workspace_id, exclude_job_id=exclude_job_id,
+                                              exclude_hold=exclude_hold)
+
+
+async def check_room_locked(db, account, step, credits, exclude_job_id=None, *, legacy_partner_weekly=False,
+                            session_id: str | None = None):
+    room = await _room_locked(db, account, exclude_job_id=exclude_job_id, legacy_partner_weekly=legacy_partner_weekly)
+    if room is None:
+        return
+    balance, in_flight = room
+    need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
     if balance <= 0 or balance - in_flight < need:
         from billing.partner import is_partner_session
 

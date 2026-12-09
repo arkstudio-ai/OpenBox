@@ -355,15 +355,30 @@ async def test_one_call_per_user_bad_frames_credits_and_provider_failure(http, p
                                      .order_by(VoiceCall.started_at))).all()
         assert statuses == ["failed", "failed"]  # the bad frame, then the provider that never answered
     # Calls are paid in credits: none left (enforce billing) is refused before anything is dialled.
-    from billing.service import BillingError
-
-    async def broke(workspace_id, *, db=None):
-        raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
-    monkeypatch.setattr("api.voice.voice_credit_room", broke)
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    async with get_db_session() as db:
+        workspace_id = (await db.get(VoiceCall, ready["call_id"])).workspace_id
+    await set_balance(workspace_id, 0)
     made = len(providers.made)
     with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         assert socket.receive()["code"] == 4029
     assert len(providers.made) == made
+
+
+async def workspace_of(http, headers):
+    return (await http.get("/api/auth/me", headers=headers)).json()["default_workspace_id"]
+
+
+async def set_balance(workspace_id, credits):
+    """The workspace's balance after this period's allowance, which admission would otherwise grant first."""
+    from decimal import Decimal
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.base import get_db_session
+    async with get_db_session() as db:
+        account = await lock_balance(db, workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = Decimal(credits)
 
 
 async def settle_turn(inbox_id, text):
@@ -696,12 +711,10 @@ async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_bill
     from db.base import get_db_session
     from db.models.billing import UsageEvent
 
-    async def room(workspace_id, *, db=None):
-        return Decimal("0.000001")  # less than the greeting costs
-    monkeypatch.setattr("api.voice.voice_credit_room", room)
-    monkeypatch.setenv("BILLING_MODE", "shadow")
+    monkeypatch.setenv("BILLING_MODE", "enforce")
     client = TestClient(app)
     headers = await account(http)
+    await set_balance(await workspace_of(http, headers), "0.0003")  # less than the greeting costs
     with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         call_id = socket.receive_json()["call_id"]
         heard = read_until(socket, lambda item: item["type"] == "ended")
@@ -712,9 +725,45 @@ async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_bill
     assert "积分用完了" in goodbye
     async with get_db_session() as db:
         [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
-    assert (event.kind, event.status, event.session_title) == ("voice_call", "shadow", "语音通话")
+    assert (event.kind, event.status, event.session_title) == ("voice_call", "charged", "语音通话")
     # Credits are stored in the event's own denomination (credits_per_cny per yuan).
     assert event.credits == Decimal(heard[-1]["cost"]["total_yuan"]) * event.credits_per_cny > 0
+
+
+async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(http, providers, app, monkeypatch):
+    """Review 7 V1: a live call's spend was invisible to other admissions, so the balance went negative."""
+    from decimal import Decimal
+    from billing import media
+    from billing.denomination import video_ratio
+    from db.base import get_db_session
+    from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
+    from db.models.voice import VoiceCall
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    window = media.VOICE_HOLD_YUAN * video_ratio()
+    await set_balance(workspace_id, window + 100)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        async with get_db_session() as db:
+            main_id = (await db.get(VoiceCall, call_id)).main_session_id
+            assert await media.workspace_in_flight(db, workspace_id) == window
+        # Only what the call leaves is there for a video shot of the same workspace.
+        with pytest.raises(media.InsufficientMediaCredits):
+            async with media.hold_for_submit(main_id, credits=Decimal(101), step="视频生成"):
+                pass
+        async with media.hold_for_submit(main_id, credits=Decimal(99), step="视频生成"):
+            pass
+        socket.send_json({"type": "stop"})
+        ended = read_until(socket, lambda item: item["type"] == "ended")[-1]
+    async with get_db_session() as db:
+        event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))
+        assert event.status == "charged" and event.credits == Decimal(ended["cost"]["total_yuan"]) * video_ratio()
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+        assert await media.workspace_in_flight(db, workspace_id) == 0
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == window + 100 - event.credits
 
 
 async def test_a_task_report_finished_during_the_call_is_told_unasked(http, providers, app, monkeypatch):

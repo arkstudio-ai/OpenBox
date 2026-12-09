@@ -11,7 +11,7 @@ from api.admin_billing import router as admin_router
 from api.billing import router as billing_router
 from auth.middleware import get_current_user
 from billing.gpt_quota import GPTQuotaExceeded
-from billing.media import MediaQuote, hold_for_submit, precheck_compose, settle, voice_credit_room
+from billing.media import MediaQuote, admit_voice_call, hold_for_submit, precheck_compose, settle
 from billing.plans import plan_catalog
 from billing.service import BillingError, UsageMeter, precheck_balance
 from db.base import get_db_session
@@ -143,7 +143,12 @@ async def test_video_credits_are_recorded_but_not_debited(estate):
         await precheck_compose(session.id)
         async with hold_for_submit(session.id, credits=Decimal("900000"), step="fixture"):
             pass
-        return await voice_credit_room(wid)
+
+        async def open_call(db):
+            return uuid4().hex
+        _, credit = await admit_voice_call(wid, user_id=session.user_id, session_id=session.id, model="m",
+                                           open_call=open_call)
+        return credit.limit
 
     with pytest.raises(BillingError) as refused:
         await gates()

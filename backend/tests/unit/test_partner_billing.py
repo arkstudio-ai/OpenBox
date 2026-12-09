@@ -13,7 +13,7 @@ from api.v1.app import create_v1_app
 from auth import api_key as keys
 from auth.middleware import get_current_user
 from billing import partner
-from billing.service import UsageMeter
+from billing.service import UsageMeter, lock_balance, post_ledger
 from cache import set_cache
 from cache.memory_cache import MemoryCache
 from core.identifier import ascending
@@ -152,10 +152,17 @@ def test_llm_and_compose_quotes():
     assert compose.minutes_billed == 120 and compose.credits == Decimal("0.09")
 
 
-def _event(wid, *, kind, credits, tokens, pricing, created_at, status="charged"):
+def _event(wid, *, kind, credits, tokens, pricing, created_at, status="charged", **columns):
     return UsageEvent(id=ascending("usage"), idempotency_key=uuid4().hex, workspace_id=wid, user_id="u", session_id="s",
                       message_id=None, session_title="t", model_id="m", kind=kind, tokens=tokens, total_tokens=tokens.get("total", 0),
-                      credits=Decimal(credits), status=status, pricing=pricing, created_at=created_at)
+                      credits=Decimal(credits), status=status, pricing=pricing, created_at=created_at, **columns)
+
+
+async def _debit(db, event):
+    """The ledger debit the runtime writes with a charged event (``media.settle_locked``, ``UsageMeter.finish``)."""
+    account = await lock_balance(db, event.workspace_id)
+    post_ledger(db, account, amount=-event.credits, kind="usage", reference_id=event.id,
+                key=f"usage:{event.id}", ratio=event.credits_per_cny)
 
 
 def test_ladder_summary_rebates_the_difference():
@@ -289,6 +296,60 @@ async def test_models_me_usage_and_summary(partner_config):
         assert daily.json()["rows"][0]["output_seconds"] == 30
 
 
+async def test_ladder_rebate_counts_only_debited_usage(partner_config, monkeypatch):
+    """A creative-team stretch is metered but never debited: it moves the ladder and earns no rebate."""
+    from billing.media import settle_generation
+    from db.models.billing import CreativeTeamWorkspace
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    uid, wid = await seed_scope()
+    identity = key_identity(uid, wid)
+    tariff = partner.default_tariff()
+    tariff["video"]["ladder"]["thresholds"] = [60, 120]
+    tariff["video"]["tiers"]["medium"]["base_price"] = ["1.00", "0.90", "0.80"]
+    async with get_db_session() as db:
+        db.add(PartnerTariff(workspace_id=wid, tariff=tariff, revision=1, reason="t", actor_user_id=uid,
+                             updated_at=datetime.now(timezone.utc)))
+    session = await partner_session(uid, wid, api_key_id=identity["api_key_id"])
+
+    async def shot():
+        job = SimpleNamespace(id=ascending("vjob"), user_id=uid, session_id=session.id, request_data={})
+        credits = await settle_generation(job, SimpleNamespace(workspace_id=wid), model_id="wan3.0-video",
+                                          resolution="720p", duration_sec=30)
+        assert credits == Decimal(30 * 300)
+
+    await shot(); await shot()  # 0–60 s, paid
+    async with get_db_session() as db:
+        db.add(CreativeTeamWorkspace(workspace_id=wid, granted_by=uid, created_at=datetime.now(timezone.utc)))
+    await shot(); await shot()  # 60–120 s, metered and never debited
+    meter = await UsageMeter.start(model_id="openai/gemini-3.8-flash", session_id=session.id, user_id=uid)
+    await meter.finish({"input": 100_000, "output": 0, "cache_read": 0})
+    async with get_db_session() as db:
+        await db.delete(await db.get(CreativeTeamWorkspace, wid))
+    await shot()  # 120–150 s, paid at ladder 1 and priced at ladder 3
+
+    summary = await partner.month_summary(wid, partner.current_month())
+    medium = summary["by_quality"]["medium"]
+    assert medium["output_seconds"] == 150 and medium["ladder"] == 3 and medium["events"] == 5
+    # 90 debited against 60 s × 1.00 + 30 s × 0.80 = 84 on the ladder.
+    assert medium["charged"] == Decimal(90) and medium["ladder_credits"] == Decimal(84)
+    assert summary["llm"]["tokens"] == 100_000 and summary["llm"]["charged"] == 0 and summary["llm"]["ladder_credits"] == 0
+    assert summary["charged"] == summary["ladder_eligible_charged"] == Decimal(90) and summary["rebate"] == Decimal(6)
+    async with get_db_session() as db:
+        debits = (await db.scalars(select(CreditLedger.amount).where(
+            CreditLedger.workspace_id == wid, CreditLedger.kind == "usage"))).all()
+    assert -sum(debits) == summary["charged"] * 300
+
+    async with v1_client(identity) as http:
+        body = (await http.get("/usage/summary")).json()
+        me = (await http.get("/me")).json()
+    assert {"quality": "medium", "output_seconds": 150, "credits": "90", "ladder": 3, "ladder_credits": "84"} in body["rows"]
+    assert {"kind": "chat", "credits": "0", "events": 1, "tokens": 100_000} in body["rows"]
+    assert body["total_credits"] == "90" and body["ladder_credits"] == "84"
+    assert body["ladder_rebate"] == {"status": "pending", "credits": "6"}
+    assert me["month_usage"]["credits"] == "90" and me["month_usage"]["output_seconds"] == {"medium": 150}
+
+
 # ─── admin ───
 
 async def test_admin_tariff_override_and_rebate_settlement(partner_config):
@@ -316,7 +377,9 @@ async def test_admin_tariff_override_and_rebate_settlement(partner_config):
     quote = await partner.quote_generation_for_session(session.id, "wan3.0-video", "720p", 10)
     assert quote.credits == Decimal("10") * 300
 
-    # Last month's usage: 150 s at ladder 1 (1.00/s) with thresholds 100/300 → ladder credits 100 + 50 × 0.90 = 145
+    # Last month's usage: 150 s paid at ladder 1 (1.00/s) with thresholds 100/300 → ladder credits 100 + 50 × 0.90 = 145.
+    # The last 50 s ran while the workspace was a creative team: metered, never debited, so it moves
+    # the month to 200 s without adding to the charged or ladder credits.
     custom["video"]["ladder"]["thresholds"] = [100, 300]
     async with get_db_session() as db:
         row = await db.get(PartnerTariff, wid)
@@ -326,13 +389,21 @@ async def test_admin_tariff_override_and_rebate_settlement(partner_config):
     last_month = (first - timedelta(days=1)).strftime("%Y-%m")
     at = (first - timedelta(days=10)).replace(tzinfo=None)
     async with get_db_session() as db:
-        for i in range(3):
-            db.add(_event(wid, kind="video_generate", credits="50", tokens={"seconds_billed": 50},
-                          pricing={"partner": {"quality": "medium", "multiplier": "1"}}, created_at=at + timedelta(minutes=i)))
+        post_ledger(db, await lock_balance(db, wid), amount=Decimal(45_000), kind="topup", reference_id="contract",
+                    key=f"topup:{wid}")
+        for i in range(4):
+            event = _event(wid, kind="video_generate", credits=str(50 * 300), credits_per_cny=Decimal(300),
+                           tokens={"seconds_billed": 50}, pricing={"partner": {"quality": "medium", "multiplier": "1"}},
+                           created_at=at + timedelta(minutes=i))
+            db.add(event)
+            if i < 3:
+                await _debit(db, event)
     async with admin_client(identity) as http:
         usage = await http.get(f"/api/admin/partners/{wid}/usage", params={"month": last_month})
         assert usage.status_code == 200, usage.text
         assert usage.json()["rebate"] == "5" and usage.json()["settlement"] is None
+        assert usage.json()["ladder_eligible_charged"] == "150" and usage.json()["ladder_credits"] == "145"
+        assert usage.json()["by_quality"]["medium"]["output_seconds"] == 200 and usage.json()["by_quality"]["medium"]["ladder"] == 2
         too_early = await http.post(f"/api/admin/partners/{wid}/rebates/{partner.current_month()}", json={"reason": "x"})
         assert too_early.status_code == 409
         settled = await http.post(f"/api/admin/partners/{wid}/rebates/{last_month}", json={"reason": "月末对账"})
@@ -343,7 +414,9 @@ async def test_admin_tariff_override_and_rebate_settlement(partner_config):
         listed = await http.get("/api/admin/partners")
         assert listed.status_code == 200
     async with get_db_session() as db:
+        # 45,000 topped up, 3 × 15,000 debited, then the 5-credit rebate at 300 per credit.
         assert (await db.get(CreditBalance, (wid, "video"))).balance == Decimal("1500")
-        ledger = (await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == wid))).one()
-        assert ledger.kind == "rebate"
+        rebate = (await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == wid,
+                                                              CreditLedger.kind == "rebate"))).one()
+        assert rebate.amount == Decimal("1500")
         assert (await db.scalars(select(PartnerRebate).where(PartnerRebate.workspace_id == wid))).one().month == last_month

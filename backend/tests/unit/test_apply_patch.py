@@ -131,3 +131,28 @@ async def test_crlf_files_are_patched_in_place(desktop):  # noqa: F811
         f"*** Begin Patch\n*** Update File: {target}\n@@\n two\n-three\n+3\n+four\n*** End Patch")}, connect())
     assert not result.metadata.get("error"), result.output
     assert target.read_bytes() == b"one\r\ntwo\r\n3\r\nfour\r\n"
+
+
+# Characters str.splitlines() treats as line breaks that a line of a file may hold.
+SEPARATORS = "\x0b\x0c\x1c\x1d\x1e\x85  "
+
+
+async def test_only_newlines_end_patch_lines():
+    """T10 (review 6): the patch was split with str.splitlines(), cutting these lines in two."""
+    added = [f"const sep = 'x{SEPARATORS}y';", "// section\x0cbreak"]
+    files = Files({"/workspace/page.js": "const a = 1;\n// page\x0cone\nconst b = 2;\n"})
+    result = await apply(files, "*** Add File: notes.js", *(f"+{line}" for line in added),
+                         "*** Update File: page.js", " // page\x0cone", "-const b = 2;", f"+const b = '{SEPARATORS}';")
+    assert not result.metadata["error"], result.output
+    assert files.contents["/workspace/notes.js"] == "\n".join(added)
+    assert files.contents["/workspace/page.js"] == f"const a = 1;\n// page\x0cone\nconst b = '{SEPARATORS}';\n"
+
+
+async def test_a_patch_written_with_crlf_line_ends_still_applies():
+    files = Files({"/workspace/a.txt": "one\ntwo\n"})
+    ctx = ToolContext(session_id="patch", workdir="/workspace")
+    patch = "*** Begin Patch\r\n*** Update File: a.txt\r\n one\r\n-two\r\n+2\r\n*** End Patch\r\n"
+    with using_execution_space(ctx, BoundExecutionSpace(files, None)):
+        result = await apply_patch_tool.execute({"patch": patch}, ctx)
+    assert not result.metadata["error"], result.output
+    assert files.contents["/workspace/a.txt"] == "one\n2\n"

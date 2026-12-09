@@ -128,6 +128,29 @@ async def test_an_answered_card_and_a_registered_card_do_not_block():
         assert await standing_skip(db, session.id, owner) is None
 
 
+@pytest.mark.parametrize("approval", ["pending", "answered", "rejected", "expired"])
+async def test_an_approval_card_after_a_skipped_card_leaves_the_skip_standing(approval):
+    """A tool call that asks for permission says nothing about what to make, whatever became of its card."""
+    from question import approvals, question as questions, runtime
+    from question.skip_gate import standing_skip
+    owner, _, workspace, main = await assistant()
+    session = await conversation(owner, workspace, main, "30秒南宁特色美食宣传视频", visibility="private")
+    card_id, _ = await ask_in(session, owner, question="请确认视频方案：")
+    await questions.reject(card_id, user_id=owner)
+    later = runtime.now() + timedelta(seconds=1)
+    checks = [{"permission": "bash", "patterns": ["ls"], "always": ["ls"]}]
+    async with get_db_session() as db:
+        skipped = await db.get(QuestionCheckpoint, card_id)
+        db.add(QuestionCheckpoint(
+            id="approval-after-skip", session_id=session.id, user_id=owner, generation=skipped.generation,
+            message_id=None, part_id=None, status=approval, questions=[approvals.card_question(
+                "bash", {"command": "ls"}, checks, None)], draft=[{}], draft_revision=0,
+            continuation={"kind": approvals.KIND, "checks": checks, "live_deadline": None},
+            applied=approval != "pending", created_at=later, updated_at=later, expires_at=None))
+    async with get_db_session() as db:
+        assert await standing_skip(db, session.id, owner) == card_id
+
+
 def test_the_skip_receipt_tells_the_helper_to_stop():
     import inspect
     from question import continuation

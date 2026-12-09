@@ -75,13 +75,22 @@ class MemoryUseGuidance:
 
 
 class AutomaticSavingGuidance:
-    """Saving happens after every turn; a model "remember" call adds nothing."""
+    """Saving happens after every turn; a model "remember" call adds nothing.
+
+    It promises "我会记住" only where turns are learned from
+    (``memory.session_policy.memory_extraction_eligible``): a top-level normal
+    session. A scheduled run (``cron``) and a Task child (a frozen subagent or
+    a subagent preset, never the base prompt) are not; a ``/v1`` session is
+    memory-isolated.
+    """
 
     name = "memory.automatic_saving"
     order = 410
 
     async def render(self, request) -> str | None:
-        if request.memory_isolated or not request.user_id or request.agent_name not in PROMPT_AGENTS:
+        # The loop always states the kind; an assembly that does not is a plain chat's.
+        if (request.memory_isolated or not request.user_id or request.agent_name not in PROMPT_AGENTS
+                or request.session_kind not in (None, "normal") or not request.base_prompt):
             return None
         from memory.jobs import automatic_saving
         if not automatic_saving(request.user_id):

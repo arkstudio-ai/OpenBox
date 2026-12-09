@@ -71,6 +71,15 @@
 
 不注册 `MemoryPlugin` 时的变化（插件边界本来的意思，不是开关）：第一段之后循环仍然直接做召回，现在召回跟着功能插件走；同一回合内对记忆工具结果的重新读取也跟着走，这时序列化守卫把这些结果换成"需要重新读取"的标记。
 
+### 哪些会话读记忆、哪些会话学（2026-12-10）
+
+规则在 [session_policy.py](../../backend/memory/session_policy.py)：
+
+- 读（召回、记忆工具、账号设置段）：`memory_isolated` 为假的会话，即标准记忆策略的会话；助理主会话按自己的范围读。隔离会话、助理执行会话和经 `/v1` 建的会话（`api_key_id`）不读。`/v1` 会话的输入由合作方的 API 调用方写，不是密钥所有人本人，所有人的个人记忆和设置不进那里（同[个人助理](../PERSONAL_ASSISTANT_DESIGN_V2.md) D4：个人记忆不自动进入别人看得到的会话）。
+- 学（抽取）：`memory_extraction_eligible`，只有本人输入的顶层会话：标准会话和助理主会话。Task 子会话、定时任务会话（有 `parent_id`）和 `/v1` 会话不学，结算时不写凭证。
+- "好的，我会记住"只在会学的会话里说：自动保存说明（提示词段落 410）只给顶层普通会话的 build、plan；`creator_context` 的 `write_memory` 在 Task 子会话和定时任务会话里回答"这里说的话不会存成记忆"（`status: not_saved`）。
+- 还没覆盖：`/v1` 会话派生的 Task 子会话和定时任务会话沿用父会话的 `memory_policy`（标准），仍会召回密钥所有人的记忆；所有人自己的会话也还能经语义召回的历史目录（`memory/readers.py`）和任务状态读取（`memory/retrieval.py` 的 `read_task_state`）看到 `/v1` 会话。前者要 `/v1` 建会话时用隔离策略或按会话谱系判断，后者要这两处和 `memory/policy.py` 读取会话的条件排除 `api_key_id`，分别归 API 和记忆读取策略决定。
+
 ## 迁移和游标表
 
 没有加游标表，也没有加迁移。按游标"至少一次"的那一档是给"回合观察者补排抽取任务"准备的。这一波结算登记用的是事务参与者，在内核的结算事务里写凭证，语义和原来完全一样；事后的补漏已经有按凭证（`MemoryTurnCompletion`）补建任务的恢复钩子（`memory.extraction_jobs`），记忆自己也已经有 `MemoryExtractionCursor`。记忆这次搬家用不到新的游标。

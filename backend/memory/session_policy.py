@@ -8,6 +8,10 @@ Two separate questions are answered here:
   person says in this session be learned from, and does evidence cited from it
   still stand? The person's own assistant main session is memory-isolated for
   tools, yet its human turns become personal memory.
+
+A session created through ``/v1`` (``api_key_id``) does neither: an API
+client writes its inputs, not the key's owner, so the owner's memory is not
+read there and nothing said there is learned.
 """
 from sqlalchemy import and_, or_, select
 
@@ -21,18 +25,20 @@ MEMORY_CAPABILITIES = frozenset({
 
 
 def memory_isolated(session) -> bool:
-    return getattr(session, "memory_policy", "standard") != "standard" or session.kind == "assistant"
+    return (getattr(session, "memory_policy", "standard") != "standard" or session.kind == "assistant"
+            or bool(getattr(session, "api_key_id", None)))
 
 
 def memory_extraction_eligible(session) -> bool:
     """Whether the person's own words in this session may become memories.
 
     Delegated children and scheduled runs (``parent_id``) never qualify: their
-    user-role turns were written by a parent or a scheduler. The assistant main
+    user-role turns were written by a parent or a scheduler; nor does a ``/v1``
+    session (``api_key_id``), whose turns an API client wrote. The assistant main
     session qualifies whatever its stored policy (it is created
     ``assistant_isolated``); old ``assistant_isolated`` execution sessions do not.
     """
-    if getattr(session, "parent_id", None):
+    if getattr(session, "parent_id", None) or getattr(session, "api_key_id", None):
         return False
     if session.kind == "assistant":
         return True
@@ -41,7 +47,8 @@ def memory_extraction_eligible(session) -> bool:
 
 def memory_extraction_clause(model=Session):
     """SQL form of ``memory_extraction_eligible``."""
-    return and_(model.parent_id.is_(None), or_(model.kind == "assistant", model.memory_policy == "standard"))
+    return and_(model.parent_id.is_(None), model.api_key_id.is_(None),
+                or_(model.kind == "assistant", model.memory_policy == "standard"))
 
 
 def memory_source_session(session) -> bool:

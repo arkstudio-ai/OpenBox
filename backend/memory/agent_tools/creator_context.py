@@ -253,9 +253,9 @@ async def _read(args: CreatorContextArgs, ctx: ToolContext) -> ToolResult:
 
 async def execute_creator_context(args: CreatorContextArgs, ctx: ToolContext) -> ToolResult:
     from memory.policy import MemoryAccessDenied
-    from memory.session_policy import require_context_memory
+    from memory.session_policy import memory_extraction_eligible, require_context_memory
     try:
-        await require_context_memory(ctx)
+        session = await require_context_memory(ctx)
     except MemoryAccessDenied:
         return ToolResult(title="Memory unavailable", output="Memory is unavailable for this Session.",
                           metadata={"blocked": True, "error_code": "memory_scope_unavailable"})
@@ -265,6 +265,12 @@ async def execute_creator_context(args: CreatorContextArgs, ctx: ToolContext) ->
     # how content they did not write (an assistant plan, a file excerpt) is kept.
     if args.action == "write_memory":
         from memory.jobs import automatic_saving
+        if ctx.session_id and automatic_saving(user_id) and not memory_extraction_eligible(session):
+            # A Task child or a scheduled run: its turns are never learned from.
+            return ToolResult(title="Memory not saved here",
+                output="Nothing said in this session is saved as memory; only what the user says in their own "
+                    "conversations is. Do not tell the user you will remember it.",
+                metadata={"status": "not_saved", "confirmation_required": False})
         if ctx.session_id and automatic_saving(user_id):
             # Completion schedules canonical user evidence in the durable
             # pipeline. A generated tool summary must not preempt extraction.

@@ -470,19 +470,21 @@ class RequestAdditions:
 
 @dataclass(frozen=True, slots=True)
 class ReconstructedRequest:
-    """A checkpointed request rebuilt from storage; ``exact`` when it hashes to the recorded digest."""
+    """A checkpointed request rebuilt from storage; ``exact`` when it is whole and hashes to the recorded digest."""
 
     system: list[str]
     messages: list[dict]
-    tool_definitions: dict
+    #: None when the tool set's body was pruned.
+    tool_definitions: dict | None
     prompt_shape_digest: str
     recorded_digest: str
-    #: Digests no body was found for: transient text the caller did not supply.
+    #: Digests no body was found for: transient text the caller did not supply, or a
+    #: body pruned once no request had cited it for the retention period.
     missing: tuple[str, ...]
 
     @property
     def exact(self) -> bool:
-        return self.prompt_shape_digest == self.recorded_digest
+        return not self.missing and self.prompt_shape_digest == self.recorded_digest
 
 
 async def reconstruct_model_request(session_id: str, request_id: str, *, user_id: str,
@@ -552,13 +554,15 @@ async def reconstruct_model_request(session_id: str, request_id: str, *, user_id
                 message.pop(marker, None)
     messages = await resolve_images(messages, payload["model_id"])
     system = [body(entry) for entry in payload["system"]]
-    tools = bodies[payload["tool_schema_digest"]]
+    tools = bodies.get(payload["tool_schema_digest"])
+    if tools is None:  # pruned with the request's other bodies (session.request_checkpoint)
+        missing.append(payload["tool_schema_digest"])
     parameters = payload["parameters"]
     shape = dict(model_id=payload["model_id"], provider_binding_digest=payload["provider_binding_digest"],
                  tool_choice=parameters["tool_choice"], variant=parameters["variant"],
                  prompt_cache_key=parameters["prompt_cache_key"])
     alternates = []
-    if "portable_system" in payload:
+    if "portable_system" in payload and tools is not None:
         alternates.append(model_prompt_shape_digest(
             system=[body(entry) for entry in payload["portable_system"]],
             messages=[message for message in messages if "_responses_input_items" not in message],

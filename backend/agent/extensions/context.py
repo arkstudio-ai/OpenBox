@@ -273,12 +273,6 @@ async def start_model_meter(*, model_id: str, session_id: str | None, user_id: s
 
 
 @dispatcher("propagate")
-def model_adapter(channel: str):
-    """The adapter registered for ``channel``; None when none is (the built-in one then serves it)."""
-    return extensions().model_adapters.get(channel)
-
-
-@dispatcher("propagate")
 def long_context_cutoff(model_id: str) -> int | None:
     meter = extensions().model_meter
     return None if meter is None else meter.long_context_cutoff(model_id)

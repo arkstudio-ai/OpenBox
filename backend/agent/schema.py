@@ -38,13 +38,3 @@ def _upgrade_sqlite_subagent_schema(connection) -> None:
             "ALTER TABLE subagent_descriptors ADD COLUMN "
             "authority_snapshot TEXT NOT NULL DEFAULT '{}'"
         )
-
-
-async def ensure_desktop_subagent_schema() -> None:
-    from db.base import get_engine
-
-    engine = get_engine()
-    if engine.dialect.name != "sqlite":
-        return
-    async with engine.begin() as connection:
-        await connection.run_sync(_upgrade_sqlite_subagent_schema)

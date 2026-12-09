@@ -420,24 +420,37 @@ async def set_preferences(*, user_id, workspace_id, main_id, source=None, **fiel
 
 
 async def user_section(user_id: str, workspace_id: str | None) -> str:
-    """The assistant's "This user" section, read fresh for each prompt."""
+    """The assistant's "This user" section, read fresh for each prompt (memory-derived: ``_from_memory``)."""
     import asyncio
     from assistant import followups, style
     current, card, due, ui_language = await asyncio.gather(
         load_view(user_id), style.style_card(user_id, workspace_id), followups.due(user_id, workspace_id),
         _ui_language(user_id))
-    return prompt_section(Profile(**{key: current[key] for key in FIELDS}), card.lines(),
+    section = prompt_section(Profile(**{key: current[key] for key in FIELDS}), card.lines(),
         [summary for _, summary in due], language_decided="language" in current["decided"], ui_language=ui_language)
+    return _from_memory(section, [*card.learned], [f"memory:{memory_id}" for memory_id, _ in due])
 
 
 async def settings_section(user_id: str, workspace_id: str | None = None) -> str:
-    """Applicable global style is shared; private follow-ups and reactions are not."""
+    """Applicable global style is shared; private follow-ups and reactions are not (memory-derived: ``_from_memory``)."""
     import asyncio
     from assistant.style import _learned
     current, learned, ui_language = await asyncio.gather(
         load_view(user_id), _learned(user_id, workspace_id), _ui_language(user_id))
-    return prompt_section(Profile(**{key: current[key] for key in FIELDS}), learned,
+    section = prompt_section(Profile(**{key: current[key] for key in FIELDS}), learned,
         language_decided="language" in current["decided"], ui_language=ui_language)
+    return _from_memory(section, learned)
+
+
+def _from_memory(section: str, learned, sources=()) -> str:
+    """``section`` as ``TransientText`` when it shows a learned line or a plan read from memory.
+
+    A request checkpoint then records its digest and those memories, never the text
+    (session/request_checkpoint.py), as it does for recalled memory.
+    """
+    from agent.extensions import TransientText
+    cited = [*(source for line in learned for source in getattr(line, "sources", ())), *sources]
+    return TransientText(section, cited) if section and cited else section
 
 
 _LENGTH_TEXT = {

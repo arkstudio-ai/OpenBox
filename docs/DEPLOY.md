@@ -123,6 +123,7 @@ v2 审查修复（[修复计划](plans/v2-review-fixes.md)）随 v2 一起发布
 - **可选配置。**
   - `MAX_ACTIVE_SUBAGENTS_PER_TREE`：一棵子 Agent 树上同时执行的子 Agent 上限，默认 10。
   - `TRANSCRIPT_PARITY_SAMPLE_RATE`：会话记录抽样比对的比例，默认 0.001，0 关闭。
+  - `MODEL_REQUEST_RETENTION_DAYS`：`model_request_contents` 里的请求正文在最后一次被引用后保留的天数，默认 30，最少 2。每日的内部任务 `model_request_contents_prune` 按它删除，第一次运行会删掉表里所有超期的行。
 - **回退。**
   - 退回上一版之前，先把未应用的审批卡片标为取消，做法见持久审批的[发布与迁移](plans/durable-approvals.md#发布与迁移)。回退信号见单租约的[回退](plans/run-single-lease.md#回退)。
   - 数据库升到这些修订后，旧镜像不认识它们。照 12-07 的做法，用认识新修订的回滚镜像，或恢复发布前的转储。

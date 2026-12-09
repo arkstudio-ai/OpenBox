@@ -38,7 +38,7 @@ class ModelProfile:
     """One model route, resolved from its configuration and, where that is silent, its id."""
 
     model_id: str
-    #: The adapter that sends the request (``KernelExtensions.add_model_adapter``):
+    #: The adapter that sends the request (``agent.model.llm``):
     #: ``litellm`` (Chat Completions through LiteLLM) or ``responses`` (the OpenAI Responses API).
     channel: str
     #: Context window in tokens.

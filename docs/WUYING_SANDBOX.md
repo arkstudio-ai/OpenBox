@@ -337,6 +337,19 @@ module backup workflow. `--force-media-bundle` is not a supported option in the
 current script. For the latency/video preparation release, use the bounded
 procedure below instead of re-running bootstrap or the default deploy mode.
 
+### Action Server 2026.12.09-linear-command-guard（v2 第六次审查修复）
+
+`/alive` 返回的 `version` 从 `2026.12.08-exact-read-cancel-kill` 升到
+`2026.12.09-linear-command-guard`。这个版本含下一节的全部改动，另加一项
+（[第六次审查修复计划](plans/v2-review6-fixes.md) T11 的容器部分），同样只在 v2 上合入，
+**尚未发布到任何桌面**。
+
+| 改动 | 来源 | 旧桌面上的后端行为 |
+|---|---|---|
+| `/execute`、`/execute_stream` 执行前的保护命令检查改为线性时间，拦截哪些命令不变。原来约 5 万字符的命令要检查 1 到 7 秒，期间服务不响应任何请求 | T11 | 后端不需要改动。旧服务上，一条很长的命令仍会让服务在检查时停顿数秒 |
+
+发布方式同下一节，更新后用 `/alive` 确认 `version`。
+
 ### Action Server 2026.12.08-exact-read-cancel-kill（v2 审查修复）
 
 `/alive` 返回的 `version` 从 `2026.10.29-managed-cache-v1` 升到

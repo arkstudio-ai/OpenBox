@@ -53,6 +53,20 @@ def get_tracker(session_id: str) -> FileTimeTracker:
     return tracker
 
 
+def _stops_run(error: Exception) -> bool:
+    """Whether ``error`` stops the run (a revoked run, a lost lease, a hold) rather than the inspection.
+
+    The sandbox request's fence raises these; swallowed here, the tool would
+    go on to its next request as if the run were still current.
+    """
+    from agent.driver import LeaseLostError
+    from agent.extensions import stops_tool_call
+    from question.question import QuestionSuspended
+    from question.runtime import RunRevoked
+
+    return isinstance(error, (LeaseLostError, QuestionSuspended, RunRevoked)) or stops_tool_call(error)
+
+
 async def modified_since_read(ctx, files, path: str) -> bool:
     if ctx.session_id not in _trackers:
         return False
@@ -62,7 +76,9 @@ async def modified_since_read(ctx, files, path: str) -> bool:
     try:
         current = await file_modification_time(files, path, workdir=ctx.workdir)
         return current is not None and current != previous
-    except Exception:
+    except Exception as exc:
+        if _stops_run(exc):
+            raise
         return False  # Modification tracking is best-effort.
 
 
@@ -71,5 +87,6 @@ async def record_modification_time(ctx, files, path: str) -> None:
         current = await file_modification_time(files, path, workdir=ctx.workdir)
         if current is not None:
             get_tracker(ctx.session_id).record(path, current)
-    except Exception:
-        pass
+    except Exception as exc:
+        if _stops_run(exc):
+            raise

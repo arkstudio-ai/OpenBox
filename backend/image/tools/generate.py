@@ -1070,6 +1070,8 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     "model": target.model,
                     "output_count": args.n,
                     "billing_key": billing_key,
+                    # Reconciliation settles the reservation under the same price tier.
+                    **({"billing_tier": request.tier} if request.tier is not None else {}),
                     "output_format": output_format,
                     **request.effect_context,
                 },

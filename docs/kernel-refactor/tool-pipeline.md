@@ -66,6 +66,8 @@ MCP 的目录模块按沙箱作用域和目录版本缓存规范工具标识、�
 
 `read_file` 是给模型看的显示投影：带行号，每行截到 2,000 字符，无法解码的字节变成替换字符。`edit`、`multiedit`、`apply_patch` 改用 `read_text` 取得文件原文，改完整体写回，CRLF 文件保持 CRLF。Action Server 的 `/read_text` 拒绝非 UTF-8 和超过 10 MiB 的文件；含 NUL 的文件由工具按二进制拒绝。没有这个路由的旧镜像上，客户端退回显示读取，只要出现被截断的行、行数达到上限或替换字符就拒绝编辑，文件保持不变。[Action Server](../../container/action_server.py) · [精确读取](../../backend/sandbox/client.py) · [编辑回归](../../backend/tests/unit/test_edit_tools_exact_text.py)
 
+`edit`、`multiedit` 依次用九种策略定位 `old_string`，匹配在工作线程中进行，不占用事件循环。空的 `old_string` 只能写入空文件，文件有内容时返回错误。按首末行定位的近似匹配，只在两行之间的内容与 `old_string` 中间几行的相似度达到 0.5 时替换，候选块多到比较量超出预算时按未找到处理。[编辑匹配回归](../../backend/tests/unit/test_edit_matching.py)
+
 `apply_patch` 写入之前先核对全部目标：更新和删除的文件必须存在，更新的文件必须是文本，每个补丁块按上下文行和 `-` 行在文件中定位。没有 `@@` 定位行的补丁块必须恰好匹配一处；带定位行的取该行之后的第一处。任何一项不通过就返回错误，一个文件都不写。同一补丁里对同一路径的后续操作看到前面操作的结果。[补丁回归](../../backend/tests/unit/test_apply_patch.py)
 
 `read` 记下文件的修改时间。之后 `edit`、`multiedit`、`write` 发现文件已被改过时照常写入，在结果里提醒重读，不拒绝；工具描述按此说明。这份记录只在当前进程内，按最近使用保留 512 个会话、每个会话 1,024 个路径，多 worker 时提醒取决于先前的 `read` 落在哪个进程。[修改时间](../../backend/tool/framework/filetime.py)

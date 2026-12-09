@@ -95,10 +95,10 @@ async def is_footage_session(session_id: str | None) -> bool:
 
 
 async def settle_analysis(*, key: str, workspace_id: str, user_id: str, session_id: str | None,
-                          total_seconds: float, clips: int):
+                          total_seconds: float, clips: int, hold: str | None = None):
     price = quote_analysis(total_seconds)
     return await settle(key=key, workspace_id=workspace_id, user_id=user_id, session_id=session_id, price=price,
                         kind=ANALYZE_KIND, quantity_known=total_seconds > 0,
                         tokens={"duration_sec": round(total_seconds, 2), "minutes_billed": price.minutes_billed,
                                 "clips": clips},
-                        default_title="素材分析", title="素材分析")
+                        default_title="素材分析", title="素材分析", hold=hold)

@@ -10,13 +10,19 @@ from video.providers import generation, jusuanhub as video_jusuanhub, router as 
 from video.tools.production import VideoGenerateArgs
 
 
+#: Both resellers of the H3 V2 endpoints share this channel.
+PROVIDERS = {video_jusuanhub.MODEL: ("jusuanhub", "https://api.jusuanhub.com"),
+             video_jusuanhub.METASO_MODEL: ("metaso", "https://metaso.cn/api/minimax")}
+
+
 @pytest.fixture
-def route(monkeypatch):
-    model = video_jusuanhub.MODEL
+def route(monkeypatch, request):
+    model = getattr(request, "param", video_jusuanhub.MODEL)
+    provider, base_url = PROVIDERS[model]
     config = OpenBoxConfig(
-        provider={"jusuanhub": {"api_key": "test-only", "base_url": "https://api.jusuanhub.com"}},
+        provider={provider: {"api_key": "test-only", "base_url": base_url}},
         video_generation={"model": model, "default_resolution": "768p", "daily_job_limit": 0,
-                          "models": [{"id": model, "channel": "jusuanhub", "provider": "jusuanhub"}]},
+                          "models": [{"id": model, "channel": "jusuanhub", "provider": provider}]},
     )
     monkeypatch.setattr("core.config.get_config", lambda: config)
     return video_providers.resolve_route(model, config)
@@ -125,6 +131,7 @@ async def test_paid_tool_reuses_the_job_key_and_polls_the_owned_task(route, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", sorted(video_jusuanhub.MODELS), indirect=True)
 async def test_confirmed_cloud_render_scopes_model_listing_and_refuses_switch_without_a_card(route, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock

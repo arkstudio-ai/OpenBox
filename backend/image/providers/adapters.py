@@ -196,7 +196,7 @@ class RunningHub(ImageAdapter):
                               note=plan.note, tier=plan.tier,
                               provider_options={key: plan.body[key] for key in ("width", "height", "aspectRatio", "resolution", "outputFormat")
                                                 if key in plan.body}, effect_context={
-                                  "channel": "runninghub", "endpoint": plan.endpoint, "billing_tier": plan.tier,
+                                  "channel": "runninghub", "endpoint": plan.endpoint,
                                   "provider_route_fingerprint": provider_route_fingerprint(route),
                               })
 

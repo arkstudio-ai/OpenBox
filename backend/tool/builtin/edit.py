@@ -11,6 +11,9 @@ Implements 9 progressive replacer strategies matching opencode's replacer.ts:
 8. ContextAwareReplacer - match by first/last line anchors
 9. MultiOccurrenceReplacer - yield all exact matches
 """
+import asyncio
+import bisect
+import itertools
 import re
 import unicodedata
 from typing import Generator
@@ -54,23 +57,60 @@ def join_newlines(text: str, newline: str) -> str:
 
 
 # ─── Levenshtein distance for BlockAnchorReplacer ───
+#
+# replace() runs in a worker thread (execute below), and the work it may spend
+# on approximate matching is bounded: a large file with many anchor-bounded
+# blocks once held the event loop for over a minute.
+
+#: Levenshtein work one replace() may spend comparing anchored blocks, in
+#: _comparison_cost units (about 20-40 million a second in CPython). Past it the
+#: replacer gives up and the edit reports old_string not found.
+FUZZY_COMPARISON_BUDGET = 10_000_000
+
 
 def _levenshtein(s1: str, s2: str) -> int:
-    """Compute Levenshtein edit distance between two strings."""
-    if len(s1) < len(s2):
-        return _levenshtein(s2, s1)
-    if len(s2) == 0:
-        return len(s1)
-    prev = list(range(len(s2) + 1))
-    for i, c1 in enumerate(s1):
-        curr = [i + 1]
-        for j, c2 in enumerate(s2):
-            insertions = prev[j + 1] + 1
-            deletions = curr[j] + 1
-            substitutions = prev[j] + (0 if c1 == c2 else 1)
-            curr.append(min(insertions, deletions, substitutions))
-        prev = curr
-    return prev[-1]
+    """Levenshtein edit distance, bit-parallel (Hyyrö 2003) over Python integers.
+
+    The longer string is the bit pattern and the shorter one is scanned, so the
+    cost is ``_comparison_cost`` word operations instead of one step per cell.
+    """
+    if len(s1) > len(s2):
+        s1, s2 = s2, s1
+    m = len(s2)
+    if not s1:
+        return m
+    positions: dict[str, int] = {}
+    for i, ch in enumerate(s2):
+        positions[ch] = positions.get(ch, 0) | (1 << i)
+    full = (1 << m) - 1
+    last = 1 << (m - 1)
+    pv, mv, distance = full, 0, m
+    for ch in s1:
+        eq = positions.get(ch, 0)
+        xv = eq | mv
+        xh = (((eq & pv) + pv) ^ pv) | eq
+        ph = mv | ~(xh | pv)
+        mh = pv & xh
+        if ph & last:
+            distance += 1
+        elif mh & last:
+            distance -= 1
+        ph = (ph << 1) | 1
+        mh <<= 1
+        pv = (mh | ~(xv | ph)) & full
+        mv = ph & xv
+    return distance
+
+
+def _comparison_cost(len1: int, len2: int) -> int:
+    """What _levenshtein spends on strings of these lengths: scanned characters × 64-bit words."""
+    return min(len1, len2) * (max(len1, len2) // 64 + 1)
+
+
+def _similarity_bound(len1: int, len2: int) -> float:
+    """The most _similarity can be for these lengths: the distance is at least their difference."""
+    longer = max(len1, len2)
+    return 1.0 if longer == 0 else min(len1, len2) / longer
 
 
 def _similarity(s1: str, s2: str) -> float:
@@ -81,10 +121,25 @@ def _similarity(s1: str, s2: str) -> float:
     return 1.0 - _levenshtein(s1, s2) / max_len
 
 
+def _anchored_ends(stripped: list[str], first: str, last: str) -> Generator[tuple[int, int], None, None]:
+    """Each line equal to ``first`` with the first line equal to ``last`` at least two lines below it."""
+    ends = [j for j, line in enumerate(stripped) if line == last]
+    for i, line in enumerate(stripped):
+        if line == first:
+            k = bisect.bisect_left(ends, i + 2)
+            if k == len(ends):
+                return  # No end below this start, nor below any later one.
+            yield i, ends[k]
+
+
 # ─── Replacer Strategies ───
 
-SINGLE_CANDIDATE_SIMILARITY = 0.0
-MULTIPLE_CANDIDATES_SIMILARITY = 0.3
+#: How alike the lines between the anchors must be for BlockAnchorReplacer to
+#: replace a block. Unrelated code of the same length and indentation scores
+#: about 0.2-0.5; a stale copy of the same block (a renamed variable, one line
+#: added or changed) scores 0.7 and more. opencode accepts a single candidate
+#: at 0.0, which replaced whole blocks old_string never named.
+BLOCK_ANCHOR_SIMILARITY = 0.5
 
 
 def simple_replacer(content: str, find: str) -> Replacer:
@@ -98,64 +153,54 @@ def line_trimmed_replacer(content: str, find: str) -> Replacer:
     find_lines = find.split("\n")
     content_lines = content.split("\n")
     trimmed_find = [l.strip() for l in find_lines]
+    trimmed = [l.strip() for l in content_lines]
+    size = len(find_lines)
 
     # Try to find a contiguous block in content where trimmed lines match
-    for i in range(len(content_lines) - len(find_lines) + 1):
-        block = content_lines[i:i + len(find_lines)]
-        if [l.strip() for l in block] == trimmed_find:
-            yield "\n".join(block)
+    for i in range(len(content_lines) - size + 1):
+        if trimmed[i] == trimmed_find[0] and trimmed[i:i + size] == trimmed_find:
+            yield "\n".join(content_lines[i:i + size])
 
 
 def block_anchor_replacer(content: str, find: str) -> Replacer:
     """Strategy 3: anchor-based matching using first/last lines + Levenshtein.
 
-    Matches opencode's BlockAnchorReplacer:
-    - Uses first and last lines (trimmed) as anchors
-    - For single candidate: very relaxed threshold (0.0)
-    - For multiple candidates: picks best above 0.3 similarity
+    Like opencode's BlockAnchorReplacer, the first and last lines (trimmed)
+    are anchors; of the blocks they bound, the one whose middle lines are most
+    like old_string's is replaced, and only when it reaches
+    BLOCK_ANCHOR_SIMILARITY, however many blocks there are.
     """
     find_lines = find.split("\n")
     if len(find_lines) < 3:
         return
 
     content_lines = content.split("\n")
-    first_anchor = find_lines[0].strip()
-    last_anchor = find_lines[-1].strip()
+    stripped = [line.strip() for line in content_lines]
+    # Where each line starts: a block's middle length without joining it.
+    offsets = list(itertools.accumulate((len(line) + 1 for line in content_lines), initial=0))
+    middle_find = "\n".join(find_lines[1:-1])
 
-    # Find all blocks bounded by first/last anchors
+    # Blocks bounded by the anchors (the first end below each start) that can
+    # still reach the threshold by their length alone.
     candidates = []
-    for i in range(len(content_lines)):
-        if content_lines[i].strip() != first_anchor:
-            continue
-        for j in range(i + 2, len(content_lines)):
-            if content_lines[j].strip() == last_anchor:
-                candidates.append((i, j))
-                break  # Only first matching end for each start
+    cost = 0
+    for start, end in _anchored_ends(stripped, find_lines[0].strip(), find_lines[-1].strip()):
+        middle_len = offsets[end] - offsets[start + 1] - 1
+        if _similarity_bound(len(middle_find), middle_len) >= BLOCK_ANCHOR_SIMILARITY:
+            candidates.append((start, end))
+            cost += _comparison_cost(len(middle_find), middle_len)
+    if cost > FUZZY_COMPARISON_BUDGET:
+        return  # Too many comparable blocks to tell apart in bounded time.
 
-    if not candidates:
-        return
-
-    if len(candidates) == 1:
-        # Single candidate: very relaxed threshold
-        start, end = candidates[0]
-        block = "\n".join(content_lines[start:end + 1])
-        sim = _similarity(find, block)
-        if sim >= SINGLE_CANDIDATE_SIMILARITY:
-            yield block
-    else:
-        # Multiple candidates: pick best above threshold
-        best_sim = 0.0
-        best_block = None
-        for start, end in candidates:
-            # Compare middle lines using Levenshtein
-            middle_find = "\n".join(find_lines[1:-1])
-            middle_block = "\n".join(content_lines[start + 1:end])
-            sim = _similarity(middle_find, middle_block)
-            if sim > best_sim:
-                best_sim = sim
-                best_block = "\n".join(content_lines[start:end + 1])
-        if best_sim >= MULTIPLE_CANDIDATES_SIMILARITY and best_block:
-            yield best_block
+    best_sim = -1.0
+    best_block = None
+    for start, end in candidates:
+        sim = _similarity(middle_find, "\n".join(content_lines[start + 1:end]))
+        if sim > best_sim:
+            best_sim = sim
+            best_block = "\n".join(content_lines[start:end + 1])
+    if best_block is not None and best_sim >= BLOCK_ANCHOR_SIMILARITY:
+        yield best_block
 
 
 def whitespace_normalized_replacer(content: str, find: str) -> Replacer:
@@ -165,13 +210,13 @@ def whitespace_normalized_replacer(content: str, find: str) -> Replacer:
 
     normalized_find = normalize_ws(find)
     lines = content.split("\n")
+    normalized_lines = [normalize_ws(line) for line in lines]
 
     # Single line matches
-    for line in lines:
-        if normalize_ws(line) == normalized_find:
+    for line, normalized_line in zip(lines, normalized_lines):
+        if normalized_line == normalized_find:
             yield line
         else:
-            normalized_line = normalize_ws(line)
             if normalized_find in normalized_line:
                 # Find the actual substring via regex
                 words = find.strip().split()
@@ -185,6 +230,9 @@ def whitespace_normalized_replacer(content: str, find: str) -> Replacer:
     find_lines = find.split("\n")
     if len(find_lines) > 1:
         for i in range(len(lines) - len(find_lines) + 1):
+            # A block that matches begins with its first line's text, when it has any.
+            if normalized_lines[i] and not normalized_find.startswith(normalized_lines[i]):
+                continue
             block = lines[i:i + len(find_lines)]
             if normalize_ws("\n".join(block)) == normalized_find:
                 yield "\n".join(block)
@@ -206,8 +254,11 @@ def indentation_flexible_replacer(content: str, find: str) -> Replacer:
     normalized_find = remove_indent(find)
     content_lines = content.split("\n")
     find_lines = find.split("\n")
+    first = find_lines[0].strip()
 
     for i in range(len(content_lines) - len(find_lines) + 1):
+        if content_lines[i].strip() != first:
+            continue  # Removing indentation never changes a line's text.
         block = "\n".join(content_lines[i:i + len(find_lines)])
         if remove_indent(block) == normalized_find:
             yield block
@@ -273,37 +324,33 @@ def context_aware_replacer(content: str, find: str) -> Replacer:
         find_lines = find_lines[:-1]
 
     content_lines = content.split("\n")
-    first_line = find_lines[0].strip()
-    last_line = find_lines[-1].strip()
+    stripped = [line.strip() for line in content_lines]
 
-    for i in range(len(content_lines)):
-        if content_lines[i].strip() != first_line:
-            continue
+    # Only the first matching last line below each first line is checked.
+    for i, j in _anchored_ends(stripped, find_lines[0].strip(), find_lines[-1].strip()):
+        block_lines = content_lines[i:j + 1]
 
-        for j in range(i + 2, len(content_lines)):
-            if content_lines[j].strip() == last_line:
-                block_lines = content_lines[i:j + 1]
+        # Check if same line count and >= 50% middle lines match
+        if len(block_lines) == len(find_lines):
+            matching = 0
+            total_non_empty = 0
+            for k in range(1, len(block_lines) - 1):
+                bl = block_lines[k].strip()
+                fl = find_lines[k].strip()
+                if bl or fl:
+                    total_non_empty += 1
+                    if bl == fl:
+                        matching += 1
 
-                # Check if same line count and >= 50% middle lines match
-                if len(block_lines) == len(find_lines):
-                    matching = 0
-                    total_non_empty = 0
-                    for k in range(1, len(block_lines) - 1):
-                        bl = block_lines[k].strip()
-                        fl = find_lines[k].strip()
-                        if bl or fl:
-                            total_non_empty += 1
-                            if bl == fl:
-                                matching += 1
-
-                    if total_non_empty == 0 or matching / total_non_empty >= 0.5:
-                        yield "\n".join(block_lines)
-                        return  # Only first occurrence
-                break  # Only check first matching last-line
+            if total_non_empty == 0 or matching / total_non_empty >= 0.5:
+                yield "\n".join(block_lines)
+                return  # Only first occurrence
 
 
 def multi_occurrence_replacer(content: str, find: str) -> Replacer:
     """Strategy 9: yield all exact occurrences (for replace_all)."""
+    if not find:
+        return  # "" occurs at every position: the search below would never advance.
     start = 0
     while True:
         idx = content.find(find, start)
@@ -335,11 +382,22 @@ def replace(content: str, old_string: str, new_string: str, replace_all: bool = 
     """
     if old_string == new_string:
         raise ValueError("No changes to apply: oldString and newString are identical.")
+    if not old_string:
+        if content:
+            raise ValueError(
+                "old_string is empty. Copy the exact text to replace from the file, "
+                "or use the write tool to replace the whole file."
+            )
+        return new_string  # An empty file: the new text becomes its content.
 
     not_found = True
 
     for replacer in ALL_REPLACERS:
         for search in replacer(content, old_string):
+            if not search:
+                # A whitespace-only old_string can loosen to "": it would match
+                # between every two characters.
+                continue
             idx = content.find(search)
             if idx < 0:
                 continue
@@ -380,6 +438,7 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
         return ToolResult(
             title=f"Error editing {args.file_path}",
             output=str(exc),
+            metadata={"error": True},
         )
 
     files = ctx.files
@@ -397,7 +456,8 @@ async def execute(args: EditArgs, ctx: ToolContext) -> ToolResult:
     content, newline = split_newlines(original)
 
     try:
-        new_content = replace(content, args.old_string, args.new_string, args.replace_all)
+        # Matching is CPU work on the whole file: off the event loop.
+        new_content = await asyncio.to_thread(replace, content, args.old_string, args.new_string, args.replace_all)
     except ValueError as e:
         return ToolResult(
             title="Edit failed",

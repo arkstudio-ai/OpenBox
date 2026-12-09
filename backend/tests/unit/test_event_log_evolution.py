@@ -107,7 +107,7 @@ async def test_evidence_written_by_a_newer_release_loads_after_a_rollback(state)
     with use(newer):
         written = await _append("assistant.plan.drafted", {"plan": "p1"})
     assert written.payload == {"plan": "p1", "version": EVENT_SCHEMA_VERSION, "ignorable": True}
-    fold_cache.clear_event_fold_cache()
+    fold_cache._FOLD_CACHE.clear()
     surface = await load_canonical_model_surface("s1", user_id="u1")
     assert surface.event_sequence == written.sequence
     assert len(surface.messages) == 2
@@ -116,7 +116,7 @@ async def test_evidence_written_by_a_newer_release_loads_after_a_rollback(state)
     async with database.get_db_session() as db:
         row = await db.get(AgentEvent, written.id)
         row.payload = {"plan": "p1", "version": EVENT_SCHEMA_VERSION}
-    fold_cache.clear_event_fold_cache()
+    fold_cache._FOLD_CACHE.clear()
     with pytest.raises(AgentEventProjectionError, match="unsupported Agent event kind"):
         await load_canonical_model_surface("s1", user_id="u1")
 
@@ -229,6 +229,6 @@ async def test_a_model_seed_one_version_back_is_read_without_seeding_again(state
     async with database.get_db_session() as db:
         owner = await prepare_agent_event_write(db, session_id="s1", user_id="u1", run_fence=None)
         assert await event_append.ensure_model_seed_locked(db, owner) is None
-    fold_cache.clear_event_fold_cache()
+    fold_cache._FOLD_CACHE.clear()
     surface = await load_canonical_model_surface("s1", user_id="u1")
     assert len(surface.messages) == 2 and len(await stored_events()) == len(events)

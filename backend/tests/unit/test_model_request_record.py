@@ -182,6 +182,26 @@ async def test_a_selected_skill_is_recorded_history_not_a_request_addition(state
     assert all("SELECTED_GUIDE_BODY" not in body for body in await _stored_bodies())
 
 
+async def test_the_operator_script_prints_what_the_model_saw_for_a_request_id(state, monkeypatch, tmp_path):
+    from scripts import show_model_request
+
+    dispatched = _capture_dispatched(monkeypatch)
+    await harness.run_case(harness.load_case("multi_step_tools"), monkeypatch, tmp_path / "workdir")
+    checkpoints = await _checkpoints()
+    assert len(checkpoints) == len(dispatched) > 1
+    for payload, sent in zip(checkpoints, dispatched):
+        # Only the session and request ids: the owner is read from the session.
+        shown = await show_model_request.show(harness.SESSION, payload["request_id"])
+        printed = json.loads(json.dumps(shown, ensure_ascii=False))
+        assert (printed["exact"], printed["missing"]) == (True, [])
+        assert printed["system"] == sent["system"] and printed["tools"] == sent["tools"]
+        assert json.dumps(printed["messages"], ensure_ascii=False) == sent["messages"]
+    with pytest.raises(SystemExit, match="no model request"):
+        await show_model_request.show(harness.SESSION, "request-unknown")
+    with pytest.raises(SystemExit, match="session not found"):
+        await show_model_request.show("session-unknown", checkpoints[0]["request_id"])
+
+
 def test_a_projection_that_replaced_a_transient_read_keeps_only_its_digest_and_part_ids(monkeypatch):
     from agent.context.request_messages import RequestAdditions
     from models.message import MessageWithParts, TextPart, ToolPartData, ToolStateCompleted

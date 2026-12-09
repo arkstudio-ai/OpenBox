@@ -42,7 +42,7 @@ async def _batch_ctx(hooks=None, **fields):
 
 @pytest.mark.parametrize("count", [0, 26])
 async def test_batch_length_is_validated_before_any_child_dispatch(count):
-    from tool.framework.batch import batch_tool, batch_rejection
+    from tool.framework.batch import batch_tool, check_response_batch
 
     invoked = []
     async def child(_args, _ctx):
@@ -52,7 +52,7 @@ async def test_batch_length_is_validated_before_any_child_dispatch(count):
     tool = define_tool("child", description="test", parameters=NoArgs, execute=child, sandbox_required=False)
     ctx = ToolContext(_tool_execution_lookup={tool.id: tool})
     args = {"invocations": [{"tool": tool.id}] * count}
-    assert batch_rejection([("batch", args)], {"batch": batch_tool, tool.id: tool}).metadata["blocked"]
+    assert check_response_batch([("batch", args)], {"batch": batch_tool, tool.id: tool})[1][0].metadata["blocked"]
     assert (await batch_tool.execute(args, ctx)).metadata["error_code"] == "invalid_arguments"
     assert not invoked
     schema = BatchArgs.model_json_schema()["properties"]["invocations"]
@@ -161,7 +161,7 @@ async def test_nested_pause_propagates_to_the_parent_execution(state, monkeypatc
 async def test_batch_uses_the_frozen_alias_for_deadline_payment_limit_and_dispatch(monkeypatch):
     from agent.tools.runtime import StepToolBinding
     from image.tools.generate import image_gen_tool
-    from tool.framework.batch import batch_tool, batch_rejection
+    from tool.framework.batch import batch_tool, check_response_batch
     from tool.framework.tool import tool_body_timeout
 
     lookup = {"image_gen": image_gen_tool, "batch": batch_tool}
@@ -181,7 +181,7 @@ async def test_batch_uses_the_frozen_alias_for_deadline_payment_limit_and_dispat
     assert tool_body_timeout(batch_tool, {"invocations": [{"tool": "image_gen"}]}, ctx) == expected
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "1")
     def admitted(calls):
-        return batch_rejection(calls, lookup, aliases) is None
+        return check_response_batch(calls, lookup, aliases) == (None, {})
 
     assert admitted([("provider_batch", raw)])
     query = {"action": "models"}
@@ -206,7 +206,7 @@ async def test_repaired_batch_uses_the_same_children_for_policy_deadline_and_dis
     from unittest.mock import AsyncMock
     from agent.processor import _needs_runtime_preparation
     from tool.framework import registry
-    from tool.framework.batch import batch_tool, batch_rejection
+    from tool.framework.batch import batch_tool, check_response_batch
     from tool.framework.tool import tool_body_timeout
 
     seen = []
@@ -219,14 +219,14 @@ async def test_repaired_batch_uses_the_same_children_for_policy_deadline_and_dis
     children = [{"tool": "local", "parameters": {"value": 42}}]
     wire = {"invocations": json.dumps(children)}
 
-    assert batch_rejection([("batch", wire)], ctx._tool_execution_lookup) is None
+    assert check_response_batch([("batch", wire)], ctx._tool_execution_lookup) == (None, {})
     assert seen == [(("local", {"value": 42}),)]
     assert tool_body_timeout(batch_tool, wire, ctx) == tool_body_timeout(batch_tool, {"invocations": children}, ctx) == 960
     assert (await batch_tool.execute(wire, ctx)).metadata["completed_count"] == 1
     dispatcher.execute_batch.assert_awaited_once_with([("local", {"value": 42})])
     assert _needs_runtime_preparation(batch_tool, wire, lookup) is False
     assert wire["invocations"] == json.dumps(children)
-    invalid = batch_rejection([("batch", {"invocations": "invalid"})], ctx._tool_execution_lookup)
+    invalid = check_response_batch([("batch", {"invocations": "invalid"})], ctx._tool_execution_lookup)[1][0]
     assert invalid.metadata["failure_code"] == "invalid_batch_arguments"
 
 

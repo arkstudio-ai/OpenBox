@@ -173,7 +173,7 @@ async def test_resume_outbox_survives_wake_loss_and_continues_original_turn(monk
         if not parity.projection_matches:
             from db.models.session import Session
             from session.event_append import _surface_snapshot_locked
-            from session.event_fold import project_agent_events
+            from tests.unit.event_log_parity import project_agent_events
             async with get_db_session() as db:
                 events = (await db.scalars(select(AgentEvent).where(AgentEvent.session_id == lease.session_id)
                     .order_by(AgentEvent.sequence))).all()

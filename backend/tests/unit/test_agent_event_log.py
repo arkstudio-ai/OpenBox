@@ -26,12 +26,10 @@ from models.message import (
     ToolPartData,
     ToolStatus,
 )
-from session.event_fold import (
-    AgentEventProjectionError,
-    project_agent_events,
-)
+from session.event_fold import AgentEventProjectionError
 from tests.unit.event_log_parity import (
     bootstrap_agent_event_log,
+    project_agent_events,
     verify_agent_event_parity,
 )
 from session.session import (

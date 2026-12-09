@@ -258,7 +258,7 @@ def event_fold_isolation():
     with a full replay by the frozen projectors (tests/unit/event_fold_oracle).
     """
     from session import fold_cache
-    fold_cache.clear_event_fold_cache()
+    fold_cache._FOLD_CACHE.clear()
     previous = fold_cache._FOLD_VERIFIER, fold_cache.FOLD_CACHE_MIN_EVENTS
     if os.environ.get("OPENBOX_VERIFY_EVENT_FOLD") == "1":
         from tests.unit.event_fold_oracle import verify_fold_against_oracle
@@ -267,7 +267,7 @@ def event_fold_isolation():
         fold_cache.FOLD_CACHE_MIN_EVENTS = 1
     yield
     fold_cache._FOLD_VERIFIER, fold_cache.FOLD_CACHE_MIN_EVENTS = previous
-    fold_cache.clear_event_fold_cache()
+    fold_cache._FOLD_CACHE.clear()
 
 
 @pytest.fixture(scope="session")

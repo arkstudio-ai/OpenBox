@@ -292,12 +292,12 @@ async def test_standalone_image_batch_cannot_bypass_the_bound_tool_limit(monkeyp
 
 
 def test_native_calls_and_multiple_batches_share_the_same_limit(monkeypatch):
-    from tool.framework.batch import batch_tool, batch_rejection
+    from tool.framework.batch import batch_tool, check_response_batch
     lookup = {"image_gen": image_gen_tool, "batch": batch_tool}
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", "5")
     calls = [("image_gen", {}), ("batch", {"invocations": [{"tool": "image_gen"}] * 5})]
-    assert batch_rejection(calls, lookup).metadata["requested_calls"] == 6
-    assert batch_rejection(calls[1:], lookup) is None
+    assert check_response_batch(calls, lookup)[0].metadata["requested_calls"] == 6
+    assert check_response_batch(calls[1:], lookup) == (None, {})
 
 
 @pytest.mark.parametrize(("configured", "limit"), [("3", 3), ("25", 10)])
@@ -305,7 +305,7 @@ def test_advertised_image_limits_match_response_admission(monkeypatch, configure
     from agent.extensions import catalog_tools
     from agent.model.tool_payload import build_tool_definitions
     from light import production_form
-    from tool.framework.batch import batch_rejection
+    from tool.framework.batch import check_response_batch
 
     monkeypatch.setenv("IMAGE_BATCH_MAX_CALLS", configured)
     lookup = {tool.id: tool for tool in catalog_tools() if tool.id in {"image_gen", "batch"}}
@@ -321,8 +321,8 @@ def test_advertised_image_limits_match_response_admission(monkeypatch, configure
     calls = [("provider_image", {}), ("provider_image", {"action": "models"}),
              ("provider_batch", {"invocations": [{"tool": "provider_image"}] * (limit - 1)
                                 + [{"tool": "provider_image", "parameters": {"action": "validate"}}]})]
-    assert batch_rejection(calls, lookup, aliases) is None
-    rejected = batch_rejection([*calls, ("provider_image", {"input_images": ["edit"]})], lookup, aliases)
+    assert check_response_batch(calls, lookup, aliases) == (None, {})
+    rejected, _ = check_response_batch([*calls, ("provider_image", {"input_images": ["edit"]})], lookup, aliases)
     assert rejected.metadata["max_batch_calls"] == limit
     assert rejected.metadata["requested_calls"] == limit + 1
 

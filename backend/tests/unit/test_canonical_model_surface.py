@@ -29,7 +29,6 @@ from models.message import (
 from session.event_fold import (
     AgentEventPrefixDriftError,
     AgentEventProjectionError,
-    project_agent_events,
     project_private_event_state,
 )
 from session.request_checkpoint import (
@@ -37,11 +36,11 @@ from session.request_checkpoint import (
     load_canonical_model_surface,
     model_prompt_shape_digest,
     model_tool_definition_digest,
-    model_tool_schema_digest,
 )
 from session.tail_repair import repair_canonical_tail
 from tests.unit.event_fold_oracle import oracle_private_state
 from tests.unit.event_log_parity import (
+    project_agent_events,
     rebuild_sql_read_model_from_events,
     verify_agent_event_parity,
 )
@@ -313,41 +312,6 @@ async def test_events_rebuild_deleted_sql_surface_and_provider_replay_equivalent
         idempotency_key="native-1",
     )
     assert deduped.id == stored.id
-
-
-def test_tool_schema_digest_supports_runtime_tool_info_deterministically():
-    from pydantic import BaseModel, Field
-
-    from tool.framework.permission_subjects import PermissionSubjects
-    from tool.framework.tool import ToolInfo, ToolResult
-
-    class Args(BaseModel):
-        path: str = Field(description="路径😀")
-
-    async def execute(_args, _ctx):
-        return ToolResult(output="ok")
-
-    tool = ToolInfo(
-        id="read",
-        description="Read a UTF-8 path",
-        parameters=Args,
-        execute=execute,
-        permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("path", "")]),
-    )
-    first = model_tool_schema_digest({"read": tool})
-    second = model_tool_schema_digest({"read": tool})
-    changed = model_tool_schema_digest({
-        "read": ToolInfo(
-            id="read",
-            description="Changed",
-            parameters=Args,
-            execute=execute,
-            permission_subjects=PermissionSubjects(targets=lambda args, workdir: [args.get("path", "")]),
-        )
-    })
-    assert first == second
-    assert len(first) == 64
-    assert changed != first
 
 
 @pytest.mark.asyncio

@@ -45,10 +45,6 @@ _STAGED_FOLDS = "agent_event_folds"
 _FOLD_VERIFIER = None
 
 
-def clear_event_fold_cache() -> None:
-    _FOLD_CACHE.clear()
-
-
 def _publish_fold(fold: EventFold) -> None:
     if FOLD_CACHE_SIZE <= 0 or fold.sequence < FOLD_CACHE_MIN_EVENTS or not fold.model:
         return

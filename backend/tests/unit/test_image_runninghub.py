@@ -243,7 +243,12 @@ async def test_text_to_image_submits_once_keeps_the_task_receipt_and_bills_its_t
     [effect], _assets = await _ledger(user, [])
     assert (effect.state, effect.provider_handle) == ("succeeded", "rh-task-1")
     assert effect.safe_context["channel"] == "runninghub" and effect.safe_context["billing_tier"] == "1k"
-    phases = [item["phase"] for item in await effects.list_effect_evidence(effect.id)]
+    from sqlalchemy import select
+    from db.base import get_db_session
+    from db.models.external_effect import ExternalEffectEvidence
+    async with get_db_session() as db:
+        phases = list(await db.scalars(select(ExternalEffectEvidence.phase).where(
+            ExternalEffectEvidence.effect_id == effect.id).order_by(ExternalEffectEvidence.sequence)))
     assert phases == ["prepared", "claim_acquired", "submitting", "accepted", "succeeded"]
     assert runninghub.settled[0]["tier"] == "1k" and runninghub.settled[0]["model_id"] == "seedream-v5-pro"
 

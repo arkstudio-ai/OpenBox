@@ -17,6 +17,15 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 4. `OPENBOX_REQUIRE_PRODUCT_CHAT` 默认值是 `1`。托管的消费端检查固定对话模型的本地供应商配置，具体槽位由 `openbox.json` 里的模型声明确定。仅提供 `/v1` 的部署在后端的环境文件中设 `OPENBOX_REQUIRE_PRODUCT_CHAT=0`，启动日志会提示此时消费端对话的可用性无法保证。发布前由操作人员验证网关实际提供固定对话模型，并确认凭据可用。启动检查读取本地配置。
 5. 刷新已打开的账单和服务商管理页。旧版 App 1.2.13 的购买目录遇到 426 时显示通用加载失败，订阅与充值可从 Web 办理。包含 426 处理的新版本会提示更新应用。
 
+## 2026-12-08 18:11 gw2 → `20261208-creative-2630678e`（backend / frontend）
+
+- `main@2630678e` 本机 buildx amd64 干净归档全量构建后端与前端，不叠补丁。相对线上 `20261208-android-oss-ef5d9c12` 多三项：#332 省钱档标准画质改走秘塔 H3、#339 创意团队成员角色（不限对话额度、不限积分，用量照记不扣余额）、`42cf4a58` 官网版本清单标注签名包。
+- 镜像经 `oss://bossip/_deploy-tmp/` 中转（已删），gw2 `sha256sum -c` 后装载。#332 的配置沿用同日 `releases/20261208-low-metaso-b5d813ff/` 里备好但未切换的三份文件（`metaso.env`、加了秘塔渠道与 `Metaso-MiniMax-H3` 模型的 `openbox.hk-newapi.json`、加了该模型价目的 `billing-rates.json`），已复制进本次发布目录并由 `backend.yml` 挂载；那份叠加镜像 `openbox-backend:20261208-low-metaso-b5d813ff` 从未上线。
+- 切换方式沿用当天的做法：在 `.env` 的 `COMPOSE_FILE` 末尾追加 `releases/20261208-creative-2630678e/{backend,frontend}.yml`。持发布锁，等在途对话租约归零（等了约 2 分 20 秒）后于 18:10:46 重建 backend，18:11:26 healthy，随后切前端。
+- 迁移 `rf06a1b2c3d4` → `ct01a1b2c3d4`，只新增 `creative_team_workspaces` 一张表，由后端启动时自动执行。切换后容器内核对：表存在且为空、秘塔渠道与密钥已加载、`Metaso-MiniMax-H3` 有价目、`BILLING_MODE=enforce`、启动后无 Traceback；公网首页 200，`app-build` 为新 tag。
+- 未验：秘塔 H3 真实出片、管理后台「加入创意团队」按钮的真人点击。
+- 备份（`.env`、override、`openbox.hk-newapi.json`、`backend.env`、容器 inspect）在 `/opt/openbox/releases/20261208-creative-2630678e/before-20261208T100823Z`，未做业务库 dump。回退：持发布锁恢复备份的 `.env` 后重建 backend 与 frontend；旧后端不认识新表也不受影响，需要清表时用新镜像 `alembic downgrade rf06a1b2c3d4`。
+
 ## 2026-12-08 11:18 gw2 → `20261208-template-attachments-d28487fb`（backend / Android）
 
 - `main@d28487fb` 包含两项修复。固定视频模板由后端解析镜头、任务和切点，并记录工具失败。移动端试做的高级自定义会话支持只发送附件。发布前通过 188 项后端和 8 项 Flutter 定向测试。

@@ -6,6 +6,7 @@ Cloudflare challenge retry, size limits, and proper HTML stripping.
 import codecs
 import json
 import re
+import zlib
 from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -22,6 +23,10 @@ from tool.framework.permission_subjects import PermissionSubjects
 MAX_RESPONSE_SIZE = 5 * 1024 * 1024  # 5MB
 #: Redirects are followed one hop at a time so that every target is checked.
 MAX_REDIRECTS = 10
+#: The content codings web_fetch asks for and decodes itself. httpx would
+#: decode a whole network read in one call, and with zstandard installed it
+#: offers zstd, whose 32 KB can expand to a gigabyte before any size check.
+ACCEPT_ENCODING = "gzip, deflate"
 #: Ends a page that was cut. web_fetch shows the page's beginning, in one
 #: piece, and stays within the generic tool-output limits with this marker,
 #: so the generic head-and-tail cut never runs over a page (it kept a "tail"
@@ -88,6 +93,36 @@ def _response_encoding(body, content_type, header_charset):
         if declaration.encoding:
             return declaration.encoding
     return "utf-8"
+
+
+class _UnsupportedCoding(Exception):
+    """The response body uses a content coding web_fetch does not decode."""
+
+
+class _BodyDecoder:
+    """Decodes a response body sent with Content-Encoding gzip, deflate or none, in bounded pieces."""
+
+    def __init__(self, content_encoding: str):
+        codings = [c for c in (part.strip().lower() for part in content_encoding.split(","))
+                   if c not in ("", "identity")]
+        if len(codings) > 1 or (codings and codings[0] not in ("gzip", "x-gzip", "deflate")):
+            raise _UnsupportedCoding(content_encoding)
+        self._headerless_deflate = codings == ["deflate"]
+        # wbits | 32 reads a gzip or a zlib header; deflate should carry the zlib one.
+        self._zlib = zlib.decompressobj(zlib.MAX_WBITS | 32) if codings else None
+
+    def decode(self, data: bytes, limit: int) -> bytes:
+        """``data`` decoded, at most ``limit`` (>= 1) bytes of it: a result of ``limit`` bytes may have more behind it."""
+        if self._zlib is None:
+            return data
+        if self._headerless_deflate:
+            self._headerless_deflate = False
+            try:
+                return self._zlib.decompress(data, limit)
+            except zlib.error:
+                # Some servers send deflate without the zlib header; httpx reads that too.
+                self._zlib = zlib.decompressobj(-zlib.MAX_WBITS)
+        return self._zlib.decompress(data, limit)
 
 
 class _PageText(HTMLParser):
@@ -388,6 +423,7 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
 
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept-Encoding": ACCEPT_ENCODING,
     }
     if args.format == "markdown":
         headers["Accept"] = "text/markdown, text/html;q=0.9, */*;q=0.8"
@@ -429,11 +465,25 @@ async def execute(args: WebFetchArgs, ctx: ToolContext) -> ToolResult:
                                             metadata={**metadata, "error": True})
                     if length.isascii() and length.isdecimal() and int(length) > MAX_RESPONSE_SIZE:
                         return size_error
-                    body = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        if len(body) + len(chunk) > MAX_RESPONSE_SIZE:
+                    try:
+                        decoder = _BodyDecoder(resp.headers.get("content-encoding", ""))
+                    except _UnsupportedCoding as exc:
+                        return ToolResult(
+                            title="Unsupported content encoding",
+                            output=(f"The server sent this page with Content-Encoding: {exc}, which web_fetch "
+                                    f"does not decode (it asks for {ACCEPT_ENCODING})."),
+                            metadata={**metadata, "error": True, "error_code": "unsupported_encoding"})
+                    # Both the bytes received and the bytes decoded stay within the limit;
+                    # a decoded piece one byte over it ends the read before more is decoded.
+                    received, body = 0, bytearray()
+                    async for chunk in resp.aiter_raw():
+                        received += len(chunk)
+                        if received > MAX_RESPONSE_SIZE:
                             return size_error
-                        body.extend(chunk)
+                        decoded = decoder.decode(chunk, MAX_RESPONSE_SIZE - len(body) + 1)
+                        if len(body) + len(decoded) > MAX_RESPONSE_SIZE:
+                            return size_error
+                        body.extend(decoded)
                     content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
                     redirected = hops > 0
                     break

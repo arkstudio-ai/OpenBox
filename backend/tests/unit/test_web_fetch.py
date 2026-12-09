@@ -7,6 +7,7 @@ paragraphs from the middle of the page as if it were the end, and then
 web_fetch's own marker.
 """
 import re
+import zlib
 from types import SimpleNamespace
 
 import pytest
@@ -37,10 +38,30 @@ def _public_dns(monkeypatch):
 
 
 def _transport(monkeypatch, handler):
+    """Requests reach ``handler``; the body of its response arrives as a stream, as from the network.
+
+    A Response built from content is read when it is constructed, and
+    web_fetch reads the stream itself.
+    """
     import httpx
+
+    class Received(httpx.AsyncByteStream):
+        def __init__(self, body: bytes):
+            self.body = body
+
+        async def __aiter__(self):
+            yield self.body
+
+    def network(request):
+        response = handler(request)
+        if response.is_stream_consumed:
+            return httpx.Response(response.status_code, headers=response.headers,
+                                  stream=Received(response.content), request=request)
+        return response
+
     client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
-                        lambda **kwargs: client(**{**kwargs, "transport": httpx.MockTransport(handler)}))
+                        lambda **kwargs: client(**{**kwargs, "transport": httpx.MockTransport(network)}))
 
 
 def _serve(monkeypatch, body: str, content_type: str = "text/html; charset=utf-8"):
@@ -494,6 +515,82 @@ def test_pdf_character_limit_counts_only_emitted_separators(monkeypatch):
     monkeypatch.setattr(document_parser, "MAX_CHARS", length - 1)
     with pytest.raises(document_parser.DocumentError, match="document_text_limit"):
         document_parser.parse(data, "notice.pdf")
+
+
+# ─── Compressed bodies ───
+# The size limit applies to the decoded body before it exists. One 64 KiB
+# network read of gzip can expand a thousandfold, and one of zstd (which httpx
+# offers when zstandard is installed) to a gigabyte.
+
+def _serve_encoded(monkeypatch, body: bytes, coding: str, sent: list | None = None):
+    """``body`` as received, in the 64 KiB reads httpcore makes, with Content-Encoding ``coding``."""
+    import httpx
+
+    class Reads(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for start in range(0, len(body), 65536):
+                yield body[start:start + 65536]
+
+    def reply(request):
+        if sent is not None:
+            sent.append(request)
+        return httpx.Response(200, headers={"Content-Type": "text/plain", "Content-Encoding": coding}, stream=Reads())
+    _transport(monkeypatch, reply)
+
+
+def _deflate(data: bytes, wbits: int) -> bytes:
+    compressor = zlib.compressobj(9, zlib.DEFLATED, wbits)
+    return compressor.compress(data) + compressor.flush()
+
+
+_CODINGS = {"gzip": 31, "x-gzip": 31, "deflate": 15, "headerless deflate": -15}
+
+
+@pytest.mark.parametrize("coding", list(_CODINGS))
+async def test_a_compressed_page_is_decoded(monkeypatch, coding):
+    text = "".join(f"line {i} of a compressed page\n" for i in range(1000))
+    sent = []
+    _serve_encoded(monkeypatch, _deflate(text.encode(), _CODINGS[coding]), coding.split()[-1], sent)
+    result = await _fetch()
+    assert not result.metadata.get("error"), result.output
+    assert result.output.startswith("line 0 of") and "line 999 of a compressed page" in result.output
+    assert sent[0].headers["Accept-Encoding"] == "gzip, deflate"
+
+
+async def _peak_memory(call):
+    """``call()``'s result and the most memory Python held during it, in bytes."""
+    import tracemalloc
+    tracemalloc.start()
+    try:
+        result = await call()
+        return result, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate"])
+async def test_a_compression_bomb_is_refused_before_it_is_decoded(monkeypatch, coding):
+    from tool.builtin import web_fetch
+    bomb = _deflate(b"\0" * (128 << 20), _CODINGS[coding])  # 128 MiB in about 128 KB
+    _serve_encoded(monkeypatch, bomb, coding)
+    result, peak = await _peak_memory(_fetch)
+    assert result.metadata["error"] is True and "byte limit" in result.output
+    # The body and one decoded piece, each at most the limit (it held 64 MiB per read).
+    assert peak < 3 * web_fetch.MAX_RESPONSE_SIZE, peak
+
+
+@pytest.mark.parametrize("coding", ["zstd", "br", "gzip, gzip", "compress"])
+async def test_a_coding_web_fetch_does_not_decode_is_refused_unread(monkeypatch, coding):
+    import zstandard
+    from tool.builtin import web_fetch
+    compressor = zstandard.ZstdCompressor(level=3).compressobj()
+    block = b"\0" * (16 << 20)
+    bomb = b"".join([compressor.compress(block) for _ in range(8)] + [compressor.flush()])  # 128 MiB in one frame
+    _serve_encoded(monkeypatch, bomb, coding)
+    result, peak = await _peak_memory(_fetch)
+    assert result.metadata["error_code"] == "unsupported_encoding" and coding in result.output
+    assert result.metadata["http_status"] == 200
+    assert peak < web_fetch.MAX_RESPONSE_SIZE, peak
 
 
 # ─── Server-side request forgery ───

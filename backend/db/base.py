@@ -615,6 +615,10 @@ _SINGLE_USER_ADDITIVE_COLUMNS: dict[str, dict[str, str]] = {
         "run_origin": "VARCHAR(16)",
         "run_progress": "BOOLEAN NOT NULL DEFAULT 0",
     },
+    # Alembic revision pg5e2c8a1f93: stored grants keep a NULL kind.
+    "permission_rules": {
+        "execution_space_kind": "VARCHAR(32)",
+    },
 }
 
 

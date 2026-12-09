@@ -20,6 +20,14 @@ for _name in ("OPENBOX_CONFIG", "OPENAGENT_CONFIG", "OPENBOX_CONFIG_CONTENT", "O
 os.environ["OPENBOX_CONFIG_DISCOVERY"] = "off"
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["LITELLM_MODE"] = "PRODUCTION"
+# litellm otherwise fetches its model price map over the network when imported,
+# which the model-call guard below does for every run.
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+import functools  # noqa: E402
+import inspect  # noqa: E402
+import ipaddress  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
 from db.base import Base, init_engine, close_engine, get_db_session  # noqa: E402
@@ -38,6 +46,89 @@ if not os.environ.get("TRAJECTORY_SPOOL_DIR"):
 # of the run, and TRAJECTORY_RECORDING_ENABLED=true there turned recording on for
 # tests written against the default; a test that sets one must not leak it either.
 _SHELL_TRAJECTORY_ENV = {k: v for k, v in os.environ.items() if k.startswith("TRAJECTORY_")}
+
+
+# -- No real model call from an offline test --------------------------------------
+# A unit or replay test that reaches litellm without stubbing the call (the
+# provider, ``stream_llm`` or the model function) would call a real provider
+# with whatever key the shell has, or fail in the background and slow the
+# test down. litellm's completion functions refuse such a call and the test
+# errors at teardown, also when a background task (suggestions, a title)
+# made it. A call stubbed below litellm passes: its SDK client or API base
+# names a host no provider has (``*.invalid``, a loopback server). Any other
+# test that means to call litellm opts in with the ``allow_litellm`` fixture.
+
+class RealModelCall(Exception):
+    """An offline test reached a real litellm completion."""
+
+
+_OFFLINE_SUITES = (Path(__file__).parent / "unit", Path(__file__).parent / "replay")
+_model_calls = SimpleNamespace(installed=False, allowed=True, refused=[])
+
+
+def _stubbed_destination(kwargs) -> bool:
+    client = kwargs.get("client")
+    base = getattr(client, "base_url", None) if client is not None else kwargs.get("api_base")
+    if not base:
+        return False
+    import httpx
+    host = httpx.URL(str(base)).host
+    if host == "localhost" or host.endswith(".invalid"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _guarded_model_call(name, original):
+    def refuse(kwargs):
+        if _model_calls.allowed or _stubbed_destination(kwargs):
+            return
+        call = f"litellm.{name}(model={kwargs.get('model')!r})"
+        _model_calls.refused.append(call)
+        raise RealModelCall(f"{call} reached litellm in an offline test; stub the model call, "
+                            "or request the allow_litellm fixture")
+
+    if inspect.iscoroutinefunction(original):
+        async def entry(*args, **kwargs):
+            refuse(kwargs)
+            return await original(*args, **kwargs)
+    else:
+        def entry(*args, **kwargs):
+            refuse(kwargs)
+            return original(*args, **kwargs)
+    return functools.wraps(original)(entry)
+
+
+@pytest.fixture
+def allow_litellm():
+    """Let this test's litellm completions through the offline guard, whatever they call."""
+    _model_calls.allowed = True
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    if not _model_calls.installed:
+        # Production calls ``litellm.acompletion`` by attribute, so replacing it
+        # here covers every caller; a test's own monkeypatch still wins.
+        import litellm
+        for name in ("completion", "acompletion"):
+            setattr(litellm, name, _guarded_model_call(name, getattr(litellm, name)))
+        _model_calls.installed = True
+    path = Path(item.path)
+    _model_calls.allowed = not any(path.is_relative_to(suite) for suite in _OFFLINE_SUITES)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    result = yield
+    # Calls made after this (a task the test left running) count against the next test.
+    refused, _model_calls.refused = _model_calls.refused, []
+    _model_calls.allowed = False
+    if refused:
+        raise RealModelCall(f"{item.nodeid} made real model calls: {', '.join(refused)}")
+    return result
 
 
 def _production_kernel_extensions():

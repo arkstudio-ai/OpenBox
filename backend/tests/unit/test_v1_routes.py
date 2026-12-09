@@ -796,6 +796,11 @@ async def test_a_question_a_v1_turn_asks_is_answered_over_v1_and_its_turn_resume
             yield {"type": "text_delta", "text": "Continuing with your 30s answer."}
             yield {"type": "finish", "reason": "stop", "usage": {}}
     monkeypatch.setattr(processor, "stream_llm", stream)
+
+    async def no_suggestions(**kwargs):
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    # The finished turn's suggestions call the model too.
+    monkeypatch.setattr("agent.suggestions.stream_llm", no_suggestions)
     turns = []
     start_run = runtime.start_run
 

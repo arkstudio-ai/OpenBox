@@ -187,6 +187,7 @@ def _patch_real_loop_runtime(monkeypatch, *, config, process_step) -> None:
     monkeypatch.setattr(loop, "get_model_context_limit", lambda *_args: 128_000)
     monkeypatch.setattr(loop, "process_step", process_step)
     monkeypatch.setattr("agent.suggestions.generate_suggestions", _none)
+    monkeypatch.setattr(loop, "_ensure_title", _none)
     monkeypatch.setattr(loop.bus, "publish", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("cron.injector.flush_pending_cron_results", _none)
     monkeypatch.setattr("session.abort.settle_running_todos", _none)

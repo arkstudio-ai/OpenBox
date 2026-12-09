@@ -725,6 +725,9 @@ async def test_complete_loop_releases_wait_and_new_worker_continues_with_answer(
             yield {"type": "text_delta", "text": "Continuing with your 30s answer."}
             yield {"type": "finish", "reason": "stop", "usage": {}}
     monkeypatch.setattr(processor, "stream_llm", stream)
+    # The finished turn's suggestions call the model too.
+    from unittest.mock import AsyncMock
+    monkeypatch.setattr("agent.suggestions.generate_suggestions", AsyncMock())
     await create_user_message("s1", "Prepare a video; ask me for duration first", user_id="u1")
     await asyncio.wait_for(loop.run_loop("s1", user_id="u1"), timeout=5)
     assert (await read(Session, "s1")).status == "waiting_input", state

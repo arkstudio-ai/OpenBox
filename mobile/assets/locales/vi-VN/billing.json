@@ -185,7 +185,8 @@
     "kindFilter": "Loại",
     "allKinds": "Tất cả loại",
     "paymentRegionNote": "Khu vực của bạn chưa hỗ trợ thanh toán trực tuyến. Hãy liên hệ quản trị viên để được kích hoạt gói hoặc nạp điểm.",
-    "videoBalanceShort": "{{value}} điểm video"
+    "videoBalanceShort": "{{value}} điểm video",
+    "videoUnlimited": "Điểm video không giới hạn"
   },
   "orders": {
     "filters": "Lọc đơn hàng",
@@ -206,6 +207,7 @@
     "reset": "Đặt lại lúc {{date}} theo giờ Bắc Kinh",
     "exhausted": "Đã hết hạn mức GPT. Có thể dùng lại lúc {{date}} theo giờ Bắc Kinh.",
     "trialExhausted": "Đã dùng hết hạn mức GPT dùng thử.",
-    "warning": "Bạn đã dùng {{percent}}% hạn mức GPT."
+    "warning": "Bạn đã dùng {{percent}}% hạn mức GPT.",
+    "unlimited": "Nhóm sáng tạo · trò chuyện không giới hạn"
   }
 }

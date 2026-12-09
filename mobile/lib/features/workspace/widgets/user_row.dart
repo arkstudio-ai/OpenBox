@@ -80,6 +80,8 @@ class UserRow extends ConsumerWidget {
                           child: Text(
                             credits.hasError
                                 ? i18n.t('workspace:creditsUnavailable')
+                                : credits.valueOrNull?.unlimited == true
+                                ? i18n.t('billing:usage.videoUnlimited')
                                 : i18n.t(
                                     'workspace:creditBalance',
                                     vars: {

@@ -866,15 +866,45 @@ class RecoveredTurn:
     status: str
 
 
+async def end_expired_run_locked(db, recovered) -> None:
+    """End the dead run ``recovered`` names, in the takeover that clears its facts from the Driver row.
+
+    ``agent.driver.reserve_recovered_run`` calls this under the Session and
+    Driver locks, before it clears the run's facts. Whatever the takeover is
+    for (a replay of a prompt the run never ran, the settlement of an answer
+    it committed, a repair), the run's ``run.started`` gets its one terminal
+    fact here, and the execution row's copies of it go. A replay then starts
+    the same turn again after that end, and a repair that fails leaves no run
+    open behind it. ``recovered`` is the expired Driver record
+    (``agent.driver.RecoveredDriver``). A maintenance generation serves no
+    turn; a run that preserved its lease with its end settled it already; and
+    a turn superseded since recorded the end when its invalidation ended the run.
+    """
+    if recovered.turn_epoch is None or not recovered.run_id:
+        return
+    execution = await execution_locked(db, recovered.session_id, recovered.user_id)
+    expired = RunTicket(recovered.session_id, recovered.user_id, recovered.turn_epoch, recovered.run_id)
+    if execution.generation != recovered.turn_epoch:
+        _trace_run_started.pop(expired.run_id, None)
+        return
+    await _record_run_terminal(db, execution, expired, status="unknown",
+                               reason="lease_expired", event_type="run.interrupted")
+    # The copies processes of the previous release read (run-single-lease.md, 新旧版本混用).
+    execution.run_id = None
+    execution.lease_until = None
+    execution.updated_at = now()
+
+
 async def recover_turn_locked(db, recovered) -> RecoveredTurn | None:
     """Settle the turn of a run whose Driver lease expired, inside its recovery's repair.
 
     ``recovered`` is the expired Driver record (``agent.driver.RecoveredDriver``)
     with its run's facts; the caller (``agent.recovery.repair_interrupted_session``)
     holds the Session under the maintenance generation that took the record
-    over, and releases the session with the returned status. An answer the
-    run never acted on is redelivered (``resume_pending``); otherwise the run
-    is recorded interrupted and, unless a card waits, the turn ends in error.
+    over, and releases the session with the returned status. The takeover
+    recorded the run's end (:func:`end_expired_run_locked`). An answer the
+    run never acted on is redelivered (``resume_pending``); otherwise, unless
+    a card waits, the turn ends in error.
     Returns None when the record served no current turn: a maintenance
     generation, a run that settled its own turn when it preserved its lease,
     or a turn superseded since, whose invalidation recorded the end. Only the
@@ -896,11 +926,6 @@ async def recover_turn_locked(db, recovered) -> RecoveredTurn | None:
     # The dead run's approval cards outlive it or end with it, before tail repair reads its calls.
     await approvals.settle_turn_locked(db, await db.get(Session, recovered.session_id), execution)
     status = await waiting_status(db, execution, "error")
-    await _record_run_terminal(db, execution, expired, status="unknown",
-                               reason="lease_expired", event_type="run.interrupted")
-    # The copies processes of the previous release read (run-single-lease.md, 新旧版本混用).
-    execution.run_id = None
-    execution.lease_until = None
     if status == "error":
         execution.resume_error = INTERRUPTED_ERROR
     execution.updated_at = now()

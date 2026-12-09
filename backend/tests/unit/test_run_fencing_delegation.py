@@ -27,6 +27,7 @@ from tests.unit.test_run_fencing_api import (  # noqa: F401
     facts,
     loop_harness,
     recording,
+    statements,
     supersede_elsewhere,
 )
 from tool.tool import ToolContext
@@ -289,3 +290,32 @@ async def test_cron_injection_commits_messages_and_consumption_together_with_rec
     # A repeated delivery consumes nothing twice.
     assert await injector.try_inject_result(run_id, job, "The dashboard is green") is True
     assert len(await _injected_rows(run_id)) == 4
+
+
+async def test_an_in_run_cron_flush_locks_the_session_once(state, statements, monkeypatch):
+    """The injection's transaction holds the owned Session row; the flushing run's fence reuses that lock."""
+    import re
+    from agent.driver import bind_current_lease, reset_current_lease
+    from cron import injector
+    run_id = await _cron_result("The dashboard is green")
+    ticket = await runs.start_run("s1", "u1")
+    commit, seen = injector._commit_injection, []
+
+    async def observed(*args, **kwargs):
+        statements.clear()
+        try:
+            return await commit(*args, **kwargs)
+        finally:
+            seen.extend(statements)
+    monkeypatch.setattr(injector, "_commit_injection", observed)
+    lease = bind_current_lease(runs.lease_of(ticket))
+    try:
+        with acting_as(ticket):
+            assert await injector.flush_pending_cron_results("s1", "u1") == 1
+    finally:
+        reset_current_lease(lease)
+    assert (await read(CronRun, run_id)).injected
+    session_reads = [s for s in seen if re.match(r"\s*SELECT\b.*\bFROM sessions\b", s, re.S)]
+    assert len(session_reads) == 1, session_reads
+    # The run's own fence still holds its Driver row through the commit.
+    assert len([s for s in seen if "agent_driver_states" in s]) >= 1

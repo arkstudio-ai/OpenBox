@@ -319,10 +319,11 @@ async def _commit_injection(session_id, user_id, job_id, job_name, task_prompt, 
         from agent.driver import assert_run_fence_locked, current_run_fence
         from session import transcript_writer
         fence = current_run_fence()
-        # runtime.transaction already owns the Session write transaction.
-        # Validate a flushing Agent's fence without starting another one.
+        # runtime.transaction already owns the Session write transaction and
+        # holds the owned Session row: validate a flushing Agent's fence in it,
+        # without starting another transaction or locking the Session again.
         await assert_run_fence_locked(db, fence if fence and fence[0] == session_id else None,
-                                      session_id=session_id, user_id=user_id)
+                                      session_id=session_id, user_id=user_id, session_locked=True)
         # A callback is its own completed synthetic exchange, independent of
         # the human turn whose finally block may be flushing it (no run fence).
         # Its facts follow input.injected below; it is announced after commit.

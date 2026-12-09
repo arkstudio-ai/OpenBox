@@ -277,6 +277,67 @@ async def test_every_ordering_records_exactly_one_terminal_fact_per_run(state, r
         assert ticket.run_id not in runtime._trace_run_started, order
 
 
+@pytest.mark.parametrize("ending", ["error", "cancelled"])
+async def test_a_run_ended_by_an_error_records_its_end_after_its_step_and_tool_facts(
+        state, loop_harness, emitted, monkeypatch, ending):
+    """The release or preservation that ends a run records its terminal fact; the step it left open ends first.
+
+    ``error``: an unexpected error after the attempt's tool settled escapes
+    the step before its ``step.finished`` (``_on_run_error``). ``cancelled``:
+    the run's task is cancelled while its tool runs (``_on_run_cancelled``).
+    """
+    from pydantic import BaseModel
+    from tool.tool import ToolResult, define_tool
+
+    class LabelArgs(BaseModel):
+        label: str
+
+    monkeypatch.setenv("TRAJECTORY_RECORDING_ENABLED", "true")
+    monkeypatch.delenv("TRAJECTORY_RECORD_USER_IDS", raising=False)
+    running, hold = asyncio.Event(), asyncio.Event()
+
+    async def effect(args, ctx):
+        running.set()
+        if ending == "cancelled":
+            await hold.wait()
+        return ToolResult(title="effect", output="done")
+    loop_harness.tools["effect"] = define_tool("effect", description="test only", parameters=LabelArgs,
+                                               execute=effect, sandbox_required=False)
+
+    async def stream(**kwargs):
+        yield {"type": "tool_call", "tool": next(iter(kwargs["tools"])), "call_id": "effect-call",
+               "invalid": False, "args": {"label": "work"}}
+        yield {"type": "finish", "reason": "tool_calls", "usage": {}}
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", stream)
+    if ending == "error":
+        attempt = loop_harness.loop._attempt_provider_step
+
+        async def failing_after_the_tool(*args, **kwargs):
+            await attempt(*args, **kwargs)
+            raise RuntimeError("lost after the tool settled")
+        monkeypatch.setattr(loop_harness.loop, "_attempt_provider_step", failing_after_the_tool)
+    await create_user_message("s1", "Use the tool", user_id="u1")
+    run = asyncio.create_task(loop_harness.loop.run_loop("s1", user_id="u1"))
+    await asyncio.wait_for(running.wait(), timeout=10)
+    if ending == "cancelled":
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    else:
+        assert await asyncio.wait_for(run, timeout=10) is None
+
+    [started] = facts(emitted, "run.started")
+    own = [fact for fact in emitted if fact.get("run_id") == started["run_id"]
+           and fact["type"].split(".")[0] in ("run", "step", "tool", "request")]
+    kinds = [fact["type"] for fact in own]
+    assert kinds[-1] == "run.finished" and kinds.count("run.finished") == 1, kinds
+    status = "failed" if ending == "error" else "cancelled"
+    assert own[-1]["data"]["status"] == status
+    assert [(fact["data"]["status"], fact["data"].get("reason")) for fact in own if fact["type"] == "step.finished"] == [
+        (status, "run_ended_before_step_result")]
+    assert "tool.finished" in kinds
+
+
 async def test_a_run_whose_setup_fails_leaves_no_run_or_trace_binding_in_its_task(state, monkeypatch):
     from agent import driver, loop
     from trajectory import current
@@ -367,7 +428,14 @@ async def test_recovery_isolates_a_failing_candidate(state, monkeypatch):
         return await real(db, execution, fallback)
     monkeypatch.setattr(runtime, "waiting_status", broken)
     await runs.recover_expired()
-    assert (await read(SessionExecution, "s1")).run_id == failing.run_id
+    # The takeover ended the failing candidate's run before its repair failed
+    # (question.runtime.end_expired_run_locked), so no run stays open behind it;
+    # its maintenance marker, without the run's facts, waits for the next pass.
+    from db.models.agent_driver import AgentDriverState
+    failed = await read(SessionExecution, "s1")
+    assert (failed.run_id, failed.resume_error) == (None, None)
+    marker = await read(AgentDriverState, "s1")
+    assert (marker.phase, marker.turn_epoch) == ("finalizing", None)
     assert (await read(SessionExecution, "s3")).run_id is None
     assert (await read(Session, "s3")).status == "error"
     assert healthy.run_id != failing.run_id

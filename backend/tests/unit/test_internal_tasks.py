@@ -17,6 +17,14 @@ def test_builtin_fleet_tasks_run_snapshot_before_pool_ensure(monkeypatch):
     assert names.index("fleet_snapshot") < names.index("ensure_prewarm")
 
 
+def test_builtin_tasks_include_the_daily_push_outbox_prune(monkeypatch):
+    from notifications.runtime import run_prune_task
+
+    monkeypatch.setattr(internal_tasks, "_tasks", {})
+    internal_tasks.register_builtin_tasks()
+    assert internal_tasks._tasks["push_prune"].fn is run_prune_task
+
+
 async def test_concurrent_ticks_claim_one_execution(monkeypatch):
     monkeypatch.setattr(internal_tasks, "_tasks", {})
     calls = 0

@@ -15,6 +15,10 @@ would collide with whatever repository the agent clones there itself.
 Sessions in one project share a directory, so they share a store, so they share
 one index file. Two concurrent `git add -A` runs against one index corrupt it;
 every command here is therefore serialised per store.
+
+Every operation is one shell request to the space. A snapshot's request also
+looks after the store: it creates the store (and its exclude file) when either
+is missing or stale, and removes an index lock a killed command left behind.
 """
 import asyncio
 import re
@@ -40,6 +44,12 @@ EXCLUDE = [
     "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.zip", "*.tar", "*.gz",
 ]
 
+#: Every command here runs with this timeout, and the Action Server kills a
+#: command's process group when it expires: a lock file older than that has
+#: no writer left.
+_COMMAND_TIMEOUT = 120
+_STALE_LOCK_MINUTES = _COMMAND_TIMEOUT // 60 + 1
+
 #: The full diff reads at most this much patch text from the space and keeps at
 #: most this many hunk lines of one file and of all files. Counts and statuses
 #: stay whole; an entry that lost lines says ``truncated``.
@@ -62,9 +72,6 @@ _REVERT_REFS = "refs/openbox-revert/"
 #: One lock per store, so two sessions in the same project cannot run git
 #: against the same index at once.
 _locks: dict[str, asyncio.Lock] = {}
-#: Stores already initialised this process; `git init` is idempotent but the
-#: round trip to the sandbox is not free.
-_ready: set[str] = set()
 
 
 def is_snapshot_id(value: str | None) -> bool:
@@ -130,33 +137,45 @@ async def _open_space(session_id: str, user_id: str | None, what: str):
         return None
 
 
-async def _ensure_store(sandbox, store: Store) -> bool:
-    """Create the store and its exclude file. Idempotent."""
-    cache_key = (getattr(sandbox, "desktop_id", None) or getattr(sandbox, "base_url", None) or id(sandbox), store.gitdir)
-    if cache_key in _ready:
-        return True
-    # Migrated desktops grant the execution user directory ACLs; an inherited
-    # root-owned exclude file may only be readable. Replace the managed file
-    # atomically in its directory so old snapshot objects and ACLs stay intact.
-    excludes = shlex.quote("\n".join(EXCLUDE) + "\n")
+async def _run(sandbox, store: Store, script: str):
+    return await sandbox.execute(script, workdir=store.workdir, timeout=_COMMAND_TIMEOUT)
+
+
+def _create_script(store: Store) -> str:
+    """Shell that creates the store, or replaces its exclude file, when either is missing or stale.
+
+    It runs with every snapshot, so a store removed from the space (a disk
+    cleanup, a rebuilt desktop) comes back with the next one. Migrated desktops
+    grant the execution user directory ACLs; an inherited root-owned exclude
+    file may only be readable. The managed file is replaced atomically in its
+    directory so old snapshot objects and ACLs stay intact.
+    """
+    gitdir, workdir = shlex.quote(store.gitdir), shlex.quote(store.workdir)
     info = shlex.quote(store.gitdir + "/info")
-    script = (
-        f"mkdir -p {shlex.quote(store.gitdir)} {shlex.quote(store.workdir)} && "
-        f"git --git-dir={shlex.quote(store.gitdir)} init -q && mkdir -p {info} && "
-        f"cd {info} && if ! printf %s {excludes} | cmp -s - exclude; then "
-        f'tmp=$(mktemp .openbox-exclude.XXXXXX) && '
-        f'printf %s {excludes} > "$tmp" && mv -f "$tmp" exclude; fi'
-    )
-    try:
-        result = await sandbox.execute(script, workdir=store.workdir, timeout=60)
-    except Exception as e:
-        log.warning(f"Could not initialise snapshot store {store.gitdir}: {e}")
-        return False
-    if result.exit_code != 0:
-        log.warning(f"Snapshot store init failed: {result.stderr}")
-        return False
-    _ready.add(cache_key)
-    return True
+    excludes = shlex.quote("\n".join(EXCLUDE) + "\n")
+    current = f"[ -f {gitdir}/HEAD ] && printf %s {excludes} | cmp -s - {info}/exclude"
+    create = (f"mkdir -p {gitdir} {workdir} && git --git-dir={gitdir} init -q && mkdir -p {info} && "
+              f"cd {info} && tmp=$(mktemp .openbox-exclude.XXXXXX) && "
+              f'printf %s {excludes} > "$tmp" && mv -f "$tmp" exclude')
+    return f"if ! {{ {current}; }}; then ( {create} ) || exit 1; fi"
+
+
+def _ere(text: str) -> str:
+    return re.sub(r"([][.*+?^${}()|\\])", r"\\\1", text)
+
+
+def _unlock_script(store: Store) -> str:
+    """Shell that removes the store's index lock once no command can still hold it.
+
+    A command killed mid-write (its timeout, a cancelled request) leaves
+    index.lock, and every later snapshot of the project failed on it. The lock
+    goes only when no git process runs on this store and it is older than any
+    snapshot command may live; a missing pgrep keeps it.
+    """
+    lock = shlex.quote(store.gitdir + "/index.lock")
+    live = shlex.quote(f"^([^ ]*/)?git --git-dir={_ere(store.gitdir)}( |$)")
+    return (f"if [ -e {lock} ]; then pgrep -f -- {live} >/dev/null 2>&1; "
+            f"if [ $? -eq 1 ]; then find {lock} -mmin +{_STALE_LOCK_MINUTES} -exec rm -f {{}} +; fi; fi")
 
 
 @dataclass
@@ -179,8 +198,6 @@ async def track(session_id: str, sandbox=None, user_id: str | None = None) -> st
     store = await _store(session_id)
     try:
         async with _lock(store.gitdir):
-            if not await _ensure_store(sandbox, store):
-                return None
             tree_hash = await _write_tree_locked(sandbox, store)
 
         if tree_hash:
@@ -198,15 +215,18 @@ async def _write_tree_locked(sandbox, store: Store) -> str | None:
     """Snapshot the work tree; the caller holds the store's lock."""
     # write-tree, not commit: the tree hash alone is enough to restore
     # from, and skipping the commit keeps the store free of a history
-    # nobody reads. Keep both commands in one remote request: a tunnel
+    # nobody reads. Keep every command in one remote request: a tunnel
     # can spend seconds establishing a new connection. && preserves
     # the rule that failed staging must not produce a snapshot. A space
     # whose storage is managed (``bounded_snapshots``, the sandbox's managed
-    # cache) keeps bounded code-only snapshots.
+    # cache) keeps bounded code-only snapshots, which trim themselves.
     from snapshot.storage import command as managed_snapshot_command
-    script = (managed_snapshot_command(store.gitdir, store.workdir) if getattr(sandbox, "bounded_snapshots", False)
-              else f"{store.git('add', '-A')} && {store.git('write-tree')}")
-    result = await sandbox.execute(script, workdir=store.workdir)
+    upkeep = f"{_create_script(store)}; {_unlock_script(store)}; "
+    if getattr(sandbox, "bounded_snapshots", False):
+        script = upkeep + managed_snapshot_command(store.gitdir, store.workdir)
+    else:
+        script = f"{upkeep}{store.git('add', '-A')} && {store.git('write-tree')}"
+    result = await _run(sandbox, store, script)
     if result.exit_code != 0:
         log.warning(f"Snapshot staging/write-tree failed: {result.stderr}")
         return None
@@ -247,8 +267,6 @@ async def restore(
     store = await _store(session_id)
     try:
         async with _lock(store.gitdir):
-            if not await _ensure_store(sandbox, store):
-                return False
             if newer is None:
                 newer = await _write_tree_locked(sandbox, store)
                 if newer is None:
@@ -258,12 +276,13 @@ async def restore(
             # The index must hold ``newer`` for the two-tree switch; --reset
             # lets the switch overwrite edits made since. checkout-index then
             # forces every target file, as a plain restore always did.
-            for args in (("read-tree", newer), ("read-tree", "--reset", "-u", newer, snapshot_id),
-                         ("checkout-index", "-a", "-f")):
-                result = await sandbox.execute(store.git(*args), workdir=store.workdir)
-                if result.exit_code != 0:
-                    log.warning(f"git {' '.join(args)} failed: {result.stderr}")
-                    return False
+            result = await _run(sandbox, store, " && ".join((
+                store.git("read-tree", newer),
+                store.git("read-tree", "--reset", "-u", newer, snapshot_id),
+                store.git("checkout-index", "-a", "-f"))))
+            if result.exit_code != 0:
+                log.warning(f"Restoring {snapshot_id[:12]} failed: {result.stderr}")
+                return False
 
         log.info(f"Restored snapshot {snapshot_id[:12]} for session {session_id[:8]}")
         return True
@@ -300,18 +319,12 @@ async def save_revert_point(session_id: str, tree: str, sandbox, *, last_message
     if ref is None or not is_snapshot_id(tree) or not _MESSAGE_ID.fullmatch(last_message_id or ""):
         return False
     store = await _store(session_id)
+    commit = store.git("-c", "user.name=OpenBox", "-c", "user.email=snapshot@openbox.invalid",
+                       "commit-tree", "--no-gpg-sign", tree, "-m", last_message_id)
+    script = f'commit=$({commit}) && {store.git("update-ref", ref)} "$commit" && printf %s "$commit"'
     async with _lock(store.gitdir):
-        if not await _ensure_store(sandbox, store):
-            return False
-        made = await sandbox.execute(store.git(
-            "-c", "user.name=OpenBox", "-c", "user.email=snapshot@openbox.invalid",
-            "commit-tree", "--no-gpg-sign", tree, "-m", last_message_id), workdir=store.workdir)
-        commit = (made.stdout or "").strip()
-        if made.exit_code != 0 or not is_snapshot_id(commit):
-            log.warning(f"Could not save the revert point of {session_id}: {made.stderr}")
-            return False
-        result = await sandbox.execute(store.git("update-ref", ref, commit), workdir=store.workdir)
-    if result.exit_code != 0:
+        result = await _run(sandbox, store, script)
+    if result.exit_code != 0 or not is_snapshot_id((result.stdout or "").strip()):
         log.warning(f"Could not save the revert point of {session_id}: {result.stderr}")
         return False
     return True
@@ -323,9 +336,8 @@ async def revert_point(session_id: str, sandbox) -> RevertPoint | None:
     if ref is None:
         return None
     store = await _store(session_id)
-    result = await sandbox.execute(store.git(
-        "for-each-ref", "--format=%(objectname) %(objecttype) %(tree) %(contents:subject)", ref),
-        workdir=store.workdir)
+    result = await _run(sandbox, store, store.git(
+        "for-each-ref", "--format=%(objectname) %(objecttype) %(tree) %(contents:subject)", ref))
     parts = (result.stdout or "").split()
     if result.exit_code != 0 or not parts or not is_snapshot_id(parts[0]):
         return None
@@ -344,7 +356,7 @@ async def clear_revert_point(session_id: str, point: RevertPoint, sandbox) -> No
         return
     store = await _store(session_id)
     async with _lock(store.gitdir):
-        await sandbox.execute(store.git("update-ref", "-d", ref, point.target), workdir=store.workdir)
+        await _run(sandbox, store, store.git("update-ref", "-d", ref, point.target))
 
 
 def _changes_command(store: Store, from_snapshot: str, to_snapshot: str) -> str:
@@ -499,7 +511,7 @@ async def diff(from_snapshot: str, to_snapshot: str, sandbox=None, session_id: s
 
     store = await _store(session_id)
     try:
-        result = await sandbox.execute(_changes_command(store, from_snapshot, to_snapshot), workdir=store.workdir)
+        result = await _run(sandbox, store, _changes_command(store, from_snapshot, to_snapshot))
         if result.exit_code != 0:
             log.warning(f"git diff-tree failed: {result.stderr}")
             return []
@@ -526,7 +538,7 @@ async def diff_full(from_snapshot: str, to_snapshot: str, sandbox=None, session_
 
     store = await _store(session_id)
     try:
-        result = await sandbox.execute(_full_diff_command(store, from_snapshot, to_snapshot), workdir=store.workdir)
+        result = await _run(sandbox, store, _full_diff_command(store, from_snapshot, to_snapshot))
         if result.exit_code != 0:
             log.warning(f"git diff failed: {result.stderr}")
             return []

@@ -50,7 +50,6 @@ async def _turn_with_snapshot(session_id: str, user_id: str, tree: str) -> str:
 def _restart_worker():
     """Forget everything a backend process keeps in memory about reverts."""
     import session.revert
-    snapshot._ready.clear()
     snapshot._locks.clear()
     return importlib.reload(session.revert)
 

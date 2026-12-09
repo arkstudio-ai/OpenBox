@@ -209,38 +209,41 @@ def visible(user_id: str, workspace_id: str | None):
     return (or_(*clauses), or_(Notification.expires_at.is_(None), Notification.expires_at > now()))
 
 
-async def source_visible(db, row, user_id):
-    link = row.link or {}
-    if link.get("kind") == "assistant_task" or row.kind.startswith("assistant_result_"):
-        from assistant.notifications import valid_target
-        return row.user_id == user_id and await valid_target(db, user_id=user_id,
-            workspace_id=row.workspace_id, link=link, source_key=row.source_key)
-    if link.get("kind") == "session":
-        from notifications.store import can_receive
-        return (row.workspace_id == link.get("workspaceId") and bool(link.get("sessionId"))
-            and await can_receive(db, user_id, row.workspace_id, link["sessionId"]))
-    return True
+def _link(field: str):
+    return type_coerce(Notification.link, JSON)[field].as_string()
+
+
+def source_visible(user_id: str):
+    """Rows whose source the user may still open, as one SQL condition.
+
+    A session link needs a session the user can read in the row's workspace
+    (``store.receivable``, the push recipient rule). A result notification
+    needs its original Task/Result binding (``assistant.notifications.target_visible``,
+    the push guard rule). Other rows need only ``visible``. Lists, counts and
+    marking read share it, so a revoked source neither leaks existence nor
+    leaves a gap in a page, and each costs one statement however many rows match.
+    """
+    from assistant.notifications import target_visible
+    from notifications.store import receivable
+    link_kind = func.coalesce(_link("kind"), "")
+    result = or_(Notification.kind.startswith("assistant_result_", autoescape=True),
+                 link_kind == "assistant_task")
+    return or_(
+        and_(link_kind == "assistant_task", Notification.user_id == user_id,
+             Notification.workspace_id == _link("workspaceId"),
+             target_visible(user_id=user_id, workspace_id=Notification.workspace_id,
+                            session_id=_link("sessionId"), task_id=_link("taskId"), result_id=_link("resultId"),
+                            source_key=Notification.source_key)),
+        and_(~result, link_kind == "session", Notification.workspace_id == _link("workspaceId"),
+             func.coalesce(_link("sessionId"), "") != "",
+             receivable(user_id, Notification.workspace_id, _link("sessionId"))),
+        and_(~result, link_kind != "session"),
+    )
 
 
 def _scope(user_id, workspace_id, workspace_only=False):
-    return (*visible(user_id, workspace_id), *(
+    return (*visible(user_id, workspace_id), source_visible(user_id), *(
         (Notification.workspace_id == workspace_id,) if workspace_only else ()))
-
-
-async def _available_rows(db, statement, user_id):
-    # Keyset batches keep memory bounded. Filtering precedes pagination and
-    # counts, so a revoked source neither leaks existence nor leaves a gap.
-    while True:
-        rows = list((await db.scalars(statement.order_by(
-            Notification.created_at.desc(), Notification.id.desc()).limit(100))).all())
-        for row in rows:
-            if await source_visible(db, row, user_id):
-                yield row
-        if len(rows) < 100:
-            return
-        last = rows[-1]
-        statement = statement.where(or_(Notification.created_at < last.created_at,
-            and_(Notification.created_at == last.created_at, Notification.id < last.id)))
 
 
 def encode_cursor(row: Notification) -> str:
@@ -273,35 +276,24 @@ async def list_inbox(db, user_id: str, workspace_id: str | None, *, category: st
         stamp, row_id = after
         stmt = stmt.where(or_(Notification.created_at < stamp,
                               and_(Notification.created_at == stamp, Notification.id < row_id)))
-    rows = []
-    async for row in _available_rows(db, stmt, user_id):
-        rows.append(row)
-        if len(rows) > limit:
-            break
+    rows = list((await db.scalars(stmt.order_by(
+        Notification.created_at.desc(), Notification.id.desc()).limit(limit + 1))).all())
     next_cursor = encode_cursor(rows[limit - 1]) if len(rows) > limit else None
     return rows[:limit], next_cursor
 
 
 async def unread_counts(db, user_id: str, workspace_id: str | None, *, workspace_only=False, kinds=None) -> dict:
     counts = {category: 0 for category in CATEGORIES}
-    scope = (*_scope(user_id, workspace_id, workspace_only), Notification.read_at.is_(None),
-             *((Notification.kind.in_(tuple(kinds)),) if kinds else ()))
-    guarded = or_(Notification.kind.startswith('assistant_result_'),
-        func.coalesce(type_coerce(Notification.link, JSON)['kind'].as_string(), '').in_(('session', 'assistant_task')))
     for category, count in (await db.execute(select(Notification.category, func.count()).where(
-        *scope, ~guarded).group_by(Notification.category))).all():
+        *_scope(user_id, workspace_id, workspace_only), Notification.read_at.is_(None),
+        *((Notification.kind.in_(tuple(kinds)),) if kinds else ())).group_by(Notification.category))).all():
         counts[category] = int(count)
-    stmt = select(Notification).where(*scope, guarded)
-    async for row in _available_rows(db, stmt, user_id):
-        counts[row.category] += 1
     return {"total": sum(counts.values()), **counts}
 
 
 async def mark_read(db, user_id: str, workspace_id: str | None, notification_id: str, *, workspace_only=False) -> Notification | None:
     row = await db.scalar(select(Notification).where(
         Notification.id == notification_id, *_scope(user_id, workspace_id, workspace_only)))
-    if row is not None and not await source_visible(db, row, user_id):
-        return None
     if row and row.read_at is None:
         row.read_at = now()
         _schedule_badge_refresh(db, user_id)
@@ -309,15 +301,14 @@ async def mark_read(db, user_id: str, workspace_id: str | None, notification_id:
 
 
 async def mark_all_read(db, user_id: str, workspace_id: str | None, category: str | None = None) -> int:
-    stmt = select(Notification).where(*visible(user_id, workspace_id), Notification.read_at.is_(None))
-    if category:
-        stmt = stmt.where(Notification.category == category)
-    ids = [row.id async for row in _available_rows(db, stmt, user_id)]
-    if not ids:
+    result = await db.execute(update(Notification).where(
+        *_scope(user_id, workspace_id), Notification.read_at.is_(None),
+        *((Notification.category == category,) if category else ()),
+    ).values(read_at=now()).execution_options(synchronize_session=False))
+    if not result.rowcount:
         return 0
-    await db.execute(update(Notification).where(Notification.id.in_(ids)).values(read_at=now()))
     _schedule_badge_refresh(db, user_id)
-    return len(ids)
+    return result.rowcount
 
 
 async def sweep(db) -> int:

@@ -30,3 +30,49 @@ def test_kind_column_is_added_empty_and_downgrade_drops_only_kind_scoped_grants(
         assert "execution_space_kind" not in {column["name"] for column in inspect(db).get_columns("permission_rules")}
         assert db.scalars(text("SELECT id FROM permission_rules ORDER BY id")).all() == ["account", "project"]
     engine.dispose()
+
+
+async def test_desktop_startup_adds_the_kind_and_keeps_stored_grants(tmp_path, monkeypatch):
+    """A desktop store from before pg5e2c8a1f93 has no Alembic; startup adds the column in place."""
+    from types import SimpleNamespace
+
+    import db.models  # noqa: F401
+    import permission.permission as permission_mod
+    from db.base import Base, close_engine, ensure_engine, get_db_session
+
+    store = tmp_path / ".openbox" / "skill_jobs.db"
+    store.parent.mkdir()
+    legacy = create_engine(f"sqlite:///{store}")
+    try:
+        with legacy.begin() as db:
+            Base.metadata.create_all(db)
+            db.exec_driver_sql("ALTER TABLE permission_rules DROP COLUMN execution_space_kind")
+            db.exec_driver_sql("INSERT INTO users (id, username, role, is_active, failed_login_count, is_deleted, "
+                               "created_at, updated_at) VALUES ('default', 'default', 'admin', 1, 0, 0, "
+                               "'2026-12-01', '2026-12-01')")
+            db.exec_driver_sql("INSERT INTO permission_rules (id, user_id, project_id, permission, pattern, action, "
+                               "created_at) VALUES ('old', 'default', NULL, 'bash', 'git *', 'allow', '2026-12-01')")
+    finally:
+        legacy.dispose()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(permission_mod, "_approved", {})
+    monkeypatch.setattr(permission_mod, "_loaded_users", set())
+    await close_engine()
+    await ensure_engine(SimpleNamespace(jwt_secret=""))
+    try:
+        await permission_mod.load_persisted_rules("default")
+        # Stored before grants carried a kind: honoured in every kind.
+        assert permission_mod._rules_for("default", None, "docker") == [
+            permission_mod.Rule(permission="bash", pattern="git *", action="allow")]
+
+        async with get_db_session() as db:
+            await permission_mod.record_grant_locked(
+                db, "default", [permission_mod.Rule(permission="bash", pattern="ls *", action="allow")],
+                None, "docker")
+            await db.commit()
+        async with get_db_session() as db:
+            rows = (await db.execute(text(
+                "SELECT id, execution_space_kind FROM permission_rules ORDER BY created_at"))).all()
+    finally:
+        await close_engine()
+    assert [kind for _, kind in rows] == [None, "docker"]

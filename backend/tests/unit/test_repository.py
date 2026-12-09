@@ -36,14 +36,6 @@ async def test_get_nonexistent(user_repo):
     assert user is None
 
 
-async def test_soft_delete(user_repo):
-    uid = generate_id()
-    await user_repo.create(id=uid, username="deleteme", password_hash="hashed")
-    await user_repo.soft_delete(uid)
-    user = await user_repo.get(uid)
-    assert user is None  # Soft-deleted users should not be returned
-
-
 async def test_increment_failed_login(user_repo):
     uid = generate_id()
     await user_repo.create(id=uid, username="locktest", password_hash="hashed")

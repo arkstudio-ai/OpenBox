@@ -330,8 +330,8 @@ async def test_broken_stream_cancels_judge_and_reports_unknown_without_replay(mo
 @pytest.mark.parametrize("failure", ["revoked", "lease_lost"])
 @pytest.mark.parametrize("when", ["judging", "cancel_on_output", "cancel_on_exit", "cancel_on_stop"])
 async def test_run_fence_failure_is_never_hidden_by_obsolete_judgment(monkeypatch, failure, when):
-    from agent.driver import LeaseLostError
-    from question.runtime import RunRevoked, RunTicket
+    from agent.run_fence import LeaseLostError
+    from agent.run_fence import RunRevoked, RunTicket
 
     error = (RunRevoked(RunTicket("fixture", "fixture", 1, f"fixture-{when}"), "superseded", "request")
              if failure == "revoked" else LeaseLostError("lost"))
@@ -366,9 +366,9 @@ async def test_run_fence_failure_is_never_hidden_by_obsolete_judgment(monkeypatc
 @pytest.mark.parametrize("failure", ["revoked", "lease_lost", "provider_error"])
 async def test_judge_preserves_run_fences_instead_of_turning_them_into_kill(monkeypatch, failure):
     from agent.model import llm
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from core import config
-    from question.runtime import RunRevoked, RunTicket
+    from agent.run_fence import RunRevoked, RunTicket
 
     error = {
         "revoked": lambda: RunRevoked(RunTicket("fixture", "fixture", 1, "fixture-judge-fence"), "superseded", "request"),

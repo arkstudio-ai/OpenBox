@@ -8,7 +8,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 
-from agent.driver import LeaseLostError, reserve_run
+from agent.driver import reserve_run
+from agent.run_fence import LeaseLostError
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.message import Message

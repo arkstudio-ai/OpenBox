@@ -127,12 +127,8 @@ async def _reserve_prompt_run(session_id: str, user_id: str, *, require_unlinked
     ``idle`` and start independent loops.  A later prompt preempts the current
     generation and retries the fenced claim.
     """
-    from agent.driver import (
-        DriverBusyError,
-        DriverQuotaExceededError,
-        DriverRecoveryRequiredError,
-        reserve_run,
-    )
+    from agent.driver import reserve_run
+    from agent.run_fence import DriverBusyError, DriverQuotaExceededError, DriverRecoveryRequiredError
     from session.status import discard_pending_abort
     from assistant.plugin import UNLINKED
     from assistant.policy import AssistantError

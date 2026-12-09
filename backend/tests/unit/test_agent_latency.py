@@ -43,7 +43,8 @@ async def test_phase_and_span_counts_reveal_repeated_preparation_without_mutatin
 
 
 async def test_auxiliary_title_wait_does_not_subtract_foreground_work():
-    from question.runtime import RunTicket, run_auxiliary, auxiliary_run
+    from question.runtime import run_auxiliary, auxiliary_run
+    from agent.run_fence import RunTicket
     clock = Clock()
     timing = latency.RunTiming(clock)
     token = latency.current.set(timing)

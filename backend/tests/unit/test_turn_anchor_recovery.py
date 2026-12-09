@@ -210,7 +210,7 @@ async def test_unstarted_resume_cannot_invent_a_missing_user_anchor():
 @pytest.mark.parametrize("refused_count", [0, 1, 2])
 async def test_direct_question_resume_anchors_model_visible_user(monkeypatch, refused_count):
     from agent import loop
-    from agent.driver import DriverBusyError
+    from agent.run_fence import DriverBusyError
     from agent.inbox import settle_refused_claims
 
     user_id, session_id, turn_id, steer_id = await _waiting_steered_turn()

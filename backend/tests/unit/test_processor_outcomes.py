@@ -999,7 +999,7 @@ async def test_failed_attempt_reports_its_terminal_usage(monkeypatch, error, par
 async def test_cancelled_provider_receipt_belongs_to_its_attempt(monkeypatch, stop, metered):
     from unittest.mock import AsyncMock
     from agent.model import llm
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
 
     abort, observed, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     usage = {"input": 100, "output": 0, "total": 100, "cache_read": 0}

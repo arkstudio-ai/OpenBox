@@ -10,13 +10,8 @@ import pytest
 from sqlalchemy import func, select, update
 
 from agent import inbox
-from agent.driver import (
-    RecoveredDriver,
-    get_driver_state,
-    recover_expired_driver_records,
-    reserve_recovered_run,
-    reserve_run,
-)
+from agent.driver import get_driver_state, recover_expired_driver_records, reserve_recovered_run, reserve_run
+from agent.run_fence import RecoveredDriver
 from db.base import get_db_session
 from db.models.agent_event import AgentEvent
 from db.models.agent_driver import AgentDriverState

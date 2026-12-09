@@ -543,7 +543,8 @@ async def test_interrupted_batch_preserves_out_of_order_paid_receipt_and_new_slo
 async def test_same_input_survives_fence_loss_after_payment_but_new_human_input_can_pay(
         fenced_image_env, monkeypatch, count, legacy):
     from dataclasses import replace
-    from agent.driver import LeaseLostError, reserve_run
+    from agent.driver import reserve_run
+    from agent.run_fence import LeaseLostError
     from session.session import create_assistant_message, create_user_message
 
     user, first, context = await _seed_image_run("batch-takeover")

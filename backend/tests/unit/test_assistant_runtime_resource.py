@@ -435,7 +435,7 @@ async def test_unsent_effect_cannot_adopt_replaced_journal_in_a_new_driver(runti
 async def test_resumed_delegated_task_reuses_its_shared_attachment_delivery(
         runtime, attachment, resource, monkeypatch):
     from agent import loop, processor
-    from agent.driver import RecoveredDriver
+    from agent.run_fence import RecoveredDriver
     from agent.recovery import _trigger_state
     from assistant.control import accept_control_command, recover_controls
     from db.models.agent_driver import AgentDriverState

@@ -35,6 +35,7 @@ from sqlalchemy import select
 
 from agent import extensions as ext
 from agent.driver import driver_hold_locked
+from agent.run_fence import is_revoked
 from bus import bus
 from bus.events import QUESTION_REJECTED, QUESTION_REPLIED
 from core.identifier import generate_id
@@ -160,7 +161,7 @@ def _request(row) -> rules.PermissionRequest:
 async def _assert_live_locked(db, execution, ticket: runtime.RunTicket) -> None:
     """The run's own fences, under the Session lock: its turn, and its live Driver lease serving it."""
     reason = None
-    if runtime.is_revoked(ticket.run_id):
+    if is_revoked(ticket.run_id):
         reason = "revoked"
     else:
         reason = runtime.start_verdict(execution.generation, await driver_hold_locked(db, ticket.session_id),

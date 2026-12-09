@@ -6,7 +6,8 @@ import pytest
 from sqlalchemy import func, select
 
 from agent import inbox, loop, processor
-from agent.driver import LeaseLostError, request_abort, reserve_run
+from agent.driver import request_abort, reserve_run
+from agent.run_fence import LeaseLostError
 from agent.tools.resolution import ResolvedStepTools
 from assistant.commands import accept_task_command, command_digest
 from assistant.delivery import reconcile_report, recover_assistant_results

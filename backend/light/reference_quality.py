@@ -243,7 +243,7 @@ async def ask(ctx, name, schema, guide, data, images, *, attempts=2, max_tokens=
                              "Correct these fields while preserving the other directions. "
                              + json.dumps(invalid, ensure_ascii=False)})
         except Exception as exc:
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
             if isinstance(exc, RunRevoked):
                 raise
             error = type(exc).__name__

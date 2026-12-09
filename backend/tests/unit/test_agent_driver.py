@@ -10,7 +10,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from agent import driver
-from agent.driver import DriverBusyError, LeaseLostError
+from agent.run_fence import DriverBusyError, LeaseLostError
 from db.base import Base, get_db_session
 from db.models.agent_driver import AgentDriverState
 from db.models.project import Project

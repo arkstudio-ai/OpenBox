@@ -159,8 +159,8 @@ async def create_compaction(session_id: str, auto: bool = True, user_id: str = "
         log.info(f"Created atomic compaction request: {msg.id}/{part.id}")
         return msg
     except Exception as e:
-        from question.runtime import RunRevoked
-        from agent.driver import LeaseLostError
+        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError
         if isinstance(e, (RunRevoked, LeaseLostError)):
             raise
         log.error(f"Failed to create compaction: {e}", exc_info=True)
@@ -501,8 +501,8 @@ async def _chunked_summarize(
                             "asking once for a shorter one")
                 request_msgs = _shorter_summary_request(chunk_msgs, output_limit)
         except Exception as e:
-            from question.runtime import RunRevoked
-            from agent.driver import LeaseLostError
+            from agent.run_fence import RunRevoked
+            from agent.run_fence import LeaseLostError
             if isinstance(e, (RunRevoked, LeaseLostError, CompactionInterrupted, CompactionPreparationError)):
                 raise
             raise CompactionPreparationError(f"Chunk {i + 1} could not be summarized") from e
@@ -1011,8 +1011,8 @@ async def process_compaction(
             text_part=text_part,
         )
     except BaseException as e:
-        from question.runtime import RunRevoked
-        from agent.driver import LeaseLostError
+        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError
         if isinstance(e, (RunRevoked, LeaseLostError)):
             raise
         if isinstance(e, CompactionInterrupted):
@@ -1421,8 +1421,8 @@ async def prune_tool_outputs(session_id: str, user_id: str | None = None, aggres
                 try:
                     await update_part_data(part_id, part_data, user_id=user_id or "default", run_fence=run_fence)
                 except Exception as e:
-                    from question.runtime import RunRevoked
-                    from agent.driver import LeaseLostError
+                    from agent.run_fence import RunRevoked
+                    from agent.run_fence import LeaseLostError
                     if isinstance(e, (RunRevoked, LeaseLostError)):
                         raise
                     log.warning(f"Failed to persist pruned part {part_id}: {e}")

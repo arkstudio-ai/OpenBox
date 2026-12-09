@@ -22,6 +22,7 @@ from db.models.question import QuestionCheckpoint, SessionExecution
 from db.models.session import Session
 from db.models.video_job import VideoJob
 from question import question as q
+from agent.run_fence import is_revoked
 from question import runtime
 from tests.support import runs
 from question.continuation import QuestionContinuationWorker, apply_answers, expire_questions
@@ -193,7 +194,7 @@ async def test_stop_then_immediate_send_runs_the_new_turn_untouched_by_the_stopp
 
     assert answer is not None and len(tickets) == 2
     first, second = tickets
-    assert runtime.is_revoked(first.run_id) and not runtime.is_revoked(second.run_id)
+    assert is_revoked(first.run_id) and not is_revoked(second.run_id)
     assert (await read(SessionExecution, "s1")).run_id is None
     assert (await read(Session, "s1")).status == "idle"
     assert not published(state, "session.error")

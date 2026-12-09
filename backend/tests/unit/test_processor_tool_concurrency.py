@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from agent import processor as processor_mod
 from agent.agent import AgentDef
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError
 from agent.hooks import ToolHooks
 from agent.processor import process_step
 from models.message import ToolPartData

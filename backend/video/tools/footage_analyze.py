@@ -367,7 +367,7 @@ async def execute(args: FootageAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         if isinstance(result, FootageRefusal):
             refused.append(str(result))
         elif isinstance(result, BaseException):
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
             if isinstance(result, RunRevoked):
                 raise result
             refused.append(f"{type(result).__name__}")

@@ -17,6 +17,7 @@ from db.models.part import Part
 from db.models.question import SessionExecution
 from db.models.session import Session
 from models.message import ToolPartData, ToolStatus
+from agent.run_fence import is_revoked
 from question import runtime
 from tests.support import runs
 from tests.unit.test_durable_questions import read, state  # noqa: F401
@@ -182,7 +183,7 @@ async def test_parent_revoked_by_another_worker_stops_its_subagent_within_the_bo
         # Bound: one renewal of the parent's lease plus the child's unwinding.
         assert time.monotonic() - revoked_at < 5
         # Read before the release below, which clears the run's abort signal.
-        assert parent_abort.is_set() and runtime.is_revoked(parent.run_id)
+        assert parent_abort.is_set() and is_revoked(parent.run_id)
     finally:
         delegation.cancel()
         await asyncio.gather(delegation, return_exceptions=True)

@@ -11,9 +11,9 @@ import shlex
 
 from pydantic import BaseModel, Field
 
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError
 from agent.extensions import stops_tool_call
-from question.runtime import RunRevoked
+from agent.run_fence import RunRevoked
 from tool.framework.tool import ToolResult, ToolContext, define_tool
 from tool.framework.permission_subjects import PermissionSubjects
 

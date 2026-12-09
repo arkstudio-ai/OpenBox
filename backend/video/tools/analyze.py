@@ -480,7 +480,7 @@ def vision_unavailable(model: str):
 
 async def execute(args: VideoAnalyzeArgs, ctx: ToolContext) -> ToolResult:
     from core.config import get_config
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
 
     if args.action != "status":
         try:
@@ -725,7 +725,7 @@ async def _execute_screen_text(args: VideoAnalyzeArgs, ctx: ToolContext, cfg, *,
     of unobserved pass this action exists to prevent.
     """
 
-    from question.runtime import RunRevoked
+    from agent.run_fence import RunRevoked
 
     try:
         from core.oss import OssNotConfigured, get_oss

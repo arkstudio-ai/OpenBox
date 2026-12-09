@@ -14,7 +14,8 @@ from datetime import timedelta
 from sqlalchemy import update
 
 import db.base as database
-from agent.driver import DriverBusyError, RunLease, reserve_run
+from agent.driver import RunLease, reserve_run
+from agent.run_fence import DriverBusyError
 from db.models.agent_driver import AgentDriverState
 from question import runtime
 

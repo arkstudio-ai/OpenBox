@@ -313,7 +313,8 @@ async def test_new_key_after_interrupted_batch_returns_completed_shot_without_su
 
 
 async def test_same_input_under_new_lease_recovers_paid_shot_with_new_key(generation, monkeypatch):
-    from agent.driver import LeaseLostError, reserve_run
+    from agent.driver import reserve_run
+    from agent.run_fence import LeaseLostError
     from agent.hooks import ToolHooks
     from agent.tools.nested_runtime import NestedToolRuntime
     from db.models.session import Session

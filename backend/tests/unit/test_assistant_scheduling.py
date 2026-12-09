@@ -10,8 +10,8 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from agent import inbox
-from agent.driver import (RecoveredDriver, bind_current_lease, reserve_recovered_run,
-                          reserve_run, reset_current_lease)
+from agent.driver import bind_current_lease, reserve_recovered_run, reserve_run, reset_current_lease
+from agent.run_fence import RecoveredDriver
 from assistant.commands import accept_task_command
 from assistant.scheduling import TaskSchedulingHeld, task_hold
 from db.base import get_db_session

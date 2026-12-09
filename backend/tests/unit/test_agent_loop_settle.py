@@ -9,7 +9,7 @@ import pytest
 
 from agent import loop
 from agent import processor
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError
 from models.message import SessionStatus
 
 

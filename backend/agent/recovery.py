@@ -15,14 +15,13 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 
-from agent.driver import (
+from agent.driver import reserve_recovered_run, reserve_run
+from agent.run_fence import (
     DriverBusyError,
     DriverQuotaExceededError,
     DriverRecoveryRequiredError,
     RecoveredDriver,
     StaleRecoveryError,
-    reserve_recovered_run,
-    reserve_run,
 )
 from agent.extensions import Outcome, outcome_of, read_run_continuation
 from bus import bus
@@ -963,7 +962,7 @@ async def rejoin_ready_subagent_outboxes(
 
 async def resume_claimable_subagent_activations() -> list[str]:
     """Claim, reserve, bind and cold-wake durable activation inbox rows."""
-    from agent.driver import DriverBusyError, DriverRecoveryRequiredError
+    from agent.run_fence import DriverBusyError, DriverRecoveryRequiredError
     from agent.subagent_runtime import (
         abandon_claim,
         bind_claimed_activation,

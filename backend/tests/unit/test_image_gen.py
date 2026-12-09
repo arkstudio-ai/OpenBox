@@ -639,7 +639,7 @@ async def test_timeout_after_send_stays_an_unknown_outcome(fenced_image_env, mon
 
 async def test_a_refusal_the_worker_cannot_settle_is_reconciled_as_failed(fenced_image_env, monkeypatch):
     import agent.effect_ledger as effects_module
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
 
     user, lease, context = await _seed_image_run("image-unsettled")
     original_settle = effects_module.settle_effect

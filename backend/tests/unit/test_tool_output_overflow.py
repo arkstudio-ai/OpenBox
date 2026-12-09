@@ -21,7 +21,7 @@ from ulid import ULID
 
 import core.config as config_mod
 import tool.framework.truncation as truncation
-from agent.driver import LeaseLostError
+from agent.run_fence import LeaseLostError
 from core.config import AgentTuningConfig, OpenBoxConfig
 from tool.framework.tool import ToolContext, ToolResult, define_tool
 from tool.framework.truncation import SANDBOX_OVERFLOW_DIR, bound_tool_output, truncate_output

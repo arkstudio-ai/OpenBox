@@ -40,7 +40,7 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
             model_id = PRODUCT_CHAT_MODEL if route is None else route.step(user_msg).model_id
             title = await _generate_title_with_llm(text, model_id=model_id, session_id=session_id, user_id=user_id)
         except Exception as e:
-            from question.runtime import RunRevoked
+            from agent.run_fence import RunRevoked
             if isinstance(e, RunRevoked):
                 raise
             log.debug(f"LLM title generation failed, using truncation: {e}")
@@ -54,7 +54,7 @@ async def _ensure_title(session_id: str, user_msg: MessageWithParts, user_id: st
 
         await set_session_title(session_id, title, user_id=user_id, only_untitled=True)
     except Exception as e:
-        from question.runtime import RunRevoked
+        from agent.run_fence import RunRevoked
         if isinstance(e, RunRevoked):
             # A new turn replaced the one this title described; nobody awaits this task.
             log.debug(f"Title skipped for superseded turn in {session_id}")
@@ -97,7 +97,7 @@ async def _generate_title_with_llm(
         return title
 
     except Exception as e:
-        from question.runtime import RunRevoked
+        from agent.run_fence import RunRevoked
         if isinstance(e, RunRevoked):
             raise
         log.debug(f"LLM title generation error: {e}")

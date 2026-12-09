@@ -502,7 +502,7 @@ async def test_camera_waits_for_accepted_picture_inside_the_same_live_turn(runni
 
 async def test_camera_reconciliation_refuses_forged_handles_assets_calls_and_run_fences(runninghub, monkeypatch):
     from dataclasses import replace
-    from agent.driver import LeaseLostError
+    from agent.run_fence import LeaseLostError
     from agent.effect_ledger import EffectRunFence
     from image.recovery import poll_owned_runninghub_image
     import image.tools.generate as image_mod

@@ -6,7 +6,8 @@ import pytest
 from sqlalchemy import func, select
 
 from agent import inbox
-from agent.driver import RecoveredDriver, reserve_recovered_run, reserve_run
+from agent.driver import reserve_recovered_run, reserve_run
+from agent.run_fence import RecoveredDriver
 from assistant.commands import accept_task_command
 from assistant.control import accept_control_command, recover_controls
 from assistant.plugin import resume_claim

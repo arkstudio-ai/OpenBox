@@ -229,7 +229,8 @@ async def test_a_started_run_names_its_turn_on_the_driver_row(state):
 
 
 async def test_a_lease_lost_at_start_admits_nothing(state, monkeypatch):
-    from agent.driver import LeaseLostError, RunLease, reserve_run
+    from agent.driver import RunLease, reserve_run
+    from agent.run_fence import LeaseLostError
 
     lease = await reserve_run("s1", "u1")
     await lease.stop_monitor()  # Only the admission may notice the loss.

@@ -104,10 +104,11 @@ catalogs = "products"
     "get_messages", "get_message_window", "MessageWindow", "HistoryCursorGone", "project_id_for", "plan_path",
     "plan_path_for",
 ]
-# A run's revocation and its check; work to run once the caller's transaction commits. Whether
-# a turn is open, before appending an exchange outside every turn (a scheduled result).
-"question.runtime" = ["RunRevoked", "assert_current", "after_commit", "admission_blocked_locked",
-                      "turn_closed_locked"]
+# The refusals a fenced boundary raises for a stale run: its revocation, and a lost lease.
+"agent.run_fence" = ["RunRevoked", "LeaseLostError"]
+# A run's revocation check; work to run once the caller's transaction commits. Whether a turn
+# is open, before appending an exchange outside every turn (a scheduled result).
+"question.runtime" = ["assert_current", "after_commit", "admission_blocked_locked", "turn_closed_locked"]
 # Accepting an input, and what accepting it raises.
 "agent.inbox" = ["accept_inbox_item", "accept_inbox_item_locked", "InboxError", "InboxIdempotencyConflict",
                  "InboxAttachmentError", "InboxAttachmentDeliveryPending"]

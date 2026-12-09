@@ -378,7 +378,7 @@ async def _store_output(
             if not materialized:
                 log.warning("generated image stayed in OSS but could not reach workspace: %s", pull.stderr[:200])
         except Exception as exc:
-            from agent.driver import LeaseLostError
+            from agent.run_fence import LeaseLostError
 
             if isinstance(exc, LeaseLostError):
                 raise
@@ -417,8 +417,8 @@ async def _store_output(
             run_fence=ctx.run_fence,
         )
     except Exception as exc:
-        from question.runtime import RunRevoked
-        from agent.driver import LeaseLostError
+        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError
         if isinstance(exc, (RunRevoked, LeaseLostError)):
             raise
         # The durable resource is still valid and visible in the resource
@@ -726,7 +726,7 @@ async def _store_reused(
             )
             materialized = pull.exit_code == 0
         except Exception as exc:
-            from agent.driver import LeaseLostError
+            from agent.run_fence import LeaseLostError
 
             if isinstance(exc, LeaseLostError):
                 raise
@@ -764,8 +764,8 @@ async def _store_reused(
             run_fence=ctx.run_fence,
         )
     except Exception as exc:
-        from question.runtime import RunRevoked
-        from agent.driver import LeaseLostError
+        from agent.run_fence import RunRevoked
+        from agent.run_fence import LeaseLostError
         if isinstance(exc, (RunRevoked, LeaseLostError)):
             raise
         attached = False
@@ -1286,8 +1286,8 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     payloads = await submit_and_collect()
                 await _assert_image_current(ctx)
             except Exception as exc:
-                from agent.driver import LeaseLostError
-                from question.runtime import RunRevoked
+                from agent.run_fence import LeaseLostError
+                from agent.run_fence import RunRevoked
 
                 asset_ids = [row.id for row in reservations]
                 if admitted and not provider_called:
@@ -1564,7 +1564,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     ctx=None,
                     expected={"generating", "uploading"},
                 )
-                from agent.driver import LeaseLostError
+                from agent.run_fence import LeaseLostError
 
                 if isinstance(exc, LeaseLostError):
                     raise
@@ -1604,7 +1604,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                                              ctx=None, expected={"pending", "generating", "uploading"})
         raise
     except Exception as exc:
-        from agent.driver import LeaseLostError
+        from agent.run_fence import LeaseLostError
 
         if isinstance(exc, LeaseLostError):
             raise

@@ -460,7 +460,7 @@ def _refusing(error):
 @pytest.mark.parametrize("kind", KINDS)
 async def test_recovery_leaves_a_held_reserved_prompt_for_tail_repair(kind, monkeypatch):
     from agent import recovery
-    from agent.driver import RecoveredDriver
+    from agent.run_fence import RecoveredDriver
     error = raised(kind)
 
     async def no(*_args, **_kwargs):

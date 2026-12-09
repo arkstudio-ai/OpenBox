@@ -17,6 +17,9 @@ from uuid import uuid4
 from sqlalchemy import and_, case, event as sa_event, exists, select, update
 from sqlalchemy.orm import Session as SyncSession
 
+# agent/loop.py still reads is_revoked through this module (runtime.is_revoked); drop it
+# here once the loop imports it from agent.run_fence.
+from agent.run_fence import AuxiliaryTicket, RunRevoked, RunTicket, is_revoked, revocation_reason, revoke
 from bus import bus
 from core.log import create_logger
 from db.base import get_db_session, hold_for_transaction
@@ -28,7 +31,7 @@ log = create_logger("question.runtime")
 #: A request may reuse this context's own lease check for this long. The loop
 #: checks the lease immediately before it hands a step's request to an adapter.
 VERIFIED_REUSE_SECONDS = 2.0
-#: Remembered run and turn identities per process (revocations, terminal facts).
+#: Remembered run and turn identities per process (terminal facts).
 _MEMORY_LIMIT = 4096
 #: Start times of this process's runs, kept for their terminal facts; beyond this the oldest go first.
 _RUN_STARTS_LIMIT = 10_000
@@ -42,41 +45,6 @@ def now() -> datetime:
 
 def utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-
-
-@dataclass(frozen=True)
-class RunTicket:
-    session_id: str
-    user_id: str
-    generation: int
-    run_id: str
-
-
-@dataclass(frozen=True)
-class AuxiliaryTicket:
-    """Title and suggestions work: it may outlive its run, never its turn."""
-    session_id: str
-    user_id: str
-    generation: int
-    run_id: str
-    purpose: str
-
-
-class RunRevoked(Exception):
-    """A superseded, replaced, expired or deleted run reached a fenced boundary.
-
-    Deliberately neither a ValueError nor a TrajectoryError: ordinary handlers
-    must not turn it into a tool or step failure. Raising it revokes the run in
-    this process, so a handler that swallows it still stops the loop at its
-    next boundary.
-    """
-
-    def __init__(self, ticket, reason: str, boundary: str):
-        super().__init__(f"Run {ticket.run_id} is {reason}; {boundary} refused")
-        self.ticket = ticket
-        self.reason = reason
-        self.boundary = boundary
-        revoke(ticket.run_id, reason)
 
 
 class _Recent:
@@ -103,26 +71,8 @@ current_run: ContextVar[RunTicket | None] = ContextVar("question_current_run", d
 auxiliary_run: ContextVar[AuxiliaryTicket | None] = ContextVar("question_auxiliary_run", default=None)
 _verified: ContextVar[tuple[str, float] | None] = ContextVar("question_run_verified", default=None)
 _trace_run_started: OrderedDict[str, float] = OrderedDict()
-_revoked = _Recent()
 _terminal_runs = _Recent()
 _finished_turns = _Recent()
-
-
-def revoke(run_id: str, reason: str) -> None:
-    """Stop a run in this process: boundaries refuse it and its loop is signalled.
-
-    Only that run's own abort signal is set. A session-wide stop would reach a
-    newer run of the session, or wait for the next run to start.
-    """
-    if not run_id:
-        return
-    _revoked.add(run_id, reason)
-    from session.status import abort_run
-    abort_run(run_id)
-
-
-def is_revoked(run_id: str) -> bool:
-    return run_id in _revoked
 
 
 def write_verdict(turn: int | None, serving_run_id: str | None, ticket) -> str | None:
@@ -178,7 +128,7 @@ async def _write_reason(db, turn: int | None, ticket, serving_run_id=_UNREAD) ->
         if turn is None:
             return "deleted"
         return None if turn == ticket.generation else "superseded"
-    reason = _revoked.get(ticket.run_id)
+    reason = revocation_reason(ticket.run_id)
     if reason is not None or turn != ticket.generation:
         return reason or write_verdict(turn, None, ticket)
     if serving_run_id is _UNREAD:
@@ -210,7 +160,7 @@ def assert_not_revoked(boundary: str, ticket: RunTicket | None = None) -> None:
     ticket = ticket or current_run.get()
     if ticket is None:
         return
-    reason = _revoked.get(ticket.run_id)
+    reason = revocation_reason(ticket.run_id)
     if reason is not None:
         raise RunRevoked(ticket, reason, boundary)
 
@@ -263,7 +213,7 @@ async def _start_refusal(db, ticket: RunTicket) -> str | None:
 
 
 async def _check_run(ticket: RunTicket, boundary: str, *, progress: bool) -> None:
-    reason = _revoked.get(ticket.run_id)
+    reason = revocation_reason(ticket.run_id)
     if reason is not None:
         raise RunRevoked(ticket, reason, boundary)
     verified = _verified.get()
@@ -333,7 +283,7 @@ def assert_observed_run(ticket: RunTicket, boundary: str, turn: int | None, *, h
     is not a reusable receipt: only the statement of the current boundary
     may call it.
     """
-    reason = _revoked.get(ticket.run_id)
+    reason = revocation_reason(ticket.run_id)
     if reason is None and turn != ticket.generation:
         reason = write_verdict(turn, None, ticket)
     if reason is not None:

@@ -1,6 +1,7 @@
 """Bash tool: execute shell commands in the sandbox with real-time output streaming."""
 import asyncio
 import re
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -160,7 +161,7 @@ class BashArgs(BaseModel):
     description: str = Field(default="", description="Description of what this command does")
 
 
-MAX_STREAM_OUTPUT = 100_000  # Max characters to stream (prevent memory overflow)
+MAX_STREAM_OUTPUT = 100_000  # Characters kept from each end of the output; the chat preview shows the first ones
 IDLE_TIMEOUT = 60   # Seconds without output before triggering idle check
 MAX_IDLE_JUDGES = 5  # Max LLM judgment calls before force kill (~5 min total idle)
 MAX_TIMEOUT = 600   # Longest timeout a call may ask for (10 min)
@@ -172,6 +173,61 @@ SERVER_STOPPED = (
     "server running, start it in the background (for example `nohup <command> > server.log 2>&1 &`) "
     "and read its log.]\n"
 )
+
+OUTPUT_OMITTED = "\n[... {chars} characters omitted from the middle of the output ...]\n"
+
+
+class _Output:
+    """What bash holds of a command's output: its first and its last ``limit`` characters.
+
+    A command can print far more than the backend may hold (``yes``, ``cat``
+    of a large log): 200 MiB of output used to take 416 MiB. The characters
+    between the two ends are counted and dropped, and ``text`` marks where. As
+    for any tool, the generic overflow (tool.framework.truncation) then bounds
+    the result and keeps what it holds.
+    """
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.head = ""
+        self.omitted = 0
+        self._tail: deque[str] = deque()
+        self._tail_chars = 0
+
+    @property
+    def chars(self) -> int:
+        """Characters received, dropped ones included."""
+        return len(self.head) + self.omitted + self._tail_chars
+
+    def add(self, text: str) -> None:
+        if not self._tail and len(self.head) < self.limit:
+            room = self.limit - len(self.head)
+            self.head += text[:room]
+            text = text[room:]
+        if not text:
+            return
+        self._tail.append(text)
+        self._tail_chars += len(text)
+        excess = self._tail_chars - self.limit
+        while excess > 0:
+            first = self._tail[0]
+            dropped = min(len(first), excess)
+            if dropped == len(first):
+                self._tail.popleft()
+            else:
+                self._tail[0] = first[dropped:]
+            self._tail_chars -= dropped
+            self.omitted += dropped
+            excess -= dropped
+
+    def last(self, chars: int) -> str:
+        """The last ``chars`` characters held."""
+        return ("".join(self._tail) if self.omitted else self.head + "".join(self._tail))[-chars:]
+
+    def text(self) -> str:
+        tail = "".join(self._tail)
+        return self.head + (OUTPUT_OMITTED.format(chars=self.omitted) if self.omitted else "") + tail
+
 
 # Protected commands: they would cut the backend off from the sandbox, whose
 # Action Server is the only channel between them. Each check takes the first
@@ -380,8 +436,8 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
     # MAX_TIMEOUT). Before that, a command silent for IDLE_TIMEOUT seconds is
     # shown to the idle judge, which may stop it early.
     timeout = min(max(args.timeout, 1), MAX_TIMEOUT)
+    collected = _Output(MAX_STREAM_OUTPUT)
     try:
-        collected_output = ""
         exit_code = 0
         stream_output_complete = None
         output_incomplete_reason = None
@@ -390,7 +446,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
             log.info(f"Idle detected ({notice.idle_seconds}s), asking LLM to judge: {args.command[:80]}")
             return await _judge_idle_command(
                 command=args.command,
-                recent_output=collected_output[-2000:],
+                recent_output=collected.last(2000),
                 idle_seconds=notice.idle_seconds,
                 total_seconds=notice.total_seconds,
                 ctx=ctx,
@@ -408,9 +464,9 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                     notice, decision = chunk.notice, chunk.decision
                     if chunk.forced:
                         log.info(f"Force killing idle process (pid={notice.pid}): {args.command[:80]}")
-                        collected_output += await _stop(processes, notice.pid, timeout) or (
-                            f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n")
-                        await ctx.update_output(collected_output)
+                        collected.add(await _stop(processes, notice.pid, timeout) or (
+                            f"\n[Process killed: idle too long ({notice.idle_seconds}s no output)]\n"))
+                        await ctx.update_output(collected.text())
                     elif decision in ("kill", "success"):
                         log.info(f"LLM idle judgment: {decision}")
                         # bash returns when its command ends and the Action Server
@@ -418,36 +474,37 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
                         # in the foreground is stopped too: say so.
                         stopped = (SERVER_STOPPED.format(seconds=notice.total_seconds) if decision == "success"
                                    else f"\n[Process killed (idle) after {notice.total_seconds}s]\n")
-                        collected_output += await _stop(processes, notice.pid, timeout) or stopped
-                        await ctx.update_output(collected_output)
+                        collected.add(await _stop(processes, notice.pid, timeout) or stopped)
+                        await ctx.update_output(collected.text())
                     else:
                         log.info(f"LLM idle judgment: {decision}")
                         await ctx.update_output(
-                            collected_output + f"\n[Waiting... no output for {notice.idle_seconds}s]\n"
+                            collected.text() + f"\n[Waiting... no output for {notice.idle_seconds}s]\n"
                         )
                 elif isinstance(chunk, int):
                     exit_code = int(chunk)
                     stream_output_complete = getattr(chunk, "output_complete", None)
                     output_incomplete_reason = getattr(chunk, "output_incomplete_reason", None)
                 else:
-                    collected_output += chunk.content
+                    previewed = collected.chars <= collected.limit
+                    collected.add(chunk.content)
                     # Push incremental update to frontend
-                    if len(collected_output) <= MAX_STREAM_OUTPUT:
-                        await ctx.update_output(collected_output)
+                    if collected.chars <= collected.limit:
+                        await ctx.update_output(collected.head)
                     else:
                         # The chat preview has a size budget, but observed stdout
                         # remains part of the execution history after that point:
                         # the call's output stream records each further chunk as
-                        # appended text, never the whole output again.
+                        # appended text, never the whole output again. The first
+                        # such chunk brings the output before it, all still held.
                         from trajectory.tool_output import output_stream
-                        await output_stream(ctx, "bash").append(chunk.content, output=collected_output)
+                        await output_stream(ctx, "bash").append(
+                            chunk.content, output=collected.text() if previewed else None)
 
         from agent.recording import retain_full_output
-        retain_full_output(ctx, collected_output)
-        output = collected_output
-        output_truncated = len(output) > MAX_STREAM_OUTPUT
-        if len(output) > MAX_STREAM_OUTPUT:
-            output = output[:MAX_STREAM_OUTPUT] + "\n... (output truncated)"
+        output = collected.text()
+        retain_full_output(ctx, output)
+        output_truncated = collected.omitted > 0
         if stream_output_complete is False:
             output += (
                 "\n[Command exited, but its output is incomplete: the output pipes did not "
@@ -467,7 +524,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
         )
 
     except _BashAborted:
-        output = collected_output + "\n[Process stopped before completion]\n"
+        output = collected.text() + "\n[Process stopped before completion]\n"
         await ctx.update_output(output)
         return ToolResult(
             title="command stopped",
@@ -500,7 +557,7 @@ async def execute(args: BashArgs, ctx: ToolContext) -> ToolResult:
         # Reissuing it through /execute can duplicate an irreversible action.
         return ToolResult(
             title="command outcome unknown",
-            output=collected_output + "\nThe command stream was interrupted. Inspect the current state before retrying; the command was not sent again.",
+            output=collected.text() + "\nThe command stream was interrupted. Inspect the current state before retrying; the command was not sent again.",
             metadata={"error": True, "outcome_unknown": True, "failure_code": "command_stream_interrupted"},
         )
 

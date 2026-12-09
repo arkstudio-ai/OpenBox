@@ -347,6 +347,7 @@ async def test_a_2_mib_output_is_recorded_within_the_cap_with_its_size_and_diges
 @pytest.mark.asyncio
 async def test_bash_without_an_output_callback_records_each_chunk_once(monkeypatch, recorded):
     import tool.truncation
+    from tool import bash
     from tool.bash import MAX_STREAM_OUTPUT, bash_tool
     from trajectory import tool_output
 
@@ -377,7 +378,10 @@ async def test_bash_without_an_output_callback_records_each_chunk_once(monkeypat
     assert "".join(item["output"] for item in stream) == full
     assert len(stream) == len(chunks) - MAX_STREAM_OUTPUT // len(chunks[0])
     assert {item["tool"] for item in stream} == {"bash"}
-    assert outputs[-1]["stage"] == "executor_result" and outputs[-1]["output"] == full
+    # The result holds the output's two ends; the stream records above hold it all.
+    held = full[:MAX_STREAM_OUTPUT] + bash.OUTPUT_OMITTED.format(chars=len(full) - 2 * MAX_STREAM_OUTPUT) \
+        + full[-MAX_STREAM_OUTPUT:]
+    assert outputs[-1]["stage"] == "executor_result" and outputs[-1]["output"] == held
 
 
 def test_responses_final_only_output_is_a_replace_checkpoint():

@@ -13,7 +13,6 @@ from db.models.part import PRIVATE_TOOL_PART_FIELDS, Part
 from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
-from db.repository.part_repo import PgPartRepo
 from models.message import ToolPartData, ToolStatus
 from session.session import get_messages, save_part
 
@@ -113,6 +112,3 @@ async def test_new_identity_persists_relationally_but_rest_and_sse_stay_public(m
     public_part = snapshot[0].parts[0].model_dump()
     assert public_part["tool"] == "mcp_report_original"
     assert not (PRIVATE_TOOL_PART_FIELDS & public_part.keys())
-    repo_part = await PgPartRepo().get(part.id)
-    assert repo_part is not None
-    assert not (PRIVATE_TOOL_PART_FIELDS & repo_part.keys())

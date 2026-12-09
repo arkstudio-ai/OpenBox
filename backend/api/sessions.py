@@ -4,7 +4,7 @@ import logging
 import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -683,8 +683,18 @@ def _announce_session_update(session, updates: dict, user_id: str) -> None:
 
 # ─── Messages ───
 
+#: Old app builds walk ``/message`` this many at a time; offsets past any transcript are refused.
+MESSAGE_PAGE_LIMIT = 200
+MESSAGE_PAGE_MAX_OFFSET = 2**31 - 1
+
+
 @router.get("/session/{session_id}/message")
-async def get_messages(session_id: str, offset: int = 0, limit: int = 200, current_user: dict = Depends(get_current_user)):
+async def get_messages(
+    session_id: str,
+    offset: int = Query(0, ge=0, le=MESSAGE_PAGE_MAX_OFFSET),
+    limit: int = Query(MESSAGE_PAGE_LIMIT, ge=1, le=MESSAGE_PAGE_LIMIT),
+    current_user: dict = Depends(get_current_user),
+):
     user_id = current_user["user_id"]
     session = await session_mod.get_session_in_workspace(
         session_id, current_user["workspace_id"], user_id=user_id
@@ -1366,19 +1376,31 @@ async def _record_todo_edit(session_id: str, user_id: str, items: list) -> None:
     hangs off the newest assistant message — a session with none has no card
     to edit yet, so there is nothing to record.
     """
-    from models.message import TodoPart
-    from session.session import get_messages, save_part
+    from sqlalchemy import select
 
-    messages = await get_messages(session_id, user_id=user_id)
-    anchor = next((m for m in reversed(messages) if m.role == "assistant"), None)
-    if anchor is None:
+    from db.base import get_db_session
+    from db.models.message import Message as MessageORM
+    from db.models.session import Session as SessionORM
+    from models.message import TodoPart
+    from session.session import save_part
+
+    async with get_db_session(read_only=True) as db:
+        anchor_id = await db.scalar(
+            select(MessageORM.id)
+            .join(SessionORM, SessionORM.id == MessageORM.session_id)
+            .where(MessageORM.session_id == session_id, MessageORM.role == "assistant",
+                   SessionORM.user_id == user_id, SessionORM.is_deleted.is_(False))
+            .order_by(MessageORM.created_at.desc(), MessageORM.id.desc())
+            .limit(1)
+        )
+    if anchor_id is None:
         return
     await save_part(
         TodoPart(
             items=items,
             source="user",
             session_id=session_id,
-            message_id=anchor.id,
+            message_id=anchor_id,
         ),
         is_new=True,
         user_id=user_id,
@@ -1487,9 +1509,25 @@ async def update_plan(session_id: str, body: PlanUpdateBody, current_user: dict 
 
 async def _sync_plan_part_content(session_id: str, content: str, user_id: str) -> None:
     """Point the newest plan part at what the user just saved."""
+    from sqlalchemy import select
+
+    from db.base import get_db_session
+    from db.models.message import Message as MessageORM
+    from db.models.part import Part as PartORM
     from session.session import get_messages, update_part_data
 
-    messages = await get_messages(session_id, user_id=user_id)
+    # Only the newest message holding a plan part; get_messages checks the owner.
+    async with get_db_session(read_only=True) as db:
+        message_id = await db.scalar(
+            select(PartORM.message_id)
+            .join(MessageORM, MessageORM.id == PartORM.message_id)
+            .where(PartORM.session_id == session_id, PartORM.type == "plan")
+            .order_by(MessageORM.created_at.desc(), MessageORM.id.desc())
+            .limit(1)
+        )
+    if message_id is None:
+        return
+    messages = await get_messages(session_id, user_id=user_id, message_id=message_id)
     for msg in reversed(messages):
         for part in reversed(msg.parts or []):
             p = part if isinstance(part, dict) else (

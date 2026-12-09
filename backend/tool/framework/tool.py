@@ -455,7 +455,9 @@ def define_tool(
         staged = claim_staged_call(ctx)
         if getattr(ctx, "sandbox_error", None) and needs_sandbox(sandbox_required, args):
             service = getattr(ctx, execution_service) if execution_service else None
-            if service is None or service is ctx.sandbox:
+            # The unavailable sandbox, wrapped or not; a space a plugin chose instead still serves.
+            from agent.execution_space import space_of
+            if service is None or space_of(service) is ctx.sandbox:
                 return ToolResult(
                     title="Sandbox unavailable",
                     output=ctx.sandbox_error["detail"],

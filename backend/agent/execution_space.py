@@ -150,6 +150,91 @@ async def remove_file(files, path: str) -> None:
         await shell_remove_file(files, path)
 
 
+class SpaceFiles:
+    """``FileSystem`` over one execution space, and nothing else of it.
+
+    What a provider hands a tool as ``ctx.files``: the space's other
+    operations stay out of reach, so the type is the guard. Each call passes
+    through to the space as made. A space without its own modification time or
+    removal gets them through its commands, as ``file_modification_time`` and
+    ``remove_file`` do. ``space_of`` names the space for a check that must know
+    which one a call runs on.
+    """
+
+    __slots__ = ("_space",)
+
+    def __init__(self, space) -> None:
+        self._space = space
+
+    async def read_file(self, *args, **kwargs):
+        return await self._space.read_file(*args, **kwargs)
+
+    async def read_file_if_exists(self, *args, **kwargs):
+        return await self._space.read_file_if_exists(*args, **kwargs)
+
+    async def read_text(self, *args, **kwargs):
+        return await self._space.read_text(*args, **kwargs)
+
+    async def write_file(self, *args, **kwargs):
+        return await self._space.write_file(*args, **kwargs)
+
+    async def modification_time(self, *args, **kwargs):
+        method = getattr(self._space, "modification_time", None)
+        if method is None:
+            return await shell_modification_time(self._space, *args, **kwargs)
+        return await method(*args, **kwargs)
+
+    async def remove_file(self, *args, **kwargs):
+        method = getattr(self._space, "remove_file", None)
+        if method is None:
+            return await shell_remove_file(self._space, *args, **kwargs)
+        return await method(*args, **kwargs)
+
+    async def list_files(self, *args, **kwargs):
+        return await self._space.list_files(*args, **kwargs)
+
+    async def glob(self, *args, **kwargs):
+        return await self._space.glob(*args, **kwargs)
+
+    async def grep(self, *args, **kwargs):
+        return await self._space.grep(*args, **kwargs)
+
+    async def resolve_paths(self, *args, **kwargs):
+        return await self._space.resolve_paths(*args, **kwargs)
+
+
+class SpaceProcesses:
+    """``ProcessRunner`` over one execution space, and nothing else of it (``ctx.processes``)."""
+
+    __slots__ = ("_space",)
+
+    def __init__(self, space) -> None:
+        self._space = space
+
+    async def execute(self, *args, **kwargs):
+        return await self._space.execute(*args, **kwargs)
+
+    def execute_stream(self, *args, **kwargs):
+        # The space's own iterator: closing it cancels the command it owns.
+        return self._space.execute_stream(*args, **kwargs)
+
+    async def kill_command(self, *args, **kwargs):
+        return await self._space.kill_command(*args, **kwargs)
+
+
+def space_of(service):
+    """The execution space a call's file system or process runner runs on.
+
+    The space a ``SpaceFiles`` or ``SpaceProcesses`` wraps, else ``service``
+    itself (None stays None). The checks that must know where a call runs
+    compare this, never the adapter: a fence that admits only the run's own
+    desktop, the unavailable sandbox a tool may not use, a cleanup that lists
+    files in one namespace and deletes them with commands. Anything else (another
+    space, an object of its own) is itself, so it is not mistaken for the space.
+    """
+    return service._space if isinstance(service, (SpaceFiles, SpaceProcesses)) else service
+
+
 @dataclass(frozen=True, slots=True)
 class SpaceRefusal:
     """Why a session's execution space cannot serve it now (``ExecutionSpaceProvider.refusal``).

@@ -3,6 +3,9 @@
 Publishing turns one announcement into one inbox row per recipient, in
 batches, idempotent on `announcement:{id}`. Push is opt-in per announcement
 and goes through the same outbox and presence rules as business events.
+The stored rows are the fan-out's progress: a published announcement
+without `fanout_at` whose batches stopped touching it is resumed by the
+janitor, skipping recipients who already have their row.
 """
 import asyncio
 from datetime import timedelta
@@ -21,6 +24,9 @@ from notifications.store import enqueue_notification
 log = create_logger("announcements")
 
 BATCH = 500
+#: A running fan-out touches ``updated_at`` after every batch; one idle this
+#: long was lost with its process (or never started) and is resumed.
+FANOUT_STALL = timedelta(minutes=5)
 AUDIENCE_KINDS = {"all", "users", "workspace", "role"}
 
 
@@ -115,7 +121,11 @@ async def fan_out(announcement_id: str) -> int:
                 announcement.fanout_count = await _delivered_count(db, announcement_id)
                 return delivered
             workspace_id = audience["id"] if audience["kind"] == "workspace" else None
-            for user_id in ids:
+            # One read per batch skips who already has the row, so a resumed
+            # fan-out walks its finished part cheaply.
+            done = set((await db.scalars(select(Notification.user_id).where(
+                Notification.user_id.in_(ids), Notification.source_key == f"announcement:{announcement_id}"))).all())
+            for user_id in (user_id for user_id in ids if user_id not in done):
                 try:
                     _, created = await deliver_to(db, announcement, user_id, workspace_id=workspace_id)
                     delivered += created
@@ -148,6 +158,29 @@ async def revoke(db, announcement: Announcement) -> int:
     return result.rowcount or 0
 
 
+async def stalled_fan_outs() -> list[str]:
+    """Claim published announcements whose fan-out stopped before it finished.
+
+    The claim bumps ``updated_at`` in the same condition, so among several
+    janitors only one resumes each, and again only after another stall.
+    """
+    cutoff = now() - FANOUT_STALL
+    claimed = []
+    async with get_db_session() as db:
+        ids = list((await db.scalars(select(Announcement.id).where(
+            Announcement.status == "published", Announcement.fanout_at.is_(None),
+            Announcement.updated_at < cutoff))).all())
+        for announcement_id in ids:
+            result = await db.execute(update(Announcement).where(
+                Announcement.id == announcement_id, Announcement.status == "published",
+                Announcement.fanout_at.is_(None), Announcement.updated_at < cutoff,
+            ).values(updated_at=now()).execution_options(synchronize_session=False))
+            if result.rowcount == 1:
+                claimed.append(announcement_id)
+        await db.commit()
+    return claimed
+
+
 async def publish_due() -> list[str]:
     """Scheduled announcements whose time has come."""
     published = []
@@ -162,7 +195,8 @@ async def publish_due() -> list[str]:
 
 
 class InboxJanitor:
-    """Publishes scheduled announcements every minute and applies retention daily."""
+    """Publishes scheduled announcements and resumes stalled fan-outs every
+    minute, and applies retention daily."""
 
     def __init__(self, interval: float = 60.0):
         self.interval = interval
@@ -180,7 +214,7 @@ class InboxJanitor:
             self.task = None
 
     async def tick(self):
-        for announcement_id in await publish_due():
+        for announcement_id in await publish_due() + await stalled_fan_outs():
             await fan_out(announcement_id)
         if self._last_sweep is None or now() - self._last_sweep > timedelta(hours=24):
             async with get_db_session() as db:

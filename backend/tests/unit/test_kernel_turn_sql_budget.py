@@ -84,12 +84,14 @@ from tests.unit.test_durable_questions import state  # noqa: F401  (migration-ba
 # admission wrote, a run-end notice checks its recipient once, a Task hold
 # reads a Session without a Task in one statement, and plain reads (the
 # Session, kv_store, the next-step Inbox check, the publication check, the
-# Task hold) release their snapshot without a commit.
+# Task hold) release their snapshot without a commit. Lowered 2026-12-09 by 3
+# statements (N1): the run-end notice checks a session recipient in one
+# statement instead of four (notifications.store.receivable).
 BUDGET = {
-    ("baseline", "text"): (160, 28),
-    ("baseline", "tool"): (254, 50),
-    ("production", "text"): (199, 36),
-    ("production", "tool"): (294, 59),
+    ("baseline", "text"): (157, 28),
+    ("baseline", "tool"): (251, 50),
+    ("production", "text"): (196, 36),
+    ("production", "tool"): (291, 59),
 }
 # Turns run before the measured one; the counts do not grow with history.
 WARMUP_TURNS = 2

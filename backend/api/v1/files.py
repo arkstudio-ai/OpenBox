@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
 
 from api.asset_kinds import extension
 from api.assets import _clean_name
@@ -15,6 +14,7 @@ from api.v1.deps import require_scope
 from api.v1.errors import ApiError
 from api.v1.ids import internal_id, public_id
 from api.v1.public import iso_z
+from assets.service import readable_ready_query
 from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
@@ -137,12 +137,9 @@ async def upload_file(
 
 async def _workspace_file(file_id: str, identity: dict) -> FileAsset:
     async with get_db_session() as db:
-        row = await db.scalar(select(FileAsset).where(
-            FileAsset.id == internal_id(file_id, "asset"),
-            FileAsset.workspace_id == identity["workspace_id"],
-            FileAsset.is_deleted.is_(False),
-        ))
-    if row is None or row.status != "ready":
+        row = await db.scalar(readable_ready_query(identity["user_id"], identity["workspace_id"]).where(
+            FileAsset.id == internal_id(file_id, "asset")))
+    if row is None:
         raise ApiError(404, "NOT_FOUND", "File not found")
     return row
 

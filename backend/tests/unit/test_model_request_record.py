@@ -325,11 +325,72 @@ async def test_bodies_no_request_cited_for_the_retention_period_are_pruned(state
 
     # Once nothing cites them for the retention period, the tool set goes too and is listed as missing.
     async with get_db_session() as db:
-        await db.execute(update(ModelRequestContent).values(created_at=datetime.now(timezone.utc) - timedelta(days=31)))
+        await db.execute(update(ModelRequestContent).values(created_at=datetime.now(timezone.utc) - timedelta(days=32)))
     await task.fn()
     assert await stored() == set()
     new = await reconstruct_model_request(harness.SESSION, "request-new", user_id=harness.USER)
     assert set(new.missing) == {content_digest("base prompt"), content_digest(tools)} and new.tool_definitions is None
+    await lease.release(session_status="idle")
+
+
+async def test_a_body_a_request_cited_within_the_retention_period_is_kept(state, monkeypatch):
+    """A checkpoint refreshes a body at most once a day; the prune allows for that day.
+
+    The second request cites the body less than a day after it was stored, so its time is not
+    refreshed. The prune keeps it until that request, not the first, is past the retention period.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from agent.driver import reserve_run
+    from cron import internal_tasks
+    from session import request_checkpoint
+    from session.session import create_assistant_message, create_user_message
+
+    start = datetime.now(timezone.utc) - timedelta(days=40)
+    clock = {"now": start}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    monkeypatch.setattr(request_checkpoint, "datetime", Clock)
+    lease = await reserve_run(harness.SESSION, harness.USER, run_id="run-retention-window")
+    fence = (harness.SESSION, lease.run_id, lease.generation)
+    user = await create_user_message(harness.SESSION, "hello", user_id=harness.USER, run_fence=fence)
+    await lease.bind_trigger_message(user.id)
+    tools = model_tool_definitions([{"type": "function", "function": {"name": "read", "parameters": {}}}])
+
+    async def checkpoint(request_id):
+        assistant = await create_assistant_message(harness.SESSION, user.id, model_id="openai/test",
+                                                   user_id=harness.USER, run_fence=fence)
+        surface = await load_canonical_model_surface(harness.SESSION, user_id=harness.USER, run_fence=fence)
+        await checkpoint_model_request(
+            harness.SESSION, request_id=request_id, user_id=harness.USER, run_fence=fence, model_id="openai/test",
+            provider_binding_digest="a" * 64, tool_schema_digest=content_digest(tools), prompt_shape_digest="c" * 64,
+            expected_event_sequence=surface.event_sequence, expected_event_digest=surface.event_digest,
+            turn_id=user.id, message_id=assistant.id, record=ModelRequestRecord(
+                system=["base prompt"], tool_definitions=tools, tool_choice=None, variant=None,
+                prompt_cache_key="", messages=RequestMessages(first_message_id=user.id)))
+
+    await checkpoint("request-first")
+    clock["now"] = start + timedelta(hours=22)
+    await checkpoint("request-second")
+
+    monkeypatch.setattr(internal_tasks, "_tasks", {})
+    internal_tasks.register_builtin_tasks()
+    prune = internal_tasks._tasks["model_request_contents_prune"].fn
+    # 30.5 days after the first request, 29.6 after the second: the second still rebuilds.
+    clock["now"] = start + timedelta(days=30, hours=12)
+    await prune()
+    second = await reconstruct_model_request(harness.SESSION, "request-second", user_id=harness.USER)
+    assert second.missing == () and second.system == ["base prompt"] and second.tool_definitions == tools
+
+    # Once the second request is past the retention period too, its bodies go.
+    clock["now"] = start + timedelta(days=31, hours=1)
+    await prune()
+    second = await reconstruct_model_request(harness.SESSION, "request-second", user_id=harness.USER)
+    assert set(second.missing) == {content_digest("base prompt"), content_digest(tools)}
     await lease.release(session_status="idle")
 
 

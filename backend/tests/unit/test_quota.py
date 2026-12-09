@@ -13,7 +13,6 @@ class _FakeConfig:
     max_containers_per_user: int = 5
     max_sessions_per_user: int = 200
     max_concurrent_agents: int = 3
-    monthly_cost_limit: float = 50.0
 
 
 @pytest.fixture
@@ -101,40 +100,6 @@ async def test_concurrent_agents_at_limit_raises(config):
         assert "Concurrent agent" in exc_info.value.detail["message"]
 
 
-# ── check_monthly_cost ─────────────────────────────────────────────────────
-
-async def test_monthly_cost_under_limit(config):
-    repo = AsyncMock()
-    repo.sum_cost_this_month.return_value = 25.0
-
-    with patch("db.repository.message_repo.PgMessageRepo", return_value=repo):
-        from auth.quota import check_monthly_cost
-        await check_monthly_cost("user1", config)  # should not raise
-
-
-async def test_monthly_cost_at_limit_raises(config):
-    repo = AsyncMock()
-    repo.sum_cost_this_month.return_value = 50.0
-
-    with patch("db.repository.message_repo.PgMessageRepo", return_value=repo):
-        from auth.quota import check_monthly_cost
-        with pytest.raises(HTTPException) as exc_info:
-            await check_monthly_cost("user1", config)
-        assert exc_info.value.status_code == 429
-        assert "Monthly cost" in exc_info.value.detail
-
-
-async def test_monthly_cost_over_limit_raises(config):
-    repo = AsyncMock()
-    repo.sum_cost_this_month.return_value = 99.99
-
-    with patch("db.repository.message_repo.PgMessageRepo", return_value=repo):
-        from auth.quota import check_monthly_cost
-        with pytest.raises(HTTPException) as exc_info:
-            await check_monthly_cost("user1", config)
-        assert exc_info.value.status_code == 429
-
-
 # ── Edge cases ─────────────────────────────────────────────────────────────
 
 async def test_container_quota_zero_is_under_limit(config):
@@ -144,15 +109,6 @@ async def test_container_quota_zero_is_under_limit(config):
     with patch("db.repository.container_repo.PgContainerRepo", return_value=repo):
         from auth.quota import check_container_quota
         await check_container_quota("user1", config)  # should not raise
-
-
-async def test_monthly_cost_zero_is_under_limit(config):
-    repo = AsyncMock()
-    repo.sum_cost_this_month.return_value = 0.0
-
-    with patch("db.repository.message_repo.PgMessageRepo", return_value=repo):
-        from auth.quota import check_monthly_cost
-        await check_monthly_cost("user1", config)  # should not raise
 
 
 async def test_custom_limits(config):

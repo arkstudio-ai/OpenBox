@@ -1,8 +1,9 @@
 """Assets: browser → OSS direct transfer, plus the resource-centre index.
 
 The backend never carries the bytes. It issues a presigned PUT (the browser
-uploads straight to OSS), verifies the object landed, and records the upload
-in `file_assets`. The cloud desktop later pulls the object with `obx-file`
+uploads straight to OSS, under the asset's upload key), verifies the object
+landed, copies it inside the bucket to the asset's own key and records the
+upload in `file_assets`. The cloud desktop later pulls the object with `obx-file`
 (sandbox/assets.py) — solving the tunnel-bandwidth problem the old chunked
 base64 upload had. 503 here tells the frontend to fall back to that legacy
 sandbox upload (e.g. local docker dev without OSS configured).
@@ -16,13 +17,11 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from api.asset_kinds import KINDS, kind_of
-from auth.jwt import decode_asset_download_token
-from auth.middleware import get_current_user, get_optional_current_user
+from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from bus import bus
 from bus.events import ASSET_UPDATED
@@ -83,6 +82,38 @@ def _oss_or_503():
         raise HTTPException(503, detail=str(e))
 
 
+def _upload_key(oss_key: str) -> str:
+    """Where the presigned PUT lands; /complete copies it to ``oss_key``.
+
+    The PUT link stays valid for hours after /complete. Signing it for a key
+    that no reader uses keeps a confirmed asset's bytes and size fixed.
+    """
+    folder, _, name = oss_key.rpartition("/")
+    return f"{folder}/upload/{name}"
+
+
+async def _stored_bytes(db, user_id: str, workspace_id: str, *, excluding: str | None = None) -> tuple[int, int]:
+    """(files, bytes) of the person's own resources in this workspace, as the quota counts them.
+
+    Desktop screenshots (transient) are left out: the person can neither see
+    nor delete them.
+    """
+    conditions = [FileAsset.user_id == user_id, FileAsset.workspace_id == workspace_id,
+                  FileAsset.is_deleted.is_(False), FileAsset.status == "ready", FileAsset.transient.is_(False)]
+    if excluding:
+        conditions.append(FileAsset.id != excluding)
+    count, used = (await db.execute(
+        select(func.count(), func.coalesce(func.sum(FileAsset.size), 0)).where(*conditions))).one()
+    return int(count), int(used)
+
+
+def _quota_exceeded(used: int, quota: int) -> HTTPException:
+    return HTTPException(413, detail={
+        "code": "STORAGE_QUOTA_EXCEEDED", "used": used, "limit": quota,
+        "message": f"Storage quota exceeded: {used}/{quota} bytes in use. Delete files you no longer need.",
+    })
+
+
 async def _session_project(
     db, session_id: str | None, user_id: str, workspace_id: str
 ) -> str | None:
@@ -135,6 +166,13 @@ async def create_asset(
             if not await db.scalar(select(Project.id).where(Project.id == project_id,
                 Project.workspace_id == current_user["workspace_id"], Project.is_deleted.is_(False))):
                 raise HTTPException(404, detail="Project not found")
+        # The declared size only spares an honest client a doomed upload;
+        # /complete enforces the quota against the stored object.
+        quota = get_config().oss_user_quota_bytes
+        if quota:
+            _, used = await _stored_bytes(db, user_id, current_user["workspace_id"])
+            if used + body.size > quota:
+                raise _quota_exceeded(used, quota)
         db.add(
             FileAsset(
                 id=asset_id,
@@ -159,7 +197,7 @@ async def create_asset(
         "name": name,
         "sandboxPath": f"/workspace/uploads/{name}",
         # A 1 GB upload can exceed the old 30-minute URL on a slow connection.
-        "putUrl": oss.presign_put(key, mime, expires_sec=_UPLOAD_URL_TTL_SECONDS),
+        "putUrl": oss.presign_put(_upload_key(key), mime, expires_sec=_UPLOAD_URL_TTL_SECONDS),
         # The PUT must send exactly what was signed (bossip's hard-won rule).
         "headers": {"Content-Type": mime},
     }
@@ -178,19 +216,15 @@ async def transcribe_recording(asset_id: str, current_user: dict = Depends(get_c
         raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from exc
 
 
-async def _owned_asset(
-    db, asset_id: str, user_id: str, workspace_id: str | None = None, *, for_update=False
-) -> FileAsset:
+async def _owned_asset(db, asset_id: str, user_id: str, workspace_id: str, *, for_update=False) -> FileAsset:
     from session.policy import asset_audience
-    conditions = [
+    stmt = select(FileAsset).where(
         FileAsset.id == asset_id,
         FileAsset.user_id == user_id,
+        FileAsset.workspace_id == workspace_id,
         FileAsset.is_deleted.is_(False),
         asset_audience(user_id, FileAsset),
-    ]
-    if workspace_id:
-        conditions.append(FileAsset.workspace_id == workspace_id)
-    stmt = select(FileAsset).where(*conditions)
+    )
     row = (await db.execute(stmt.with_for_update() if for_update else stmt)).scalar_one_or_none()
     if not row:
         raise HTTPException(404, detail="Asset not found")
@@ -351,28 +385,30 @@ async def asset_usage(
     current_user: dict = Depends(get_current_user),
     _workspace: dict = Depends(get_workspace),
 ):
-    """Bytes this account holds in the asset bucket, against its ceiling."""
-    user_id = current_user["user_id"]
-    from session.policy import asset_audience
+    """Bytes this account holds in the workspace's asset bucket, against its ceiling."""
     async with get_db_session() as db:
-        rows = list(
-            (
-                await db.execute(
-                    select(FileAsset.size).where(
-                        FileAsset.workspace_id == current_user["workspace_id"],
-                        FileAsset.is_deleted.is_(False),
-                        FileAsset.status == "ready",
-                        FileAsset.transient.is_(False),
-                        asset_audience(user_id, FileAsset),
-                    )
-                )
-            ).scalars()
-        )
+        count, used = await _stored_bytes(db, current_user["user_id"], current_user["workspace_id"])
     return {
-        "used": sum(rows),
-        "count": len(rows),
+        "used": used,
+        "count": count,
         "quota": get_config().oss_user_quota_bytes,
     }
+
+
+async def _land_upload(oss, key: str) -> dict | None:
+    """head() of the asset's object, first copying the upload there if it is not yet.
+
+    The copy never overwrites, so a repeated or concurrent /complete keeps the
+    bytes that landed first. An upload over the size ceiling is not copied:
+    its own head() is returned for /complete to refuse.
+    """
+    head = await oss.head(key)
+    if head:
+        return head
+    staged = await oss.head(_upload_key(key))
+    if not staged or int(staged["size"] or 0) > _MAX_SIZE:
+        return staged
+    return await oss.copy(_upload_key(key), key, forbid_overwrite=True) or await oss.head(key)
 
 
 @router.post("/{asset_id}/complete")
@@ -389,7 +425,7 @@ async def complete_asset(
         )
         if row.watermark:
             raise HTTPException(409, detail="This delivery is finalized by the server")
-    head = await oss.head(row.oss_key)
+    head = await _land_upload(oss, row.oss_key)
     if not head:
         raise HTTPException(409, detail="Object not found in OSS — upload did not complete")
     actual_size = int(head["size"] or 0)
@@ -399,20 +435,24 @@ async def complete_asset(
             db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True)
         if row.watermark:
             raise HTTPException(409, detail="This delivery is finalized by the server")
-        # Never trust the size declared when the ticket was opened: a caller
-        # can PUT a larger object to the same signed key. Enforce the ceiling
-        # against the object OSS actually received.
-        if actual_size > _MAX_SIZE:
+        quota = get_config().oss_user_quota_bytes
+        _, used = await _stored_bytes(db, row.user_id, row.workspace_id, excluding=row.id) if quota else (0, 0)
+        # Never trust the size declared when the ticket was opened. Enforce
+        # the ceiling and the quota against the object OSS actually holds.
+        if actual_size > _MAX_SIZE or (quota and used + actual_size > quota):
             row.is_deleted = True
             row.deleted_at = datetime.now(timezone.utc)
             from trajectory.artifacts import revoke_asset_in_tx
             revoke_asset_in_tx(db, row.id, user_id=row.user_id, deleted_at=row.deleted_at)
             await db.commit()
-            try:
-                await oss.delete(row.oss_key)
-            except Exception as e:
-                log.warning(f"Oversized OSS object cleanup failed for {row.oss_key}: {e}")
-            raise HTTPException(413, detail="File too large (max 1 GB)")
+            for key in (row.oss_key, _upload_key(row.oss_key)):
+                try:
+                    await oss.delete(key)
+                except Exception as e:
+                    log.warning(f"Refused upload cleanup failed for {key}: {e}")
+            if actual_size > _MAX_SIZE:
+                raise HTTPException(413, detail="File too large (max 1 GB)")
+            raise _quota_exceeded(used, quota)
         row.size = actual_size or row.size
         row.status = "ready"
         from assets.descriptions import queue_for_user
@@ -428,6 +468,10 @@ async def complete_asset(
                 await capture_asset_in_tx(db, trace, row, role="input")
         await db.commit()
         _updated(row)
+        try:
+            await oss.delete(_upload_key(row.oss_key))
+        except Exception as e:
+            log.warning(f"Upload object cleanup failed for {row.id}: {e}")
         if probe_video:
             # Duration, orientation, codec and sound for the footage flow
             # (video/media_probe.py); in the background, the upload is done.
@@ -535,28 +579,6 @@ async def remove_watermark(
         return _to_item(row, oss)
 
 
-@router.get("/{asset_id}/download")
-async def asset_download(
-    asset_id: str,
-    token: str = "",
-    current_user: dict | None = Depends(get_optional_current_user),
-):
-    """Resolve an authenticated or capability URL to a fresh OSS signature."""
-    user_id = str((current_user or {}).get("user_id") or "")
-    if not user_id and token:
-        payload = decode_asset_download_token(token, asset_id)
-        user_id = str((payload or {}).get("sub") or "")
-    if not user_id:
-        raise HTTPException(401, detail="Not authenticated")
-    oss = _oss_or_503()
-    async with get_db_session() as db:
-        row = await _owned_asset(db, asset_id, user_id)
-        if row.status != "ready":
-            raise HTTPException(409, detail="Upload not completed")
-        url = oss.presign_get(row.oss_key, download_name=row.name)
-    return RedirectResponse(url=url, status_code=307)
-
-
 #: Text preview ceiling. Above this the viewer offers a download instead —
 #: nobody reads a 5 MB log in a side pane, and the bytes would cross the API.
 _TEXT_PREVIEW_MAX = 256 * 1024
@@ -590,11 +612,23 @@ async def asset_text(
             db, asset_id, current_user["user_id"], current_user["workspace_id"]
         )
         original = _text_preview_source(row)
-        key, size, mime, name = row.oss_key, row.size, row.mime, row.name
+        key, size, mime, name, status = row.oss_key, row.size, row.mime, row.name, row.status
+    if status != "ready":
+        # Before /complete the object is still at its upload key.
+        raise HTTPException(409, detail="Upload not completed")
     if size > _TEXT_PREVIEW_MAX:
         raise HTTPException(413, detail="File too large to preview")
+    # The recorded size is not the object's: an upload link can still replace
+    # it. Ask for one byte past the ceiling and stop reading there either way.
+    body = bytearray()
     async with httpx.AsyncClient(timeout=30.0) as client:
-        resp = await client.get(oss.presign_get(key, expires_sec=300))
+        async with client.stream("GET", oss.presign_get(key, expires_sec=300),
+                                 headers={"Range": f"bytes=0-{_TEXT_PREVIEW_MAX}"}) as resp:
+            if resp.status_code in (200, 206):
+                async for chunk in resp.aiter_bytes():
+                    body += chunk
+                    if len(body) > _TEXT_PREVIEW_MAX:
+                        break
     # OSS can take seconds. Reopen current SQL after that wait; a previously
     # authorized row must not deliver bytes after revocation or rebinding.
     async with get_db_session() as db:
@@ -603,12 +637,14 @@ async def asset_text(
         )
         if _text_preview_source(current) != original:
             raise HTTPException(409, detail="Asset changed while reading")
-    if resp.status_code != 200:
+    if resp.status_code not in (200, 206):
         raise HTTPException(502, detail=f"OSS read failed ({resp.status_code})")
+    if len(body) > _TEXT_PREVIEW_MAX:
+        raise HTTPException(413, detail="File too large to preview")
     return {
         "name": name,
         "mime": mime,
-        "text": resp.content.decode("utf-8", errors="replace"),
+        "text": body.decode("utf-8", errors="replace"),
         "truncated": False,
     }
 
@@ -654,6 +690,9 @@ async def delete_asset(
             db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True
         )
         keys = {row.oss_key}
+        if row.source == "user":
+            # Its upload link may have written there again after /complete.
+            keys.add(_upload_key(row.oss_key))
         if row.watermark:
             keys.update((row.watermark["preview_key"], row.watermark["original_key"]))
         row.is_deleted = True

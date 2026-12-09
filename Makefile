@@ -1,4 +1,4 @@
-.PHONY: dev build sandbox-image backend frontend clean up down help deps migrate start stop restart deploy retire-legacy-worker check-kernel
+.PHONY: dev build sandbox-image backend frontend clean up down help deps migrate start stop restart deploy retire-legacy-worker check-kernel check-kernel-pg
 
 BACKEND_ENTRYPOINT := uv run python scripts/backend_entrypoint.py
 DEV_COMPOSE := docker compose --project-directory . -f deploy/local/compose.yml
@@ -11,6 +11,12 @@ KERNEL_PYTEST ?= uv run --extra test pytest
 KERNEL_GUARD_TESTS := tests/unit/test_kernel_import_direction.py tests/unit/test_kernel_structure.py tests/unit/test_kernel_execution_space.py tests/unit/test_kernel_turn_sql_budget.py tests/unit/test_model_adapter_wire.py tests/unit/test_kernel_process_death.py tests/integration/test_video_restart_recovery_e2e.py tests/replay
 # Offline and independent of backend/.env: litellm loads .env in its DEV mode.
 KERNEL_GUARD_ENV := TRAJECTORY_RECORDING_ENABLED=false LITELLM_MODE=PRODUCTION LITELLM_LOCAL_MODEL_COST_MAP=True
+# The PostgreSQL paths of run fences and row-lock races, which skip on SQLite: make check-kernel-pg
+# runs them on a throwaway PostgreSQL 16 container published on 127.0.0.1:KERNEL_PG_PORT.
+KERNEL_PG_PORT ?= 55432
+KERNEL_PG_IMAGE ?= postgres:16-alpine
+KERNEL_PG_URL := postgresql+asyncpg://openbox:openbox@127.0.0.1:$(KERNEL_PG_PORT)
+KERNEL_PG_TESTS := tests/unit/test_run_fencing_writes.py tests/unit/test_run_lease_facts.py tests/unit/test_video_question_quote.py tests/unit/test_interaction_lock_contention.py tests/unit/test_assistant_hold_sites.py tests/unit/test_assistant_read_cursor_acceptance.py tests/unit/test_assistant_runtime_snapshot.py tests/unit/test_assistant_knowledge.py tests/unit/test_assistant_monitor_snapshot.py tests/unit/test_assistant_scheduling.py tests/unit/test_assistant_authority_queries.py tests/unit/test_assistant_api.py tests/unit/test_assistant_events.py tests/unit/test_assistant_session_observation.py tests/unit/test_assistant_outbox_acceptance.py tests/unit/test_assistant_unread.py
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-15s\033[0m %s\n", $$1, $$2}'
@@ -115,6 +121,20 @@ test: ## Run backend tests
 
 check-kernel: ## Run the kernel guards: import direction, per-turn SQL budget, loop replay
 	cd backend && $(KERNEL_GUARD_ENV) $(KERNEL_PYTEST) $(KERNEL_GUARD_TESTS) -q -p no:cacheprovider
+
+# The tests take their databases from OBX_QUESTION_TEST_DATABASE_URL (a schema per test) and
+# ASSISTANT_TEST_DATABASE_URL (emptied per test); both refuse anything but a local database
+# with these name prefixes. The container runs with --rm and is stopped however the run ends.
+check-kernel-pg: ## Run the PostgreSQL-only fence and row-lock tests on a throwaway PostgreSQL 16 (docker)
+	@name=openbox-kernel-pg-$$$$; \
+	docker run -d --rm --name $$name -e POSTGRES_USER=openbox -e POSTGRES_PASSWORD=openbox \
+		-e POSTGRES_DB=openbox_questions_kernel -p 127.0.0.1:$(KERNEL_PG_PORT):5432 $(KERNEL_PG_IMAGE) >/dev/null || exit 1; \
+	trap "docker stop $$name >/dev/null 2>&1" EXIT; \
+	for i in $$(seq 1 60); do docker exec $$name pg_isready -h 127.0.0.1 -U openbox >/dev/null 2>&1 && break; sleep 1; done; \
+	docker exec $$name createdb -h 127.0.0.1 -U openbox openbox_assistant_test_kernel || exit 1; \
+	cd backend && $(KERNEL_GUARD_ENV) OBX_QUESTION_TEST_DATABASE_URL=$(KERNEL_PG_URL)/openbox_questions_kernel \
+		ASSISTANT_TEST_DATABASE_URL=$(KERNEL_PG_URL)/openbox_assistant_test_kernel \
+		$(KERNEL_PYTEST) $(KERNEL_PG_TESTS) -q -rs -p no:cacheprovider
 
 test-isolation: ## Run multi-user isolation tests
 	cd backend && uv run pytest tests/integration/test_isolation.py -v

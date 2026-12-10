@@ -62,11 +62,12 @@ async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
     """Flush all pending cron results into the session, oldest first.
 
     Called by the run holding the session after its last step, before the
-    session goes idle (cron/plugin.py, ``turn.stopping``), once a turn no run
-    holds closed (``TurnClosed``), and for a result that finished while no
-    turn was open (``try_inject_result``). A run that ends waiting for an
-    answer leaves them queued: what closes its turn appends them. Returns
-    number of results injected.
+    session goes idle (cron/plugin.py, ``turn.stopping``), once that run's
+    release committed (``RunFinished``), once a turn no run holds closed
+    (``TurnClosed``), and for a result that finished while no turn was open
+    (``try_inject_result``). A run that ends waiting for an answer leaves
+    them queued: what closes its turn appends them. Returns number of
+    results injected.
     """
     from db.base import get_db_session
     from db.models.cron import CronRun, CronJob
@@ -74,17 +75,18 @@ async def flush_pending_cron_results(session_id: str, user_id: str) -> int:
     from db.models.session import Session
     from question.runtime import admission_blocked_locked
 
-    async with get_db_session() as db:
-        target = await db.get(Session, session_id)
-        if target is not None and (target.kind == "assistant" or target.memory_policy == "assistant_isolated"):
-            return 0
+    # Every finished run calls this, usually twice: nothing pending costs one read and no commit.
+    async with get_db_session(read_only=True) as db:
         result = await db.execute(
             select(CronRun)
+            .outerjoin(Session, Session.id == CronRun.session_id)
             .where(
                 CronRun.session_id == session_id,
                 CronRun.assistant_task_id.is_(None),
                 CronRun.status == "ok",
                 CronRun.injected == False,
+                Session.kind.is_distinct_from("assistant"),
+                Session.memory_policy.is_distinct_from("assistant_isolated"),
             )
             .order_by(CronRun.started_at.asc())
         )

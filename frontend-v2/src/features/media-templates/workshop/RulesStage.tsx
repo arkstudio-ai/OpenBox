@@ -2,6 +2,7 @@ import { useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
 import { button, field, primary } from "../shared"
 import { ConfirmArtifactClear, label, panel, SectionHeading, TextField, type StageProps } from "./fields"
+import { useCategories } from "../api"
 import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
 
 const emptyRules: Rules = {
@@ -155,19 +156,42 @@ function SpeechEditor({ value, change, duration }: RowsEditorProps<SpeechWindow>
 
 function DirectionEditor({ value, change, industry }: RowsEditorProps<Direction> & { industry?: boolean }) {
   const t = useWorkshopText()
+  const categories = useCategories()
+  const industries = industry ? (categories.data?.industries ?? []).map(({ label }) => label) : []
   const edit = (index: number, patch: Partial<Direction>) =>
     change(value.map((row, offset) => (offset === index ? { ...row, ...patch } : row)))
   return (
     <fieldset className="grid gap-3">
-      <legend className="text-ink mb-2 font-medium">{t(industry ? "industryHints" : "directions")}</legend>
+      <legend className="text-ink mb-1 font-medium">{t(industry ? "industryHints" : "directions")}</legend>
+      <p className="text-n600 text-sm">{t(industry ? "industryHintsHelp" : "directionsHelp")}</p>
       {value.map((row, index) => (
         <div key={index} className="border-hair grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
-          <TextField
-            name={t(industry ? "industryCode" : "directionName")}
-            value={row.name}
-            onChange={(name) => edit(index, { name })}
-            required
-          />
+          {industry ? (
+            <label className={label}>
+              {t("industryCode")}
+              <select
+                className={field}
+                value={row.name}
+                onChange={(event) => edit(index, { name: event.target.value })}
+                required
+              >
+                <option value="">{t("chooseIndustry")}</option>
+                {row.name && !industries.includes(row.name) && <option value={row.name}>{row.name}</option>}
+                {industries.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <TextField
+              name={t("directionName")}
+              value={row.name}
+              onChange={(name) => edit(index, { name })}
+              required
+            />
+          )}
           <TextField
             name={t("directionExample")}
             value={row.example}
@@ -309,6 +333,8 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
               </label>
             ))}
           </div>
+          <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
+          <DirectionEditor value={hints} change={setHints} industry />
           <button
             type="button"
             aria-expanded={showDetails}
@@ -318,15 +344,11 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
             {t(showDetails ? "hideRuleDetails" : "showRuleDetails")}
           </button>
           {showDetails && (
-            <div className="grid gap-4">
-              <SpeechEditor
-                value={rules.speech}
-                duration={draft.duration_sec ?? 15}
-                change={(speech) => change({ speech })}
-              />
-              <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
-              <DirectionEditor value={hints} change={setHints} industry />
-            </div>
+            <SpeechEditor
+              value={rules.speech}
+              duration={draft.duration_sec ?? 15}
+              change={(speech) => change({ speech })}
+            />
           )}
         </fieldset>
         <button type="submit" className={`${primary} justify-self-start`} disabled={!editing}>

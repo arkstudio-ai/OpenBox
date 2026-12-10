@@ -62,7 +62,7 @@ async def act(client, draft, name, *, expected=200, request_id=None, **fields):
 
 async def test_workshop_reviews_and_versions_real_drafts_without_revealing_source(client, scenario, monkeypatch):
     draft, session = await setup(client, scenario, monkeypatch)
-    original, whitebox, one, two = [await asset(scenario, session, "video/mp4") for _ in range(4)]
+    original, whitebox, one, two, retake = [await asset(scenario, session, "video/mp4") for _ in range(5)]
     start = AsyncMock(return_value={"job_id": "wan-1", "status": "queued"})
     poll = AsyncMock(return_value={"job_id": "wan-1", "status": "completed", "asset_id": whitebox})
     monkeypatch.setattr(media, "start_whitebox", start)
@@ -72,11 +72,13 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     monkeypatch.setattr(media, "start_sample", AsyncMock(side_effect=[
         {"job_id": "h3-1", "status": "completed", "asset_id": one},
         {"job_id": "h3-2", "status": "completed", "asset_id": two},
+        {"job_id": "h3-retake", "status": "completed", "asset_id": retake},
     ]))
     monkeypatch.setattr(media, "transcribe", AsyncMock(side_effect=[
         {"status": "completed", "text": "不相符"},
         {"status": "completed", "text": "这就是招牌。"},
         {"status": "completed", "text": ""},
+        {"status": "completed", "text": "还是不相符"},
     ]))
 
     draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="私有白模提示词",
@@ -106,6 +108,15 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     draft = await act(client, draft, "start_sample", sample_id="two")
     draft = await act(client, draft, "transcribe_sample", sample_id="two")
     draft = await act(client, draft, "review_sample", sample_id="two", approved=True)
+    retaken = await act(client, draft, "start_sample", sample_id="one")
+    retaken = await act(client, retaken, "transcribe_sample", sample_id="one")
+    samples = {sample["sample_id"]: sample for sample in retaken["samples"]}
+    assert samples["one"]["asset_id"] == retake and not samples["one"]["dialogue_matches"]
+    assert samples["two"]["asset_id"] == two and samples["two"]["approved"]
+    await act(client, retaken, "submit", expected=409)
+    draft = await act(client, retaken, "review_sample", sample_id="one", approved=False)
+    samples = {sample["sample_id"]: sample for sample in draft["samples"]}
+    assert samples["one"]["asset_id"] == one and samples["one"]["approved"]
     pending = await act(client, draft, "submit")
     assert pending["status"] == "pending"
     edition_id = pending["edition_id"]
@@ -131,13 +142,18 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
 
 async def test_rejected_whitebox_cancel_and_changed_source(client, scenario, monkeypatch):
     draft, session = await setup(client, scenario, monkeypatch)
-    source, whitebox, replacement = [await asset(scenario, session, "video/mp4") for _ in range(3)]
+    source, whitebox, replacement, candidate = [await asset(scenario, session, "video/mp4") for _ in range(4)]
     monkeypatch.setattr(media, "start_whitebox", AsyncMock(side_effect=[
         {"job_id": "contains-text", "status": "completed", "asset_id": whitebox},
         {"job_id": "clear", "status": "completed", "asset_id": whitebox},
         {"job_id": "new-try", "status": "queued"},
+        {"job_id": "new-text", "status": "completed", "asset_id": candidate},
+        {"job_id": "human-check", "status": "completed", "asset_id": candidate},
     ]))
-    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(side_effect=[{**FACTS, "has_text": True}, FACTS]))
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(side_effect=[
+        {**FACTS, "has_text": True}, FACTS, {**FACTS, "has_text": True}, FACTS,
+    ]))
+    monkeypatch.setattr(media, "draft_rules", AsyncMock(return_value=RULES))
     cancel = AsyncMock(return_value={"job_id": "new-try", "status": "cancelled"})
     monkeypatch.setattr(media, "cancel", cancel)
     draft = await patch(client, draft, source_asset_id=source, whitebox_prompt="只保留动作")
@@ -145,12 +161,22 @@ async def test_rejected_whitebox_cancel_and_changed_source(client, scenario, mon
     await act(client, text_found, "review_whitebox", approved=True, expected=409)
     valid = await act(client, text_found, "start_whitebox")
     accepted = await act(client, valid, "review_whitebox", approved=True)
+    accepted = await act(client, accepted, "draft_rules")
     rerun = await act(client, accepted, "start_whitebox")
     assert rerun["whitebox"]["approved"] and rerun["active"]["job_id"] == "new-try"
     stopped = await act(client, rerun, "cancel")
     assert stopped["active"] is None and stopped["whitebox"]["approved"]
     cancel.assert_awaited_once()
-    changed = await patch(client, stopped, source_asset_id=replacement)
+    text_retake = await act(client, stopped, "start_whitebox")
+    assert text_retake["whitebox"]["asset_id"] == whitebox and text_retake["rules"] == accepted["rules"]
+    assert text_retake["step_error"]
+    review_retake = await act(client, text_retake, "start_whitebox")
+    assert review_retake["whitebox"]["asset_id"] == candidate and not review_retake["whitebox"]["approved"]
+    assert review_retake["rules"] is None
+    restored = await act(client, review_retake, "review_whitebox", approved=False)
+    assert restored["whitebox"]["asset_id"] == whitebox and restored["whitebox"]["approved"]
+    assert restored["rules"] == accepted["rules"]
+    changed = await patch(client, restored, source_asset_id=replacement)
     assert changed["whitebox"] is None and changed["rules"] is None
     await act(client, changed, "draft_rules", expected=409)
 

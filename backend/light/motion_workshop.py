@@ -193,7 +193,9 @@ async def _show(db, row) -> dict:
         return {**record, "media_url": signed.get(record.get("asset_id"))}
 
     return {
-        **{key: value for key, value in data.items() if key not in {"active", "last_request", "reopened", "samples", "whitebox"}},
+        **{key: value for key, value in data.items() if key not in {
+            "active", "last_request", "reopened", "samples", "whitebox", "whitebox_fallback", "sample_fallbacks",
+        }},
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": await _edition_status(db, row), "edition_id": row.edition_id,
         "source_media_url": signed.get(source_id), "updated_at": row.updated_at.isoformat(),
@@ -290,14 +292,21 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             await _assets(db, row, {changes["source_asset_id"]: "video"})
         data = {**row.data, **changes}
         changed = {key for key, value in changes.items() if value != row.data.get(key)}
+        if data.get("whitebox_fallback") and changed & {"rules", "sample_plans"} and not changed & SOURCE_FIELDS:
+            raise _error("请先确认或拒绝新白模，再修改规则和样片。")
         if changed & SOURCE_FIELDS:
             data.update(whitebox=None, rules=None, samples={})
+            data.pop("whitebox_fallback", None)
+            data.pop("sample_fallbacks", None)
         elif "rules" in changed:
             data["samples"] = {}
+            data.pop("sample_fallbacks", None)
         elif "sample_plans" in changed:
             previous = {plan["id"]: plan for plan in row.data.get("sample_plans", [])}
             keep = {plan["id"] for plan in data["sample_plans"] if plan == previous.get(plan["id"])}
             data["samples"] = {key: value for key, value in data.get("samples", {}).items() if key in keep}
+            data["sample_fallbacks"] = {key: value for key, value in data.get("sample_fallbacks", {}).items()
+                                        if key in keep}
         if body.title and row.title != body.title:
             row.title = body.title
             # A title participates in the edition snapshot too.
@@ -334,10 +343,19 @@ def _result(data, operation, result):
         data["step_error"] = record.get("error") or "本次尝试未完成，已保留此前结果。"
         return
     if name == "start_whitebox":
+        if record["status"] == "completed" and previous.get("approved"):
+            if not _physical_ok(record.get("facts") or {}):
+                data["step_error"] = "新白模未通过检查，已保留此前确认的白模和样片。"
+                return
+            data["whitebox_fallback"] = {key: data[key] for key in ("whitebox", "rules", "samples", "sample_fallbacks")
+                                        if key in data}
         data["whitebox"] = record
         if record["status"] == "completed":
             data.update(rules=None, samples={})
+            data.pop("sample_fallbacks", None)
     else:
+        if record["status"] == "completed" and previous.get("approved"):
+            data["sample_fallbacks"] = {**data.get("sample_fallbacks", {}), sample_id: previous}
         data["samples"] = {**data.get("samples", {}), sample_id: record}
 
 
@@ -386,6 +404,7 @@ async def _run(db, row, operation, *, cancel=False) -> None:
                 return
             data["rules"] = _parse(Rules, suggested).model_dump(mode="json")
             data["samples"] = {}
+            data.pop("sample_fallbacks", None)
         _finish(data, operation["request_id"])
     elif name == "transcribe_sample":
         record = data["samples"][sample_id]
@@ -463,9 +482,14 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
                 raise _error("请先等待白模并确认人工检查结果。")
             if body.approved and not _physical_ok(record.get("facts") or {}):
                 raise _error("白模未通过时长、画幅、静音或文字检查，请重做。")
+            previous = data.pop("whitebox_fallback", None)
             data["whitebox"] = {**record, "approved": body.approved}
             if not body.approved:
-                data.update(rules=None, samples={})
+                if previous:
+                    data.update(previous, step_error="已恢复此前确认的白模、规则和样片。")
+                else:
+                    data.update(rules=None, samples={})
+                    data.pop("sample_fallbacks", None)
             _finish(data, body.request_id)
         elif name == "review_sample":
             record = data.get("samples", {}).get(body.sample_id) or {}
@@ -473,7 +497,14 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
                 raise _error("请先等待样片并确认人工检查结果。")
             if body.approved and record.get("dialogue_matches") is not True:
                 raise _error("样片转写和已给台词需一致，才可标记合格。")
-            data["samples"] = {**data["samples"], body.sample_id: {**record, "approved": body.approved}}
+            fallbacks = dict(data.get("sample_fallbacks", {}))
+            previous = fallbacks.pop(body.sample_id, None)
+            data["sample_fallbacks"] = fallbacks
+            if not body.approved and previous:
+                data["samples"] = {**data["samples"], body.sample_id: previous}
+                data["step_error"] = "已恢复这条样片此前确认的版本。"
+            else:
+                data["samples"] = {**data["samples"], body.sample_id: {**record, "approved": body.approved}}
             _finish(data, body.request_id)
         elif name == "submit":
             from light.motion_workshop_publish import submit

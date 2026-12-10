@@ -367,7 +367,7 @@
       "sampleTarget": "Gửi 2–3 video mẫu đã đạt kiểm tra với các ý tưởng khác nhau.",
       "needRules": "Duyệt mẫu chuyển động và lưu quy tắc để tạo video mẫu.",
       "sampleNumber": "Video mẫu {{number}}",
-      "removeSample": "Bỏ kế hoạch video mẫu",
+      "removeSampleNumber": "Xóa mẫu {{number}}",
       "addSample": "Thêm video mẫu",
       "saveSamples": "Lưu kế hoạch video mẫu",
       "chooseCategory": "Chọn loại",

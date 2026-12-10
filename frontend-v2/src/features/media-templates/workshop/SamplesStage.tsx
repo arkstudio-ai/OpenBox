@@ -1,6 +1,6 @@
 import { sampleImageRole, useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent, type ReactNode } from "react"
-import { Plus, Sparkles } from "lucide-react"
+import { Plus, Sparkles, X } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, useMediaText } from "../shared"
@@ -92,12 +92,10 @@ function SampleEditor({
   upload,
   disabled,
   rewrite,
-  aside,
   side,
   fresh,
 }: {
   rewrite: ReactNode
-  aside: ReactNode
   side: ReactNode
   fresh: boolean
   plan: SamplePlan
@@ -111,13 +109,7 @@ function SampleEditor({
   const [lines, setLines] = useState(() => plan.spoken_lines.map((line) => line.text).join("\n"))
   return (
     <fieldset className="grid min-w-0 items-start gap-4 xl:grid-cols-2" disabled={disabled}>
-      <Block
-        assisted
-        fresh={fresh}
-        title={t("blockSampleWrite")}
-        hint={t("blockSampleWriteHint")}
-        aside={aside}
-      >
+      <Block assisted fresh={fresh} title={t("blockSampleWrite")} hint={t("blockSampleWriteHint")}>
         <TextField
           name={t("sampleIdea")}
           value={plan.idea}
@@ -433,23 +425,39 @@ export function SamplesStage({
       <form ref={form} noValidate className="grid min-w-0 gap-4" onSubmit={persist}>
         <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t("steps.samples")}>
           {plans.map((plan, index) => (
-            <button
+            <div
               key={plan.id}
-              type="button"
-              role="tab"
-              aria-selected={plan.id === shown?.id}
               className={cn(
-                "border-hair text-n700 grid min-w-0 gap-0.5 rounded-lg border px-3 py-2 text-left text-sm",
+                "border-hair text-n700 flex min-w-0 items-stretch rounded-lg border text-sm",
                 plan.id === shown?.id ? "border-ink bg-card text-ink" : "hover:bg-hairsoft",
               )}
-              onClick={() => select(plan.id)}
             >
-              <span className="flex items-center gap-1 font-medium">
-                {filled.includes(plan.id) && <Sparkles size={13} className="text-a700" aria-hidden="true" />}
-                {t("sampleNumber", { number: index + 1 })}
-              </span>
-              <span className="text-n600 text-xs">{state(plan)}</span>
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={plan.id === shown?.id}
+                className="grid min-w-0 gap-0.5 py-2 pr-1 pl-3 text-left"
+                onClick={() => select(plan.id)}
+              >
+                <span className="flex items-center gap-1 font-medium">
+                  {filled.includes(plan.id) && (
+                    <Sparkles size={13} className="text-a700" aria-hidden="true" />
+                  )}
+                  {t("sampleNumber", { number: index + 1 })}
+                </span>
+                <span className="text-n600 text-xs">{state(plan)}</span>
+              </button>
+              <button
+                type="button"
+                className="text-n600 hover:text-dangerink rounded-r-lg px-2 disabled:opacity-40"
+                aria-label={t("removeSampleNumber", { number: index + 1 })}
+                title={t("removeSampleNumber", { number: index + 1 })}
+                disabled={!editing}
+                onClick={() => setPlans((existing) => existing.filter((row) => row.id !== plan.id))}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
           ))}
           <button type="button" className={button} disabled={!editing || plans.length >= 3} onClick={add}>
             <Plus size={16} aria-hidden="true" />
@@ -477,16 +485,6 @@ export function SamplesStage({
                 upload={upload}
                 disabled={!editing}
                 fresh={filled.includes(plan.id)}
-                aside={
-                  <button
-                    type="button"
-                    className={`${button} min-h-8 px-3 text-xs`}
-                    disabled={!editing}
-                    onClick={() => setPlans((existing) => existing.filter((row) => row.id !== plan.id))}
-                  >
-                    {t("removeSample")}
-                  </button>
-                }
                 rewrite={
                   <RewriteButton
                     draftId={draft.id}
@@ -520,7 +518,7 @@ export function SamplesStage({
             </article>
           )
         })}
-        {!!plans.length && (
+        {(plans.length > 0 || changed) && (
           <button type="submit" className={`${button} justify-self-start`} disabled={!editing || !changed}>
             {t("saveSamples")}
           </button>

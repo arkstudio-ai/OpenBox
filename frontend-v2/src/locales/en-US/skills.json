@@ -367,7 +367,7 @@
       "sampleTarget": "Submit 2–3 approved samples with distinct ideas.",
       "needRules": "Approve the reference and save the adaptation rules to make samples.",
       "sampleNumber": "Sample {{number}}",
-      "removeSample": "Remove sample plan",
+      "removeSampleNumber": "Remove sample {{number}}",
       "addSample": "Add sample",
       "saveSamples": "Save sample plans",
       "chooseCategory": "Select a type",

@@ -1,4 +1,4 @@
-import { useWorkshopText } from "./text"
+import { sampleImageRole, useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, primary, useMediaText } from "../shared"
@@ -8,6 +8,7 @@ import {
   JobStatus,
   label,
   panel,
+  SampleImageFailure,
   SectionHeading,
   TextField,
   type StageProps,
@@ -18,9 +19,12 @@ import {
   type Resolution,
   type Rules,
   type Sample,
+  type SampleImageTask,
   type SamplePlan,
   type UploadAsset,
 } from "./api"
+
+const sampleImageRoles = ["hero_image", "product_image"] as const
 
 function newPlan(): SamplePlan {
   return { id: crypto.randomUUID(), idea: "", prompt: "", mapping: {}, spoken_lines: [], no_speech: false }
@@ -29,29 +33,38 @@ function newPlan(): SamplePlan {
 function ImageReference({
   name,
   value,
+  cached,
   upload,
   disabled,
   update,
 }: {
   name: string
   value?: string | null
+  cached?: SampleImageTask
   upload: UploadAsset
   disabled: boolean
   update: (value: string | null) => void
 }) {
   const t = useWorkshopText()
-  const source = useAssetUrl(value)
+  const asset = value || cached?.asset_id
+  const source = useAssetUrl(asset)
+  const imageSource = value ? "uploaded" : cached?.source
   return (
     <div className="grid content-start gap-2">
       <FileUploadField
         name={name}
-        value={value}
+        value={asset}
         accept="image/*"
         disabled={disabled}
         upload={upload}
         onChange={update}
       />
-      {source.data && <Preview media={{ name, mime: "image/jpeg", media_url: source.data.url }} thumbnail />}
+      {source.data && (
+        <Preview media={{ name, mime: source.data.mime, media_url: source.data.url }} thumbnail />
+      )}
+      <p className="text-n600 text-xs">
+        {t(imageSource ? `sampleImageSource.${imageSource}` : "sampleImageWillGenerate")}
+      </p>
       {value && (
         <button
           type="button"
@@ -69,12 +82,14 @@ function ImageReference({
 function SampleEditor({
   plan,
   rules,
+  images,
   update,
   upload,
   disabled,
 }: {
   plan: SamplePlan
   rules?: Rules | null
+  images?: SampleImageTask[]
   update: (patch: Partial<SamplePlan>) => void
   upload: UploadAsset
   disabled: boolean
@@ -137,21 +152,22 @@ function SampleEditor({
         />
       )}
       <div className="grid gap-3 sm:grid-cols-2">
-        <ImageReference
-          name={t("heroImage")}
-          value={plan.hero_image_id}
-          upload={upload}
-          disabled={disabled}
-          update={(hero_image_id) => update({ hero_image_id })}
-        />
-        <ImageReference
-          name={t("productImage")}
-          value={plan.product_image_id}
-          upload={upload}
-          disabled={disabled}
-          update={(product_image_id) => update({ product_image_id })}
-        />
+        {sampleImageRoles.map((role) => {
+          const field = `${role}_id` as const
+          return (
+            <ImageReference
+              key={role}
+              name={sampleImageRole(t, role)}
+              value={plan[field]}
+              cached={images?.find((image) => image.role === role)}
+              upload={upload}
+              disabled={disabled}
+              update={(assetId) => update({ [field]: assetId })}
+            />
+          )
+        })}
       </div>
+      {!plan.product_image_id && <p className="text-n600 text-xs">{t("sampleSyntheticProductHint")}</p>}
       <label className={label}>
         {t("resolution")}
         <select
@@ -176,11 +192,13 @@ function SampleEditor({
 function SampleReview({
   sample,
   enabled,
+  showImageError,
   plan,
   run,
 }: {
   sample?: Sample
   enabled: boolean
+  showImageError: boolean
   plan: SamplePlan
   run: (action: Action) => void
 }) {
@@ -195,9 +213,20 @@ function SampleReview({
 
   return (
     <div className="grid gap-3">
-      {sample && <JobStatus job={sample} />}
+      {sample && <JobStatus job={sample.image_error ? { ...sample, error: null } : sample} />}
+      {showImageError && sample?.image_error && <SampleImageFailure error={sample.image_error} />}
       {sample?.media_url && (
         <Preview media={{ name: t("samplePreview"), mime: "video/mp4", media_url: sample.media_url }} />
+      )}
+      {sample?.media_url && !!Object.keys(sample.image_sources ?? {}).length && (
+        <dl aria-label={t("sampleImageSources")} className="text-n700 flex flex-wrap gap-3 text-xs">
+          {Object.entries(sample.image_sources ?? {}).map(([role, source]) => (
+            <div key={role} className="flex gap-1">
+              <dt className="font-medium">{sampleImageRole(t, role)}</dt>
+              <dd>{t(`sampleImageSource.${source}`)}</dd>
+            </div>
+          ))}
+        </dl>
       )}
       {sample?.transcription_error && (
         <p role="alert" className="text-dangerink text-sm">
@@ -341,6 +370,7 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
               <SampleEditor
                 plan={plan}
                 rules={draft.rules}
+                images={draft.sample_images?.[plan.id]}
                 update={(patch) => update(plan.id, patch)}
                 upload={upload}
                 disabled={!editing}
@@ -351,6 +381,7 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
                 plan={plan}
                 run={run}
                 enabled={editing && !changed}
+                showImageError={draft.step_image_error?.sample_id !== plan.id}
               />
             </article>
           )

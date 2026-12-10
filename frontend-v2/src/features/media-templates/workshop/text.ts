@@ -3,9 +3,17 @@ import { ApiError } from "@/shared/api/http"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { useMediaText } from "../shared"
 
-export function useWorkshopText() {
+type WorkshopText = (key: string, values?: Record<string, string | number>) => string
+
+export function useWorkshopText(): WorkshopText {
   const { tx } = useMediaText()
   return (key: string, values?: Record<string, string | number>) => tx(`workshop.${key}`, values)
+}
+
+export function sampleImageRole(t: WorkshopText, role: string) {
+  if (role === "hero_image") return t("heroImage")
+  if (role === "product_image") return t("productImage")
+  return t("sampleImageRole", { role })
 }
 
 function validationReason(message: string) {

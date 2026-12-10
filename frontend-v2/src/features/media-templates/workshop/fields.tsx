@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode } from "react"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
 import { button, field } from "../shared"
-import { useWorkshopErrorMessage, useWorkshopText } from "./text"
-import type { Action, DialogueOverride, Draft, DraftPatch, Job, UploadAsset } from "./api"
+import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
+import type { Action, DialogueOverride, Draft, DraftPatch, Job, SampleImageError, UploadAsset } from "./api"
 
 export const panel = "border-hair bg-card min-w-0 rounded-xl border p-4 sm:p-5"
 export const label = "text-n700 grid min-w-0 gap-1.5 text-sm font-medium"
@@ -68,6 +68,16 @@ export function JobStatus({ job }: { job: Job }) {
       </span>
       {job.error && <p className="text-dangerink break-words">{message(job.error)}</p>}
     </div>
+  )
+}
+
+export function SampleImageFailure({ error }: { error: SampleImageError }) {
+  const t = useWorkshopText()
+  const message = useWorkshopErrorMessage()
+  return (
+    <p role="alert" className="text-dangerink text-sm break-words">
+      {t("sampleImageFailure", { image: sampleImageRole(t, error.role), reason: message(error.reason) })}
+    </p>
   )
 }
 

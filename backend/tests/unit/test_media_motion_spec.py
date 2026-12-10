@@ -61,6 +61,17 @@ def test_motion_projection_retains_only_adaptation_data(motion_data):
     assert retime(video, 8) == video
 
 
+def test_workshop_image_sources_remain_private_on_sample_versions(motion_data):
+    sources = {"hero_image": "uploaded", "product_image": "generated", "future_reference": "generated"}
+    motion_data["samples"][0]["workshop_image_sources"] = sources
+    spec = MotionSpec.model_validate(motion_data)
+
+    archived = spec.model_dump(mode="json")
+    assert archived["samples"][0]["workshop_image_sources"] == sources
+    assert MotionSpec.model_validate(archived).samples[0].workshop_image_sources == sources
+    assert "workshop_image_sources" not in spec.public_spec()["samples"][0]
+
+
 def test_motion_cannot_be_authored_as_a_merchant_draft(motion_data):
     spec = MotionSpec.model_validate(motion_data)
     with pytest.raises(ValidationError, match="platform-owned reference"):

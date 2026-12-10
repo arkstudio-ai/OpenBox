@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 import tempfile
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +37,27 @@ _WAN_PROMPT = (
     "将参考视频转换成灰模预演。所有人物换成无脸纯白人偶。保持镜头、切镜、动作时间、运镜、构图、"
     "道具轮廓与空间结构完全一致。去掉原片字幕、水印、标志及画面中的文字，保持全程无声。"
 )
+
+
+@dataclass(frozen=True)
+class SampleImageRole:
+    field: str
+    generation_prompt: str
+    video_description: str
+
+
+SAMPLE_IMAGE_ROLES = {
+    "hero_image": SampleImageRole(
+        "hero_image_id",
+        "为下方虚构短片设计一张主角参考照。只画一个虚构主角，清楚显示正脸和服装，全身，自然光，没有文字。",
+        "是本片唯一主角的形象参考，保持人物身份和面部特征。",
+    ),
+    "product_image": SampleImageRole(
+        "product_image_id",
+        "根据下方虚构短片设计一个虚构商品或主要手持道具的参考图。只展示这个物件，背景干净，无文字或品牌标志。",
+        "是虚构商品或主要道具的参考，保留该物件的外形与功能。",
+    ),
+}
 
 
 def owns_key(session_id: str | None, key: str | None) -> bool:
@@ -80,7 +101,8 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
     else:
         model, channel = METASO_MODEL, "jusuanhub"
         valid = (key.startswith(prefix + "sample:") and args.generate_audio is True and args.resolution in LIMITS[METASO_MODEL]
-                 and roles in (["reference_video", "reference_image"], ["reference_video", "reference_image", "reference_image"]))
+                 and 1 <= len(roles) - 1 <= len(SAMPLE_IMAGE_ROLES)
+                 and roles == ["reference_video", *(["reference_image"] * (len(roles) - 1))])
     if (not valid or args.model != model or args.watermark is not False
             or not 4 <= (args.duration or 0) <= 15 or args.ratio not in RATIOS):
         raise VideoRequestError("请从工坊按已配置的单段规格提交生成。")
@@ -283,8 +305,8 @@ async def _job_view(ctx: ToolContext, job: VideoJob) -> dict:
     views = {"job_id": job.id, "status": status, "asset_id": None, "error": None, "failure_code": None}
     if job.idempotency_key.startswith(f"{KEY_PREFIX}{ctx.session_id}:sample:"):
         inputs = (job.request_data or {}).get("input_asset_ids") or []
-        hero, product = (inputs[1:] + [None, None])[:2]
-        views.update(hero_image_id=hero, product_image_id=product, prompt=job.prompt)
+        views.update({role.field: inputs[index] if index < len(inputs) else None
+                      for index, role in enumerate(SAMPLE_IMAGE_ROLES.values(), start=1)}, prompt=job.prompt)
     if job.status == "completed" and job.output_asset_id:
         asset = await _asset(ctx, job.output_asset_id, "video")
         if asset.session_id != ctx.session_id:
@@ -334,44 +356,29 @@ async def start_whitebox(ctx: ToolContext, source_asset_id: str, prompt: str, du
         no_speech=True, watermark=False, input_assets=[VideoInputRef(asset_id=prepared, role="reference_video")]))
 
 
-async def _generate_hero(ctx: ToolContext, key: str, prompt: str) -> str:
-    from tool.image_gen import ImageGenArgs, execute
-
-    result = await execute(ImageGenArgs(n=1, filename="workshop-hero.png", prompt=(
-        "为下方虚构短片设计一张主角参考照。只画一个虚构主角，清楚显示正脸和服装，全身，自然光，没有文字。\n" + prompt
-    )), _private_context(ctx, part_id=key))
-    if result.metadata.get("pending") or result.metadata.get("outcome_unknown"):
-        receipt = result.metadata.get("provider_task_id")
-        if receipt:
-            raise LightError("MOTION_WORKSHOP_UNKNOWN_OUTCOME", "主角图作业已受理，请先查询原作业。", 409,
-                             accepted_hero={"task_id": receipt, "asset_ids": result.metadata.get("asset_ids") or []})
-        raise LightError("MOTION_WORKSHOP_UNKNOWN_OUTCOME", "主角图作业尚未确认，请先检查原作业。", 409)
-    images = result.metadata.get("asset_ids") or [result.metadata.get("asset_id")]
-    if images[0] and not result.metadata.get("error"):
-        row = await _asset(ctx, images[0], "image")
-        return row.id
-    raise LightError("MOTION_WORKSHOP_HERO", "主角参考图未就绪。请先检查该作业，或为样片提供主角图。", 409)
-
-
-async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
-                       mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], hero_image_id: str | None,
-                       product_image_id: str | None, request_key: str, *, no_speech: bool = False,
-                       resolution: str = "768p") -> dict:
+async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
+                          mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
+                          request_key: str, *, no_speech: bool, resolution: str) -> str:
     from core.config import get_config
-    from tool.video_production import MotionTake, VideoInputRef, WorkshopTake
+    from tool.video_production import MotionTake
 
     await _scope(ctx)
     await _generated_whitebox(ctx, whitebox_asset_id)
-    key = _key(ctx, "sample", request_key)
-    await _require_no_unresolved_take(ctx, key)
+    await _require_no_unresolved_take(ctx, _key(ctx, "sample", request_key))
     take = spec.segments[0]
-    if spec.needs.product_image == "required" and not product_image_id:
-        raise LightError("MOTION_WORKSHOP_PRODUCT_IMAGE", "这个样片需要商品图。", 422)
-    if hero_image_id and hero_image_id == product_image_id:
+    if image_inputs.keys() != SAMPLE_IMAGE_ROLES.keys():
+        raise LightError("MOTION_WORKSHOP_ASSET", "请为样片准备各角色的参考图。", 422)
+    image_ids = [image["asset_id"] for image in image_inputs.values() if image.get("asset_id")]
+    if len(image_ids) != len(set(image_ids)):
         raise LightError("MOTION_WORKSHOP_ASSET", "请分别提供主角图和商品图。", 422)
-    for image in filter(None, (hero_image_id, product_image_id)):
+    for image in image_ids:
         await _asset(ctx, image, "image")
-    # Validate the recipe before paying for a newly generated hero reference.
+    descriptions = [f"<Picture {index}> {role.video_description}"
+                    for index, (key, role) in enumerate(SAMPLE_IMAGE_ROLES.items(), start=1)
+                    if image_inputs[key]["source"] == "generated"]
+    prompt = "\n".join([*descriptions, prompt])
+    if len(prompt) > 7000:
+        raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)
     try:
         low, high = LIMITS[METASO_MODEL].get(resolution, (0, 0))
         if not low <= take.duration_sec <= high:
@@ -388,19 +395,27 @@ async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpe
         _require_route(METASO_MODEL, "jusuanhub", get_config())
     except VideoRequestError as exc:
         raise LightError("MOTION_WORKSHOP_VIDEO_REFUSED", str(exc), 409) from exc
+    return prompt
 
-    if not hero_image_id:
-        prompt = "<Picture 1> 是本片唯一主角的形象参考，保持人物身份和面部特征。\n" + prompt
-        if len(prompt) > 7000:
-            raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)
-        hero_image_id = await _generate_hero(ctx, key, prompt)
+
+async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
+                       mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
+                       request_key: str, *, no_speech: bool = False, resolution: str = "768p") -> dict:
+    from tool.video_production import VideoInputRef, WorkshopTake
+
+    prompt = await validate_sample(ctx, whitebox_asset_id, spec, prompt, mapping, spoken_lines, image_inputs,
+                                   request_key, no_speech=no_speech, resolution=resolution)
+    if not all(image.get("asset_id") for image in image_inputs.values()):
+        raise LightError("MOTION_WORKSHOP_ASSET", "请等待样片参考图全部就绪。", 409)
+    take = spec.segments[0]
     refs = [VideoInputRef(asset_id=whitebox_asset_id, role="reference_video")]
-    refs.extend(VideoInputRef(asset_id=image, role="reference_image")
-                for image in (hero_image_id, product_image_id) if image)
-    result = await _submit(ctx, WorkshopTake(action="submit", idempotency_key=key, prompt=prompt,
+    refs.extend(VideoInputRef(asset_id=image_inputs[role]["asset_id"], role="reference_image")
+                for role in SAMPLE_IMAGE_ROLES)
+    result = await _submit(ctx, WorkshopTake(action="submit", idempotency_key=_key(ctx, "sample", request_key), prompt=prompt,
         model=METASO_MODEL, resolution=resolution, ratio=take.aspect_ratio, duration=take.duration_sec,
         generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs))
-    return {**result, "hero_image_id": hero_image_id, "product_image_id": product_image_id, "prompt": prompt}
+    return {**result, **{role.field: image_inputs[key]["asset_id"] for key, role in SAMPLE_IMAGE_ROLES.items()},
+            "image_sources": {key: source["source"] for key, source in image_inputs.items()}, "prompt": prompt}
 
 
 async def status(ctx: ToolContext, job_id: str) -> dict:
@@ -448,8 +463,6 @@ async def abandon_unknown(db, ctx: ToolContext, operation: dict, resolution: dic
     The caller holds the draft lock that also protects dispatch. Lock the
     stored job to ensure an accepted receipt cannot be ignored when unlocking.
     """
-    if operation.get("accepted_hero"):
-        raise LightError("MOTION_WORKSHOP_RESOLUTION_UNAVAILABLE", "主角图原作业已受理，请先查询原作业。", 409)
     jobs = (await db.scalars(_original_jobs(ctx, operation["key"]).with_for_update())).all()
     expected = operation.get("job_id")
     if len(jobs) > 1 or (expected and (not jobs or jobs[0].id != expected)):

@@ -1,4 +1,5 @@
 """Run the workshop and review APIs against isolated storage and provider stubs."""
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,7 +11,8 @@ from api.motion_workshop import router
 from db.base import get_db_session
 from db.models.billing import CreativeTeamWorkspace
 from db.models.media_template import MediaTemplateEdition
-from light import media_templates, motion_workshop, motion_workshop_media as media, motion_workshop_publish
+from db.models.motion_workshop import MotionWorkshop
+from light import media_templates, motion_workshop, motion_workshop_images as images, motion_workshop_media as media, motion_workshop_publish
 from light.mode import LightError
 from tests.unit.test_media_template_library import asset, isolated_media_db, scenario  # noqa: F401
 
@@ -43,6 +45,12 @@ async def setup(client, scenario, monkeypatch):
     monkeypatch.setattr(media, "existing", AsyncMock(return_value=None))
     draft = response.json()
     session = SimpleNamespace(id=draft["session_id"], user_id=scenario.author, workspace_id=workspace)
+    monkeypatch.setattr(media, "validate_sample", AsyncMock())
+
+    async def image_ready(_ctx, _prompt, _key, _receipt):
+        return {"status": "ready", "asset_id": await asset(scenario, session, "image/png")}
+
+    monkeypatch.setattr(images, "start_image", AsyncMock(side_effect=image_ready))
     return draft, session
 
 
@@ -52,12 +60,15 @@ async def patch(client, draft, **changes):
     return response.json()
 
 
-async def act(client, draft, name, *, expected=200, request_id=None, **fields):
+async def act(client, draft, name, *, expected=200, request_id=None, advance=True, **fields):
     response = await client.post(f"{BASE}/{draft['id']}/actions", json={
         "revision": draft["revision"], "request_id": request_id or uuid4().hex, "action": name, **fields,
     })
     assert response.status_code == expected, response.text
-    return response.json()
+    result = response.json()
+    if advance and name == "start_sample" and expected == 200 and (result.get("active") or {}).get("status") == "preparing_images":
+        return await act(client, result, "refresh")
+    return result
 
 
 async def test_workshop_reviews_and_versions_real_drafts_without_revealing_source(client, scenario, monkeypatch):
@@ -141,6 +152,9 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     review = await client.get(review_root, headers={"X-Test-User": scenario.admin})
     assert review.status_code == 200, review.text
     assert len(review.json()["workshop_samples"]) == 2
+    assert all(sample["image_sources"] == {"hero_image": "generated", "product_image": "generated"}
+               for sample in review.json()["workshop_samples"])
+    assert all("workshop_image_sources" not in sample for sample in pin["motion_spec"]["samples"])
     rejected = await client.post(f"{review_root}/decision", headers={"X-Test-User": scenario.admin},
                                  json={"decision": "rejected", "reason": "再检查道具外观"})
     assert rejected.status_code == 200, rejected.text
@@ -301,25 +315,185 @@ async def test_partial_dialogue_matches_require_auditable_override_on_submission
     assert all("workshop_review" not in sample for sample in pinned["motion_spec"]["samples"])
 
 
-async def test_an_accepted_hero_image_cannot_be_abandoned_as_an_unaccepted_video(client, scenario, monkeypatch):
+async def _sample_draft(client, scenario, monkeypatch, **plan_fields):
     draft, session = await setup(client, scenario, monkeypatch)
     source = await asset(scenario, session, "video/mp4")
     whitebox = await asset(scenario, session, "video/mp4")
     monkeypatch.setattr(media, "start_whitebox", AsyncMock(
         return_value={"job_id": "wan", "status": "completed", "asset_id": whitebox}))
     monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
-    start = AsyncMock(side_effect=LightError(
-        "MOTION_WORKSHOP_UNKNOWN_OUTCOME", "主角图已受理。", accepted_hero={"task_id": "original-hero-task"}))
-    monkeypatch.setattr(media, "start_sample", start)
+    output = await asset(scenario, session, "video/mp4")
+    video = AsyncMock(return_value={"job_id": "h3", "status": "completed", "asset_id": output})
+    monkeypatch.setattr(media, "start_sample", video)
     draft = await patch(client, draft, source_asset_id=source)
     draft = await act(client, draft, "start_whitebox")
     draft = await act(client, draft, "review_whitebox", approved=True)
-    draft = await patch(client, draft, rules=RULES, sample_plans=[
-        {"id": "take", "idea": "夜市灯笼", "prompt": "Silent take.", "mapping": {"carried": "灯笼"}, "no_speech": True},
-    ])
+    plan = {"id": "take", "idea": "夜市灯笼", "prompt": "Silent take.", "mapping": {"carried": "灯笼"},
+            "no_speech": True, **plan_fields}
+    draft = await patch(client, draft, rules={**RULES, "needs": {"product_image": "required"}}, sample_plans=[plan])
+    return draft, session, video
+
+
+def _image_provider(monkeypatch, polls):
+    async def accept(_ctx, prompt, role_key, save):
+        assert len(role_key) < 100
+        role = "hero_image" if "主角参考照" in prompt else "product_image"
+        assert await save({"role": role, "task_id": f"private-{role}", "role_key": role_key})
+        return {"status": "pending"}
+
+    submit = AsyncMock(side_effect=accept)
+    monkeypatch.setattr(images, "start_image", submit)
+    monkeypatch.setattr(images, "poll_image", AsyncMock(side_effect=polls))
+    return submit
+
+
+async def test_sample_two_async_images_complete_across_reload_and_replayed_request(client, scenario, monkeypatch):
+    draft, session, video = await _sample_draft(client, scenario, monkeypatch)
+    hero, product = [await asset(scenario, session, "image/png") for _ in range(2)]
+    calls = []
+
+    async def poll(_ctx, receipt):
+        role = receipt["role"]
+        calls.append(role)
+        if role == "product_image" and calls.count(role) == 1:
+            return {"status": "pending"}
+        return {"status": "ready", "asset_id": hero if role == "hero_image" else product}
+
+    submit = _image_provider(monkeypatch, poll)
+    identity = "r" * 64
+    draft = await act(client, draft, "start_sample", sample_id="take", request_id=identity, advance=False)
+    assert draft["active"]["status"] == "preparing_images"
+    submit.assert_not_awaited()
+    draft = await act(client, draft, "refresh")
+    assert submit.await_count == 2 and video.await_count == 0
+    assert {item["role"] for item in draft["active"]["image_tasks"]} == {"hero_image", "product_image"}
+    assert "private-" not in str(draft)
+    reloaded = (await client.get(f"{BASE}/{draft['id']}")).json()
+    draft = await act(client, reloaded, "refresh")
+    assert draft["sample_images"]["take"][0]["asset_id"] == hero
+    draft = await act(client, draft, "refresh")
+    assert draft["active"] is None and draft["samples"][0]["status"] == "completed"
+    assert draft["samples"][0]["image_sources"] == {"hero_image": "generated", "product_image": "generated"}
+    assert video.await_args.args[6]["hero_image"]["asset_id"] == hero
+    assert video.await_args.args[6]["product_image"]["asset_id"] == product
+    assert video.await_args.args[7].endswith(identity)
+    draft = await patch(client, draft, title="改名后回放旧请求")
+    draft = await act(client, draft, "start_sample", sample_id="take", request_id=identity, advance=False)
+    assert draft["active"] is None and submit.await_count == 2
+    video.assert_awaited_once()
+    async with get_db_session() as db:
+        stored = await db.get(MotionWorkshop, draft["id"])
+        persisted = stored.data["sample_image_attempts"][identity]["image_tasks"]
+        assert persisted["product_image"]["receipt"]["task_id"] == "private-product_image"
+    assert "private-" not in str(draft)
+
+
+async def test_sample_image_failure_retains_other_image_for_uploaded_replacement(client, scenario, monkeypatch):
+    draft, session, video = await _sample_draft(client, scenario, monkeypatch)
+    hero, replacement = [await asset(scenario, session, "image/png") for _ in range(2)]
+
+    async def poll(_ctx, receipt):
+        if receipt["role"] == "hero_image":
+            return {"status": "ready", "asset_id": hero}
+        return {"status": "failed", "reason": "image_task_failed"}
+
+    submit = _image_provider(monkeypatch, poll)
     draft = await act(client, draft, "start_sample", sample_id="take")
-    assert draft["active"]["accepted_hero"]
-    assert "original-hero-task" not in str(draft)
-    await act(client, draft, "abandon_unknown", resolution_reason="没有视频任务。", expected=409)
-    assert (await act(client, draft, "refresh"))["active"] == draft["active"]
-    start.assert_awaited_once()
+    draft = await act(client, draft, "refresh")
+    assert draft["active"] is None and draft["samples"][0]["status"] == "failed"
+    assert draft["samples"][0]["image_error"] == {"role": "product_image", "reason": "image_task_failed"}
+    assert draft["sample_images"]["take"][0]["asset_id"] == hero
+    video.assert_not_awaited()
+    plan = {**draft["sample_plans"][0], "product_image_id": replacement}
+    draft = await patch(client, draft, sample_plans=[plan])
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    assert draft["samples"][0]["image_sources"] == {"hero_image": "generated", "product_image": "uploaded"}
+    video.assert_awaited_once()
+    assert video.await_args.args[6]["hero_image"]["asset_id"] == hero and submit.await_count == 2
+    draft = await patch(client, draft, sample_plans=[{**plan, "hero_image_id": hero}])
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    assert draft["samples"][0]["image_sources"] == {"hero_image": "generated", "product_image": "uploaded"}
+    assert submit.await_count == 2
+    draft = await patch(client, draft, sample_plans=[{**plan, "prompt": "Silent take in a new visual style."}])
+    assert not draft["sample_images"]
+    await act(client, draft, "start_sample", sample_id="take")
+    assert submit.await_count == 3
+
+
+async def test_sample_with_uploaded_hero_only_generates_product_role(client, scenario, monkeypatch):
+    draft, session, video = await _sample_draft(client, scenario, monkeypatch)
+    hero, product = [await asset(scenario, session, "image/png") for _ in range(2)]
+    draft = await patch(client, draft, sample_plans=[{**draft["sample_plans"][0], "hero_image_id": hero}])
+
+    async def poll(_ctx, receipt):
+        assert receipt["role"] == "product_image"
+        return {"status": "ready", "asset_id": product}
+
+    submit = _image_provider(monkeypatch, poll)
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    draft = await act(client, draft, "refresh")
+    assert draft["samples"][0]["image_sources"] == {"hero_image": "uploaded", "product_image": "generated"}
+    assert video.await_args.args[6]["hero_image"]["asset_id"] == hero
+    assert video.await_args.args[6]["product_image"]["asset_id"] == product
+    submit.assert_awaited_once()
+    video.assert_awaited_once()
+
+
+@pytest.mark.parametrize("exit_action", ["cancel", "abandon_unknown", "second_tab"])
+async def test_sample_image_poll_releases_lock_and_late_result_cannot_relaunch(client, scenario, monkeypatch, exit_action):
+    draft, session, video = await _sample_draft(client, scenario, monkeypatch)
+    hero, product = [await asset(scenario, session, "image/png") for _ in range(2)]
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def poll(_ctx, receipt):
+        if receipt["role"] == "hero_image":
+            started.set()
+            await release.wait()
+        return {"status": "ready", "asset_id": hero if receipt["role"] == "hero_image" else product}
+
+    submit = _image_provider(monkeypatch, poll)
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    pending = asyncio.create_task(act(client, draft, "refresh"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        reloaded = (await client.get(f"{BASE}/{draft['id']}")).json()
+        if exit_action == "second_tab":
+            other_tab = await asyncio.wait_for(act(client, reloaded, "refresh"), timeout=5)
+            assert other_tab["active"]["status"] == "preparing_images"
+            assert images.poll_image.await_count == 1
+        else:
+            if exit_action == "abandon_unknown":
+                await act(client, reloaded, exit_action, resolution_reason="未返回图片。", expected=409)
+                monkeypatch.setattr(motion_workshop, "IMAGE_WAIT_SECONDS", 0)
+                reloaded = (await client.get(f"{BASE}/{draft['id']}")).json()
+                assert reloaded["active"]["can_abandon"] is True
+                await act(client, reloaded, exit_action, resolution_reason="", expected=422)
+            retired = await asyncio.wait_for(act(client, reloaded, exit_action, resolution_reason="等候过久。"), timeout=5)
+            assert retired["active"] is None
+            await patch(client, retired, title="可以继续编辑")
+    finally:
+        release.set()
+        final = await asyncio.wait_for(pending, timeout=5)
+    assert submit.await_count == 2
+    if exit_action == "second_tab":
+        assert final["active"] is None and final["samples"][0]["status"] == "completed"
+        assert images.poll_image.await_count == 2
+        video.assert_awaited_once()
+    else:
+        assert final["active"] is None and final["samples"][0]["status"] == "cancelled"
+        video.assert_not_awaited()
+
+
+async def test_old_accepted_image_has_safe_exit_without_resubmitting(client, scenario, monkeypatch):
+    draft, _session, video = await _sample_draft(client, scenario, monkeypatch)
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {**row.data, "active": {"action": "start_sample", "sample_id": "take", "key": "old-key",
+                    "request_id": "old-request", "status": "outcome_unknown",
+                    "accepted_hero": {"task_id": "private-legacy"}}}
+    draft = (await client.get(f"{BASE}/{draft['id']}")).json()
+    assert draft["active"]["status"] == "preparing_images" and "private-legacy" not in str(draft)
+    draft = await act(client, draft, "cancel")
+    assert draft["active"] is None
+    images.start_image.assert_not_awaited()
+    video.assert_not_awaited()

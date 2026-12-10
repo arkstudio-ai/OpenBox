@@ -13,6 +13,7 @@ import {
   type Draft,
   type DraftPatch,
   type Rules,
+  type SampleImageTask,
   type UploadWorkshopAsset,
 } from "./api"
 
@@ -42,6 +43,20 @@ const playableWhitebox = {
     has_subtitles: false,
   },
 }
+const sampleWithImages = {
+  id: "sample-with-images",
+  idea: "Market greeting",
+  prompt: "Quiet market.",
+  mapping: { street: "Shopfront" },
+  spoken_lines: [],
+  no_speech: true,
+}
+const imageRoles = ["hero_image", "product_image"] as const
+const sampleDraft = {
+  whitebox: { ...playableWhitebox, approved: true },
+  rules: suppliedRules,
+  sample_plans: [sampleWithImages],
+}
 
 type SavedAction = Action & { revision: number; request_id: string }
 
@@ -49,10 +64,12 @@ function fixture(
   overrides: Partial<Draft> = {},
   options: {
     queueSamples?: boolean
+    holdStart?: Promise<void>
     holdRefresh?: Promise<void>
     patchError?: Response
     unknownStart?: boolean
     pendingRefreshes?: number
+    imageScenario?: "success" | "failProduct" | "stalled"
   } = {},
 ) {
   let draft: Draft = {
@@ -72,6 +89,8 @@ function fixture(
   }
   const actions: SavedAction[] = []
   const patches: DraftPatch[] = []
+  const imageDispatches: string[] = []
+  const videoDispatches: string[] = []
   let loseRefresh = false
   let pendingRefreshes = options.pendingRefreshes ?? 0
   const store = (values: Partial<Draft>) => {
@@ -91,13 +110,56 @@ function fixture(
       status: "completed",
       job_id: `job-${sample_id}`,
       media_url: "https://media.invalid/sample.mp4",
+      ...(draft.active?.image_tasks && {
+        image_sources: Object.fromEntries(draft.active.image_tasks.map(({ role, source }) => [role, source])),
+      }),
     }
     return store({
       active: null,
       samples: [...draft.samples.filter((row) => row.sample_id !== sample_id), sample],
     })
   }
+  const dispatchVideo = (active: NonNullable<Draft["active"]>) => {
+    videoDispatches.push(active.request_id)
+    return store({ active: { ...active, status: "in_progress", job_id: `job-${active.sample_id}` } })
+  }
+  const advanceImages = (active: NonNullable<Draft["active"]>) => {
+    const pending = active.image_tasks!.find(({ status }) => status === "in_progress")!
+    if (options.imageScenario === "stalled") {
+      return active.can_abandon ? Response.json(draft) : store({ active: { ...active, can_abandon: true } })
+    }
+    const sampleId = active.sample_id!
+    if (options.imageScenario === "failProduct" && pending.role === "product_image") {
+      const sample = {
+        sample_id: sampleId,
+        status: "failed",
+        image_error: { role: pending.role, reason: "image_provider_rejected" },
+      }
+      return store({
+        active: null,
+        samples: [sample],
+        step_image_error: { ...sample.image_error, sample_id: sampleId },
+      })
+    }
+    const ready = { ...pending, status: "ready" as const, asset_id: `generated-${pending.role}` }
+    const image_tasks = active.image_tasks!.map((image) => (image.role === ready.role ? ready : image))
+    const sample_images = {
+      ...draft.sample_images,
+      [sampleId]: image_tasks.filter((image) => image.source === "generated" && image.status === "ready"),
+    }
+    if (image_tasks.every((image) => image.status === "ready")) {
+      draft = { ...draft, sample_images }
+      return dispatchVideo({ ...active, image_tasks })
+    }
+    return store({ sample_images, active: { ...active, image_tasks } })
+  }
   const command = async (action: SavedAction) => {
+    if (options.imageScenario && action.revision !== draft.revision) {
+      return Response.json(
+        { detail: { code: "MOTION_WORKSHOP_CHANGED", message: "The draft changed." } },
+        { status: 409 },
+      )
+    }
     expect(action.revision).toBe(draft.revision)
     actions.push(action)
     switch (action.action) {
@@ -114,6 +176,8 @@ function fixture(
           throw new TypeError("Lost connection")
         }
         if (options.holdRefresh) await options.holdRefresh
+        if (options.imageScenario && !draft.active) return Response.json(draft)
+        if (draft.active?.status === "preparing_images") return advanceImages(draft.active)
         if (draft.active?.status === "outcome_unknown") return Response.json(draft)
         if (pendingRefreshes > 0) {
           pendingRefreshes--
@@ -124,6 +188,9 @@ function fixture(
       case "cancel":
         return store({ active: null })
       case "abandon_unknown":
+        if (draft.active?.can_abandon && action.resolution_reason?.trim()) {
+          return store({ active: null })
+        }
         if (!action.resolution_reason?.includes("support confirmed")) {
           return Response.json(
             {
@@ -142,6 +209,23 @@ function fixture(
         return store({ rules: suppliedRules })
       case "start_sample": {
         const sample_id = action.sample_id!
+        if (options.imageScenario) {
+          const plan = draft.sample_plans.find(({ id }) => id === sample_id)!
+          const image_tasks = imageRoles.map((role): SampleImageTask => {
+            const uploaded = plan[`${role}_id`]
+            if (uploaded) return { role, status: "ready", source: "uploaded", asset_id: uploaded }
+            const cached = draft.sample_images?.[sample_id]?.find((image) => image.role === role)
+            if (cached) return cached
+            imageDispatches.push(role)
+            return { role, status: "in_progress", source: "generated" }
+          })
+          const active = { action: action.action, request_id: action.request_id, sample_id, image_tasks }
+          const response = image_tasks.every(({ status }) => status === "ready")
+            ? dispatchVideo(active)
+            : store({ active: { ...active, status: "preparing_images" }, step_image_error: null })
+          if (options.holdStart) await options.holdStart
+          return response
+        }
         if (options.queueSamples) {
           return store({
             active: {
@@ -181,13 +265,25 @@ function fixture(
         }
         return Response.json(draft)
       }
-      if (path === `${WORKSHOP}/${draftId}/actions`)
-        return command(JSON.parse(String(init.body)) as SavedAction)
+      if (path === `${WORKSHOP}/${draftId}/actions`) {
+        const result = command(JSON.parse(String(init.body)) as SavedAction)
+        const signal = init.signal
+        if (!options.imageScenario || !signal) return result
+        return new Promise<Response>((resolve, reject) => {
+          if (signal.aborted) reject(signal.reason)
+          const abort = () => reject(signal.reason)
+          signal.addEventListener("abort", abort, { once: true })
+          void result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
+        })
+      }
       if (path === "/api/media-templates/categories") {
         return Response.json({
           entries: [{ id: "video", label: "Video", scenes: [{ id: "story", label: "Story" }] }],
           industries: [{ id: "food", label: "Food" }],
         })
+      }
+      if (options.imageScenario && /^\/api\/assets\/[^/]+\/url$/.test(path)) {
+        return Response.json({ url: "/fixture-image.png", mime: "image/png", name: "Fixture", size: 64 })
       }
       return new Response(null, { status: 404 })
     }),
@@ -195,6 +291,8 @@ function fixture(
   return {
     actions,
     patches,
+    imageDispatches,
+    videoDispatches,
     loseRefresh: () => {
       loseRefresh = true
     },
@@ -307,6 +405,165 @@ describe("Motion workshop", () => {
     expect(new Set(actions.map((action) => action.request_id)).size).toBe(3)
     await advanceTime(10_000)
     expect(actions).toHaveLength(3)
+  })
+
+  it("continues the two original image jobs and submits the sample once after a reload and a second tab", async () => {
+    vi.useFakeTimers()
+    const { actions, imageDispatches, videoDispatches } = fixture(sampleDraft, { imageScenario: "success" })
+    const original = mount()
+    await advanceTime(10)
+    fireEvent.click(screen.getByRole("button", { name: "Generate sample with Metaso H3" }))
+    await advanceTime(10)
+    expect(screen.getByText("Preparing sample images")).toBeVisible()
+    const progress = within(screen.getByRole("list", { name: "Sample image progress" }))
+    expect(progress.getByText("Main character image")).toBeVisible()
+    expect(progress.getByText("Product image")).toBeVisible()
+    expect(progress.getAllByText("Generating")).toHaveLength(2)
+    await advanceTime(5_010)
+    expect(progress.getByText("Ready")).toBeVisible()
+    expect(videoDispatches).toHaveLength(0)
+
+    original.unmount()
+    const reloaded = mount()
+    const secondTab = mount()
+    await advanceTime(10)
+    for (let tick = 0; tick < 4; tick++) await advanceTime(5_010)
+    for (const view of [reloaded, secondTab]) {
+      const page = within(view.container)
+      expect(page.getByRole("button", { name: "Transcribe and check dialogue" })).toBeVisible()
+      const sources = within(page.getByLabelText("Sample image sources"))
+      expect(sources.getAllByText("Generated automatically")).toHaveLength(2)
+    }
+    const starts = actions.filter(({ action }) => action === "start_sample")
+    expect(starts).toHaveLength(1)
+    expect(imageDispatches).toEqual(["hero_image", "product_image"])
+    expect(videoDispatches).toEqual([starts[0].request_id])
+  })
+
+  it("keeps the ready image when the other role fails and uses it when the author uploads a replacement", async () => {
+    vi.useFakeTimers()
+    const { actions, patches, imageDispatches, videoDispatches } = fixture(sampleDraft, {
+      imageScenario: "failProduct",
+    })
+    const { upload } = mount()
+    await advanceTime(10)
+    fireEvent.click(screen.getByRole("button", { name: "Generate sample with Metaso H3" }))
+    await advanceTime(10)
+    await advanceTime(5_010)
+    await advanceTime(5_010)
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Product image failed: The provider rejected the image request.",
+    )
+    expect(screen.getByText("Generated automatically")).toBeVisible()
+    const sample = within(screen.getByRole("article"))
+    expect(sample.getByLabelText("Main character image")).toBeEnabled()
+    expect(videoDispatches).toHaveLength(0)
+
+    const replacement = new File(["fixture"], "real-product.png", { type: "image/png" })
+    fireEvent.change(sample.getByLabelText("Product image"), { target: { files: [replacement] } })
+    await advanceTime(10)
+    expect(upload).toHaveBeenCalledWith(workshopSession, replacement, expect.any(Function))
+    fireEvent.click(screen.getByRole("button", { name: "Save sample plans" }))
+    await advanceTime(10)
+    expect(patches.at(-1)?.sample_plans?.[0]).toMatchObject({ product_image_id: "source-asset" })
+    expect(patches.at(-1)?.sample_plans?.[0].hero_image_id).toBeUndefined()
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate sample" }))
+    await advanceTime(10)
+    await advanceTime(5_010)
+    expect(imageDispatches).toEqual(["hero_image", "product_image"])
+    expect(videoDispatches).toEqual([actions.filter(({ action }) => action === "start_sample")[1].request_id])
+    const sources = within(screen.getByLabelText("Sample image sources"))
+    expect(sources.getByText("Generated automatically")).toBeVisible()
+    expect(sources.getByText("Uploaded by author")).toBeVisible()
+  })
+
+  it.each(["cancel", "abandon_unknown"] as const)(
+    "unlocks the draft after %s during image preparation",
+    async (action) => {
+      vi.useFakeTimers()
+      const { actions, videoDispatches } = fixture(sampleDraft, { imageScenario: "stalled" })
+      mount()
+      await advanceTime(10)
+      fireEvent.click(screen.getByRole("button", { name: "Generate sample with Metaso H3" }))
+      await advanceTime(10)
+      expect(screen.getByLabelText("Sample idea")).toBeDisabled()
+      if (action === "cancel") {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel current job" }))
+      } else {
+        expect(screen.queryByLabelText(/Reason for abandoning image generation/)).not.toBeInTheDocument()
+        await advanceTime(5_010)
+        expect(screen.getByText("Image generation is taking longer than expected")).toBeVisible()
+        const abandon = screen.getByRole("button", { name: "Abandon this request and unlock the draft" })
+        expect(abandon).toBeDisabled()
+        fireEvent.change(screen.getByLabelText(/Reason for abandoning image generation/), {
+          target: { value: "Use an uploaded image instead" },
+        })
+        fireEvent.click(abandon)
+      }
+      await advanceTime(10)
+      expect(screen.getByLabelText("Sample idea")).toBeEnabled()
+      expect(actions.at(-1)).toMatchObject({
+        action,
+        ...(action === "abandon_unknown" && { resolution_reason: "Use an uploaded image instead" }),
+      })
+      const actionCount = actions.length
+      await advanceTime(20_000)
+      expect(actions).toHaveLength(actionCount)
+      expect(videoDispatches).toHaveLength(0)
+    },
+  )
+
+  it.each(["start", "refresh"] as const)(
+    "allows cancelling an image attempt while its %s response is still pending",
+    async (stage) => {
+      vi.useFakeTimers()
+      let release!: () => void
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const { actions, videoDispatches } = fixture(sampleDraft, {
+        imageScenario: "success",
+        ...(stage === "start" ? { holdStart: hold } : { holdRefresh: hold }),
+      })
+      mount()
+      await advanceTime(10)
+      fireEvent.click(screen.getByRole("button", { name: "Generate sample with Metaso H3" }))
+      await advanceTime(stage === "start" ? 1_010 : 5_020)
+      expect(screen.getByText("Preparing sample images")).toBeVisible()
+      expect(screen.getByRole("button", { name: "Check progress" })).toBeDisabled()
+      const cancel = screen.getByRole("button", { name: "Cancel current job" })
+      expect(cancel).toBeEnabled()
+      fireEvent.click(cancel)
+      await advanceTime(10)
+      expect(screen.getByLabelText("Sample idea")).toBeEnabled()
+      expect(actions.at(-1)?.action).toBe("cancel")
+      release()
+      await advanceTime(10_000)
+      expect(screen.queryByText("Preparing sample images")).not.toBeInTheDocument()
+      expect(videoDispatches).toHaveLength(0)
+    },
+  )
+
+  it("only prepares the missing role when the other image was uploaded", async () => {
+    vi.useFakeTimers()
+    const { imageDispatches, videoDispatches } = fixture(
+      { ...sampleDraft, sample_plans: [{ ...sampleWithImages, hero_image_id: "original-hero" }] },
+      { imageScenario: "success" },
+    )
+    mount()
+    await advanceTime(10)
+    fireEvent.click(screen.getByRole("button", { name: "Generate sample with Metaso H3" }))
+    await advanceTime(10)
+    const progress = within(screen.getByRole("list", { name: "Sample image progress" }))
+    expect(progress.getByText("Main character image").closest("li")).toHaveTextContent("Uploaded by author")
+    expect(progress.getByText("Product image").closest("li")).toHaveTextContent("Generating")
+    await advanceTime(5_010)
+    await advanceTime(5_010)
+    expect(imageDispatches).toEqual(["product_image"])
+    expect(videoDispatches).toHaveLength(1)
+    const sources = within(screen.getByLabelText("Sample image sources"))
+    expect(sources.getByText("Main character image").parentElement).toHaveTextContent("Uploaded by author")
+    expect(sources.getByText("Product image").parentElement).toHaveTextContent("Generated automatically")
   })
 
   it("does not overlap a manual refresh and recovers from a failed refresh without resubmitting", async () => {

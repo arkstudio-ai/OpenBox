@@ -529,3 +529,86 @@ async def test_old_accepted_image_has_safe_exit_without_resubmitting(client, sce
     assert draft["active"] is None
     images.start_image.assert_not_awaited()
     video.assert_not_awaited()
+
+
+async def test_assist_lists_options_then_fills_the_picked_one(client, scenario, monkeypatch):
+    from light import motion_workshop_assist as assist
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    source, whitebox = [await asset(scenario, session, "video/mp4") for _ in range(2)]
+    monkeypatch.setattr(media, "start_whitebox", AsyncMock(return_value={"job_id": "wan-1", "status": "queued"}))
+    monkeypatch.setattr(media, "status", AsyncMock(return_value={"job_id": "wan-1", "status": "completed",
+                                                                 "asset_id": whitebox}))
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
+    observed = {**RULES, "directions": [], "industry_hints": {}}
+    monkeypatch.setattr(media, "draft_rules", AsyncMock(return_value=observed))
+    url = f"{BASE}/{draft['id']}/assist"
+    draft = await patch(client, draft, source_asset_id=source)
+    draft = await act(client, draft, "start_whitebox")
+    draft = await act(client, draft, "refresh")
+    assert (await client.post(url, json={"target": "rules", "brief": "追逐"})).status_code == 409
+    draft = await act(client, draft, "review_whitebox", approved=True)
+    assert (await client.post(url, json={"target": "sample"})).status_code == 409
+
+    answers, seen = [], []
+
+    async def ask(ctx, instruction, material, model):
+        seen.append(material)
+        return model.model_validate(answers.pop(0))
+
+    monkeypatch.setattr(assist, "_ask", ask)
+    option = {"title": "最后一份", "summary": "主角护着最后一份商品被熟客追。"}
+    answers.append({"options": [option, {"title": "抢座", "summary": "主角护着最后一个座位。"}]})
+    listed = await client.post(url, json={"target": "rules", "brief": "餐饮搞笑追逐"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["options"][0] == option and seen[-1]["author_description"] == "餐饮搞笑追逐"
+    assert seen[-1]["motion_description"] == RULES["action"]
+
+    answers.append({"core": "主角护住最后一份，熟客紧追不放。", "points": ["主角扛着长条物奔跑", "一群人在后面追"],
+                    "directions": [{"name": "反转", "example": "追的人其实是来送东西的"}],
+                    "industry_examples": [{"name": "餐饮", "example": "扛着最后一份招牌菜"},
+                                          {"name": "不存在的行业", "example": "丢弃"}]})
+    filled = await client.post(url, json={"target": "rules", "brief": "餐饮搞笑追逐", "choice": option})
+    assert filled.status_code == 200, filled.text
+    rules = filled.json()["rules"]
+    assert [item["key"] for item in rules["skeleton"]] == ["k1", "k2"] and rules["action"] == RULES["action"]
+    assert rules["industry_hints"] == {"餐饮": "扛着最后一份招牌菜"} and seen[-1]["chosen"] == option
+    # Nothing is saved until the author saves the filled form.
+    assert (await client_get(client, draft))["rules"] is None
+    draft = await patch(client, draft, rules=rules)
+
+    prompt = "<Video 1> 提供动作。主角扛着托盘奔跑。(S1) 喊：<d>[Chinese] 这是最后一份！</d>"
+    answers.append({"idea": "托盘追逐", "mapping": {"k1": "扛托盘"}, "prompt": prompt})
+    answers.append({"idea": "托盘追逐", "mapping": {"k1": "扛托盘", "k2": "食客追", "extra": "忽略"}, "prompt": prompt})
+    sample = await client.post(url, json={"target": "sample", "brief": "", "choice": option})
+    assert sample.status_code == 200, sample.text
+    plan = sample.json()["sample"]
+    assert plan["mapping"] == {"k1": "扛托盘", "k2": "食客追"} and not plan["no_speech"]
+    assert plan["spoken_lines"] == [{"speaker": "hero", "text": "这是最后一份！"}]
+    motion_workshop.SamplePlan(id="one", **plan).check_prompt_dialogue()
+
+    # One step fills the classification; unknown ids are dropped and types follow the taxonomy's order.
+    answers.append({"title": "扛着就跑", "scenes": ["visit", "story", "nope"], "industries": ["food", "nope"],
+                    "handheld_shape": "huge", "tags": ["追逐", "追逐", "搞笑"]})
+    suggested = await client.post(url, json={"target": "publish"})
+    assert suggested.status_code == 200, suggested.text
+    assert suggested.json()["publish"] == {
+        "title": "扛着就跑", "scenes": taxonomy.taxonomy().typed_under("video", ["story", "visit"]),
+        "industries": ["food"], "handheld_shape": None, "tags": ["追逐", "搞笑"]}
+    assert {option["id"] for option in seen[-1]["type_options"]} >= {"story", "visit"}
+
+    answers.append({"text": "主角死守最后一份。"})
+    rewritten = await client.post(url, json={"target": "rewrite", "part": "core", "text": "旧戏核", "brief": "更短"})
+    assert rewritten.json() == {"text": "主角死守最后一份。"}
+    assert seen[-1]["current_text"] == "旧戏核" and seen[-1]["instruction"] == "更短"
+    assert (await client.post(url, json={"target": "rewrite", "part": "point"})).status_code == 422
+    answers.append({"idea": "托盘追逐", "mapping": {"k1": "扛托盘", "k2": "食客追"}, "prompt": "<Video 1> 提供动作。主角扛着托盘一路奔跑，全程无对白。"})
+    revised = await client.post(url, json={"target": "rewrite", "part": "sample", "sample": plan, "brief": "去掉台词"})
+    assert revised.status_code == 200, revised.text
+    assert revised.json()["sample"]["no_speech"] and seen[-1]["current_sample"] == plan
+
+    async def broken(*_):
+        raise ValueError("bad answer")
+
+    monkeypatch.setattr(assist, "_ask", broken)
+    assert (await client.post(url, json={"target": "sample", "choice": option})).status_code == 502

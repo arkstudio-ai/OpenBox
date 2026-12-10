@@ -754,8 +754,11 @@ describe("Motion workshop", () => {
     await screen.findByRole("heading", { name: "Sample 1" })
     await press("Add sample")
     await screen.findByRole("heading", { name: "Sample 2" })
-    const sampleCard = (number: number) =>
-      within(screen.getByRole("heading", { name: `Sample ${number}` }).closest("article")!)
+    // One sample is on screen at a time; its tab opens it.
+    const sampleCard = (number: number) => {
+      fireEvent.click(screen.getByRole("tab", { name: new RegExp(`Sample ${number}`) }))
+      return within(screen.getByRole("heading", { name: `Sample ${number}` }).closest("article")!)
+    }
     for (const number of [1, 2]) {
       const card = sampleCard(number)
       fireEvent.change(card.getByLabelText("Sample idea"), { target: { value: `Story ${number}` } })

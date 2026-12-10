@@ -1,7 +1,18 @@
 import { useWorkshopText } from "./text"
-import { useState, type FormEvent } from "react"
-import { button, field, primary } from "../shared"
-import { ConfirmArtifactClear, label, panel, SectionHeading, TextField, type StageProps } from "./fields"
+import { useRef, useState, type FormEvent } from "react"
+import { button, field } from "../shared"
+import {
+  Columns,
+  Block,
+  ConfirmArtifactClear,
+  label,
+  StageHead,
+  TextField,
+  useCommit,
+  type StageProps,
+} from "./fields"
+import { useCategories } from "../api"
+import { AssistPanel, RewriteButton } from "./AssistPanel"
 import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
 
 const emptyRules: Rules = {
@@ -24,7 +35,12 @@ function nextPointKey(occupied: Iterable<string>) {
   return `k${index}`
 }
 
-function SkeletonEditor({ value, change, add }: RowsEditorProps<SkeletonItem> & { add: () => void }) {
+function SkeletonEditor({
+  value,
+  change,
+  add,
+  draftId,
+}: RowsEditorProps<SkeletonItem> & { add: () => void; draftId: string }) {
   const t = useWorkshopText()
   const edit = (index: number, patch: Partial<SkeletonItem>) =>
     change(value.map((row, offset) => (offset === index ? { ...row, ...patch } : row)))
@@ -58,6 +74,13 @@ function SkeletonEditor({ value, change, add }: RowsEditorProps<SkeletonItem> & 
               />
             </label>
           )}
+          <RewriteButton
+            draftId={draftId}
+            part="point"
+            current={row.fact}
+            disabled={false}
+            apply={(fact) => typeof fact === "string" && edit(index, { fact })}
+          />
           <button
             type="button"
             className={`${button} justify-self-start`}
@@ -155,19 +178,42 @@ function SpeechEditor({ value, change, duration }: RowsEditorProps<SpeechWindow>
 
 function DirectionEditor({ value, change, industry }: RowsEditorProps<Direction> & { industry?: boolean }) {
   const t = useWorkshopText()
+  const categories = useCategories()
+  const industries = industry ? (categories.data?.industries ?? []).map(({ label }) => label) : []
   const edit = (index: number, patch: Partial<Direction>) =>
     change(value.map((row, offset) => (offset === index ? { ...row, ...patch } : row)))
   return (
     <fieldset className="grid gap-3">
-      <legend className="text-ink mb-2 font-medium">{t(industry ? "industryHints" : "directions")}</legend>
+      <legend className="text-ink mb-1 font-medium">{t(industry ? "industryHints" : "directions")}</legend>
+      <p className="text-n600 text-sm">{t(industry ? "industryHintsHelp" : "directionsHelp")}</p>
       {value.map((row, index) => (
         <div key={index} className="border-hair grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
-          <TextField
-            name={t(industry ? "industryCode" : "directionName")}
-            value={row.name}
-            onChange={(name) => edit(index, { name })}
-            required
-          />
+          {industry ? (
+            <label className={label}>
+              {t("industryCode")}
+              <select
+                className={field}
+                value={row.name}
+                onChange={(event) => edit(index, { name: event.target.value })}
+                required
+              >
+                <option value="">{t("chooseIndustry")}</option>
+                {row.name && !industries.includes(row.name) && <option value={row.name}>{row.name}</option>}
+                {industries.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <TextField
+              name={t("directionName")}
+              value={row.name}
+              onChange={(name) => edit(index, { name })}
+              required
+            />
+          )}
           <TextField
             name={t("directionExample")}
             value={row.example}
@@ -228,7 +274,7 @@ function ruleHints(rules?: Rules | null) {
   return Object.entries(rules?.industry_hints ?? {}).map(([name, example]) => ({ name, example }))
 }
 
-export function RulesStage({ draft, busy, save, run }: StageProps) {
+export function RulesStage({ draft, busy, save, run, commit, current }: StageProps) {
   const t = useWorkshopText()
   const reservedKeys = [
     ...(draft.rules?.skeleton.map(({ key }) => key) ?? []),
@@ -239,6 +285,7 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
   )
   const [hints, setHints] = useState(() => ruleHints(draft.rules))
   const [showDetails, setShowDetails] = useState(false)
+  const [fresh, setFresh] = useState(false)
   const [pending, setPending] = useState<{ rules: Rules } | "redraft" | null>(null)
   const editing = draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true
   const hasSamples = draft.samples.some((sample) => sample.asset_id)
@@ -261,75 +308,130 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
     if (hasSamples) setPending({ rules: prepared })
     else void save({ rules: prepared })
   }
+  const form = useRef<HTMLFormElement>(null)
+  useCommit(commit, current, () => {
+    if (!editing || !changed) return true
+    if (!form.current?.reportValidity()) return false
+    if (hasSamples) {
+      setPending({ rules: prepared })
+      return false
+    }
+    return save({ rules: prepared })
+  })
   const redraft = () => {
     if (hasSamples) setPending("redraft")
     else run({ action: "draft_rules" })
   }
 
   return (
-    <section className={panel}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <SectionHeading>{t("steps.rules")}</SectionHeading>
-        <button type="button" className={button} disabled={!editing} onClick={redraft}>
-          {t(draft.rules ? "redraftRules" : "draftRules")}
-        </button>
-      </div>
-      {!draft.whitebox?.approved && <p className="text-n600 mt-3 text-sm">{t("needWhiteboxApproval")}</p>}
-      <form onSubmit={updateRules} className="mt-4 grid gap-4">
-        <fieldset disabled={!editing} className="grid min-w-0 gap-4">
-          <TextField
-            name={t("actionDescription")}
-            value={rules.action}
-            onChange={(action) => change({ action })}
-            required
-            rows={3}
-          />
-          <TextField
-            name={t("storyCore")}
-            value={rules.core}
-            onChange={(core) => change({ core })}
-            required
-            rows={3}
-          />
-          <SkeletonEditor value={rules.skeleton} change={(skeleton) => change({ skeleton })} add={addPoint} />
-          <div className="grid gap-3 sm:grid-cols-2">
-            {imageRoles.map((role) => (
-              <label key={role} className={label}>
-                {t(role === "hero_image" ? "heroImage" : "productImage")}
-                <select
-                  className={field}
-                  value={rules.needs[role]}
-                  onChange={(event) =>
-                    change({ needs: { ...rules.needs, [role]: event.target.value as ImageNeed } })
+    <section className="grid gap-4">
+      <StageHead
+        title={t("steps.rules")}
+        hint={t("stageRulesHint")}
+        aside={
+          <button type="button" className={button} disabled={!editing} onClick={redraft}>
+            {t(draft.rules ? "redraftRules" : "draftRules")}
+          </button>
+        }
+      />
+      {!draft.whitebox?.approved && <p className="text-n600 text-sm">{t("needWhiteboxApproval")}</p>}
+      {draft.whitebox?.approved && draft.status === "draft" && (
+        <AssistPanel
+          draftId={draft.id}
+          target="rules"
+          fills={[t("blockRulesKeep"), t("blockRulesAdapt")]}
+          disabled={!editing}
+          fill={(filled) => {
+            setRules(filled)
+            setHints(ruleHints(filled))
+            setFresh(true)
+          }}
+        />
+      )}
+      <form ref={form} onSubmit={updateRules} className="grid gap-4">
+        <fieldset disabled={!editing} className="min-w-0">
+          <Columns
+            left={
+              <Block assisted fresh={fresh} title={t("blockRulesKeep")} hint={t("blockRulesKeepHint")}>
+                <TextField
+                  name={t("storyCore")}
+                  value={rules.core}
+                  onChange={(core) => change({ core })}
+                  required
+                  rows={3}
+                />
+                <RewriteButton
+                  draftId={draft.id}
+                  part="core"
+                  current={rules.core}
+                  disabled={!editing}
+                  apply={(core) => typeof core === "string" && change({ core })}
+                />
+                <SkeletonEditor
+                  value={rules.skeleton}
+                  change={(skeleton) => change({ skeleton })}
+                  add={addPoint}
+                  draftId={draft.id}
+                />
+              </Block>
+            }
+            right={
+              <>
+                <Block assisted fresh={fresh} title={t("blockRulesAdapt")} hint={t("blockRulesAdaptHint")}>
+                  <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
+                  <DirectionEditor value={hints} change={setHints} industry />
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {imageRoles.map((role) => (
+                      <label key={role} className={label}>
+                        {t(role === "hero_image" ? "heroImage" : "productImage")}
+                        <select
+                          className={field}
+                          value={rules.needs[role]}
+                          onChange={(event) =>
+                            change({ needs: { ...rules.needs, [role]: event.target.value as ImageNeed } })
+                          }
+                        >
+                          <option value="optional">{t("optional")}</option>
+                          <option value="required">{t("required")}</option>
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                </Block>
+                <Block
+                  title={t("blockRulesFixed")}
+                  hint={t("blockRulesFixedHint")}
+                  aside={
+                    <button
+                      type="button"
+                      aria-expanded={showDetails}
+                      className={`${button} min-h-8 px-3 text-xs`}
+                      onClick={() => setShowDetails((previous) => !previous)}
+                    >
+                      {t(showDetails ? "hideRuleDetails" : "showRuleDetails")}
+                    </button>
                   }
                 >
-                  <option value="optional">{t("optional")}</option>
-                  <option value="required">{t("required")}</option>
-                </select>
-              </label>
-            ))}
-          </div>
-          <button
-            type="button"
-            aria-expanded={showDetails}
-            className={`${button} justify-self-start`}
-            onClick={() => setShowDetails((previous) => !previous)}
-          >
-            {t(showDetails ? "hideRuleDetails" : "showRuleDetails")}
-          </button>
-          {showDetails && (
-            <div className="grid gap-4">
-              <SpeechEditor
-                value={rules.speech}
-                duration={draft.duration_sec ?? 15}
-                change={(speech) => change({ speech })}
-              />
-              <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
-              <DirectionEditor value={hints} change={setHints} industry />
-            </div>
-          )}
+                  <TextField
+                    name={t("actionDescription")}
+                    value={rules.action}
+                    onChange={(action) => change({ action })}
+                    required
+                    rows={3}
+                  />
+                  {showDetails && (
+                    <SpeechEditor
+                      value={rules.speech}
+                      duration={draft.duration_sec ?? 15}
+                      change={(speech) => change({ speech })}
+                    />
+                  )}
+                </Block>
+              </>
+            }
+          />
         </fieldset>
-        <button type="submit" className={`${primary} justify-self-start`} disabled={!editing}>
+        <button type="submit" className={`${button} justify-self-start`} disabled={!editing}>
           {t("saveRules")}
         </button>
       </form>

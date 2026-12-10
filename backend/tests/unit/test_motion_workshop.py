@@ -487,6 +487,14 @@ async def test_sample_images_can_be_left_to_the_video_model(client, scenario, mo
     submit.assert_not_awaited()
 
 
+async def test_motion_description_may_be_left_blank(client, scenario, monkeypatch):
+    draft, _session, _video = await _sample_draft(client, scenario, monkeypatch)
+    draft = await patch(client, draft, rules={**RULES, "action": ""}, sample_plans=draft["sample_plans"])
+    assert draft["rules"]["action"] == ""
+    plans = [motion_workshop.SamplePlan.model_validate(plan) for plan in draft["sample_plans"]]
+    assert motion_workshop.specification(draft, plans).segments[0].action == motion_workshop.ACTION_FROM_WHITEBOX
+
+
 async def test_template_names_its_own_reference_pictures(client, scenario, monkeypatch):
     draft, session, video = await _sample_draft(client, scenario, monkeypatch)
     submit = _image_provider(monkeypatch, AsyncMock())

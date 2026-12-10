@@ -285,7 +285,7 @@
       "blockRulesAdapt": "Cửa hàng được thay đổi gì",
       "blockRulesAdaptHint": "Hướng sáng tạo, ví dụ theo ngành và những ảnh cửa hàng cần cung cấp.",
       "blockRulesFixed": "Cố định",
-      "blockRulesFixedHint": "Động tác và chuyển động máy lấy từ bản mô hình trắng, thường không cần sửa.",
+      "blockRulesFixedHint": "Chuyển động và máy quay lấy từ bản mô hình trắng; có thể để trống.",
       "blockSampleWrite": "Viết gì",
       "blockSampleWriteHint": "Ý tưởng, câu lệnh, cách thể hiện từng điểm mấu chốt và lời thoại.",
       "blockSampleImages": "Dùng ảnh nào",

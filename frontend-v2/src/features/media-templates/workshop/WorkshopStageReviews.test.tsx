@@ -208,6 +208,30 @@ describe("Workshop review and existing results", () => {
     expect(await screen.findByRole("dialog", { name: "Clear existing results?" })).toBeVisible()
   })
 
+  it("removes a sample from its tab, down to none, and still offers to save", () => {
+    const save = vi.fn().mockResolvedValue(true)
+    mount(
+      <SamplesStage
+        select={vi.fn()}
+        draft={draft}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={vi.fn()}
+        upload={vi.fn()}
+      />,
+    )
+    const count = draft.sample_plans.length
+    expect(screen.getAllByRole("tab")).toHaveLength(count)
+    for (let left = count; left > 0; left -= 1) {
+      fireEvent.click(screen.getByRole("button", { name: "Remove sample 1" }))
+      expect(screen.queryAllByRole("tab")).toHaveLength(left - 1)
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Save sample plans" }))
+    expect(save).toHaveBeenCalledWith({ sample_plans: [] })
+  })
+
   it("confirms before redrafting or changing source settings with existing results", () => {
     const run = vi.fn()
     const save = vi.fn().mockResolvedValue(true)

@@ -367,7 +367,7 @@
       "sampleTarget": "送审需要 2–3 条立意不同且过检的样片。",
       "needRules": "通过白模检查并保存改编规则后，可制作样片。",
       "sampleNumber": "样片 {{number}}",
-      "removeSample": "移除此样片计划",
+      "removeSampleNumber": "删除样片 {{number}}",
       "addSample": "添加样片",
       "saveSamples": "保存样片计划",
       "chooseCategory": "请选择类型",

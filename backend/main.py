@@ -349,11 +349,13 @@ async def lifespan(app: FastAPI):
         log.warning(f"Pricing rules unavailable at startup (base rates.json applies): {e}")
     from memory.providers.configured_read import schedule_transport_warmup
     memory_transport_warmup = schedule_transport_warmup(config.memory)
-    from video import shot_review
+    from video import motion_dialogue, shot_review
     shot_review.start()
+    motion_dialogue.start()
     try:
         yield
     finally:
+        await motion_dialogue.stop()
         await shot_review.stop()
     log.info("OpenBox shutting down, cleaning up...")
     if memory_transport_warmup is not None:

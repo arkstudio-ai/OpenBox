@@ -21,9 +21,10 @@ from db.models.session import Session
 from db.models.video_job import VideoJob
 from light.media_motion_spec import MotionSpec
 from light import motion_render
+from question.question import QuestionSuspended
 from session.session import create_assistant_message, create_session, create_user_message
 from tests.unit.test_v1_routes import seed_scope
-from tool import video_production as video, video_providers
+from tool import motion_adapt, video_production as video, video_providers
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
 
@@ -226,6 +227,28 @@ async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_
     estimate = validated.metadata["quote"]
     assert estimate["reference_seconds"] == estimate["output_seconds"] == 15
     assert Decimal(estimate["credits"]) > 0
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        row.light_production = {**motion.form, "run": {**motion.form["run"], "id": "confirmation-render"},
+                                "motion_adaptation": {
+            "revision": motion.form["revision"], "edition_id": motion.pinned["id"],
+            "idea_id": "1", "idea": "保住最后一个面包",
+        }}
+    ask = AsyncMock(side_effect=QuestionSuspended("capture-confirmation"))
+    monkeypatch.setattr(motion_adapt, "ask_card", ask)
+    monkeypatch.setattr("core.ui_language.ui_language_for", AsyncMock(return_value="zh-CN"))
+    with pytest.raises(QuestionSuspended):
+        await motion_adapt.execute(motion_adapt.Args(
+            action="confirm", prompt=take.prompt, mapping=take.motion_mapping, spoken_lines=take.spoken_lines,
+            hero_image_id=motion.assets["hero"], product_image_id=motion.assets["product"],
+        ), motion.ctx)
+    card = ask.await_args.kwargs
+    assert card["payload"]["credits"] == estimate["credits"]
+    assert card["payload"]["request"] == motion_render.request_payload(take)
+    expected_credits = format(Decimal(estimate["credits"]).normalize(), "f")
+    assert f"**预估积分 {expected_credits}**" in card["question"]
+    for detail in ("保住最后一个面包", "主角图 · hero", "商品图 · product", "别追了！", "Kneel and reveal. → Show bun"):
+        assert detail in card["question"]
     args = video.VideoGenerateArgs(action="submit_motion")
     refused = await video.execute_generate(args, motion.ctx)
     assert refused.metadata["failure_code"] == "motion_approval_required"
@@ -251,6 +274,7 @@ async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_
     async with get_db_session() as db:
         job = await db.scalar(select(VideoJob).where(VideoJob.id == result.metadata["job_id"]))
         quote = job.request_data["billing_quote"]
+        assert job.request_data["motion_dialogue_check"] is True
         assert job.idempotency_key == f"{motion.prefix}:shot1"
         assert quote["credits"] == estimate["credits"]
         assert quote["snapshot"]["inputs"]["video_seconds"] == 15

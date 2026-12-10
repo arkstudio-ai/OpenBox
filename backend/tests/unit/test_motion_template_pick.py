@@ -20,7 +20,7 @@ from tests.unit.test_media_template_library import asset, isolated_media_db, sce
 from tool import motion_template_pick as pick
 
 
-@pytest.mark.parametrize("answer", ["pick", "manual", "edited", "withdrawn"])
+@pytest.mark.parametrize("answer", ["pick", "manual", "edited", "withdrawn", "busy"])
 async def test_recommendation_answer(scenario, monkeypatch, answer):
     monkeypatch.setattr("agent.inbox.schedule_inbox_wake", lambda *_: None)
     author = scenario.author
@@ -65,6 +65,10 @@ async def test_recommendation_answer(scenario, monkeypatch, answer):
             row.light_production = {**row.light_production, "revision": form["revision"] + 1, "brief": "Changed"}
         if answer == "withdrawn":
             (await db.get(MediaTemplateEdition, "mt_example")).status = "withdrawn"
+        if answer == "busy":
+            now = datetime.now(timezone.utc)
+            db.add(VideoJob(id="job_current", session_id=row.id, user_id=owner, kind="segment",
+                            idempotency_key="current-render", status="queued", created_at=now, updated_at=now))
 
     await question.reply(request_id, [[options[int(answer == "manual")]["label"]]], owner)
     assert await apply_answers(session.id, owner) is not None
@@ -77,4 +81,5 @@ async def test_recommendation_answer(scenario, monkeypatch, answer):
             assert "source" not in row.light_production["media_template"]["motion_spec"]
         else:
             assert row.light_example_id is None
-        assert await db.scalar(select(VideoJob.id).where(VideoJob.session_id == row.id)) is None
+        expected_job = "job_current" if answer == "busy" else None
+        assert await db.scalar(select(VideoJob.id).where(VideoJob.session_id == row.id)) == expected_job

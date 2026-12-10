@@ -12,6 +12,7 @@ import {
   type StageProps,
 } from "./fields"
 import { RATIOS, type Draft, type UploadAsset, type Whitebox } from "./api"
+import { probeSource, type SourceFacts } from "./sourceProbe"
 
 function sourceFields(draft: Draft) {
   return {
@@ -129,6 +130,7 @@ export function SourceStage({ draft, busy, save, run, upload }: StageProps & { u
   const t = useWorkshopText()
   const [values, setValues] = useState(() => sourceFields(draft))
   const [pending, setPending] = useState<ReturnType<typeof sourcePatch> | null>(null)
+  const [detected, setDetected] = useState<SourceFacts | null>(null)
   const { asset, prompt, start, duration, ratio } = values
   const update = (patch: Partial<typeof values>) => setValues((previous) => ({ ...previous, ...patch }))
   const editing = draft.status === "draft" && !draft.active && !busy
@@ -163,6 +165,12 @@ export function SourceStage({ draft, busy, save, run, upload }: StageProps & { u
                   onChange={(asset) => update({ asset })}
                   upload={upload}
                   disabled={!editing}
+                  onFile={(file) =>
+                    void probeSource(file).then((facts) => {
+                      setDetected(facts)
+                      if (facts) update({ start: "0", duration: String(facts.duration), ratio: facts.ratio })
+                    })
+                  }
                 />
                 {asset && (
                   <button
@@ -223,6 +231,11 @@ export function SourceStage({ draft, busy, save, run, upload }: StageProps & { u
                 </select>
               </label>
             </div>
+            {detected && (
+              <p role="status" className="text-n600 text-xs">
+                {t("sourceDetected", { seconds: Math.round(detected.seconds), ratio: detected.ratio })}
+              </p>
+            )}
             <TextField
               name={t("whiteboxPrompt")}
               value={prompt}

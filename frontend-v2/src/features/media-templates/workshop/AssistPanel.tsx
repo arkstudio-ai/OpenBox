@@ -1,10 +1,14 @@
 import { useMutation } from "@tanstack/react-query"
 import { useState } from "react"
+import { Sparkles } from "lucide-react"
 import { http } from "@/shared/api/http"
 import { button, primary } from "../shared"
 import { workshopPath, type Rules, type SamplePlan } from "./api"
 import { TextField } from "./fields"
 import { useWorkshopErrorMessage, useWorkshopText } from "./text"
+
+/** The assist band's own call to action; the dialog's primary button stays in the footer. */
+const accent = `${button} border-a700 text-a700`
 
 interface Option {
   title: string
@@ -65,7 +69,11 @@ export function AssistPanel<T extends "rules" | "sample">({
   const working = suggest.isPending || write.isPending
   const error = suggest.error ?? write.error
   return (
-    <section className="border-hair bg-hairsoft/40 grid gap-3 rounded-xl border p-3">
+    <section className="border-a200 bg-a100 grid gap-3 rounded-xl border p-4">
+      <h3 className="text-a700 flex items-center gap-1.5 text-sm font-semibold">
+        <Sparkles size={16} aria-hidden="true" />
+        {t("assistHeading")}
+      </h3>
       <TextField
         name={t(target === "rules" ? "assistRulesBrief" : "assistSampleBrief")}
         value={brief}
@@ -76,7 +84,7 @@ export function AssistPanel<T extends "rules" | "sample">({
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          className={options.length ? button : primary}
+          className={options.length ? button : accent}
           disabled={disabled || working}
           onClick={() => suggest.mutate()}
         >
@@ -134,7 +142,7 @@ export function AssistPanel<T extends "rules" | "sample">({
       {several && options.length > 0 && (
         <button
           type="button"
-          className={`${primary} justify-self-start`}
+          className={`${accent} justify-self-start`}
           disabled={disabled || working || !picked.length}
           onClick={() => write.mutate(options.filter((option) => picked.includes(option.title)))}
         >
@@ -248,11 +256,11 @@ export function SuggestPublish({
     onSuccess: (result) => apply(result.publish),
   })
   return (
-    <section className="border-hair bg-hairsoft/40 grid gap-2 rounded-xl border p-3">
+    <section className="border-a200 bg-a100 grid gap-2 rounded-xl border p-3">
       <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          className={primary}
+          className={accent}
           disabled={disabled || suggest.isPending}
           onClick={() => suggest.mutate()}
         >

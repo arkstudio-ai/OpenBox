@@ -1,17 +1,21 @@
 import { sampleImageRole, useWorkshopText } from "./text"
-import { useState, type FormEvent } from "react"
+import { useRef, useState, type FormEvent, type ReactNode } from "react"
+import { Plus } from "lucide-react"
+import { cn } from "@/shared/lib/cn"
 import { useAssetUrl } from "@/shared/api/assets"
-import { button, field, Preview, primary, useMediaText } from "../shared"
+import { button, field, Preview, useMediaText } from "../shared"
 import { AssistPanel, RewriteButton, type FilledSample } from "./AssistPanel"
 import {
+  action,
+  Block,
   DialogueOverrideDetails,
   FileUploadField,
   JobStatus,
   label,
-  panel,
   SampleImageFailure,
-  SectionHeading,
+  StageHead,
   TextField,
+  useCommit,
   type StageProps,
 } from "./fields"
 import {
@@ -87,7 +91,9 @@ function SampleEditor({
   update,
   upload,
   disabled,
+  rewrite,
 }: {
+  rewrite?: ReactNode
   plan: SamplePlan
   rules?: Rules | null
   images?: SampleImageTask[]
@@ -98,94 +104,98 @@ function SampleEditor({
   const t = useWorkshopText()
   const [lines, setLines] = useState(() => plan.spoken_lines.map((line) => line.text).join("\n"))
   return (
-    <fieldset className="grid min-w-0 gap-3" disabled={disabled}>
-      <TextField
-        name={t("sampleIdea")}
-        value={plan.idea}
-        onChange={(idea) => update({ idea })}
-        required
-        maxLength={120}
-      />
-      <TextField
-        name={t("samplePrompt")}
-        value={plan.prompt}
-        onChange={(prompt) => update({ prompt })}
-        required
-        rows={6}
-        maxLength={7000}
-      />
-      <fieldset className="grid gap-2">
-        <legend className="text-ink mb-1 text-sm font-medium">{t("sampleMapping")}</legend>
-        {rules?.skeleton.map(({ key, fact }) => (
-          <TextField
-            key={key}
-            name={fact}
-            value={plan.mapping[key] ?? ""}
-            onChange={(value) => update({ mapping: { ...plan.mapping, [key]: value } })}
-            required
-            maxLength={1200}
-          />
-        ))}
-      </fieldset>
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={plan.no_speech === true}
-          onChange={(event) => update({ no_speech: event.target.checked })}
-        />
-        {t("sampleSilent")}
-      </label>
-      {!plan.no_speech && (
+    <fieldset className="grid min-w-0 gap-4" disabled={disabled}>
+      <Block title={t("blockSampleWrite")} hint={t("blockSampleWriteHint")} aside={rewrite}>
         <TextField
-          name={t("sampleLines")}
-          value={lines}
-          onChange={(value) => {
-            setLines(value)
-            update({
-              spoken_lines: value
-                .split("\n")
-                .filter((line) => line.trim())
-                .map((text) => ({ speaker: "hero", text })),
-            })
-          }}
+          name={t("sampleIdea")}
+          value={plan.idea}
+          onChange={(idea) => update({ idea })}
           required
-          rows={3}
+          maxLength={120}
         />
-      )}
-      <div className="grid gap-3 sm:grid-cols-2">
-        {sampleImageRoles.map((role) => {
-          const field = `${role}_id` as const
-          return (
-            <ImageReference
-              key={role}
-              name={sampleImageRole(t, role)}
-              value={plan[field]}
-              cached={images?.find((image) => image.role === role)}
-              upload={upload}
-              disabled={disabled}
-              update={(assetId) => update({ [field]: assetId })}
+        <TextField
+          name={t("samplePrompt")}
+          value={plan.prompt}
+          onChange={(prompt) => update({ prompt })}
+          required
+          rows={6}
+          maxLength={7000}
+        />
+        <fieldset className="grid gap-2">
+          <legend className="text-ink mb-1 text-sm font-medium">{t("sampleMapping")}</legend>
+          {rules?.skeleton.map(({ key, fact }) => (
+            <TextField
+              key={key}
+              name={fact}
+              value={plan.mapping[key] ?? ""}
+              onChange={(value) => update({ mapping: { ...plan.mapping, [key]: value } })}
+              required
+              maxLength={1200}
             />
-          )
-        })}
-      </div>
-      {!plan.product_image_id && <p className="text-n600 text-xs">{t("sampleSyntheticProductHint")}</p>}
-      <label className={label}>
-        {t("resolution")}
-        <select
-          className={field}
-          value={plan.resolution ?? ""}
-          onChange={(event) =>
-            update({ resolution: (event.target.value || undefined) as Resolution | undefined })
-          }
-        >
-          <option value="">{t("defaultResolution")}</option>
-          {RESOLUTIONS.map((value) => (
-            <option value={value} key={value}>
-              {value}
-            </option>
           ))}
-        </select>
-      </label>
+        </fieldset>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={plan.no_speech === true}
+            onChange={(event) => update({ no_speech: event.target.checked })}
+          />
+          {t("sampleSilent")}
+        </label>
+        {!plan.no_speech && (
+          <TextField
+            name={t("sampleLines")}
+            value={lines}
+            onChange={(value) => {
+              setLines(value)
+              update({
+                spoken_lines: value
+                  .split("\n")
+                  .filter((line) => line.trim())
+                  .map((text) => ({ speaker: "hero", text })),
+              })
+            }}
+            required
+            rows={3}
+          />
+        )}
+      </Block>
+      <Block title={t("blockSampleImages")} hint={t("blockSampleImagesHint")}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {sampleImageRoles.map((role) => {
+            const field = `${role}_id` as const
+            return (
+              <ImageReference
+                key={role}
+                name={sampleImageRole(t, role)}
+                value={plan[field]}
+                cached={images?.find((image) => image.role === role)}
+                upload={upload}
+                disabled={disabled}
+                update={(assetId) => update({ [field]: assetId })}
+              />
+            )
+          })}
+        </div>
+        {!plan.product_image_id && <p className="text-n600 text-xs">{t("sampleSyntheticProductHint")}</p>}
+        <label className={label}>
+          {t("resolution")}
+          <select
+            className={field}
+            value={plan.resolution ?? ""}
+            onChange={(event) =>
+              update({ resolution: (event.target.value || undefined) as Resolution | undefined })
+            }
+          >
+            <option value="">{t("defaultResolution")}</option>
+            {RESOLUTIONS.map((value) => (
+              <option value={value} key={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+      </Block>
     </fieldset>
   )
 }
@@ -216,9 +226,6 @@ function SampleReview({
     <div className="grid gap-3">
       {sample && <JobStatus job={sample.image_error ? { ...sample, error: null } : sample} />}
       {showImageError && sample?.image_error && <SampleImageFailure error={sample.image_error} />}
-      {sample?.media_url && (
-        <Preview media={{ name: t("samplePreview"), mime: "video/mp4", media_url: sample.media_url }} />
-      )}
       {sample?.media_url && !!Object.keys(sample.image_sources ?? {}).length && (
         <dl aria-label={t("sampleImageSources")} className="text-n700 flex flex-wrap gap-3 text-xs">
           {Object.entries(sample.image_sources ?? {}).map(([role, source]) => (
@@ -273,7 +280,7 @@ function SampleReview({
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          className={primary}
+          className={`${button} ${action}`}
           disabled={!enabled}
           onClick={() => run({ action: "start_sample", sample_id: sampleId })}
         >
@@ -324,20 +331,30 @@ function SampleReview({
   )
 }
 
-export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { upload: UploadAsset }) {
+export function SamplesStage({
+  draft,
+  busy,
+  save,
+  run,
+  upload,
+  commit,
+  current,
+  selected,
+  select,
+}: StageProps & { upload: UploadAsset; selected?: string; select: (id: string) => void }) {
   const t = useWorkshopText()
   const [plans, setPlans] = useState(draft.sample_plans)
   const [rewrites, setRewrites] = useState<Record<string, number>>({})
+  const form = useRef<HTMLFormElement>(null)
   const editing =
     draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true && !!draft.rules
   const changed = JSON.stringify(plans) !== JSON.stringify(draft.sample_plans)
+  const shown = plans.find((plan) => plan.id === selected) ?? plans[0]
   const update = (id: string, patch: Partial<SamplePlan>) =>
     setPlans((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)))
-  const persist = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (!editing || !changed) return
+  const prepared = () => {
     const keys = draft.rules?.skeleton.map(({ key }) => key) ?? []
-    void save({
+    return {
       sample_plans: plans.map((item) => ({
         ...item,
         idea: item.idea.trim(),
@@ -347,39 +364,103 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
           ? []
           : item.spoken_lines.map((line) => ({ ...line, text: line.text.trim() })),
       })),
-    })
+    }
+  }
+  // Only one sample is on screen, so a missing field on another one is shown by opening that sample.
+  const complete = () => {
+    const missing = form.current?.querySelector<HTMLElement>(
+      "input:invalid, textarea:invalid, select:invalid",
+    )
+    if (!missing) return true
+    const owner = missing.closest<HTMLElement>("[data-sample]")?.dataset.sample
+    if (owner && owner !== shown?.id) select(owner)
+    else form.current?.reportValidity()
+    return false
+  }
+  const persist = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (editing && changed && complete()) void save(prepared())
+  }
+  useCommit(commit, current, () => {
+    if (!editing || !changed) return true
+    return complete() ? save(prepared()) : false
+  })
+  const add = () => {
+    const plan = newPlan()
+    setPlans((existing) => [...existing, plan])
+    select(plan.id)
+  }
+  const state = (plan: SamplePlan) => {
+    const sample = draft.samples.find((row) => row.sample_id === plan.id)
+    if (!sample) return t("sampleNotGenerated")
+    return t(`job.${sample.approved ? "approved" : sample.status}`)
   }
   return (
-    <section className={panel}>
-      <SectionHeading>{t("steps.samples")}</SectionHeading>
-      <p className="text-n600 mt-1.5 text-sm">{t(draft.rules ? "sampleTarget" : "needRules")}</p>
+    <section className="grid gap-4">
+      <StageHead title={t("steps.samples")} hint={t(draft.rules ? "sampleTarget" : "needRules")} />
       {editing && plans.length < 3 && (
-        <div className="mt-4">
-          <AssistPanel
-            draftId={draft.id}
-            target="sample"
-            disabled={!editing}
-            many={3 - plans.length}
-            fill={(filled) => setPlans((current) => [...current, { ...newPlan(), ...filled }].slice(0, 3))}
-          />
-        </div>
+        <AssistPanel
+          draftId={draft.id}
+          target="sample"
+          disabled={!editing}
+          many={3 - plans.length}
+          fill={(filled) => setPlans((existing) => [...existing, { ...newPlan(), ...filled }].slice(0, 3))}
+        />
       )}
-      <form className="mt-4 grid min-w-0 gap-4" onSubmit={persist}>
+      <form ref={form} noValidate className="grid min-w-0 gap-4" onSubmit={persist}>
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t("steps.samples")}>
+          {plans.map((plan, index) => (
+            <button
+              key={plan.id}
+              type="button"
+              role="tab"
+              aria-selected={plan.id === shown?.id}
+              className={cn(
+                "border-hair text-n700 grid min-w-0 gap-0.5 rounded-lg border px-3 py-2 text-left text-sm",
+                plan.id === shown?.id ? "border-ink bg-card text-ink" : "hover:bg-hairsoft",
+              )}
+              onClick={() => select(plan.id)}
+            >
+              <span className="font-medium">{t("sampleNumber", { number: index + 1 })}</span>
+              <span className="text-n600 text-xs">{state(plan)}</span>
+            </button>
+          ))}
+          <button type="button" className={button} disabled={!editing || plans.length >= 3} onClick={add}>
+            <Plus size={16} aria-hidden="true" />
+            {t("addSample")}
+          </button>
+        </div>
+        {!plans.length && <p className="text-n600 text-sm">{t("sampleEmpty")}</p>}
         {plans.map((plan, index) => {
           const sample = draft.samples.find((row) => row.sample_id === plan.id)
           return (
-            <article key={plan.id} className="border-hair grid min-w-0 gap-4 rounded-lg border p-3 sm:p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-medium">{t("sampleNumber", { number: index + 1 })}</h3>
-                <button
-                  type="button"
-                  className={button}
-                  disabled={!editing}
-                  onClick={() => setPlans((current) => current.filter((row) => row.id !== plan.id))}
-                >
-                  {t("removeSample")}
-                </button>
-              </div>
+            <article
+              key={plan.id}
+              data-sample={plan.id}
+              hidden={plan.id !== shown?.id}
+              aria-label={t("sampleNumber", { number: index + 1 })}
+              className="grid min-w-0 gap-4"
+            >
+              <h3 className="sr-only">{t("sampleNumber", { number: index + 1 })}</h3>
+              <SampleEditor
+                key={rewrites[plan.id] ?? 0}
+                plan={plan}
+                rules={draft.rules}
+                images={draft.sample_images?.[plan.id]}
+                update={(patch) => update(plan.id, patch)}
+                upload={upload}
+                disabled={!editing}
+                rewrite={
+                  <button
+                    type="button"
+                    className={`${button} min-h-8 px-3 text-xs`}
+                    disabled={!editing}
+                    onClick={() => setPlans((existing) => existing.filter((row) => row.id !== plan.id))}
+                  >
+                    {t("removeSample")}
+                  </button>
+                }
+              />
               <RewriteButton
                 draftId={draft.id}
                 part="sample"
@@ -389,42 +470,30 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
                   if (typeof filled === "string") return
                   update(plan.id, filled)
                   // The editor keeps the spoken lines as typed text; remount it on the new content.
-                  setRewrites((current) => ({ ...current, [plan.id]: (current[plan.id] ?? 0) + 1 }))
+                  setRewrites((existing) => ({ ...existing, [plan.id]: (existing[plan.id] ?? 0) + 1 }))
                 }}
               />
-              <SampleEditor
-                key={rewrites[plan.id] ?? 0}
-                plan={plan}
-                rules={draft.rules}
-                images={draft.sample_images?.[plan.id]}
-                update={(patch) => update(plan.id, patch)}
-                upload={upload}
-                disabled={!editing}
-              />
-              <SampleReview
-                key={sample?.job_id ?? plan.id}
-                sample={sample}
-                plan={plan}
-                run={run}
-                enabled={editing && !changed}
-                showImageError={draft.step_image_error?.sample_id !== plan.id}
-              />
+              <Block
+                title={t("blockSampleRun")}
+                hint={t(changed ? "blockSampleRunUnsaved" : "blockSampleRunHint")}
+              >
+                <SampleReview
+                  key={sample?.job_id ?? plan.id}
+                  sample={sample}
+                  plan={plan}
+                  run={run}
+                  enabled={editing && !changed}
+                  showImageError={draft.step_image_error?.sample_id !== plan.id}
+                />
+              </Block>
             </article>
           )
         })}
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            className={button}
-            disabled={!editing || plans.length >= 3}
-            onClick={() => setPlans((current) => [...current, newPlan()])}
-          >
-            {t("addSample")}
-          </button>
-          <button type="submit" className={primary} disabled={!editing || !changed}>
+        {!!plans.length && (
+          <button type="submit" className={`${button} justify-self-start`} disabled={!editing || !changed}>
             {t("saveSamples")}
           </button>
-        </div>
+        )}
       </form>
     </section>
   )

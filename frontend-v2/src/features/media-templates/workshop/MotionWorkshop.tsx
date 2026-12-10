@@ -7,7 +7,7 @@ import { ApiError, http } from "@/shared/api/http"
 import { cn } from "@/shared/lib/cn"
 import { paths } from "@/shared/router/paths"
 import { Dialog } from "@/shared/ui/Dialog"
-import { button, field, primary, useMediaText } from "../shared"
+import { button, field, Preview, primary, useMediaText } from "../shared"
 import { useMediaScope } from "../api"
 import {
   WORKSHOP,
@@ -21,7 +21,7 @@ import {
   type UploadAsset,
   type UploadWorkshopAsset,
 } from "./api"
-import { panel, SampleImageFailure, TextField, type StageProps } from "./fields"
+import { panel, SampleImageFailure, TextField, useSaveAndContinue, type StageProps } from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
@@ -249,18 +249,25 @@ function useWorkshopStep(draft: Draft) {
   return [step, setStep] as const
 }
 
+const savedSteps: readonly Step[] = ["source", "rules", "samples"]
+
 function StepFooter({
-  position,
+  step,
   locked,
+  moving,
   go,
+  next,
   close,
 }: {
-  position: number
+  step: Step
   locked: boolean
+  moving: boolean
   go: (step: Step) => void
+  next: () => void
   close: () => void
 }) {
   const t = useWorkshopText()
+  const position = steps.indexOf(step)
   return (
     <footer className="border-hair flex items-center justify-between gap-3 border-t px-5 py-3.5 sm:px-7">
       <span className="text-n600 text-sm">{t("stepOf", { current: position + 1, total: steps.length })}</span>
@@ -272,8 +279,8 @@ function StepFooter({
           </button>
         )}
         {!locked && position < steps.length - 1 ? (
-          <button type="button" className={primary} onClick={() => go(steps[position + 1])}>
-            {t("nextStep")}
+          <button type="button" className={primary} disabled={moving} onClick={next}>
+            {t(savedSteps.includes(step) ? "saveAndContinue" : "nextStep")}
             <ArrowRight size={16} aria-hidden="true" />
           </button>
         ) : (
@@ -283,6 +290,38 @@ function StepFooter({
         )}
       </div>
     </footer>
+  )
+}
+
+/** The clip the author checks this step against; it stays in view while the form scrolls. */
+function ReferencePane({ draft, step, sampleId }: { draft: Draft; step: Step; sampleId?: string }) {
+  const t = useWorkshopText()
+  const whitebox = draft.whitebox?.media_url
+  const shownId = sampleId ?? draft.sample_plans[0]?.id
+  const sample =
+    step === "samples" ? draft.samples.find((row) => row.sample_id === shownId && row.media_url) : undefined
+  const shown =
+    step === "source" || !whitebox
+      ? { name: t("refSource"), url: draft.source_media_url }
+      : sample
+        ? { name: t("refSample"), url: sample.media_url }
+        : { name: t("refWhitebox"), url: whitebox }
+  return (
+    <aside className="grid content-start gap-2 lg:sticky lg:top-0" aria-label={t("refLabel")}>
+      <p className="text-n700 text-xs font-semibold">{shown.name}</p>
+      {shown.url ? (
+        <Preview key={shown.url} media={{ mime: "video/mp4", media_url: shown.url, name: shown.name }} />
+      ) : (
+        <p className="bg-hairsoft text-n600 grid min-h-40 place-items-center rounded-lg p-4 text-center text-xs">
+          {t("refEmpty")}
+        </p>
+      )}
+      {draft.duration_sec != null && draft.aspect_ratio && (
+        <p className="text-n600 text-xs">
+          {t("refFacts", { seconds: draft.duration_sec, ratio: draft.aspect_ratio })}
+        </p>
+      )}
+    </aside>
   )
 }
 
@@ -303,7 +342,9 @@ function DraftStages({
   const [step, setStep] = useWorkshopStep(draft)
   const [uploadCount, setUploadCount] = useState(0)
   const edits = useWorkshopEdits(draft, select)
-  const props: StageProps = { draft, ...edits, busy: edits.busy || uploadCount > 0 }
+  const flow = useSaveAndContinue()
+  const [sampleId, setSampleId] = useState<string>()
+  const props = { draft, ...edits, busy: edits.busy || uploadCount > 0, commit: flow.register }
   const uploadCurrent: UploadAsset = async (file, progress) => {
     setUploadCount((count) => count + 1)
     try {
@@ -322,6 +363,8 @@ function DraftStages({
     setStep(value)
     body.current?.scrollTo({ top: 0 })
   }
+  const next = () => void flow.saved().then((ok) => ok && go(steps[position + 1]))
+  const stage = (current: boolean): StageProps => ({ ...props, current })
 
   return (
     <>
@@ -372,109 +415,114 @@ function DraftStages({
           ))}
         </nav>
       </header>
-      <div
-        ref={body}
-        className="scr grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-5 py-5 sm:px-7"
-      >
-        {draft.active && (
-          <div className="border-hair bg-hairsoft flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-            <div role="status" className="grid gap-1 text-sm">
-              <span className="font-medium">
-                {preparingImages ? t("preparingSampleImages") : t(`actions.${draft.active.action}`)}
-              </span>
-              <span className="text-n600">{t("runningHint")}</span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                className={button}
-                disabled={edits.busy}
-                onClick={() => edits.run({ action: "refresh" })}
-              >
-                {t("checkProgress")}
-              </button>
-              {draft.active.status !== "outcome_unknown" && (
-                <button
-                  type="button"
-                  className={button}
-                  disabled={preparingImages ? edits.imageExitBusy : edits.busy}
-                  onClick={() => (preparingImages ? edits.exitImages : edits.run)({ action: "cancel" })}
-                >
-                  {t("cancelJob")}
-                </button>
-              )}
-            </div>
-            {preparingImages && !!draft.active.image_tasks?.length && (
-              <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
-                {draft.active.image_tasks.map((image) => (
-                  <li key={image.role} className="text-n700 flex flex-wrap gap-2">
-                    <span className="font-medium">{sampleImageRole(t, image.role)}</span>
-                    <span>{t(`sampleImageStatus.${image.status}`)}</span>
-                    {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
-                    {image.source === "generated" && image.status === "ready" && (
-                      <span>{t("sampleImageSource.generated")}</span>
-                    )}
-                    {image.error && (
-                      <span className="text-dangerink break-words">{message(image.error)}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
+      <div ref={body} className="scr min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
+        <div className="grid items-start gap-5 lg:grid-cols-[17rem_minmax(0,1fr)]">
+          <ReferencePane draft={draft} step={currentStep} sampleId={sampleId} />
+          <div className="grid min-w-0 content-start gap-4">
+            {draft.active && (
+              <div className="border-hair bg-hairsoft flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                <div role="status" className="grid gap-1 text-sm">
+                  <span className="font-medium">
+                    {preparingImages ? t("preparingSampleImages") : t(`actions.${draft.active.action}`)}
+                  </span>
+                  <span className="text-n600">{t("runningHint")}</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={edits.busy}
+                    onClick={() => edits.run({ action: "refresh" })}
+                  >
+                    {t("checkProgress")}
+                  </button>
+                  {draft.active.status !== "outcome_unknown" && (
+                    <button
+                      type="button"
+                      className={button}
+                      disabled={preparingImages ? edits.imageExitBusy : edits.busy}
+                      onClick={() => (preparingImages ? edits.exitImages : edits.run)({ action: "cancel" })}
+                    >
+                      {t("cancelJob")}
+                    </button>
+                  )}
+                </div>
+                {preparingImages && !!draft.active.image_tasks?.length && (
+                  <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
+                    {draft.active.image_tasks.map((image) => (
+                      <li key={image.role} className="text-n700 flex flex-wrap gap-2">
+                        <span className="font-medium">{sampleImageRole(t, image.role)}</span>
+                        <span>{t(`sampleImageStatus.${image.status}`)}</span>
+                        {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
+                        {image.source === "generated" && image.status === "ready" && (
+                          <span>{t("sampleImageSource.generated")}</span>
+                        )}
+                        {image.error && (
+                          <span className="text-dangerink break-words">{message(image.error)}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {(draft.active.status === "outcome_unknown" ||
+                  (preparingImages && draft.active.can_abandon)) && (
+                  <AbandonRequest
+                    key={draft.active.request_id}
+                    busy={preparingImages ? edits.imageExitBusy : edits.busy}
+                    run={preparingImages ? edits.exitImages : edits.run}
+                    stalledImages={preparingImages}
+                  />
+                )}
+              </div>
             )}
-            {(draft.active.status === "outcome_unknown" || (preparingImages && draft.active.can_abandon)) && (
-              <AbandonRequest
-                key={draft.active.request_id}
-                busy={preparingImages ? edits.imageExitBusy : edits.busy}
-                run={preparingImages ? edits.exitImages : edits.run}
-                stalledImages={preparingImages}
+            {draft.rejection_reason && (
+              <div className="border-hair rounded-lg border p-3 text-sm">
+                <p className="font-medium">{t("rejectionReason")}</p>
+                <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
+              </div>
+            )}
+            {draft.step_image_error && <SampleImageFailure error={draft.step_image_error} />}
+            {(edits.error || (!draft.step_image_error && draft.step_error)) && (
+              <p className="text-dangerink text-sm" role="alert">
+                {message(edits.error || draft.step_error)}
+              </p>
+            )}
+            <div hidden={currentStep !== "source" && currentStep !== "whitebox"}>
+              <SourceStage
+                part={currentStep === "whitebox" ? "whitebox" : "source"}
+                key={JSON.stringify([
+                  draft.source_asset_id,
+                  draft.whitebox_prompt,
+                  draft.start_sec,
+                  draft.duration_sec,
+                  draft.aspect_ratio,
+                ])}
+                {...stage(position < 2)}
+                upload={uploadCurrent}
               />
-            )}
+            </div>
+            <div hidden={currentStep !== "rules"}>
+              <RulesStage key={JSON.stringify(draft.rules)} {...stage(currentStep === "rules")} />
+            </div>
+            <div hidden={currentStep !== "samples"}>
+              <SamplesStage
+                key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
+                {...stage(currentStep === "samples")}
+                upload={uploadCurrent}
+                selected={sampleId}
+                select={setSampleId}
+              />
+            </div>
+            <div hidden={currentStep !== "submit"}>
+              <PublishStage
+                key={JSON.stringify([draft.title, draft.scene, draft.scenes, draft.industries, draft.tags])}
+                {...stage(currentStep === "submit")}
+              />
+            </div>
           </div>
-        )}
-        {draft.rejection_reason && (
-          <div className="border-hair rounded-lg border p-3 text-sm">
-            <p className="font-medium">{t("rejectionReason")}</p>
-            <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
-          </div>
-        )}
-        {draft.step_image_error && <SampleImageFailure error={draft.step_image_error} />}
-        {(edits.error || (!draft.step_image_error && draft.step_error)) && (
-          <p className="text-dangerink text-sm" role="alert">
-            {message(edits.error || draft.step_error)}
-          </p>
-        )}
-        <div hidden={currentStep !== "source" && currentStep !== "whitebox"}>
-          <SourceStage
-            part={currentStep === "whitebox" ? "whitebox" : "source"}
-            key={JSON.stringify([
-              draft.source_asset_id,
-              draft.whitebox_prompt,
-              draft.start_sec,
-              draft.duration_sec,
-              draft.aspect_ratio,
-            ])}
-            {...props}
-            upload={uploadCurrent}
-          />
-        </div>
-        <div hidden={currentStep !== "rules"}>
-          <RulesStage key={JSON.stringify(draft.rules)} {...props} />
-        </div>
-        <div hidden={currentStep !== "samples"}>
-          <SamplesStage
-            key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
-            {...props}
-            upload={uploadCurrent}
-          />
-        </div>
-        <div hidden={currentStep !== "submit"}>
-          <PublishStage
-            key={JSON.stringify([draft.title, draft.scene, draft.scenes, draft.industries, draft.tags])}
-            {...props}
-          />
         </div>
       </div>
-      <StepFooter position={position} locked={locked} go={go} close={close} />
+      <StepFooter step={currentStep} locked={locked} moving={flow.moving} go={go} next={next} close={close} />
     </>
   )
 }
@@ -590,7 +638,7 @@ export function MotionWorkshop({
               onClose={close}
               label={detail.data?.title ?? t("title")}
               explicitClose
-              panelClassName="h-[92dvh] w-[64rem] overflow-hidden"
+              panelClassName="h-[92dvh] w-[72rem] overflow-hidden"
             >
               {detail.data ? (
                 <DraftStages

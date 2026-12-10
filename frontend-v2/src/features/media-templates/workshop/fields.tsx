@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
 import { button, field } from "../shared"
 import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
@@ -12,7 +12,83 @@ export interface StageProps {
   busy: boolean
   save: (patch: DraftPatch) => Promise<boolean>
   run: (action: Action) => void
+  /** Registers what "save and continue" does on this step; it answers whether the author may move on. */
+  commit: (save: Commit | null) => void
+  /** Whether this step is the one on screen. */
+  current: boolean
 }
+
+export type Commit = () => Promise<boolean> | boolean
+
+/** Keeps the footer's "save and continue" pointed at this step's latest values. */
+export function useCommit(register: (save: Commit | null) => void, active: boolean, save: Commit) {
+  useEffect(() => {
+    if (!active) return
+    register(save)
+    return () => register(null)
+  })
+}
+
+/** The footer's side of "save and continue": holds the step's save and reports whether it went through. */
+export function useSaveAndContinue() {
+  const saver = useRef<Commit | null>(null)
+  const [moving, setMoving] = useState(false)
+  const register = useCallback((save: Commit | null) => {
+    saver.current = save
+  }, [])
+  const saved = useCallback(async () => {
+    const save = saver.current
+    setMoving(true)
+    try {
+      return !save || (await save())
+    } finally {
+      setMoving(false)
+    }
+  }, [])
+  return { register, moving, saved }
+}
+
+/** A named part of a step: what it is for, then its fields. */
+export function Block({
+  title,
+  hint,
+  aside,
+  children,
+}: {
+  title: string
+  hint?: string
+  aside?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <section className="border-hair bg-card grid min-w-0 gap-3 rounded-xl border p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="grid min-w-0 gap-0.5">
+          <h3 className="text-ink text-sm font-semibold">{title}</h3>
+          {hint && <p className="text-n600 text-xs">{hint}</p>}
+        </div>
+        {aside}
+      </div>
+      {children}
+    </section>
+  )
+}
+
+/** What this step is for, above its blocks. */
+export function StageHead({ title, hint, aside }: { title: string; hint?: string; aside?: ReactNode }) {
+  return (
+    <header className="flex flex-wrap items-start justify-between gap-3">
+      <div className="grid min-w-0 gap-1">
+        <SectionHeading>{title}</SectionHeading>
+        {hint && <p className="text-n600 text-sm">{hint}</p>}
+      </div>
+      {aside}
+    </header>
+  )
+}
+
+/** A step's own action (generate, approve): strong, but second to the footer's "save and continue". */
+export const action = "border-ink text-ink hover:bg-hairsoft"
 
 export function TextField({
   name,

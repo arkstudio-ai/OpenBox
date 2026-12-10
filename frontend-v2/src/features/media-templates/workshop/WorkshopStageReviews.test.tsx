@@ -98,7 +98,7 @@ describe("Workshop review and existing results", () => {
   it("adds two details with distinct hidden keys and shows the same details after reloading", () => {
     const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
     const newDraft = { ...draft, rules: null, sample_plans: [], samples: [] }
-    const props = { busy: false, save, run: vi.fn() }
+    const props = { busy: false, save, run: vi.fn(), commit: vi.fn(), current: true }
     const view = mount(<RulesStage draft={newDraft} {...props} />)
 
     fireEvent.change(screen.getByRole("textbox", { name: "Action and camera movement" }), {
@@ -132,7 +132,7 @@ describe("Workshop review and existing results", () => {
       ...draft,
       sample_plans: [{ ...plans[0], mapping: { walk: "Cross the courtyard", k1: "Earlier detail" } }],
     }
-    mount(<RulesStage draft={olderDraft} busy={false} save={save} run={vi.fn()} />)
+    mount(<RulesStage draft={olderDraft} busy={false} commit={vi.fn()} current save={save} run={vi.fn()} />)
     fireEvent.change(screen.getByRole("textbox", { name: /^Detail$/ }), {
       target: { value: "Keep walking across the frame" },
     })
@@ -152,7 +152,7 @@ describe("Workshop review and existing results", () => {
 
   it("keeps two reviewed samples on an equivalent save and confirms before changing rules", () => {
     const save = vi.fn().mockResolvedValue(true)
-    mount(<RulesStage draft={draft} busy={false} save={save} run={vi.fn()} />)
+    mount(<RulesStage draft={draft} busy={false} commit={vi.fn()} current save={save} run={vi.fn()} />)
     const saveRules = screen.getByRole("button", { name: "Save rules" })
     fireEvent.click(saveRules)
     const core = screen.getByRole("textbox", { name: "Core story structure" })
@@ -173,10 +173,47 @@ describe("Workshop review and existing results", () => {
     expect(save).toHaveBeenCalledWith({ rules: expect.objectContaining({ core: "A new story" }) })
   })
 
+  it("saves a step when the footer moves on, and stays put when the save needs a decision", async () => {
+    const save = vi.fn().mockResolvedValue(true)
+    let saveAndContinue: (() => Promise<boolean> | boolean) | null = null
+    const commit = (next: (() => Promise<boolean> | boolean) | null) => {
+      saveAndContinue = next ?? saveAndContinue
+    }
+    const view = mount(
+      <RulesStage
+        draft={{ ...draft, samples: [] }}
+        busy={false}
+        commit={commit}
+        current
+        save={save}
+        run={vi.fn()}
+      />,
+    )
+    expect(await saveAndContinue!()).toBe(true)
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByRole("textbox", { name: "Core story structure" }), {
+      target: { value: "A new story" },
+    })
+    expect(await saveAndContinue!()).toBe(true)
+    expect(save).toHaveBeenCalledWith({ rules: expect.objectContaining({ core: "A new story" }) })
+    view.unmount()
+
+    save.mockClear()
+    mount(<RulesStage draft={draft} busy={false} commit={commit} current save={save} run={vi.fn()} />)
+    fireEvent.change(screen.getByRole("textbox", { name: "Core story structure" }), {
+      target: { value: "Another story" },
+    })
+    expect(await saveAndContinue!()).toBe(false)
+    expect(save).not.toHaveBeenCalled()
+    expect(await screen.findByRole("dialog", { name: "Clear existing results?" })).toBeVisible()
+  })
+
   it("confirms before redrafting or changing source settings with existing results", () => {
     const run = vi.fn()
     const save = vi.fn().mockResolvedValue(true)
-    const view = mount(<RulesStage draft={draft} busy={false} save={save} run={run} />)
+    const view = mount(
+      <RulesStage draft={draft} busy={false} commit={vi.fn()} current save={save} run={run} />,
+    )
     fireEvent.click(
       screen.getByRole("button", { name: /^(Redraft|Redraft rules|Generate a new rules draft)/i }),
     )
@@ -185,7 +222,18 @@ describe("Workshop review and existing results", () => {
     expect(run).toHaveBeenCalledWith({ action: "draft_rules" })
     view.unmount()
 
-    mount(<SourceStage part="source" draft={draft} busy={false} save={save} run={run} upload={vi.fn()} />)
+    mount(
+      <SourceStage
+        part="source"
+        draft={draft}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={run}
+        upload={vi.fn()}
+      />,
+    )
     const saveSource = screen.getByRole("button", { name: "Save source settings" })
     expect(saveSource).toBeDisabled()
     fireEvent.change(screen.getByDisplayValue("A white model"), { target: { value: "Use plain models" } })
@@ -210,8 +258,20 @@ describe("Workshop review and existing results", () => {
           : sample,
       ),
     }
-    mount(<SamplesStage draft={reviewDraft} busy={false} save={vi.fn()} run={run} upload={vi.fn()} />)
-    const area = within(screen.getAllByRole("article")[index])
+    mount(
+      <SamplesStage
+        select={vi.fn()}
+        selected={reviewDraft.sample_plans[index].id}
+        draft={reviewDraft}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={vi.fn()}
+        run={run}
+        upload={vi.fn()}
+      />,
+    )
+    const area = within(screen.getByRole("article"))
     const comparison = within(area.getByText("Expected dialogue").parentElement!)
     expect(comparison.getByText(expected)).toBeVisible()
     expect(area.getByText(actual)).toBeVisible()
@@ -236,7 +296,9 @@ describe("Workshop review and existing results", () => {
 
   it("files the template under any number of industries, like the template library", async () => {
     const save = vi.fn()
-    const view = mount(<PublishStage draft={draft} busy={false} save={save} run={vi.fn()} />)
+    const view = mount(
+      <PublishStage draft={draft} busy={false} commit={vi.fn()} current save={save} run={vi.fn()} />,
+    )
     expect(await screen.findByRole("button", { name: "All industries" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -249,7 +311,9 @@ describe("Workshop review and existing results", () => {
 
     // A draft saved before this carried a single industry in the rules.
     const legacy = { ...draft, rules: { ...draft.rules!, scope: "food" } }
-    const old = mount(<PublishStage draft={legacy} busy={false} save={vi.fn()} run={vi.fn()} />)
+    const old = mount(
+      <PublishStage draft={legacy} busy={false} commit={vi.fn()} current save={vi.fn()} run={vi.fn()} />,
+    )
     expect(await screen.findByRole("button", { name: "Food" })).toHaveAttribute("aria-pressed", "true")
     old.unmount()
 
@@ -257,6 +321,8 @@ describe("Workshop review and existing results", () => {
       <PublishStage
         draft={{ ...draft, industries: ["obsolete"] }}
         busy={false}
+        commit={vi.fn()}
+        current
         save={vi.fn()}
         run={vi.fn()}
       />,

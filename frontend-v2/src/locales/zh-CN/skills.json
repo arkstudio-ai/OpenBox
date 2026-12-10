@@ -272,7 +272,7 @@
       "blockSampleWrite": "写什么",
       "blockSampleWriteHint": "立意、提示词、每条要点怎么落地、台词。",
       "blockSampleImages": "用什么图",
-      "blockSampleImagesHint": "不上传会自动生成。",
+      "blockSampleImagesHint": "每张图选一种方式：自己传、让系统帮忙生成、或不给图让视频模型自己出。",
       "blockSampleRun": "生成与检查",
       "blockSampleRunHint": "生成后核对台词，看完再通过。",
       "blockSampleRunUnsaved": "有未保存的修改，先保存样片计划再生成。",
@@ -408,6 +408,17 @@
       "sampleImageRole": "配图（{{role}}）",
       "sampleImageSources": "样片配图来源",
       "sampleImageWillGenerate": "留空时由工坊自动生成。",
+      "sampleImageMode": {
+        "upload": "自己上传",
+        "generate": "帮我生成",
+        "model": "视频模型自己出"
+      },
+      "sampleImageModeHint": {
+        "upload": "用你上传的这张图。",
+        "generate": "生成样片前，系统先按提示词生成一张图，再交给视频模型。生成的商品图只是示意。",
+        "generated": "这是系统上次生成的图，提示词没变就继续用。",
+        "model": "不给图。视频模型只看白模和提示词，自己决定人物或物件的样子。"
+      },
       "sampleSyntheticProductHint": "自动生成的商品图仅用于示意。要展示真实商品，请上传实拍图。",
       "sampleImagesStalled": "配图生成超过预计时间",
       "sampleImagesStalledHint": "可以继续等待，也可以填写理由放弃本次样片。已经生成的图片会保留。",

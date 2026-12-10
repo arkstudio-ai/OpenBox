@@ -82,6 +82,10 @@ class SamplePlan(WorkshopFields):
     no_speech: bool = False
     hero_image_id: AssetId | None = None
     product_image_id: AssetId | None = None
+    # Where each picture comes from: the author's upload, one the workshop generates,
+    # or none at all, leaving the video model to cast it from the prompt and the whitebox.
+    hero_image_mode: Literal["upload", "generate", "model"] = "generate"
+    product_image_mode: Literal["upload", "generate", "model"] = "generate"
     resolution: Literal["480p", "768p", "1080p", "2k"] = "768p"
 
     @model_validator(mode="after")
@@ -554,9 +558,14 @@ async def _prepare_sample_images(db, row, data, operation):
     generated = _generated_image_ids(data)
     image_tasks = {}
     for key, role in media.SAMPLE_IMAGE_ROLES.items():
-        if asset_id := getattr(plan, role.field):
+        mode = getattr(plan, f"{key}_mode")
+        if mode == "model":
+            image_tasks[key] = {"status": "ready", "source": "none"}
+        elif asset_id := getattr(plan, role.field):
             image_tasks[key] = {"status": "ready", "asset_id": asset_id,
                                 "source": "generated" if asset_id in generated else "uploaded"}
+        elif mode == "upload":
+            raise LightError("MOTION_WORKSHOP_ASSET", "有参考图选了「自己上传」但还没上传。请上传，或改选其他方式。", 422)
         elif key in cached:
             asset_id = cached[key]["asset_id"]
             asset = await db.scalar(owned_ready_query(row.owner_id, row.workspace_id).where(
@@ -721,8 +730,10 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
                                               no_speech=plan.no_speech, resolution=plan.resolution)
         if name == "start_sample" and operation.get("image_tasks"):
-            result = {**result, "image_sources": {role: task["source"]
-                                                 for role, task in operation["image_tasks"].items()}}
+            tasks = operation["image_tasks"]
+            result = {**result, **{media.SAMPLE_IMAGE_ROLES[role].field: task.get("asset_id")
+                                   for role, task in tasks.items() if role in media.SAMPLE_IMAGE_ROLES},
+                      "image_sources": {role: task["source"] for role, task in tasks.items() if task.get("asset_id")}}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
             result = {**result, "facts": await media.inspect_whitebox(ctx, result["asset_id"],
                                                                       data["duration_sec"], data["aspect_ratio"])}

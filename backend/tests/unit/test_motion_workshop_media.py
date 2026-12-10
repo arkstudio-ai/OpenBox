@@ -193,6 +193,26 @@ async def test_workshop_sample_validates_without_images_and_dispatches_ready_ref
     assert workshop.sent.await_count == 2
 
 
+async def test_sample_leaves_a_role_to_the_video_model(workshop):
+    whitebox = await _complete((await _start(workshop))["job_id"])
+    images = {"hero_image": {"source": "none"},
+              "product_image": {"source": "generated", "asset_id": workshop.ids["product"]}}
+    sample = await media.start_sample(workshop.ctx, whitebox, _spec(), "Nobody speaks.", {"ending": "展示包裹"},
+                                      [], images, "sample-no-hero", no_speech=True)
+    assert sample["hero_image_id"] is None and sample["product_image_id"] == workshop.ids["product"]
+    assert sample["image_sources"] == {"product_image": "generated"}
+    assert "<Picture 1>" in sample["prompt"] and "<Picture 2>" not in sample["prompt"]
+    body = workshop.sent.await_args.args[2]
+    assert [item["role"] for item in body["content"][1:]] == ["reference_video", "reference_image"]
+
+    nothing = {"hero_image": {"source": "none"}, "product_image": {"source": "none"}}
+    bare = await media.start_sample(workshop.ctx, whitebox, _spec(), "Nobody speaks.", {"ending": "展示包裹"},
+                                    [], nothing, "sample-no-images", no_speech=True)
+    assert bare["image_sources"] == {} and "<Picture" not in bare["prompt"]
+    body = workshop.sent.await_args.args[2]
+    assert [item["role"] for item in body["content"][1:]] == ["reference_video"]
+
+
 async def test_pending_image_does_not_start_h3(workshop):
     whitebox = await _complete((await _start(workshop))["job_id"])
     images = {"hero_image": {"source": "generated"},

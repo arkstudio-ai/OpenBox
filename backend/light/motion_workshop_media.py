@@ -101,7 +101,7 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
     else:
         model, channel = METASO_MODEL, "jusuanhub"
         valid = (key.startswith(prefix + "sample:") and args.generate_audio is True and args.resolution in LIMITS[METASO_MODEL]
-                 and 1 <= len(roles) - 1 <= len(SAMPLE_IMAGE_ROLES)
+                 and 0 <= len(roles) - 1 <= len(SAMPLE_IMAGE_ROLES)
                  and roles == ["reference_video", *(["reference_image"] * (len(roles) - 1))])
     if (not valid or args.model != model or args.watermark is not False
             or not 4 <= (args.duration or 0) <= 15 or args.ratio not in RATIOS):
@@ -373,9 +373,10 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
         raise LightError("MOTION_WORKSHOP_ASSET", "请分别提供主角图和商品图。", 422)
     for image in image_ids:
         await _asset(ctx, image, "image")
-    descriptions = [f"<Picture {index}> {role.video_description}"
-                    for index, (key, role) in enumerate(SAMPLE_IMAGE_ROLES.items(), start=1)
-                    if image_inputs[key]["source"] == "generated"]
+    # A role left to the video model sends no picture, so later pictures move up.
+    sent = [key for key in SAMPLE_IMAGE_ROLES if image_inputs[key]["source"] != "none"]
+    descriptions = [f"<Picture {index}> {SAMPLE_IMAGE_ROLES[key].video_description}"
+                    for index, key in enumerate(sent, start=1) if image_inputs[key]["source"] == "generated"]
     prompt = "\n".join([*descriptions, prompt])
     if len(prompt) > 7000:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)
@@ -405,17 +406,18 @@ async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpe
 
     prompt = await validate_sample(ctx, whitebox_asset_id, spec, prompt, mapping, spoken_lines, image_inputs,
                                    request_key, no_speech=no_speech, resolution=resolution)
-    if not all(image.get("asset_id") for image in image_inputs.values()):
+    if not all(image.get("asset_id") for image in image_inputs.values() if image["source"] != "none"):
         raise LightError("MOTION_WORKSHOP_ASSET", "请等待样片参考图全部就绪。", 409)
     take = spec.segments[0]
     refs = [VideoInputRef(asset_id=whitebox_asset_id, role="reference_video")]
     refs.extend(VideoInputRef(asset_id=image_inputs[role]["asset_id"], role="reference_image")
-                for role in SAMPLE_IMAGE_ROLES)
+                for role in SAMPLE_IMAGE_ROLES if image_inputs[role].get("asset_id"))
     result = await _submit(ctx, WorkshopTake(action="submit", idempotency_key=_key(ctx, "sample", request_key), prompt=prompt,
         model=METASO_MODEL, resolution=resolution, ratio=take.aspect_ratio, duration=take.duration_sec,
         generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs))
-    return {**result, **{role.field: image_inputs[key]["asset_id"] for key, role in SAMPLE_IMAGE_ROLES.items()},
-            "image_sources": {key: source["source"] for key, source in image_inputs.items()}, "prompt": prompt}
+    return {**result, **{role.field: image_inputs[key].get("asset_id") for key, role in SAMPLE_IMAGE_ROLES.items()},
+            "image_sources": {key: source["source"] for key, source in image_inputs.items() if source.get("asset_id")},
+            "prompt": prompt}
 
 
 async def status(ctx: ToolContext, job_id: str) -> dict:

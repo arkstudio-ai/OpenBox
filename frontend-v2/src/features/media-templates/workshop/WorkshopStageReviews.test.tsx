@@ -353,4 +353,30 @@ describe("Workshop review and existing results", () => {
     )
     expect(await screen.findByRole("alert")).toHaveTextContent(/industry is no longer available/i)
   })
+
+  it("lets each sample picture be uploaded, generated, or left to the video model", () => {
+    const save = vi.fn().mockResolvedValue(true)
+    mount(
+      <SamplesStage
+        select={vi.fn()}
+        selected={draft.sample_plans[0].id}
+        draft={draft}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={vi.fn()}
+        upload={vi.fn()}
+      />,
+    )
+    const [hero] = screen.getAllByRole("button", { name: "Leave to video model" })
+    fireEvent.click(hero)
+    expect(hero).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByText(/No picture is sent/)).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Save sample plans" }))
+    expect(save.mock.calls[0][0].sample_plans[0]).toMatchObject({
+      hero_image_mode: "model",
+      hero_image_id: null,
+    })
+  })
 })

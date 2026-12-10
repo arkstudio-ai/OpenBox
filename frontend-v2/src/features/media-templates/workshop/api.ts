@@ -9,7 +9,8 @@ export const RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const
 
 export type Resolution = (typeof RESOLUTIONS)[number]
 export type ImageNeed = "optional" | "required"
-export type SampleImageSource = "generated" | "uploaded"
+export type SampleImageSource = "generated" | "uploaded" | "none"
+export type SampleImageMode = "upload" | "generate" | "model"
 export type SampleImageTask = {
   role: string
   status: "queued" | "in_progress" | "ready" | "failed"
@@ -42,6 +43,8 @@ export interface SamplePlan {
   no_speech?: boolean
   hero_image_id?: string | null
   product_image_id?: string | null
+  hero_image_mode?: SampleImageMode
+  product_image_mode?: SampleImageMode
   resolution?: Resolution
 }
 

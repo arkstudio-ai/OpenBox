@@ -469,12 +469,13 @@ describe("Motion workshop", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Product image failed: The provider rejected the image request.",
     )
-    expect(screen.getByText("Generated automatically")).toBeVisible()
+    expect(screen.getByText(/picture generated last time/)).toBeVisible()
     const sample = within(screen.getByRole("article"))
-    expect(sample.getByLabelText("Main character image")).toBeEnabled()
+    expect(sample.getAllByRole("button", { name: "Generate one" })[0]).toHaveAttribute("aria-pressed", "true")
     expect(videoDispatches).toHaveLength(0)
 
     const replacement = new File(["fixture"], "real-product.png", { type: "image/png" })
+    fireEvent.click(sample.getAllByRole("button", { name: "Upload my own" })[1])
     fireEvent.change(sample.getByLabelText("Product image"), { target: { files: [replacement] } })
     await advanceTime(10)
     expect(upload).toHaveBeenCalledWith(workshopSession, replacement, expect.any(Function))

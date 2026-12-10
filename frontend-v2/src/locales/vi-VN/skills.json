@@ -272,7 +272,7 @@
       "blockSampleWrite": "Viết gì",
       "blockSampleWriteHint": "Ý tưởng, câu lệnh, cách thể hiện từng điểm mấu chốt và lời thoại.",
       "blockSampleImages": "Dùng ảnh nào",
-      "blockSampleImagesHint": "Ảnh không tải lên sẽ được tạo tự động.",
+      "blockSampleImagesHint": "Chọn một cách cho mỗi ảnh: tự tải lên, nhờ hệ thống tạo, hoặc không gửi ảnh để mô hình video tự quyết định.",
       "blockSampleRun": "Tạo và kiểm tra",
       "blockSampleRunHint": "Sau khi tạo, đối chiếu lời thoại và xem hết rồi mới duyệt.",
       "blockSampleRunUnsaved": "Có thay đổi chưa lưu. Hãy lưu kế hoạch mẫu trước khi tạo.",
@@ -408,6 +408,17 @@
       "sampleImageRole": "Ảnh ({{role}})",
       "sampleImageSources": "Nguồn ảnh của video mẫu",
       "sampleImageWillGenerate": "Xưởng sẽ tự tạo ảnh này nếu bạn để trống.",
+      "sampleImageMode": {
+        "upload": "Tự tải lên",
+        "generate": "Tạo giúp tôi",
+        "model": "Để mô hình video tự làm"
+      },
+      "sampleImageModeHint": {
+        "upload": "Dùng ảnh bạn tải lên.",
+        "generate": "Trước khi tạo video mẫu, hệ thống tạo một ảnh theo câu lệnh rồi đưa cho mô hình video. Ảnh sản phẩm được tạo chỉ mang tính minh họa.",
+        "generated": "Đây là ảnh hệ thống đã tạo lần trước; câu lệnh không đổi thì tiếp tục dùng.",
+        "model": "Không gửi ảnh. Mô hình video chỉ xem bản mô hình trắng và câu lệnh, tự quyết định hình dáng nhân vật hoặc vật thể."
+      },
       "sampleSyntheticProductHint": "Ảnh sản phẩm tạo tự động chỉ để minh họa. Hãy tải ảnh thật lên nếu muốn hiển thị sản phẩm thực tế.",
       "sampleImagesStalled": "Tạo ảnh đang mất nhiều thời gian hơn dự kiến",
       "sampleImagesStalledHint": "Bạn có thể chờ tiếp hoặc nhập lý do để bỏ lần tạo mẫu này. Các ảnh đã sẵn sàng sẽ được giữ lại.",

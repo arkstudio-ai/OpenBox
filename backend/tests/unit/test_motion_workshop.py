@@ -471,6 +471,22 @@ async def test_sample_with_uploaded_hero_only_generates_product_role(client, sce
     video.assert_awaited_once()
 
 
+async def test_sample_images_can_be_left_to_the_video_model(client, scenario, monkeypatch):
+    draft, _session, video = await _sample_draft(client, scenario, monkeypatch)
+    submit = _image_provider(monkeypatch, AsyncMock())
+    plan = {**draft["sample_plans"][0], "hero_image_mode": "model", "product_image_mode": "model"}
+    draft = await patch(client, draft, sample_plans=[plan])
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    submit.assert_not_awaited()
+    video.assert_awaited_once()
+    assert all(image["source"] == "none" for image in video.await_args.args[6].values())
+    assert draft["samples"][0]["image_sources"] == {}
+
+    draft = await patch(client, draft, sample_plans=[{**plan, "hero_image_mode": "upload"}])
+    await act(client, draft, "start_sample", sample_id="take", expected=422)
+    submit.assert_not_awaited()
+
+
 @pytest.mark.parametrize("exit_action", ["cancel", "abandon_unknown", "second_tab"])
 async def test_sample_image_poll_releases_lock_and_late_result_cannot_relaunch(client, scenario, monkeypatch, exit_action):
     draft, session, video = await _sample_draft(client, scenario, monkeypatch)

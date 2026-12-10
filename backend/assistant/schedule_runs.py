@@ -93,30 +93,34 @@ async def close_abandoned_runs(*, now=None):
     """End runs whose Task conversation was deleted or archived; returns how many.
 
     Neither reaches settlement: deleting a conversation settles none of its
-    input, and an archived Task records no result. Their runs hold no shared
-    slot (cron.records.executing); this frees the schedule's next slot.
+    input, and an archived Task records no result. A run whose Driver still
+    holds its conversation goes on and keeps its slots (cron.records.executing)
+    until that Driver ends; then this frees the schedule's next slot.
     """
     from sqlalchemy import case, or_
+    from cron.records import driver_live
     from db.models.assistant import AssistantTask
     from db.models.session import Session
 
     now = now or datetime.now(timezone.utc)
     async with get_db_session() as db:
-        abandoned = (await db.execute(select(CronRun.id, case(
+        abandoned = (await db.execute(select(CronRun.id, AssistantTask.execution_session_id, case(
                 (Session.is_deleted.is_(True), "ASSISTANT_TASK_CONVERSATION_DELETED"),
                 else_="ASSISTANT_TASK_ARCHIVED"))
             .join(AssistantTask, AssistantTask.id == CronRun.assistant_task_id)
             .join(Session, Session.id == AssistantTask.execution_session_id)
             .where(CronRun.ended_at.is_(None),
-                   or_(AssistantTask.archived_at.isnot(None), Session.is_deleted.is_(True))))).all()
+                   or_(AssistantTask.archived_at.isnot(None), Session.is_deleted.is_(True)),
+                   ~driver_live(AssistantTask.execution_session_id, now)))).all()
     closed = 0
-    for run_id, reason in abandoned:
+    for run_id, session_id, reason in abandoned:
         try:
             async with get_db_session() as db:
                 await begin_session_write(db)
                 run = await db.scalar(select(CronRun).where(CronRun.id == run_id,
                                                            CronRun.ended_at.is_(None)).with_for_update())
-                if run is not None:
+                # Read again under the run's lock: a Driver may have taken the conversation since.
+                if run is not None and not await db.scalar(select(driver_live(session_id, now))):
                     await _finish_locked(db, run, status="skipped", result_id=None, now=now, reason=reason)
                     closed += 1
         except Exception:

@@ -9,7 +9,7 @@ from assistant.schedule_commands import create_schedule
 from assistant.schedule_runs import _dispatch_one, close_abandoned_runs
 from core.config import get_config
 from db.base import get_db_session
-from db.models.assistant import AssistantCommand
+from db.models.assistant import AssistantCommand, AssistantTask
 from db.models.cron import CronJob, CronRun
 from models.message import TextPart
 from session.session import create_assistant_message, delete_session, save_part, update_message_info
@@ -127,6 +127,40 @@ async def test_an_archived_task_ends_its_schedule_run(monkeypatch):
     job, run = await _job_and_run(job_id)
     assert job.running_at is None and job.total_runs == 1
     assert (run.status, run.error_message) == ("skipped", "ASSISTANT_TASK_ARCHIVED")
+
+
+async def test_an_archived_task_still_running_holds_its_schedule_and_slot_until_its_driver_ends(monkeypatch):
+    from assistant.linking import archive_task
+
+    _caps(monkeypatch, total=1)
+    scope, args = await setup_schedule(enabled=True)
+    job_id, receipt = await _dispatch(args, "archived-live")
+    # The scheduled Task is executing: its Driver holds a live lease and claimed the input.
+    lease = await reserve_run(receipt["execution_session_id"], scope["user_id"])
+    await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+    try:
+        async with get_db_session() as db:
+            revision = (await db.get(AssistantTask, receipt["task_id"])).control_revision
+        await archive_task(**scope, task_id=receipt["task_id"], expected_revision=revision,
+                           idempotency_key="archive")
+        # Archiving stops watching the conversation, not its run: the run keeps the shared slot
+        assert not await _another_users_schedule_runs(args)
+        # and the reaper leaves it open, so the schedule's next slot cannot overlap it.
+        assert await close_abandoned_runs() == 0
+        job, run = await _job_and_run(job_id)
+        assert job.running_at is not None and run.ended_at is None
+        async with get_db_session() as db:
+            (await db.get(CronJob, job_id)).next_run_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        assert await _dispatch_one(job_id, now=datetime.now(timezone.utc)) is False
+    finally:
+        await lease.release(session_status="idle")
+
+    # Once its Driver ended, the run is abandoned: the reaper ends it and frees both.
+    assert await close_abandoned_runs() == 1
+    job, run = await _job_and_run(job_id)
+    assert job.running_at is None
+    assert (run.status, run.error_message) == ("skipped", "ASSISTANT_TASK_ARCHIVED")
+    assert await _another_users_schedule_runs(args)
 
 
 async def test_schedules_the_caps_refuse_cost_the_same_however_many_are_due(monkeypatch):

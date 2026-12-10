@@ -18,31 +18,39 @@ async def lock_run_admission(db):
         await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 0x43524F4E434150})
 
 
+def driver_live(session_id, now):
+    """Whether a live Driver run holds the conversation ``session_id`` (a value or a correlated column)."""
+    from db.models.agent_driver import AgentDriverState
+
+    return exists(select(AgentDriverState.session_id).where(
+        AgentDriverState.session_id == session_id,
+        AgentDriverState.phase != "idle", AgentDriverState.lease_expires_at > now))
+
+
 def executing(now):
     """Jobs whose run is really executing now, the ones the shared caps count.
 
     A legacy run holds its slot while its process renews the lease. A
     private schedule's run lives in its Task conversation: it counts while
     queued for a bounded time or while a live Driver run holds that
-    conversation. A run waiting on the user, paused, or whose conversation
-    was deleted or archived keeps its own schedule from overlapping
-    (running_at) but holds no shared slot.
+    conversation, even one archived or deleted since (the run goes on until
+    its Driver ends; assistant.schedule_runs.close_abandoned_runs waits for
+    that). A run waiting on the user or paused keeps its own schedule from
+    overlapping (running_at) but holds no shared slot; nor does a queued run
+    whose conversation was deleted or archived.
     """
     from cron.types import RUNNING_LEASE_MS, STUCK_RUN_MS
-    from db.models.agent_driver import AgentDriverState
     from db.models.assistant import AssistantTask
     from db.models.cron import CronRun
     from db.models.session import Session
 
     fresh = now - timedelta(milliseconds=STUCK_RUN_MS)
-    live_driver = exists(select(AgentDriverState.session_id).where(
-        AgentDriverState.session_id == AssistantTask.execution_session_id,
-        AgentDriverState.phase != "idle", AgentDriverState.lease_expires_at > now))
+    queued = and_(CronRun.status == "queued", CronRun.started_at >= fresh,
+                  AssistantTask.archived_at.is_(None), Session.is_deleted.is_(False))
     private_run = exists(select(CronRun.id).join(AssistantTask, AssistantTask.id == CronRun.assistant_task_id)
         .join(Session, Session.id == AssistantTask.execution_session_id).where(
             CronRun.job_id == CronJob.id, CronRun.ended_at.is_(None),
-            AssistantTask.archived_at.is_(None), Session.is_deleted.is_(False),
-            or_(and_(CronRun.status == "queued", CronRun.started_at >= fresh), live_driver)))
+            or_(queued, driver_live(AssistantTask.execution_session_id, now))))
     return and_(CronJob.is_deleted.is_(False), CronJob.running_at.isnot(None), or_(
         and_(CronJob.assistant_session_id.is_(None),
              CronJob.running_at >= now - timedelta(milliseconds=RUNNING_LEASE_MS)),

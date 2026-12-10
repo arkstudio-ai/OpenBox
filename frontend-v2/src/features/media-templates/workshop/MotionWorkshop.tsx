@@ -1,4 +1,4 @@
-import { useWorkshopErrorMessage, useWorkshopText } from "./text"
+import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router"
@@ -20,7 +20,7 @@ import {
   type UploadAsset,
   type UploadWorkshopAsset,
 } from "./api"
-import { panel, TextField, type StageProps } from "./fields"
+import { panel, SampleImageFailure, TextField, type StageProps } from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
@@ -62,10 +62,14 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
   const mediaScope = useMediaScope()
   const cache = useQueryClient()
   const writing = useRef(false)
+  const waitingForImages = useRef<AbortController | null>(null)
   const path = workshopPath(draft.id)
   const queryKey = [...scope, draft.id] as const
+  const preparingImages = draft.active?.status === "preparing_images"
   const update = (next: Draft) => {
-    cache.setQueryData([...scope, next.id], next)
+    cache.setQueryData<Draft>([...scope, next.id], (current) =>
+      current && current.revision > next.revision ? current : next,
+    )
     void cache.invalidateQueries({ queryKey: scope, exact: true })
     if (next.id !== draft.id) select(next.id)
     if (next.status === "pending") void cache.invalidateQueries({ queryKey: [...mediaScope, "admin"] })
@@ -74,6 +78,7 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
   const stopReading = () => cache.cancelQueries({ queryKey, exact: true })
   const finishedWriting = () => {
     writing.current = false
+    waitingForImages.current = null
   }
   const save = useMutation({
     mutationFn: (patch: DraftPatch) => http.patch<Draft>(path, { ...patch, revision: draft.revision }),
@@ -83,11 +88,22 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
     onSettled: finishedWriting,
   })
   const command = useMutation({
-    mutationFn: async (action: Action) => {
+    mutationFn: async ({ action, signal }: { action: Action; signal?: AbortSignal }) => {
       const body = { ...action, revision: draft.revision }
       const storageKey = [WORKSHOP, scope[1], scope[2], draft.id].join(":")
       const request_id = pendingRequest(storageKey, JSON.stringify(body))
-      const result = await http.post<Draft>(`${path}/actions`, { ...body, request_id })
+      let result: Draft
+      try {
+        result = await http.post<Draft>(`${path}/actions`, { ...body, request_id }, { signal })
+      } catch (error) {
+        const progressChanged =
+          action.action === "refresh" &&
+          preparingImages &&
+          error instanceof ApiError &&
+          error.code === "MOTION_WORKSHOP_CHANGED"
+        if (!signal?.aborted && !progressChanged) throw error
+        result = await http.get<Draft>(path)
+      }
       try {
         sessionStorage.removeItem(storageKey)
       } catch {
@@ -100,7 +116,27 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
     onError: recover,
     onSettled: finishedWriting,
   })
-  const busy = save.isPending || command.isPending
+  const imageExit = useMutation({
+    mutationFn: async ({ action, target }: { action: Action; target: string }) => {
+      for (let attempt = 0; ; attempt++) {
+        const latest = await http.get<Draft>(path)
+        if (latest.active?.request_id !== target || latest.active.status !== "preparing_images") return latest
+        try {
+          return await http.post<Draft>(`${path}/actions`, {
+            ...action,
+            request_id: crypto.randomUUID(),
+            revision: latest.revision,
+          })
+        } catch (error) {
+          if (attempt !== 0 || !(error instanceof ApiError) || error.code !== "MOTION_WORKSHOP_CHANGED")
+            throw error
+        }
+      }
+    },
+    onSuccess: update,
+    onError: recover,
+  })
+  const busy = save.isPending || command.isPending || imageExit.isPending
   const resetSave = save.reset
   const send = command.mutate
   const run = useCallback(
@@ -108,23 +144,42 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
       if (writing.current) return
       writing.current = true
       resetSave()
-      send(action)
+      if (action.action === "start_sample" || (action.action === "refresh" && preparingImages)) {
+        waitingForImages.current = new AbortController()
+      }
+      send({ action, signal: waitingForImages.current?.signal })
     },
-    [resetSave, send],
+    [preparingImages, resetSave, send],
   )
+  const startingSample = command.isPending && command.variables?.action.action === "start_sample"
+  const [scopeName, userId, workspaceId, workshopName] = scope
   useEffect(() => {
-    if (!draft.active || draft.active.accepted_hero || busy) return
+    if (!startingSample || draft.active) return
+    const timer = setInterval(
+      () =>
+        void cache.invalidateQueries({
+          queryKey: [scopeName, userId, workspaceId, workshopName, draft.id],
+          exact: true,
+        }),
+      1000,
+    )
+    return () => clearInterval(timer)
+  }, [cache, draft.active, draft.id, scopeName, startingSample, userId, workshopName, workspaceId])
+  useEffect(() => {
+    if (!draft.active || busy) return
     const timer = setTimeout(() => run({ action: "refresh" }), PROGRESS_INTERVAL_MS)
     return () => clearTimeout(timer)
   }, [busy, command.submittedAt, draft.active, draft.revision, run])
   return {
     busy,
-    error: save.error || command.error,
+    imageExitBusy: imageExit.isPending,
+    error: save.error || imageExit.error || command.error,
     save: async (patch: DraftPatch) => {
       if (writing.current) return false
       writing.current = true
       try {
         command.reset()
+        imageExit.reset()
         await save.mutateAsync(patch)
         return true
       } catch {
@@ -132,6 +187,11 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
       }
     },
     run,
+    exitImages: (action: Action) => {
+      if (!preparingImages || !draft.active || imageExit.isPending) return
+      waitingForImages.current?.abort()
+      imageExit.mutate({ action, target: draft.active.request_id })
+    },
   }
 }
 
@@ -146,15 +206,19 @@ function initialStep(draft: Draft): Step {
   return draft.whitebox?.approved ? "rules" : "source"
 }
 
-function UnknownAcceptance({ busy, run }: Pick<StageProps, "busy" | "run">) {
+function AbandonRequest({
+  busy,
+  run,
+  stalledImages,
+}: Pick<StageProps, "busy" | "run"> & { stalledImages?: boolean }) {
   const t = useWorkshopText()
   const [reason, setReason] = useState("")
   return (
     <div className="grid w-full gap-2 text-sm">
-      <p className="font-medium">{t("job.outcome_unknown")}</p>
-      <p className="text-n600">{t("unknownAcceptanceHint")}</p>
+      <p className="font-medium">{t(stalledImages ? "sampleImagesStalled" : "job.outcome_unknown")}</p>
+      <p className="text-n600">{t(stalledImages ? "sampleImagesStalledHint" : "unknownAcceptanceHint")}</p>
       <TextField
-        name={t("unknownResolutionReason")}
+        name={t(stalledImages ? "sampleImagesAbandonReason" : "unknownResolutionReason")}
         value={reason}
         onChange={setReason}
         rows={2}
@@ -197,6 +261,7 @@ function DraftStages({
     }
   }
   const currentStep = draft.status === "draft" ? step : "submit"
+  const preparingImages = draft.active?.status === "preparing_images"
 
   return (
     <div className="grid min-w-0 content-start gap-4">
@@ -226,7 +291,9 @@ function DraftStages({
       {draft.active && (
         <div className="border-hair bg-hairsoft flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
           <div role="status" className="grid gap-1 text-sm">
-            <span className="font-medium">{t(`actions.${draft.active.action}`)}</span>
+            <span className="font-medium">
+              {preparingImages ? t("preparingSampleImages") : t(`actions.${draft.active.action}`)}
+            </span>
             <span className="text-n600">{t("runningHint")}</span>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -242,20 +309,36 @@ function DraftStages({
               <button
                 type="button"
                 className={button}
-                disabled={edits.busy}
-                onClick={() => edits.run({ action: "cancel" })}
+                disabled={preparingImages ? edits.imageExitBusy : edits.busy}
+                onClick={() => (preparingImages ? edits.exitImages : edits.run)({ action: "cancel" })}
               >
                 {t("cancelJob")}
               </button>
             )}
           </div>
-          {draft.active.accepted_hero ? (
-            <p role="status" className="text-n700 w-full text-sm">
-              {t("acceptedHeroHint")}
-            </p>
-          ) : draft.active.status === "outcome_unknown" ? (
-            <UnknownAcceptance key={draft.active.request_id} busy={edits.busy} run={edits.run} />
-          ) : null}
+          {preparingImages && !!draft.active.image_tasks?.length && (
+            <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
+              {draft.active.image_tasks.map((image) => (
+                <li key={image.role} className="text-n700 flex flex-wrap gap-2">
+                  <span className="font-medium">{sampleImageRole(t, image.role)}</span>
+                  <span>{t(`sampleImageStatus.${image.status}`)}</span>
+                  {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
+                  {image.source === "generated" && image.status === "ready" && (
+                    <span>{t("sampleImageSource.generated")}</span>
+                  )}
+                  {image.error && <span className="text-dangerink break-words">{message(image.error)}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {(draft.active.status === "outcome_unknown" || (preparingImages && draft.active.can_abandon)) && (
+            <AbandonRequest
+              key={draft.active.request_id}
+              busy={preparingImages ? edits.imageExitBusy : edits.busy}
+              run={preparingImages ? edits.exitImages : edits.run}
+              stalledImages={preparingImages}
+            />
+          )}
         </div>
       )}
       {draft.rejection_reason && (
@@ -264,7 +347,8 @@ function DraftStages({
           <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
         </div>
       )}
-      {(edits.error || draft.step_error) && (
+      {draft.step_image_error && <SampleImageFailure error={draft.step_image_error} />}
+      {(edits.error || (!draft.step_image_error && draft.step_error)) && (
         <p className="text-dangerink text-sm" role="alert">
           {message(edits.error || draft.step_error)}
         </p>

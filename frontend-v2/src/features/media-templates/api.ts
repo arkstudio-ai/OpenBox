@@ -50,7 +50,7 @@ export interface Template extends Media {
 export interface Review extends Template {
   owner_id?: string
   original?: Media
-  workshop_samples?: Media[]
+  workshop_samples?: (Media & { image_sources?: Record<string, "generated" | "uploaded"> })[]
   workshop_sample_reviews?: {
     sample_id: string
     idea: string

@@ -18,7 +18,7 @@ from light.media_motion_spec import MotionSpec
 from light.mode import LightError
 from session.session import create_session
 from tests.unit.test_v1_routes import seed_scope
-from tool import image_gen, video_production as video, video_providers
+from tool import video_production as video, video_providers
 from tool.tool import ToolContext, ToolResult
 from tool.video_jusuanhub import METASO_MODEL
 
@@ -164,26 +164,25 @@ def _spec():
     })
 
 
-async def test_workshop_sample_validates_before_hero_generation_and_reuses_private_hero(workshop, monkeypatch):
+async def test_workshop_sample_validates_without_images_and_dispatches_ready_references(workshop):
     whitebox = await _complete((await _start(workshop))["job_id"])
     spec = _spec()
     prompt = "(S1) says <d>[Chinese] 等一下</d>"
     lines = [media.MotionSpokenLine(speaker="hero", text="等一下")]
-    image = AsyncMock(return_value=ToolResult(metadata={"asset_ids": [workshop.ids["hero"]]}))
-    monkeypatch.setattr(image_gen, "execute", image)
-    with pytest.raises(LightError, match="需要商品图"):
-        await media.start_sample(workshop.ctx, whitebox, spec, prompt, {}, lines, None, None, "sample-1")
+    pending = {"hero_image": {"source": "generated"}, "product_image": {"source": "generated"}}
     with pytest.raises(LightError, match="对应表"):
-        await media.start_sample(workshop.ctx, whitebox, spec, prompt, {}, lines, None, workshop.ids["product"], "sample-1")
-    image.assert_not_awaited()
+        await media.validate_sample(workshop.ctx, whitebox, spec, prompt, {}, lines, pending, "sample-1",
+                                    no_speech=False, resolution="768p")
+    ready_prompt = await media.validate_sample(workshop.ctx, whitebox, spec, prompt, {"ending": "展示包裹"},
+                                               lines, pending, "sample-1", no_speech=False, resolution="768p")
+    assert "<Picture 1>" in ready_prompt and "<Picture 2>" in ready_prompt
+    workshop.sent.assert_awaited_once()
+    ready = {"hero_image": {"source": "generated", "asset_id": workshop.ids["hero"]},
+             "product_image": {"source": "uploaded", "asset_id": workshop.ids["product"]}}
     sample = await media.start_sample(workshop.ctx, whitebox, spec, prompt, {"ending": "展示包裹"}, lines,
-                                      None, workshop.ids["product"], "sample-1")
-    image.assert_awaited_once()
-    image_args, image_context = image.await_args.args
-    assert image_args.n == 1 and image_context.transient_output
-    assert image_context.part_id == media._key(workshop.ctx, "sample", "sample-1")
+                                      ready, "sample-1")
     assert sample["hero_image_id"] == workshop.ids["hero"] and sample["product_image_id"] == workshop.ids["product"]
-    assert "<Picture 1>" in sample["prompt"]
+    assert "<Picture 1>" in sample["prompt"] and "<Picture 2>" not in sample["prompt"]
     route, _, body = workshop.sent.await_args.args
     assert route.model == METASO_MODEL
     assert [item["role"] for item in body["content"][1:]] == ["reference_video", "reference_image", "reference_image"]
@@ -194,13 +193,14 @@ async def test_workshop_sample_validates_before_hero_generation_and_reuses_priva
     assert workshop.sent.await_count == 2
 
 
-async def test_pending_hero_does_not_start_h3(workshop, monkeypatch):
+async def test_pending_image_does_not_start_h3(workshop):
     whitebox = await _complete((await _start(workshop))["job_id"])
-    monkeypatch.setattr(image_gen, "execute", AsyncMock(return_value=ToolResult(metadata={"pending": True, "error": True})))
-    with pytest.raises(LightError, match="主角图作业尚未确认") as held:
+    images = {"hero_image": {"source": "generated"},
+              "product_image": {"source": "uploaded", "asset_id": workshop.ids["product"]}}
+    with pytest.raises(LightError, match="等待样片参考图") as held:
         await media.start_sample(workshop.ctx, whitebox, _spec(), "Nobody speaks.", {"ending": "展示包裹"},
-                                 [], None, workshop.ids["product"], "sample-pending-hero", no_speech=True)
-    assert held.value.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME"
+                                 [], images, "sample-pending-hero", no_speech=True)
+    assert held.value.code == "MOTION_WORKSHOP_ASSET"
     assert await media.existing(workshop.ctx, "sample-pending-hero") is None
     workshop.sent.assert_awaited_once()
 

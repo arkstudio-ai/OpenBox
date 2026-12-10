@@ -87,6 +87,7 @@ async def submit(db, row, data) -> str:
     spec = workshop.specification(data, plans, keys=keys)
     for plan, sample in zip(plans, spec.samples, strict=True):
         record = samples[plan.id]
+        sample.workshop_image_sources = record.get("image_sources", {})
         if override := record.get("dialogue_override"):
             sample.workshop_review = WorkshopSampleReview(
                 sample_id=plan.id, idea=plan.idea, expected_dialogue=" ".join(line.text for line in plan.spoken_lines),

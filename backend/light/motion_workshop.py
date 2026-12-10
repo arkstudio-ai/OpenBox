@@ -1,8 +1,12 @@
 """Creative-team drafting, verified media stages and submission for motion templates."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Annotated, Literal, TypeVar
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
 from sqlalchemy import select
@@ -31,6 +35,9 @@ Stage = Literal["start_whitebox", "refresh", "review_whitebox", "draft_rules", "
                 "transcribe_sample", "review_sample", "cancel", "abandon_unknown", "submit", "reopen", "withdraw"]
 GENERATION = {"start_whitebox", "start_sample"}
 GENERATION_RESERVATION_GRACE_SECONDS = 60
+IMAGE_WAIT_SECONDS = 10 * 60
+IMAGE_POLL_LEASE_SECONDS = 60
+IMAGE_POLL_TIMEOUT_SECONDS = 45
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs"}
@@ -214,18 +221,29 @@ async def _show(db, row) -> dict:
                       "approved": bool(record.get("approved") and record.get("dialogue_override"))}
         return {"sample_id": sample_id, **preview(record)}
 
+    active = data.get("active")
+    sample_images = {}
+    if data.get("generated_sample_images"):
+        from light.motion_workshop_media import SAMPLE_IMAGE_ROLES
+
+        for plan in data.get("sample_plans", []):
+            ready = _cached_images(data, plan)
+            if ready:
+                sample_images[plan["id"]] = [_image_view(role, image) for role, image in ready.items()
+                                            if role in SAMPLE_IMAGE_ROLES and not plan.get(SAMPLE_IMAGE_ROLES[role].field)]
+
     return {
         **{key: value for key, value in data.items() if key not in {
             "active", "last_request", "reopened", "samples", "whitebox", "whitebox_fallback", "sample_fallbacks",
+            "sample_image_attempts", "generated_sample_images",
         }},
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
         "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
         "whitebox": preview(whitebox) if whitebox else None,
         "samples": [sample_preview(key, record) for key, record in samples.items()],
-        "active": ({**{key: data["active"][key] for key in ("action", "request_id", "sample_id", "job_id", "status")
-                       if key in data["active"]}, "accepted_hero": bool(data["active"].get("accepted_hero"))}
-                   if data.get("active") else None),
+        "active": _active_view(active) if active else None,
+        "sample_images": sample_images,
     }
 
 
@@ -359,6 +377,8 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             data["samples"] = {}
             data.pop("sample_fallbacks", None)
         elif "sample_plans" in changed:
+            if data.pop("step_image_error", None):
+                data.pop("step_error", None)
             previous = {plan["id"]: plan for plan in row.data.get("sample_plans", [])}
             keep = {plan["id"] for plan in data["sample_plans"] if plan == previous.get(plan["id"])}
             data["samples"] = {key: value for key, value in data.get("samples", {}).items() if key in keep}
@@ -421,9 +441,241 @@ def _finish(data, request_id):
     data["last_request"] = request_id
 
 
+def _image_context(data, plan) -> str:
+    # A replacement upload does not change the brief for the other role.
+    values = [data["whitebox"]["asset_id"], data.get("rules"), plan["idea"], plan["prompt"], plan["mapping"]]
+    return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _cached_images(data, plan) -> dict:
+    cached = data.get("generated_sample_images", {}).get(plan["id"])
+    if cached and (data.get("whitebox") or {}).get("asset_id") and cached["context"] == _image_context(data, plan):
+        return cached["roles"]
+    return {}
+
+
+def _image_view(role, image) -> dict:
+    return {"role": role, **{key: image[key] for key in ("status", "source", "asset_id", "error") if key in image}}
+
+
+def _seconds_since(instant: str | None) -> float:
+    return (datetime.now(timezone.utc) - datetime.fromisoformat(instant)).total_seconds() if instant else float("inf")
+
+
+def _can_abandon_images(operation) -> bool:
+    return _seconds_since(operation.get("reserved_at")) >= IMAGE_WAIT_SECONDS
+
+
+def _active_view(operation):
+    operation = _legacy_image_operation(operation)
+    view = {key: operation[key] for key in ("action", "request_id", "sample_id", "job_id", "status") if key in operation}
+    if operation.get("status") == "preparing_images":
+        view["image_tasks"] = [_image_view(role, image) for role, image in operation["image_tasks"].items()]
+        view["can_abandon"] = _can_abandon_images(operation)
+    return view
+
+
+def _legacy_image_operation(operation):
+    # Earlier drafts may only have a provider task ID, without recoverable
+    # provider/account evidence. Preserve it and offer the normal exit.
+    if operation.get("accepted_hero") and "image_tasks" not in operation:
+        return {**operation, "status": "preparing_images", "image_tasks": {
+            "hero_image": {"source": "generated", "status": "in_progress", "legacy": True,
+                           "receipt": operation["accepted_hero"]},
+        }}
+    return operation
+
+
+def _remember_images(data, operation, status, reason=None):
+    attempt = {"key": operation["key"], "sample_id": operation["sample_id"],
+               "image_tasks": operation["image_tasks"], "status": status}
+    if reason:
+        attempt["resolution"] = reason
+    data["sample_image_attempts"] = {**data.get("sample_image_attempts", {}), operation["request_id"]: attempt}
+
+
+def _save_ready_image(data, operation, role, image):
+    cache = dict(data.get("generated_sample_images", {}))
+    entry = cache.get(operation["sample_id"], {})
+    roles = entry["roles"] if entry.get("context") == operation["image_context"] else {}
+    cache[operation["sample_id"]] = {"context": operation["image_context"], "roles": {
+        **roles, role: {key: image[key] for key in ("source", "status", "asset_id")},
+    }}
+    data["generated_sample_images"] = cache
+
+
+def _close_images(data, operation, request_id, status, message, *, reason=None, role=None):
+    _remember_images(data, operation, status, reason)
+    result = {"status": status, "error": message}
+    if role:
+        result["failure_code"] = "MOTION_WORKSHOP_IMAGE_FAILED"
+        result["image_error"] = {"role": role, "reason": message}
+        data["step_image_error"] = {**result["image_error"], "sample_id": operation["sample_id"]}
+    _result(data, operation, result)
+    if role or reason:
+        data["step_error"] = message
+    _finish(data, request_id)
+
+
+def _video_sample_args(data, plan, operation):
+    from light.motion_render import MotionSpokenLine
+
+    return (data["whitebox"]["asset_id"], specification(data, [plan]), plan.prompt, plan.mapping,
+            [MotionSpokenLine.model_validate(line.model_dump()) for line in plan.spoken_lines],
+            operation["image_tasks"], operation["key"])
+
+
+def _generated_image_ids(data):
+    # Explicitly reusing a generated asset does not turn it into an upload.
+    records = [entry["roles"] for entry in data.get("generated_sample_images", {}).values()]
+    records.extend(attempt["image_tasks"] for attempt in data.get("sample_image_attempts", {}).values())
+    return {image.get("asset_id") or (image.get("receipt") or {}).get("asset_id")
+            for images in records for image in images.values() if image.get("source") == "generated"}
+
+
+async def _prepare_sample_images(db, row, data, operation):
+    from light import motion_workshop_media as media
+
+    plan = _plan(data, operation["sample_id"])
+    plan_data = plan.model_dump(mode="json")
+    cached = _cached_images(data, plan_data)
+    generated = _generated_image_ids(data)
+    image_tasks = {}
+    for key, role in media.SAMPLE_IMAGE_ROLES.items():
+        if asset_id := getattr(plan, role.field):
+            image_tasks[key] = {"status": "ready", "asset_id": asset_id,
+                                "source": "generated" if asset_id in generated else "uploaded"}
+        elif key in cached:
+            asset_id = cached[key]["asset_id"]
+            asset = await db.scalar(owned_ready_query(row.owner_id, row.workspace_id).where(
+                FileAsset.id == asset_id, FileAsset.session_id == row.session_id, FileAsset.mime.startswith("image/")))
+            image_tasks[key] = dict(cached[key]) if asset else {"status": "queued", "source": "generated"}
+        else:
+            image_tasks[key] = {"status": "queued", "source": "generated"}
+    operation = {**operation, "status": "preparing_images", "image_tasks": image_tasks,
+                 "image_context": _image_context(data, plan_data)}
+    await media.validate_sample(await _ctx(db, row), *_video_sample_args(data, plan, operation),
+                                no_speech=plan.no_speech, resolution=plan.resolution)
+    return operation
+
+
+def _image_work(tasks, touched):
+    # At most one role's I/O for this attempt holds a current lease. Commit
+    # its ready asset before polling a sibling that could end the attempt.
+    if any(_seconds_since(task.get("lease_at")) < task.get("lease_seconds", IMAGE_POLL_LEASE_SECONDS)
+           for task in tasks.values()):
+        return None
+    for role, task in tasks.items():
+        if task["status"] == "queued":
+            return role, True
+    for role, task in tasks.items():
+        if (role not in touched and task["status"] == "in_progress" and task.get("receipt")
+                and not task.get("legacy") and _seconds_since(task.get("lease_at")) >= IMAGE_POLL_LEASE_SECONDS):
+            return role, False
+    return None
+
+
+def _matching_image_operation(row, key):
+    active = row.data.get("active") or {}
+    return active if active.get("key") == key and active.get("status") == "preparing_images" else None
+
+
+def _with_image_task(operation, role, task):
+    return {**operation, "image_tasks": {**operation["image_tasks"], role: task}}
+
+
+async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key):
+    from light import motion_workshop_images as images, motion_workshop_media as media
+
+    touched = set()
+    while True:
+        async with get_db_session() as db:
+            row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
+            current = _matching_image_operation(row, operation_key)
+            if not current:
+                return None
+            tasks = current["image_tasks"]
+            if all(task["status"] == "ready" for task in tasks.values()):
+                # Claim video dispatch once in durable storage. Only the caller
+                # that wins this transition can send the original video key.
+                reserved = {**current, "status": "submitting", "reserved_at": datetime.now(timezone.utc).isoformat()}
+                data = {**row.data, "active": reserved}
+                _remember_images(data, reserved, "ready")
+                _save(row, data)
+                return reserved
+            work = _image_work(tasks, touched)
+            if not work:
+                return None
+            role, start = work
+            touched.add(role)
+            ctx = await _ctx(db, row)
+            lease = uuid4().hex
+            role_key = "ws-img-" + hashlib.sha256(f"{operation_key}:{role}".encode()).hexdigest()
+            task = {**tasks[role], "status": "in_progress", "lease": lease, "role_key": role_key,
+                    "lease_at": datetime.now(timezone.utc).isoformat(),
+                    "lease_seconds": IMAGE_WAIT_SECONDS if start else IMAGE_POLL_LEASE_SECONDS}
+            prompt = _plan(row.data, current["sample_id"]).prompt
+            _save(row, {**row.data, "active": _with_image_task(current, role, task)})
+
+        async def record_receipt(receipt, claimed_role=role, claimed_lease=lease, claimed_key=role_key):
+            async with get_db_session() as db:
+                row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
+                current = _matching_image_operation(row, operation_key)
+                same_role = current and current["image_tasks"].get(claimed_role) or {}
+                accepted = bool(receipt.get("task_id"))
+                if (same_role.get("role_key") != claimed_key or
+                        (not accepted and same_role.get("lease") != claimed_lease)):
+                    # Retain a late provider receipt privately for audit. A
+                    # retired attempt can never make a new dispatch claim.
+                    if accepted:
+                        history = dict(row.data.get("sample_image_attempts", {}))
+                        attempt = history.get(attempt_id) or {}
+                        archived = attempt.get("image_tasks", {}).get(claimed_role, {})
+                        if attempt.get("key") == operation_key and archived.get("role_key") == claimed_key:
+                            history[attempt_id] = _with_image_task(attempt, claimed_role, {**archived, "receipt": receipt})
+                            _save(row, {**row.data, "sample_image_attempts": history})
+                    return False
+                saved = {**same_role, "receipt": receipt}
+                _save(row, {**row.data, "active": _with_image_task(current, claimed_role, saved)})
+                return True
+
+        attempt_id = current["request_id"]
+        # Release the draft lock during external I/O so cancel and abandon can
+        # retire the attempt even while a query or image download is in flight.
+        try:
+            if start:
+                image_prompt = f"{media.SAMPLE_IMAGE_ROLES[role].generation_prompt}\n{prompt}"
+                result = await images.start_image(ctx, image_prompt, role_key, record_receipt)
+            else:
+                async with asyncio.timeout(IMAGE_POLL_TIMEOUT_SECONDS):
+                    result = await images.poll_image(ctx, task["receipt"])
+        except (TimeoutError, OSError):
+            result = {"status": "pending"}
+
+        async with get_db_session() as db:
+            row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
+            current = _matching_image_operation(row, operation_key)
+            if not current or current["image_tasks"][role].get("lease") != lease:
+                return None
+            task = {key: value for key, value in current["image_tasks"][role].items()
+                    if key not in {"lease", "lease_at", "lease_seconds"}}
+            data = dict(row.data)
+            if result["status"] == "ready":
+                task.update(status="ready", asset_id=result["asset_id"])
+                _save_ready_image(data, current, role, task)
+            elif result["status"] == "failed":
+                code = result.get("reason") or "image_generation_failed"
+                task.update(status="failed", error=code)
+                current = _with_image_task(current, role, task)
+                _close_images(data, current, current["request_id"], "failed", code, role=role)
+                _save(row, data)
+                return None
+            data["active"] = _with_image_task(current, role, task)
+            _save(row, data)
+
+
 async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
     from light import motion_workshop_media as media
-    from light.motion_render import MotionSpokenLine
 
     data = dict(row.data)
     ctx = await _ctx(db, row)
@@ -454,11 +706,11 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                                                 start_sec=data["start_sec"])
         else:
             plan = _plan(data, sample_id)
-            result = await media.start_sample(ctx, data["whitebox"]["asset_id"], specification(data, [plan]),
-                                              plan.prompt, plan.mapping,
-                                              [MotionSpokenLine.model_validate(line.model_dump()) for line in plan.spoken_lines],
-                                              plan.hero_image_id, plan.product_image_id, key,
+            result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
                                               no_speech=plan.no_speech, resolution=plan.resolution)
+        if name == "start_sample" and operation.get("image_tasks"):
+            result = {**result, "image_sources": {role: task["source"]
+                                                 for role, task in operation["image_tasks"].items()}}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
             result = {**result, "facts": await media.inspect_whitebox(ctx, result["asset_id"],
                                                                       data["duration_sec"], data["aspect_ratio"])}
@@ -512,10 +764,7 @@ def _prepare(row, data, body):
     elif name == "start_sample":
         if not (data.get("whitebox") or {}).get("approved") or not data.get("rules"):
             raise _error("先确认白模并保存改编规则。")
-        plan = _plan(data, sample_id)
-        spec = specification(data, [plan])
-        if spec.needs.product_image == "required" and not plan.product_image_id:
-            raise _error("这条样片缺少模板要求的商品图。")
+        _plan(data, sample_id)
     elif name == "transcribe_sample":
         _plan(data, sample_id)
         if not data.get("samples", {}).get(sample_id, {}).get("asset_id"):
@@ -531,9 +780,12 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
     async with get_db_session() as db:
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         data = dict(row.data)
-        current = data.get("active") or {}
-        if body.request_id in {data.get("last_request"), current.get("request_id")}:
+        current = _legacy_image_operation(data.get("active") or {})
+        if (body.request_id in {data.get("last_request"), current.get("request_id")}
+                or body.request_id in data.get("sample_image_attempts", {})):
             return await _show(db, row)
+        if current:
+            data["active"] = current
         _check_revision(row, body.revision)
         name = body.action
         status = await _edition_status(db, row)
@@ -550,6 +802,19 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             _finish(data, body.request_id)
         elif status != "draft":
             raise _error("当前版本已经提交审核。")
+        elif name in {"cancel", "abandon_unknown"} and current.get("status") == "preparing_images":
+            reason = None
+            message = "已取消样片图片准备。"
+            if name == "abandon_unknown":
+                if not _can_abandon_images(current):
+                    raise LightError("MOTION_WORKSHOP_RESOLUTION_UNAVAILABLE", "请等待样片图片准备完成，或取消本次生成。", 409)
+                if not body.resolution_reason:
+                    raise LightError("MOTION_WORKSHOP_IMAGE_RESOLUTION_REQUIRED", "请填写放弃等待样片图片的理由。", 422)
+                reason = {"reason": body.resolution_reason, "operator_id": user_id,
+                          "created_at": datetime.now(timezone.utc).isoformat()}
+                message = "已放弃等待样片图片，草稿已解锁。"
+            _close_images(data, current, body.request_id, "cancelled", message, reason=reason)
+            current = {}
         elif name in {"refresh", "cancel"}:
             if not current:
                 return await _show(db, row)
@@ -616,21 +881,32 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             _finish(data, body.request_id)
         else:
             data.pop("step_error", None)
-            data["active"] = current = _prepare(row, data, body)
+            data.pop("step_image_error", None)
+            current = _prepare(row, data, body)
+            if name == "start_sample":
+                current = await _prepare_sample_images(db, row, data, current)
+            data["active"] = current
         _save(row, data)
-        if not current:
+        # Return the durable image stage immediately. The same automatic
+        # refresh path drives generation on first load and after reload.
+        if not current or body.action == "start_sample":
             return await _show(db, row)
+
+    dispatch = body.action in GENERATION
+    if current.get("status") == "preparing_images":
+        current = await _advance_sample_images(user_id, workspace_id, draft_id, current["key"])
+        if not current:
+            return await get(user_id, workspace_id, draft_id)
+        dispatch = True
 
     async with get_db_session() as db:
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         if row.data.get("active") == current:
             try:
-                await _run(db, row, current, dispatch=body.action in GENERATION, cancel=body.action == "cancel")
+                await _run(db, row, current, dispatch=dispatch, cancel=body.action == "cancel")
             except LightError as exc:
                 data = dict(row.data)
                 if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME":
-                    if exc.extra.get("accepted_hero"):
-                        current = {**current, "accepted_hero": exc.extra["accepted_hero"]}
                     _result(data, current, {"status": "outcome_unknown", "error": str(exc)})
                     _save(row, data)
                 elif (current["action"] in {"start_whitebox", "start_sample"} and not current.get("job_id")

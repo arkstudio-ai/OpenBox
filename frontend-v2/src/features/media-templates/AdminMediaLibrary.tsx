@@ -141,6 +141,29 @@ function ReviewEvidence({ item }: { item: Review }) {
               <div className="min-w-0" key={index}>
                 <Preview media={sample} />
                 {sample.name && <p className="text-n600 mt-1 text-xs break-words">{sample.name}</p>}
+                {!!Object.keys(sample.image_sources ?? {}).length && (
+                  <ul className="text-n700 mt-2 grid gap-1 text-xs">
+                    {Object.entries(sample.image_sources ?? {}).map(([role, source]) => {
+                      const labelKey =
+                        role === "hero_image" ? "heroImage" : role === "product_image" ? "productImage" : null
+                      return (
+                        <li key={role}>
+                          {t(
+                            source === "generated"
+                              ? "workshop.reviewerImageAuto"
+                              : "workshop.reviewerImageUpload",
+                            {
+                              role: labelKey ? t(`workshop.${labelKey}`) : role,
+                            },
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+                {sample.image_sources?.product_image === "generated" && (
+                  <p className="text-n600 mt-1 text-xs">{t("workshop.reviewerSyntheticProduct")}</p>
+                )}
               </div>
             ))}
           </div>

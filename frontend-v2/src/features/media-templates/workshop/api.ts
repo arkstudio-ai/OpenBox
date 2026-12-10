@@ -8,6 +8,15 @@ export const RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const
 
 export type Resolution = (typeof RESOLUTIONS)[number]
 export type ImageNeed = "optional" | "required"
+export type SampleImageSource = "generated" | "uploaded"
+export type SampleImageTask = {
+  role: string
+  status: "queued" | "in_progress" | "ready" | "failed"
+  source: SampleImageSource
+  asset_id?: string | null
+  error?: string | null
+}
+export type SampleImageError = { role: string; reason: string }
 export type SpeechLine = { speaker: "hero"; text: string }
 export type SkeletonItem = { key: string; fact: string; physical?: string; max_chars?: number }
 export type SpeechWindow = { from_sec: number; to_sec: number; speaker: string; chars?: number }
@@ -59,6 +68,8 @@ export interface Whitebox extends Job {
 
 export interface Sample extends Job {
   sample_id: string
+  image_sources?: Record<string, SampleImageSource>
+  image_error?: SampleImageError
   transcript?: string | null
   transcription_error?: string | null
   dialogue_matches?: boolean | null
@@ -116,17 +127,20 @@ export interface Draft extends DraftSummary {
   tags: string[]
   whitebox?: Whitebox | null
   samples: Sample[]
+  sample_images?: Record<string, SampleImageTask[]>
   active?: {
     action: ActionName
     request_id: string
     sample_id?: string | null
     job_id?: string
     status?: string
-    accepted_hero?: boolean
+    image_tasks?: SampleImageTask[]
+    can_abandon?: boolean
   } | null
   edition_id?: string | null
   can_submit?: boolean
   step_error?: string | null
+  step_image_error?: (SampleImageError & { sample_id: string }) | null
   rejection_reason?: string | null
 }
 

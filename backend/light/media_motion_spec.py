@@ -18,6 +18,7 @@ ObjectKey = Annotated[str, Field(
 )]
 DirectionText = Annotated[str, Field(min_length=1, max_length=7000), AfterValidator(_portable)]
 SkeletonKey = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z][a-zA-Z0-9_]*$")]
+SampleImageRole = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")]
 
 
 class _Spec(BaseModel):
@@ -92,6 +93,9 @@ class Sample(_Spec):
     # Older experiments may be useful previews without modeling a complete adaptation.
     preview_only: bool = Field(default=False, exclude_if=lambda value: not value)
     workshop_review: WorkshopSampleReview | None = Field(default=None, exclude_if=lambda value: value is None)
+    workshop_image_sources: dict[SampleImageRole, Literal["generated", "uploaded"]] = Field(
+        default_factory=dict, max_length=12, exclude_if=lambda value: not value,
+    )
 
 
 class Source(_Spec):
@@ -140,7 +144,7 @@ class MotionSpec(_Spec):
         public = self.model_dump(mode="json", exclude_none=True, exclude={
             "source": True,
             "segments": {"__all__": {"whitebox_key"}},
-            "samples": {"__all__": {"output_key", "preview_only", "workshop_review"}},
+            "samples": {"__all__": {"output_key", "preview_only", "workshop_review", "workshop_image_sources"}},
         })
         public["samples"] = [example for sample, example in zip(self.samples, public["samples"], strict=True)
                              if not sample.preview_only]

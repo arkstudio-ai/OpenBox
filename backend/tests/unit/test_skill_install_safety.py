@@ -563,6 +563,56 @@ async def test_an_upload_waits_for_a_git_install_of_the_same_skill(server, tmp_p
     assert [path.name for path in skills.iterdir()] == ["dup"]
 
 
+async def _until_logged(log: Path, line: str) -> None:
+    import asyncio
+
+    for _ in range(500):
+        if log.exists() and line in log.read_text().split():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"{line!r} was never logged")
+
+
+@pytest.mark.asyncio
+async def test_an_uninstall_waits_for_the_install_of_the_same_skill(server, tmp_path, monkeypatch):
+    """The uninstall deleted the directory install.sh was running in, and the install failed."""
+    import asyncio
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    install = asyncio.create_task(
+        server["install_skill"](server["InstallSkillRequest"](url="https://example.invalid/dup.git")))
+    await _until_logged(log, "install")  # install.sh is running
+
+    removed = await asyncio.wait_for(server["uninstall_skill"]("dup"), timeout=20)
+    installed = await install
+
+    assert installed["name"] == "dup" and "cloned" in installed["install_log"]
+    assert removed["ok"]
+    assert not list(server["_test_skills_dir"].iterdir())
+
+
+@pytest.mark.asyncio
+async def test_a_create_waits_for_a_clone_of_the_same_skill(server, tmp_path, monkeypatch):
+    """The create published under the name a clone was about to replace, and the clone discarded it."""
+    import asyncio
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    install = asyncio.create_task(
+        server["install_skill"](server["InstallSkillRequest"](url="https://example.invalid/dup.git")))
+    await _until_logged(log, "clone")  # the clone is running
+
+    with pytest.raises(HTTPException) as refused:
+        await asyncio.wait_for(server["create_skill"](
+            server["CreateSkillRequest"](name="dup", skill_md=_skill_md("dup"))), timeout=20)
+    installed = await install
+
+    assert refused.value.status_code == 409
+    assert "cloned" in installed["install_log"]
+    assert (server["_test_skills_dir"] / "dup" / "version.txt").read_text() == "cloned\n"
+
+
 def _running(pid: int) -> bool:
     try:
         os.kill(pid, 0)

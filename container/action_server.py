@@ -1845,7 +1845,9 @@ _SKILL_UNRAR_TIMEOUT = 30
 #: One lock per skill directory name. Both install routes hold it from the
 #: clone or extraction through the swap, install.sh and the read-back, so a
 #: retry or a double click waits for the install already running instead of
-#: replacing the directory it is still writing or setting up.
+#: replacing the directory it is still writing or setting up. /skills/create
+#: and uninstall hold it too: neither publishes under, nor deletes, a name an
+#: install is still working on.
 _skill_install_locks: dict[str, asyncio.Lock] = {}
 
 
@@ -1858,8 +1860,6 @@ def _skill_staging(skill_name: str) -> Path:
 
     The caller holds the skill's install lock, so an older staging directory of
     this name was left by an Action Server that stopped mid-install, and goes.
-    (/skills/create stages under the same names but never awaits while one
-    exists.)
     """
     leftover = _re.compile(rf"\.{_re.escape(skill_name)}\.[0-9a-f]{{12}}\.incoming")
     for entry in SKILLS_DIR.iterdir():
@@ -2605,15 +2605,21 @@ async def create_skill(req: CreateSkillRequest):
         raise HTTPException(status_code=400, detail="Skill package is too large")
 
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    async with _skill_install_lock(skill_name):
+        return _publish_created_skill(skill_name, req.skill_md, validated_files)
+
+
+def _publish_created_skill(skill_name: str, skill_md: str, files: list[tuple[PurePosixPath, str]]) -> dict:
+    """Publish a validated package as a new skill; the caller holds the skill's install lock."""
     target = SKILLS_DIR / skill_name
     if target.exists() or target.is_symlink():
         raise HTTPException(status_code=409, detail=f"Skill '{skill_name}' already exists")
 
-    staging = SKILLS_DIR / f".{skill_name}.{secrets.token_hex(6)}.incoming"
+    staging = _skill_staging(skill_name)
     try:
         staging.mkdir(mode=0o700)
-        (staging / "SKILL.md").write_text(req.skill_md, encoding="utf-8")
-        for relative, content in validated_files:
+        (staging / "SKILL.md").write_text(skill_md, encoding="utf-8")
+        for relative, content in files:
             destination = staging.joinpath(*relative.parts)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(content, encoding="utf-8")
@@ -2979,18 +2985,20 @@ async def uninstall_skill(name: str):
 
     # Direct match by directory name in user skills. The name is joined onto
     # SKILLS_DIR and handed to rmtree, so it has to be checked first.
+    # An install of the same directory in flight finishes first.
     name = _safe_skill_name(name)
-    target = SKILLS_DIR / name
-    if target.exists() and not target.is_symlink():
-        shutil.rmtree(target)
-        # Also remove any symlinks that pointed into this directory
-        _cleanup_broken_symlinks()
-        return {"ok": True, "message": f"Skill '{name}' uninstalled"}
+    async with _skill_install_lock(name):
+        target = SKILLS_DIR / name
+        if target.exists() and not target.is_symlink():
+            shutil.rmtree(target)
+            # Also remove any symlinks that pointed into this directory
+            _cleanup_broken_symlinks()
+            return {"ok": True, "message": f"Skill '{name}' uninstalled"}
 
-    # If it's a symlink (alias), remove the symlink
-    if target.is_symlink():
-        target.unlink()
-        return {"ok": True, "message": f"Skill alias '{name}' removed"}
+        # If it's a symlink (alias), remove the symlink
+        if target.is_symlink():
+            target.unlink()
+            return {"ok": True, "message": f"Skill alias '{name}' removed"}
 
     # Search by skill name (from frontmatter) in user skills only
     user_skills = _scan_skills_in_dir(SKILLS_DIR, source="container")
@@ -2998,11 +3006,12 @@ async def uninstall_skill(name: str):
         if skill["name"] == name:
             install_dir = skill.get("install_dir")
             if install_dir:
-                t = SKILLS_DIR / install_dir
-                if t.exists():
-                    shutil.rmtree(t)
-                    _cleanup_broken_symlinks()
-                    return {"ok": True, "message": f"Skill '{name}' uninstalled"}
+                async with _skill_install_lock(install_dir):
+                    t = SKILLS_DIR / install_dir
+                    if t.exists():
+                        shutil.rmtree(t)
+                        _cleanup_broken_symlinks()
+                        return {"ok": True, "message": f"Skill '{name}' uninstalled"}
     raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
 
 

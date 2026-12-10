@@ -285,7 +285,7 @@
       "blockRulesAdapt": "商家可以怎么改",
       "blockRulesAdaptHint": "创作方向、行业示例，以及需要商家提供哪些图。",
       "blockRulesFixed": "固定不变",
-      "blockRulesFixedHint": "动作与运镜来自白模，一般不用改。",
+      "blockRulesFixedHint": "动作与运镜来自白模，可以不填。",
       "blockSampleWrite": "写什么",
       "blockSampleWriteHint": "立意、提示词、每条要点怎么落地、台词。",
       "blockSampleImages": "用什么图",

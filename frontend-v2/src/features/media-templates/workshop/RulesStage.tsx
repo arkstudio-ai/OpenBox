@@ -487,7 +487,6 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                     name={t("actionDescription")}
                     value={rules.action}
                     onChange={(action) => change({ action })}
-                    required
                     rows={3}
                   />
                   {showDetails && (

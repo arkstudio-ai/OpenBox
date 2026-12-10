@@ -108,13 +108,17 @@ FILL = {
     "rules": (
         'Fill the adaptation rules for the chosen angle. JSON: {"core":"...","points":["..."],'
         '"directions":[{"name":"...","example":"..."}],"industry_examples":[{"name":"...","example":"..."}]}. '
-        "core: one or two sentences, the relationship and payoff every adaptation must keep. "
-        "points: three to six things every adaptation must keep, each one short sentence about what is seen "
-        "(who does what, with what kind of object, in what order); keep the observed motion and camera, "
-        "do not invent actions the motion description lacks. "
-        "directions: three or four ways a merchant could vary the story, name of at most 8 characters plus a "
-        "one-sentence example. industry_examples: one per listed industry, name is exactly the listed "
-        "industry label, example is one sentence; empty when no industries are listed."
+        "Keep everything brief. The whitebox already fixes the motion, blocking, camera, cuts and timing, so "
+        "never restate or describe them, and never invent scenes, props, lighting or plot. "
+        "core: ONE short sentence (at most about 30 Chinese characters / 20 English words): what this "
+        "template is for and the one thing every adaptation keeps. A template may have no story at all; then "
+        "say plainly what it shows. "
+        "points: two or three, never more. Each is a short phrase (at most about 20 Chinese characters) "
+        "naming something a merchant must not change that the whitebox alone cannot guarantee, such as who "
+        "the figures are to each other, what the held object stands for, or what the ending has to show. "
+        "directions: two or three, name of at most 6 characters plus an example of a few words, not a "
+        "sentence. industry_examples: one per listed industry, name is exactly the listed industry label, "
+        "example is a few words; empty when no industries are listed."
     ),
     "sample": (
         'Write one sample for the chosen idea. JSON: {"idea":"...","mapping":{"<key>":"..."},"prompt":"..."}. '

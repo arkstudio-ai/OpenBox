@@ -285,7 +285,7 @@
       "blockRulesAdapt": "What merchants can change",
       "blockRulesAdaptHint": "Creative directions, industry examples, and which images a merchant must provide.",
       "blockRulesFixed": "Fixed",
-      "blockRulesFixedHint": "Motion and camera come from the whitebox and rarely need editing.",
+      "blockRulesFixedHint": "Motion and camera come from the whitebox; you can leave this blank.",
       "blockSampleWrite": "What to write",
       "blockSampleWriteHint": "Idea, prompt, how each key point lands, and the lines.",
       "blockSampleImages": "Which images",

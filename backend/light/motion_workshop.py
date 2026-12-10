@@ -58,8 +58,13 @@ class CreateDraft(WorkshopFields):
     title: Title
 
 
+# What a published template says when the author leaves the motion description blank.
+ACTION_FROM_WHITEBOX = "动作、走位和运镜以白模为准。"
+
+
 class Rules(WorkshopFields):
-    action: str = Field(min_length=1, max_length=7000)
+    # Optional: the whitebox already fixes the motion, so the text is only a note.
+    action: str = Field(default="", max_length=7000)
     speech: list[SpeechWindow] = Field(default_factory=list, max_length=32)
     skeleton: list[SkeletonItem] = Field(min_length=1, max_length=64)
     core: str = Field(min_length=1, max_length=7000)
@@ -370,7 +375,7 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
         **values,
         "handheld_shape": data.get("handheld_shape"),
         "segments": [{"whitebox_key": keys["whitebox"], "duration_sec": data["duration_sec"],
-                      "aspect_ratio": data["aspect_ratio"], "action": rules.action,
+                      "aspect_ratio": data["aspect_ratio"], "action": rules.action or ACTION_FROM_WHITEBOX,
                       "speech": [row.model_dump() for row in rules.speech]}],
         "samples": [{"output_key": keys["samples"][plan.id], "prompt": plan.prompt, "mapping": plan.mapping,
                      "model": METASO_MODEL} for plan in plans],

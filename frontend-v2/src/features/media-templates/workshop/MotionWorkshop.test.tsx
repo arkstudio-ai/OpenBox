@@ -428,8 +428,11 @@ describe("Motion workshop", () => {
     const secondTab = mount()
     await advanceTime(10)
     for (let tick = 0; tick < 4; tick++) await advanceTime(5_010)
-    for (const view of [reloaded, secondTab]) {
-      const page = within(view.container)
+    expect(reloaded.container).not.toBe(secondTab.container)
+    const dialogs = screen.getAllByRole("dialog")
+    expect(dialogs).toHaveLength(2)
+    for (const dialog of dialogs) {
+      const page = within(dialog)
       expect(page.getByRole("button", { name: "Transcribe and check dialogue" })).toBeVisible()
       const sources = within(page.getByLabelText("Sample image sources"))
       expect(sources.getAllByText("Generated automatically")).toHaveLength(2)

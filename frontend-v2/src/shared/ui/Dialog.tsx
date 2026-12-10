@@ -8,12 +8,16 @@ interface DialogProps {
   children: ReactNode
   wide?: boolean
   label?: string
+  /** Replaces the default size, padding and scrolling of the card. */
+  panelClassName?: string
+  /** Long forms: only an explicit control closes the dialog, never Escape or the scrim. */
+  explicitClose?: boolean
 }
 
 /** Design-language modal shell: dim scrim + 400px rounded card.
  *  Focus moves in on open (to a `data-autofocus` field when there is one),
  *  stays inside while open, and goes back to whatever opened it on close. */
-export function Dialog({ open, onClose, children, wide, label }: DialogProps) {
+export function Dialog({ open, onClose, children, wide, label, panelClassName, explicitClose }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null)
   // Parents often pass a fresh onClose on every render; that must not re-run
   // the open effect and pull focus away from a field someone is typing in.
@@ -32,8 +36,9 @@ export function Dialog({ open, onClose, children, wide, label }: DialogProps) {
       field.setSelectionRange(field.value.length, field.value.length)
     const onKey = (e: KeyboardEvent) => {
       if (!release.isTop()) return
-      if (e.key === "Escape") close.current()
-      else if (e.key === "Tab" && panel.current) keepFocusInside(e, panel.current)
+      if (e.key === "Escape") {
+        if (!explicitClose) close.current()
+      } else if (e.key === "Tab" && panel.current) keepFocusInside(e, panel.current)
     }
     window.addEventListener("keydown", onKey)
     return () => {
@@ -41,19 +46,21 @@ export function Dialog({ open, onClose, children, wide, label }: DialogProps) {
       release()
       if (opener?.isConnected) opener.focus()
     }
-  }, [open])
+  }, [open, explicitClose])
 
   if (!open) return null
   return createPortal(
     <div
       className="bg-n900/30 fixed inset-0 z-50 flex items-center justify-center"
-      onClick={onClose}
+      onClick={explicitClose ? undefined : onClose}
       role="presentation"
     >
       <div
         ref={panel}
         tabIndex={-1}
-        className={`flex ${wide ? "w-180" : "w-100"} border-hair bg-card shadow-pop max-h-[90dvh] max-w-[calc(100vw-2rem)] flex-col gap-2.5 overflow-y-auto rounded-2xl border p-5 outline-none sm:p-6.5`}
+        className={`border-hair bg-card shadow-pop flex max-w-[calc(100vw-2rem)] flex-col rounded-2xl border outline-none ${
+          panelClassName ?? `${wide ? "w-180" : "w-100"} max-h-[90dvh] gap-2.5 overflow-y-auto p-5 sm:p-6.5`
+        }`}
         role="dialog"
         aria-modal="true"
         aria-label={label}

@@ -706,29 +706,45 @@ async def test_a_call_past_the_old_duration_caps_keeps_its_socket_until_hangup(h
 
 async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_billed(http, providers, app,
                                                                                  monkeypatch):
-    """No time quota: the call may spend the balance; reaching it says goodbye and ends as ``quota``."""
+    """No time quota: the call may spend the balance down to what its last words cost, then says goodbye and ends
+    as ``quota``, paid from the balance (review 8 V3: a call admitted on 0.0003 credits ended at -8.76)."""
     from decimal import Decimal
     from sqlalchemy import select
+    from billing.denomination import video_ratio
     from db.base import get_db_session
-    from db.models.billing import UsageEvent
+    from db.models.billing import CreditBalance, UsageEvent
+    from voice.meter import CallMeter, call_prices
 
     monkeypatch.setenv("BILLING_MODE", "enforce")
     client = TestClient(app)
     headers = await account(http)
-    await set_balance(await workspace_of(http, headers), "0.0003")  # less than the greeting costs
+    workspace_id = await workspace_of(http, headers)
+    # Less than the greeting and the goodbye cost: refused before anything is dialled.
+    await set_balance(workspace_id, "0.0003")
+    made = len(providers.made)
     with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
-        call_id = socket.receive_json()["call_id"]
+        assert socket.receive()["code"] == 4029
+    assert len(providers.made) == made
+    # Just enough for them: after the greeting only the tail is left, so the call says goodbye at once.
+    tail = CallMeter(call_prices(AUDIO_MODEL).rates).tail_yuan() * video_ratio()
+    await set_balance(workspace_id, tail)
+    with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        ready = socket.receive_json()
         heard = read_until(socket, lambda item: item["type"] == "ended")
+    assert ready["model"] == AUDIO_MODEL
     limit = next(item for item in heard if isinstance(item, dict) and item["type"] == "limit")
     assert limit["reason"] == "credits"
     assert heard[-1]["reason"] == "quota"
     goodbye = providers.made[-1].response_purposes()[-1][1]
     assert "积分用完了" in goodbye
     async with get_db_session() as db:
-        [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
+        [event] = (await db.scalars(select(UsageEvent).where(
+            UsageEvent.idempotency_key == f"voice:{ready['call_id']}"))).all()
+        balance = (await db.get(CreditBalance, (workspace_id, "video"))).balance
     assert (event.kind, event.status, event.session_title) == ("voice_call", "charged", "语音通话")
     # Credits are stored in the event's own denomination (credits_per_cny per yuan).
     assert event.credits == Decimal(heard[-1]["cost"]["total_yuan"]) * event.credits_per_cny > 0
+    assert balance == tail - event.credits >= 0  # the greeting and the goodbye fit in what was there
 
 
 async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(http, providers, app, monkeypatch):
@@ -739,11 +755,13 @@ async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(
     from db.base import get_db_session
     from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
     from db.models.voice import VoiceCall
+    from voice.meter import CallMeter, call_prices
 
     monkeypatch.setenv("BILLING_MODE", "enforce")
     headers = await account(http)
     workspace_id = await workspace_of(http, headers)
-    window = media.VOICE_HOLD_YUAN * video_ratio()
+    # Its greeting and goodbye, and a window of talk.
+    window = (CallMeter(call_prices(AUDIO_MODEL).rates).tail_yuan() + media.VOICE_HOLD_YUAN) * video_ratio()
     await set_balance(workspace_id, window + 100)
     with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         call_id = socket.receive_json()["call_id"]
@@ -765,6 +783,57 @@ async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(
         assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
         assert await media.workspace_in_flight(db, workspace_id) == 0
         assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == window + 100 - event.credits
+
+
+async def test_a_hang_up_whose_bill_fails_is_billed_once_by_the_stale_call_sweep(http, providers, app, monkeypatch):
+    """Review 8 V4: hang-up ended the call, then billed it apart; a failed bill was only logged, never retried."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from sqlalchemy import update
+    from billing import media
+    from billing.denomination import video_ratio
+    from db.base import get_db_session
+    from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
+    from db.models.voice import VoiceCall
+    from kernel_plugins import production_extensions
+    from voice import calls
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    original, failed = media.settle_locked, []
+
+    async def fails_once(*args, **kwargs):
+        if not failed:
+            failed.append(kwargs["key"])
+            raise ConnectionError("the database went away")
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(media, "settle_locked", fails_once)
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    await set_balance(workspace_id, 100)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        socket.send_json({"type": "stop"})
+        ended = read_until(socket, lambda item: item["type"] == "ended")[-1]
+    assert failed == [f"voice:{call_id}"] and Decimal(ended["cost"]["total_yuan"]) > 0
+    # Nothing of the hang-up committed: the call is still active with its final usage and its reservation.
+    async with get_db_session() as db:
+        row = await db.get(VoiceCall, call_id)
+        assert (row.status, row.estimated_yuan) == ("active", ended["cost"]["total_yuan"])
+        assert await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}")) is None
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is not None
+        await db.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
+            started_at=datetime.now(timezone.utc) - timedelta(seconds=calls.STALE_SECONDS + row.duration_seconds + 5)))
+
+    [sweep] = [hook for hook in production_extensions().recovery_hooks if hook.name == "billing.voice_calls"]
+    assert await sweep.recover() == 1
+    assert await sweep.recover() == 0
+    async with get_db_session() as db:
+        [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
+        assert event.status == "charged" and event.credits == Decimal(ended["cost"]["total_yuan"]) * video_ratio()
+        assert (await db.get(VoiceCall, call_id)).status == "failed"
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == 100 - event.credits
 
 
 async def test_a_live_call_writes_what_it_has_used_for_the_stale_call_sweep(http, providers, app, monkeypatch):
@@ -879,6 +948,68 @@ async def test_a_task_report_finished_during_the_call_is_told_unasked(http, prov
         assert "<audio>" in kinds(told)  # said, unasked
         socket.send_json({"type": "stop"})
         read_until(socket, lambda item: item["type"] == "ended")
+
+
+@pytest.mark.parametrize("entry", ["switch", "tool"])
+async def test_a_room_reply_that_settles_right_after_entering_is_told(http, providers, app, entry):
+    """Review 8 V2: the room's first look takes every settled reply as already there, and nothing made that look
+    on entering; with the 15 s fallback scan, the first look came after a reply settling a moment later."""
+    from agent import inbox
+    from agent.driver import reserve_run
+    from assistant.commands import accept_task_command
+    from db.base import get_db_session
+    from db.models.session import Session
+    from models.message import TextPart
+    from session.session import create_assistant_message, save_part, update_message_info
+    from tests.support.voice_fakes import done, started, tool_call
+    reply = "第二镜已经换成夜景，成片两分钟后出。"
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    async with get_db_session() as db:
+        main = await db.scalar(select(Session).where(Session.workspace_id == workspace_id,
+                                                     Session.kind == "assistant"))
+    task = await accept_task_command(user_id=main.user_id, workspace_id=main.workspace_id, main_id=main.id,
+                                     project_id=main.project_id, idempotency_key=f"room-{entry}",
+                                     prompt="第二镜换成夜景", title="艾薇兰调研")
+    # The helper is at work on it before the call; the call enters its room by the task card's switch or by voice.
+    lease = await reserve_run(task["execution_session_id"], main.user_id)
+    batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        socket.receive_json()
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        heard_greeting()
+        provider = providers.made[-1]
+        if entry == "switch":
+            socket.send_json({"type": "room", "task_id": task["task_id"]})
+        else:
+            for attempt in range(3):
+                # The first reply after the call read the task is superseded and asked again; the model calls again.
+                call = f"enter-room-{attempt}"
+                provider.push(started(call), tool_call(call, name="room_enter", response_id=call,
+                                                       arguments=json.dumps({"task_id": task["task_id"]})), done(call))
+                assert wait_until(lambda: any(output[1] == call for output in provider.commands("output")))
+                if next(output[2] for output in provider.commands("output") if output[1] == call)["status"] == "ok":
+                    break
+                time.sleep(0.5)
+        entered = read_until(socket, lambda item: item["type"] == "focus" and item["bound"])
+        assert entered[-1]["type"] == "focus", provider.commands("output")
+        time.sleep(0.5)
+        # Its reply lands a moment later.
+        fence = (lease.session_id, lease.run_id, lease.generation)
+        message = await create_assistant_message(lease.session_id, batch.messages[0].id, model_id="test/model",
+                                                 agent="build", user_id=main.user_id, run_fence=fence)
+        await save_part(TextPart(session_id=lease.session_id, message_id=message.id, text=reply),
+                        user_id=main.user_id, is_new=True, run_fence=fence)
+        message.finish = "stop"
+        await update_message_info(message, user_id=main.user_id, run_fence=fence)
+        await inbox.settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
+        await lease.release(session_status="idle")
+        # Told as the room's own reply (a note, then a reply). The settled task also reaches the call's shared
+        # context, but that only goes into the instructions and is not read out.
+        told = wait_until(lambda: any(reply in text for _, text in provider.commands("note")), timeout=20)
+        socket.send_json({"type": "stop"})
+        read_until(socket, lambda item: item["type"] == "ended")
+    assert told, provider.commands("note")
 
 
 async def test_user_switches_models_restores_voices_and_keeps_a_live_call_unchanged(http, providers, app, monkeypatch):

@@ -113,3 +113,19 @@ def test_classic_audio_voice_missing_audio_usage_keeps_text_and_estimates_only_a
     meter.settle("classic", "completed", usage)
     assert meter.snapshot()["provisional_yuan"] == "0.000000"
     assert meter.snapshot()["settled_rounds"] == 1
+
+
+def test_the_credit_tail_is_two_replies_priced_like_the_latest_one():
+    """Review 8 V3: the reply in progress and the goodbye are billed after the call is told to stop for credits."""
+    meter = CallMeter()
+    # Before anything was said: the greeting and the goodbye, each the reply budget at the call's prices.
+    # 12000*1.5 + 0*6 + 150*4.5 + 187.5*12 = 18000 + 675 + 2250 = 20925 per million
+    assert meter.reply_yuan() == Decimal("0.020925") and meter.tail_yuan() == Decimal("0.04185")
+    # A short reply never lowers it; a long call's reply reads its whole context, and the next one will too.
+    meter.start("r1")
+    meter.settle("r1", "completed", USAGE)
+    assert meter.reply_yuan() == Decimal("0.020925") + 35 * Decimal(6) / 1_000_000
+    meter.start("r2")
+    meter.settle("r2", "completed", {**USAGE, "input_tokens_details": {"text_tokens": 60_000, "audio_tokens": 900}})
+    # 60000*1.5 + 900*6 + 150*4.5 + 187.5*12 = 90000 + 5400 + 675 + 2250 = 98325 per million
+    assert meter.tail_yuan() == 2 * Decimal("0.098325")

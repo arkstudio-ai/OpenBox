@@ -39,6 +39,11 @@ PRICE_URL = _DEFAULT.source
 AUDIO_TOKENS_PER_SECOND = Decimal("12.5")
 OUTPUT_BYTES_PER_SECOND = 24000 * 2
 MILLION = Decimal(1_000_000)
+#: One reply before its usage is known, by modality, for the call's credit tail (``CallMeter.tail_yuan``).
+#: Input: the session prompt and the tool definitions, about 6k and 4k tokens for an empty profile (counted
+#: with cl100k on 2026-12-10), rounded up for the user's facts. Output: fifteen seconds of speech and its words.
+REPLY_BUDGET = {"input_text": Decimal(12_000), "input_audio": Decimal(0), "output_text": Decimal(150),
+                "output_audio": 15 * AUDIO_TOKENS_PER_SECOND}
 
 
 def money(value: Decimal) -> str:
@@ -119,6 +124,20 @@ class CallMeter:
     def finish(self):
         self.final = True
         self.abandon()
+
+    def reply_yuan(self) -> Decimal:
+        """What the next reply costs about: the latest reply whose usage arrived, each modality at least
+        ``REPLY_BUDGET``. Every reply's input is the whole conversation so far (voice/upkeep.py), so the latest
+        one is the best guess for the next."""
+        latest = next((row["tokens"] for row in reversed(self.responses.values()) if row["tokens"] is not None), {})
+        return sum((max(budget, Decimal(latest.get(key, 0))) * self.rates[key] for key, budget in REPLY_BUDGET.items()),
+                   Decimal(0)) / MILLION
+
+    def tail_yuan(self) -> Decimal:
+        """What the call still costs once it is told to stop for credits (billing.media.CallCredit): the reply in
+        progress, which the provider finishes despite a cancel, and the goodbye. Before the call: the greeting
+        and the goodbye."""
+        return 2 * self.reply_yuan()
 
     def snapshot(self) -> dict:
         tokens = {key: 0 for key in MODALITIES}

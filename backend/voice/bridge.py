@@ -71,7 +71,7 @@ class Bridge(MemoryContextMixin, FreshnessMixin, PlaybackMixin, TurnsMixin):
                  keepalive_after: float | None = None, reply_gap: float | None = None, unified: bool = False,
                  context_sink=None, context_reader=None, line_sink=None,
                  prepare_memory=None, refresh_memory=None, prewarm_memory=None, focus=None, focus_task=None,
-                 room_progress=None):
+                 room_progress=None, room_changed=None):
         self.provider, self.link, self.lang = provider, link, lang
         self.unified = unified
         self.shared_context = ""
@@ -126,6 +126,7 @@ class Bridge(MemoryContextMixin, FreshnessMixin, PlaybackMixin, TurnsMixin):
         self._partials: dict[str, str] = {}      # reply item → its transcript so far, shown live on the client
         self.focus_task: dict | None = dict(focus_task) if focus_task else None  # the task this call is about (events.focus)
         self.room: dict | None = None    # the task room this call is inside (voice/room.py), else the global layer
+        self.room_changed = room_changed  # wakes the call's room watcher (voice/room.py RoomWatcher)
         self.room_progress = room_progress  # voice/progress.py RoomProgress: what the focus task's room is doing
         self._room_progress_seen = (-1, "")  # (RoomProgress.version, phrase) last put into instructions and told
         self._keepalive_at: float | None = None
@@ -499,8 +500,13 @@ class Bridge(MemoryContextMixin, FreshnessMixin, PlaybackMixin, TurnsMixin):
         await self._sync_instructions()
 
     async def enter_room(self, room: dict) -> None:
-        """Bind the call to one task's room: handovers go there, its replies come back here (voice/room.py)."""
+        """Bind the call to one task's room: handovers go there, its replies come back here (voice/room.py).
+
+        The room watcher looks at once: its first look takes the replies already there as heard, so it must
+        come before one settling a moment from now, not at the next fallback scan."""
         self.room = {key: room.get(key) for key in ("task_id", "title", "session_id")}
+        if self.room_changed is not None:
+            self.room_changed()
         self.set_focus_task(dict(self.room))
         self.emit(events.focus(self._focus_with_progress(), bound=True))
         log.info("voice room entered call=%s task=%s", self.call_id, self.room["task_id"])

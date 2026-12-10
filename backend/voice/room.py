@@ -84,7 +84,8 @@ class RoomWatcher:
     """Replies landing in the bound room's conversation, told to the user directly.
 
     ``room`` returns the call's current binding or None. The first look at a room only learns what is
-    already there; from then on each settled run with a reply is one ``RoomReply``."""
+    already there, so entering wakes it at once (``Bridge.enter_room``); from then on each settled run with a
+    reply is one ``RoomReply``."""
 
     def __init__(self, *, user_id: str, workspace_id: str, call_id: str, room, lang: str = "zh"):
         self.user_id, self.workspace_id, self.call_id, self.room, self.lang = user_id, workspace_id, call_id, room, lang

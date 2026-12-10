@@ -602,9 +602,10 @@ async def _drop_hold(db, key: str) -> None:
     await db.execute(delete(ImageChargeReservation).where(ImageChargeReservation.key == key))
 
 
-#: What a live voice call reserves at a time, in CNY like its meter: several
-#: minutes of the dearer realtime model. Before the call has spent its
-#: reservation it reserves the next window, as far as the workspace's room goes.
+#: What a live voice call reserves at a time past its tail, in CNY like its
+#: meter: several minutes of the dearer realtime model. Before the call has
+#: spent its reservation it reserves the next window, as far as the
+#: workspace's room goes.
 VOICE_HOLD_YUAN = Decimal("1")
 #: After a top-up the room could not fill, ask again no sooner than this.
 VOICE_TOP_UP_RETRY_SECONDS = 30.0
@@ -622,6 +623,11 @@ class CallCredit:
     ``limit`` None: nothing is reserved and nothing ends the call for credits
     (shadow or off, or a creative team). Otherwise ``hold`` is the
     reservation every other admission of the workspace counts in flight.
+
+    Every check takes the call's ``tail`` (``voice.meter.CallMeter.tail_yuan``):
+    what it still costs once told to stop, the reply in progress and the
+    goodbye. The reservation keeps the tail covered, so the call stops while
+    its last words are still paid for.
     """
     workspace_id: str
     user_id: str
@@ -631,12 +637,16 @@ class CallCredit:
     limit: Decimal | None = None
     retry_at: float = 0.0
 
-    def exhausted(self, spent: Decimal) -> bool:
-        return self.limit is not None and spent >= self.limit
+    def exhausted(self, spent: Decimal, tail: Decimal) -> bool:
+        """Only the tail is left of what the call reserved."""
+        return self.limit is not None and self.limit - spent < tail
 
-    def due(self, spent: Decimal, now: float) -> bool:
-        """Less than half a window left, and not just refused by the room."""
-        return self.limit is not None and self.limit - spent < VOICE_HOLD_YUAN / 2 and now >= self.retry_at
+    def due(self, spent: Decimal, tail: Decimal, now: float) -> bool:
+        """Less than half a window left past the tail, and not just refused by the room."""
+        return self.limit is not None and self._short(spent, tail) and now >= self.retry_at
+
+    def _short(self, spent: Decimal, tail: Decimal) -> bool:
+        return self.limit - spent - tail < VOICE_HOLD_YUAN / 2
 
     def _row(self, amount: Decimal, now: datetime):
         ratio = video_ratio()
@@ -644,8 +654,9 @@ class CallCredit:
                          session_id=self.session_id, now=now,
                          price=MediaQuote(self.model, "voice_call", 0, amount * ratio, {"credits_per_cny": str(ratio)}))
 
-    async def top_up(self, spent: Decimal, now: float) -> None:
-        """Reserve up to a window past ``spent`` out of what the rest of the workspace leaves; never shrinks.
+    async def top_up(self, spent: Decimal, tail: Decimal, now: float) -> None:
+        """Reserve up to a window past ``spent`` and the tail out of what the rest of the workspace leaves;
+        never shrinks.
 
         Each top-up re-admits the reservation, so a call longer than
         ``HOLD_WINDOW`` keeps it counted (and a row recovery already
@@ -661,7 +672,7 @@ class CallCredit:
                 room = await _room_locked(db, account, exclude_hold=self.hold.key)
                 if room is not None:
                     balance, others = room
-                    target = max(self.limit, min(spent + VOICE_HOLD_YUAN, (balance - others) / video_ratio()))
+                    target = max(self.limit, min(spent + tail + VOICE_HOLD_YUAN, (balance - others) / video_ratio()))
                 if target > self.limit:
                     fresh = self._row(target, datetime.now(timezone.utc))
                     row = await db.get(ImageChargeReservation, self.hold.key)
@@ -673,7 +684,7 @@ class CallCredit:
             self.limit = target  # committed
         except Exception:
             log.warning("Voice call top-up deferred key=%s", self.hold.key, exc_info=True)
-        if self.limit - spent < VOICE_HOLD_YUAN / 2:
+        if self._short(spent, tail):
             self.retry_at = now + VOICE_TOP_UP_RETRY_SECONDS
 
     async def release(self) -> None:
@@ -686,12 +697,15 @@ async def admit_voice_call(workspace_id: str, *, user_id: str, session_id: str, 
     """Admit a call: its row and its first reservation in one transaction, under the balance lock.
 
     ``open_call(db)`` writes the call row and returns its id. In enforce mode
-    the call is refused when nothing is left after what the workspace has in
-    flight; otherwise it reserves up to ``VOICE_HOLD_YUAN`` of what is.
+    the call is refused unless what the workspace has left after what it has
+    in flight pays for the greeting and the goodbye, which are billed whatever
+    happens next (the meter's tail before the call); otherwise it reserves up
+    to that tail and ``VOICE_HOLD_YUAN`` of what is left.
     """
     from contextlib import nullcontext
 
     from db.base import get_db_session
+    from voice.meter import CallMeter, call_prices
 
     credit = CallCredit(workspace_id, user_id, session_id, model)
     enforce = billing_mode() == "enforce"
@@ -701,9 +715,10 @@ async def admit_voice_call(workspace_id: str, *, user_id: str, session_id: str, 
             room = await _room_locked(db, await lock_balance(db, workspace_id))
         if room is not None:
             balance, in_flight = room
-            if balance <= 0 or balance <= in_flight:
+            available, tail = (balance - in_flight) / video_ratio(), CallMeter(call_prices(model).rates).tail_yuan()
+            if balance <= 0 or available < tail:
                 raise BillingError("INSUFFICIENT_CREDITS", "积分不足，请先充值后继续")
-            credit.limit = min((balance - in_flight) / video_ratio(), VOICE_HOLD_YUAN)
+            credit.limit = min(available, tail + VOICE_HOLD_YUAN)
         call_id = await open_call(db)
         if credit.limit is not None:
             credit.hold = Hold(voice_hold_key(call_id))

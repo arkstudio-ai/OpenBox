@@ -379,4 +379,26 @@ describe("Workshop review and existing results", () => {
       hero_image_id: null,
     })
   })
+
+  it("lets a template list its own reference pictures: none, or several", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const fresh = { ...draft, sample_plans: [], samples: [] }
+    mount(<RulesStage draft={fresh} busy={false} commit={vi.fn()} current save={save} run={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Remove reference picture 1" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remove reference picture 1" }))
+    expect(screen.getByText(/No reference pictures/)).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Add a reference picture" }))
+    fireEvent.click(screen.getByRole("button", { name: "Add a reference picture" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Name of reference picture 1" }), {
+      target: { value: "Pursuer" },
+    })
+    fireEvent.change(screen.getByRole("textbox", { name: "Name of reference picture 2" }), {
+      target: { value: "Second drink" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }))
+    expect(save.mock.lastCall?.[0].rules).toMatchObject({
+      needs: { image_1: "optional", image_2: "optional" },
+      need_names: { image_1: "Pursuer", image_2: "Second drink" },
+    })
+  })
 })

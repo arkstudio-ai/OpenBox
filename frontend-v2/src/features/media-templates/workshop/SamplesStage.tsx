@@ -30,7 +30,22 @@ import {
   type UploadAsset,
 } from "./api"
 
-const sampleImageRoles = ["hero_image", "product_image"] as const
+const builtInImages = ["hero_image", "product_image"]
+
+/** How one of the template's pictures is filled in this sample, wherever the plan keeps it. */
+function planImage(plan: SamplePlan, role: string): { mode: SampleImageMode; asset?: string | null } {
+  if (role === "hero_image" || role === "product_image") {
+    const asset = plan[`${role}_id`]
+    return { mode: plan[`${role}_mode`] ?? (asset ? "upload" : "generate"), asset }
+  }
+  const image = plan.extra_images?.[role]
+  return { mode: image?.mode ?? "generate", asset: image?.asset_id }
+}
+
+function withPlanImage(plan: SamplePlan, role: string, asset: string | null, mode: SampleImageMode) {
+  if (builtInImages.includes(role)) return { [`${role}_id`]: asset, [`${role}_mode`]: mode }
+  return { extra_images: { ...plan.extra_images, [role]: { mode, asset_id: asset } } }
+}
 
 function newPlan(): SamplePlan {
   return { id: crypto.randomUUID(), idea: "", prompt: "", mapping: {}, spoken_lines: [], no_speech: false }
@@ -182,19 +197,22 @@ function SampleEditor({
       </Block>
       <div className="grid min-w-0 content-start gap-4">
         <Block title={t("blockSampleImages")} hint={t("blockSampleImagesHint")}>
+          {!Object.keys(rules?.needs ?? {}).length && (
+            <p className="text-n600 text-sm">{t("sampleNoImages")}</p>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
-            {sampleImageRoles.map((role) => {
-              const field = `${role}_id` as const
+            {Object.keys(rules?.needs ?? {}).map((role) => {
+              const chosen = planImage(plan, role)
               return (
                 <ImageReference
                   key={role}
-                  name={sampleImageRole(t, role)}
-                  value={plan[field]}
-                  mode={plan[`${role}_mode`] ?? (plan[field] ? "upload" : "generate")}
+                  name={sampleImageRole(t, role, rules?.need_names)}
+                  value={chosen.asset}
+                  mode={chosen.mode}
                   cached={images?.find((image) => image.role === role)}
                   upload={upload}
                   disabled={disabled}
-                  update={(assetId, mode) => update({ [field]: assetId, [`${role}_mode`]: mode })}
+                  update={(assetId, mode) => update(withPlanImage(plan, role, assetId, mode))}
                 />
               )
             })}

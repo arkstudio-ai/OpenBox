@@ -17,7 +17,6 @@ from db.models.session import Session
 from db.models.user import User
 from db.models.workspace import Workspace, WorkspaceMember
 from light import media_templates, motion_recommend
-from light.media_motion_spec import ImageNeeds
 from light.mode import LightError
 from scripts import import_motion_template as importer
 
@@ -223,7 +222,7 @@ async def test_motion_recommendation_filters_then_ranks_industry_and_topic(impor
         for slug, scope, tags, requirement in experiments:
             entry = manifest.model_copy(update={"slug": slug, "tags": tags})
             motion, media = importer._bind_media(entry, root)
-            motion = motion.model_copy(update={"scope": scope, "needs": ImageNeeds(hero_image=requirement)})
+            motion = motion.model_copy(update={"scope": scope, "needs": {"hero_image": requirement, "product_image": "optional"}})
             edition, _ = await importer.import_template(db, store, entry, motion, media)
             ids[slug] = edition.id
 

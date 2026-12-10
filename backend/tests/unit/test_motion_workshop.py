@@ -362,7 +362,7 @@ async def _sample_draft(client, scenario, monkeypatch, **plan_fields):
     draft = await act(client, draft, "review_whitebox", approved=True)
     plan = {"id": "take", "idea": "夜市灯笼", "prompt": "Silent take.", "mapping": {"carried": "灯笼"},
             "no_speech": True, **plan_fields}
-    draft = await patch(client, draft, rules={**RULES, "needs": {"product_image": "required"}}, sample_plans=[plan])
+    draft = await patch(client, draft, rules={**RULES, "needs": {"hero_image": "optional", "product_image": "required"}}, sample_plans=[plan])
     return draft, session, video
 
 
@@ -485,6 +485,31 @@ async def test_sample_images_can_be_left_to_the_video_model(client, scenario, mo
     draft = await patch(client, draft, sample_plans=[{**plan, "hero_image_mode": "upload"}])
     await act(client, draft, "start_sample", sample_id="take", expected=422)
     submit.assert_not_awaited()
+
+
+async def test_template_names_its_own_reference_pictures(client, scenario, monkeypatch):
+    draft, session, video = await _sample_draft(client, scenario, monkeypatch)
+    submit = _image_provider(monkeypatch, AsyncMock())
+    chaser, drink = [await asset(scenario, session, "image/png") for _ in range(2)]
+    slots = {"needs": {"chaser": "optional", "drink_a": "required", "drink_b": "optional"},
+             "need_names": {"chaser": "追的人", "drink_a": "第一款饮品", "drink_b": "第二款饮品"}}
+    unnamed = await client.patch(f"{BASE}/{draft['id']}", json={
+        "revision": draft["revision"], "rules": {**RULES, "needs": {"chaser": "optional"}}})
+    assert unnamed.status_code == 422
+    plan = {**draft["sample_plans"][0], "extra_images": {
+        "chaser": {"mode": "upload", "asset_id": chaser}, "drink_a": {"mode": "upload", "asset_id": drink},
+        "drink_b": {"mode": "model"}}}
+    draft = await patch(client, draft, rules={**RULES, **slots}, sample_plans=[plan])
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    submit.assert_not_awaited()
+    sent = video.await_args.args[6]
+    assert list(sent) == ["chaser", "drink_a", "drink_b"] and sent["chaser"]["name"] == "追的人"
+    assert [image.get("asset_id") for image in sent.values()] == [chaser, drink, None]
+    assert draft["samples"][0]["image_sources"] == {"chaser": "uploaded", "drink_a": "uploaded"}
+
+    draft = await patch(client, draft, rules={**RULES, "needs": {}}, sample_plans=[draft["sample_plans"][0]])
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    assert video.await_args.args[6] == {} and draft["samples"][0]["image_sources"] == {}
 
 
 @pytest.mark.parametrize("exit_action", ["cancel", "abandon_unknown", "second_tab"])

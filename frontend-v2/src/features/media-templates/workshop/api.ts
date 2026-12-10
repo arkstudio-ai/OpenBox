@@ -17,6 +17,7 @@ export type SampleImageTask = {
   source: SampleImageSource
   asset_id?: string | null
   error?: string | null
+  name?: string
 }
 export type SampleImageError = { role: string; reason: string }
 export type SpeechLine = { speaker: "hero"; text: string }
@@ -31,7 +32,10 @@ export interface Rules {
   directions: Direction[]
   scope: string
   industry_hints: Record<string, string>
-  needs: { hero_image: ImageNeed; product_image: ImageNeed }
+  /** The template's reference pictures, in order: none, one or several. */
+  needs: Record<string, ImageNeed>
+  /** What the author calls each picture; the two built-in ones need no name. */
+  need_names?: Record<string, string>
 }
 
 export interface SamplePlan {
@@ -45,6 +49,8 @@ export interface SamplePlan {
   product_image_id?: string | null
   hero_image_mode?: SampleImageMode
   product_image_mode?: SampleImageMode
+  /** Pictures for the template's own slots, keyed by slot. */
+  extra_images?: Record<string, { mode: SampleImageMode; asset_id?: string | null }>
   resolution?: Resolution
 }
 

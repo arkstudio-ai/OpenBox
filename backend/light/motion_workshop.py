@@ -20,7 +20,8 @@ from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition, MediaTemplateReview
 from db.models.motion_workshop import MotionWorkshop
 from db.models.session import Session
-from light.media_motion_spec import Direction, HandheldShape, ImageNeeds, MotionSpec, SkeletonItem, SpeechWindow
+from light.media_motion_spec import (LEGACY_IMAGE_KEYS, Direction, HandheldShape, ImageNames, ImageNeeds, MotionSpec,
+                                     SampleImageRole, SkeletonItem, SpeechWindow, check_image_names, default_needs)
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
@@ -40,7 +41,7 @@ IMAGE_POLL_LEASE_SECONDS = 60
 IMAGE_POLL_TIMEOUT_SECONDS = 45
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
-AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs"}
+AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
 WHITEBOX_PROMPT = (
     "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
     "保留道具形状和街道结构。把人物全部换成无五官、无服装细节的纯白关节人偶，"
@@ -65,12 +66,26 @@ class Rules(WorkshopFields):
     directions: list[Direction] = Field(default_factory=list, max_length=32)
     scope: str = Field(default="general", max_length=32, pattern=r"^[a-z][a-z0-9_]*$")
     industry_hints: dict[str, str] = Field(default_factory=dict, max_length=32)
-    needs: ImageNeeds = Field(default_factory=ImageNeeds)
+    needs: ImageNeeds = Field(default_factory=default_needs)
+    need_names: ImageNames = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def named_pictures(self):
+        check_image_names(self.needs, self.need_names)
+        return self
 
 
 class Spoken(WorkshopFields):
     speaker: Literal["hero"]
     text: str = Field(min_length=1, max_length=500)
+
+
+ImageMode = Literal["upload", "generate", "model"]
+
+
+class PlanImage(WorkshopFields):
+    mode: ImageMode = "generate"
+    asset_id: AssetId | None = None
 
 
 class SamplePlan(WorkshopFields):
@@ -84,8 +99,15 @@ class SamplePlan(WorkshopFields):
     product_image_id: AssetId | None = None
     # Where each picture comes from: the author's upload, one the workshop generates,
     # or none at all, leaving the video model to cast it from the prompt and the whitebox.
-    hero_image_mode: Literal["upload", "generate", "model"] = "generate"
-    product_image_mode: Literal["upload", "generate", "model"] = "generate"
+    hero_image_mode: ImageMode = "generate"
+    product_image_mode: ImageMode = "generate"
+    # Pictures for the template's own slots beyond the two legacy ones, keyed by slot.
+    extra_images: dict[SampleImageRole, PlanImage] = Field(default_factory=dict, max_length=8)
+
+    def image(self, key: str) -> PlanImage:
+        if key in LEGACY_IMAGE_KEYS:
+            return PlanImage(mode=getattr(self, f"{key}_mode"), asset_id=getattr(self, f"{key}_id"))
+        return self.extra_images.get(key) or PlanImage()
     resolution: Literal["480p", "768p", "1080p", "2k"] = "768p"
 
     @model_validator(mode="after")
@@ -231,13 +253,12 @@ async def _show(db, row) -> dict:
     active = data.get("active")
     sample_images = {}
     if data.get("generated_sample_images"):
-        from light.motion_workshop_media import SAMPLE_IMAGE_ROLES
-
         for plan in data.get("sample_plans", []):
             ready = _cached_images(data, plan)
             if ready:
+                parsed = _parse(SamplePlan, plan)
                 sample_images[plan["id"]] = [_image_view(role, image) for role, image in ready.items()
-                                            if role in SAMPLE_IMAGE_ROLES and not plan.get(SAMPLE_IMAGE_ROLES[role].field)]
+                                            if not parsed.image(role).asset_id]
 
     return {
         **{key: value for key, value in data.items() if key not in {
@@ -471,7 +492,7 @@ def _cached_images(data, plan) -> dict:
 
 
 def _image_view(role, image) -> dict:
-    return {"role": role, **{key: image[key] for key in ("status", "source", "asset_id", "error") if key in image}}
+    return {"role": role, **{key: image[key] for key in ("status", "source", "asset_id", "error", "name") if key in image}}
 
 
 def _seconds_since(instant: str | None) -> float:
@@ -557,11 +578,14 @@ async def _prepare_sample_images(db, row, data, operation):
     cached = _cached_images(data, plan_data)
     generated = _generated_image_ids(data)
     image_tasks = {}
-    for key, role in media.SAMPLE_IMAGE_ROLES.items():
-        mode = getattr(plan, f"{key}_mode")
+    rules = data.get("rules") or {}
+    names = rules.get("need_names") or {}
+    for key in rules.get("needs", default_needs()):
+        chosen = plan.image(key)
+        mode = chosen.mode
         if mode == "model":
             image_tasks[key] = {"status": "ready", "source": "none"}
-        elif asset_id := getattr(plan, role.field):
+        elif asset_id := chosen.asset_id:
             image_tasks[key] = {"status": "ready", "asset_id": asset_id,
                                 "source": "generated" if asset_id in generated else "uploaded"}
         elif mode == "upload":
@@ -573,6 +597,7 @@ async def _prepare_sample_images(db, row, data, operation):
             image_tasks[key] = dict(cached[key]) if asset else {"status": "queued", "source": "generated"}
         else:
             image_tasks[key] = {"status": "queued", "source": "generated"}
+    image_tasks = {key: {**task, "name": names[key]} if key in names else task for key, task in image_tasks.items()}
     operation = {**operation, "status": "preparing_images", "image_tasks": image_tasks,
                  "image_context": _image_context(data, plan_data)}
     await media.validate_sample(await _ctx(db, row), *_video_sample_args(data, plan, operation),
@@ -665,7 +690,7 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
         # retire the attempt even while a query or image download is in flight.
         try:
             if start:
-                image_prompt = f"{media.SAMPLE_IMAGE_ROLES[role].generation_prompt}\n{prompt}"
+                image_prompt = f"{media.image_role(role, task.get('name')).generation_prompt}\n{prompt}"
                 result = await images.start_image(ctx, image_prompt, role_key, record_receipt)
             else:
                 async with asyncio.timeout(IMAGE_POLL_TIMEOUT_SECONDS):
@@ -729,10 +754,10 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
             plan = _plan(data, sample_id)
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
                                               no_speech=plan.no_speech, resolution=plan.resolution)
-        if name == "start_sample" and operation.get("image_tasks"):
+        if name == "start_sample" and "image_tasks" in operation:
             tasks = operation["image_tasks"]
-            result = {**result, **{media.SAMPLE_IMAGE_ROLES[role].field: task.get("asset_id")
-                                   for role, task in tasks.items() if role in media.SAMPLE_IMAGE_ROLES},
+            result = {**result, **{f"{role}_id": tasks.get(role, {}).get("asset_id") for role in LEGACY_IMAGE_KEYS},
+                      "images": {role: task["asset_id"] for role, task in tasks.items() if task.get("asset_id")},
                       "image_sources": {role: task["source"] for role, task in tasks.items() if task.get("asset_id")}}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
             result = {**result, "facts": await media.inspect_whitebox(ctx, result["asset_id"],

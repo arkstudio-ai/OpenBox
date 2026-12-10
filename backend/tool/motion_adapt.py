@@ -42,6 +42,10 @@ class Args(BaseModel):
     no_speech: bool = False
     hero_image_id: AssetID | None = None
     product_image_id: AssetID | None = None
+    images: dict[str, AssetID] = Field(
+        default_factory=dict, max_length=8,
+        description="Reference pictures for the template's other picture slots, keyed by the slot key listed in "
+                    "the template's needs. Leave a slot out and the video model casts it from the prompt.")
 
     @model_validator(mode="after")
     def validate_action(self):
@@ -62,7 +66,7 @@ def _display_credits(credits: str) -> str:
     return value.rstrip("0").rstrip(".") if "." in value else value
 
 
-async def _image_summary(ctx, lang: str | None, image_roles: dict[str, str]) -> str:
+async def _image_summary(ctx, lang: str | None, image_roles: dict[str, str], names: dict[str, str]) -> str:
     if not image_roles:
         return ""
     from assets.service import owned_ready_query
@@ -75,7 +79,7 @@ async def _image_summary(ctx, lang: str | None, image_roles: dict[str, str]) -> 
         ))
         filenames = {asset.id: _text(asset.name) for asset in rows}
     labels = _IMAGE_LABELS.get(lang, _IMAGE_LABELS["zh-CN"])
-    return "\n\n" + "\n".join(f"- {labels[role]} · {filenames.get(asset, asset)}"
+    return "\n\n" + "\n".join(f"- {_text(names.get(role) or labels.get(role) or role)} · {filenames.get(asset, asset)}"
                               for role, asset in image_roles.items())
 
 
@@ -166,7 +170,8 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
             segment = edition["motion_spec"]["segments"][0]
             whitebox_id = await motion_render.ensure_whitebox(ctx, edition)
             image_roles = {role: asset for role, asset in (("hero_image", args.hero_image_id),
-                                                          ("product_image", args.product_image_id)) if asset}
+                                                          ("product_image", args.product_image_id),
+                                                          *args.images.items()) if asset}
             request = MotionTake(
                 action="validate", prompt=args.prompt, model=model, resolution=resolution,
                 duration=segment["duration_sec"], ratio=segment["aspect_ratio"], generate_audio=True, shot=1,
@@ -192,7 +197,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
         lines = "\n".join(f"{i}. {_text(line.text)}" for i, line in enumerate(request.spoken_lines, 1)) or silent
         # Display all amounts and creative essentials as question text for Apps
         # that only understand the standard question/card protocol.
-        images = await _image_summary(ctx, lang, request.motion_image_roles)
+        images = await _image_summary(ctx, lang, request.motion_image_roles, edition["motion_spec"].get("need_names") or {})
         question = (f"{_text(current['idea'])}{images}\n\n**{mapping_title}**\n\n{mapping_text}\n\n"
                     f"**{lines_title}**\n\n{lines}\n\n**{price} {_display_credits(credits)}**")
         await ask_card(ctx, kind=CONFIRM_KIND, header=confirm_title, question=question,

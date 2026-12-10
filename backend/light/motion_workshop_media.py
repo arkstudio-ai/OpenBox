@@ -20,7 +20,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light.media_motion_spec import MotionSpec
+from light.media_motion_spec import MAX_REFERENCE_IMAGES, MotionSpec
 from light.mode import LightError
 from light.motion_render import FAILURE_MESSAGES, MotionSpokenLine, validate_parameters
 from tool.tool import ToolContext, ToolResult
@@ -58,6 +58,18 @@ SAMPLE_IMAGE_ROLES = {
         "是虚构商品或主要道具的参考，保留该物件的外形与功能。",
     ),
 }
+
+
+def image_role(key: str, name: str | None = None) -> SampleImageRole:
+    """The wording for one of a template's picture slots; the author's own slots go by their name."""
+    if key in SAMPLE_IMAGE_ROLES and not name:
+        return SAMPLE_IMAGE_ROLES[key]
+    name = name or key
+    return SampleImageRole(
+        f"{key}_id",
+        f"为下方虚构短片设计一张「{name}」的参考图。只画这一个对象，清楚完整，背景干净，没有文字。",
+        f"是「{name}」的参考，只取其外形；出现的位置、动作和构图以参考视频为准。",
+    )
 
 
 def owns_key(session_id: str | None, key: str | None) -> bool:
@@ -101,7 +113,7 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
     else:
         model, channel = METASO_MODEL, "jusuanhub"
         valid = (key.startswith(prefix + "sample:") and args.generate_audio is True and args.resolution in LIMITS[METASO_MODEL]
-                 and 0 <= len(roles) - 1 <= len(SAMPLE_IMAGE_ROLES)
+                 and 0 <= len(roles) - 1 <= MAX_REFERENCE_IMAGES
                  and roles == ["reference_video", *(["reference_image"] * (len(roles) - 1))])
     if (not valid or args.model != model or args.watermark is not False
             or not 4 <= (args.duration or 0) <= 15 or args.ratio not in RATIOS):
@@ -366,17 +378,20 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
     await _generated_whitebox(ctx, whitebox_asset_id)
     await _require_no_unresolved_take(ctx, _key(ctx, "sample", request_key))
     take = spec.segments[0]
-    if image_inputs.keys() != SAMPLE_IMAGE_ROLES.keys():
-        raise LightError("MOTION_WORKSHOP_ASSET", "请为样片准备各角色的参考图。", 422)
+    if len(image_inputs) > MAX_REFERENCE_IMAGES:
+        raise LightError("MOTION_WORKSHOP_ASSET", f"一条样片最多带 {MAX_REFERENCE_IMAGES} 张参考图。", 422)
     image_ids = [image["asset_id"] for image in image_inputs.values() if image.get("asset_id")]
     if len(image_ids) != len(set(image_ids)):
-        raise LightError("MOTION_WORKSHOP_ASSET", "请分别提供主角图和商品图。", 422)
+        raise LightError("MOTION_WORKSHOP_ASSET", "每个参考图位请用不同的图片。", 422)
     for image in image_ids:
         await _asset(ctx, image, "image")
     # A role left to the video model sends no picture, so later pictures move up.
-    sent = [key for key in SAMPLE_IMAGE_ROLES if image_inputs[key]["source"] != "none"]
-    descriptions = [f"<Picture {index}> {SAMPLE_IMAGE_ROLES[key].video_description}"
-                    for index, key in enumerate(sent, start=1) if image_inputs[key]["source"] == "generated"]
+    sent = [key for key, image in image_inputs.items() if image["source"] != "none"]
+    # An uploaded hero or product picture is introduced by the author's own prompt, as before.
+    # A slot the author named is always introduced, or the model cannot tell the pictures apart.
+    descriptions = [f"<Picture {index}> {image_role(key, image_inputs[key].get('name')).video_description}"
+                    for index, key in enumerate(sent, start=1)
+                    if image_inputs[key]["source"] == "generated" or key not in SAMPLE_IMAGE_ROLES]
     prompt = "\n".join([*descriptions, prompt])
     if len(prompt) > 7000:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)
@@ -410,12 +425,12 @@ async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpe
         raise LightError("MOTION_WORKSHOP_ASSET", "请等待样片参考图全部就绪。", 409)
     take = spec.segments[0]
     refs = [VideoInputRef(asset_id=whitebox_asset_id, role="reference_video")]
-    refs.extend(VideoInputRef(asset_id=image_inputs[role]["asset_id"], role="reference_image")
-                for role in SAMPLE_IMAGE_ROLES if image_inputs[role].get("asset_id"))
+    refs.extend(VideoInputRef(asset_id=image["asset_id"], role="reference_image")
+                for image in image_inputs.values() if image.get("asset_id"))
     result = await _submit(ctx, WorkshopTake(action="submit", idempotency_key=_key(ctx, "sample", request_key), prompt=prompt,
         model=METASO_MODEL, resolution=resolution, ratio=take.aspect_ratio, duration=take.duration_sec,
         generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs))
-    return {**result, **{role.field: image_inputs[key].get("asset_id") for key, role in SAMPLE_IMAGE_ROLES.items()},
+    return {**result, **{role.field: image_inputs.get(key, {}).get("asset_id") for key, role in SAMPLE_IMAGE_ROLES.items()},
             "image_sources": {key: source["source"] for key, source in image_inputs.items() if source.get("asset_id")},
             "prompt": prompt}
 

@@ -17,6 +17,56 @@ export interface StageProps {
   commit: (save: Commit | null) => void
   /** Whether this step is the one on screen. */
   current: boolean
+  /** A save is on its way to the server. */
+  saving?: boolean
+  /** The action on its way to the server, so its own button can say so. */
+  running?: Action | null
+}
+
+/** Whether the action being sent is this one (and, where given, for this sample or this verdict). */
+export function doing(running: Action | null | undefined, name: Action["action"], also: object = {}) {
+  if (running?.action !== name) return false
+  const sent = running as unknown as Record<string, unknown>
+  return Object.entries(also).every(([key, value]) => sent[key] === value)
+}
+
+const spin =
+  "inline-block size-3.5 shrink-0 animate-spin-arc rounded-full border-2 border-current border-t-transparent"
+
+/** A button's label while its request is out: a spinner, and what is happening where the label alone would not say. */
+export function Busy({
+  on,
+  text,
+  children,
+}: {
+  on: boolean | undefined
+  text?: string
+  children: ReactNode
+}) {
+  if (!on) return <>{children}</>
+  return (
+    <>
+      <span className={spin} aria-hidden="true" />
+      {text ?? children}
+    </>
+  )
+}
+
+/** A wait of more than a moment: what is being waited for, and for how long so far. */
+export function Waiting({ text }: { text: string }) {
+  const t = useWorkshopText()
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return (
+    <p role="status" className="text-n700 flex flex-wrap items-center gap-2 text-sm">
+      <span className={`${spin} text-a700`} aria-hidden="true" />
+      {text}
+      <span className="text-n600 text-xs">{t("waitElapsed", { seconds })}</span>
+    </p>
+  )
 }
 
 export type Commit = () => Promise<boolean> | boolean

@@ -346,11 +346,12 @@ async def _call(websocket, access, config, workspace_id, main_id, lock):
         while True:
             await asyncio.sleep(1)
             now = time.monotonic()
-            # Calls have no duration cap; only the available credits can end one here.
-            spent = Decimal(bridge.meter.snapshot()["total_yuan"])
-            if credit.due(spent, now):
-                await _complete(credit.top_up(spent, now))
-            if credit.exhausted(spent):
+            # Calls have no duration cap; only the available credits can end one here, while what is left of
+            # them still pays for the reply in progress and the goodbye (the tail).
+            spent, tail = Decimal(bridge.meter.snapshot()["total_yuan"]), bridge.meter.tail_yuan()
+            if credit.due(spent, tail, now):
+                await _complete(credit.top_up(spent, tail, now))
+            if credit.exhausted(spent, tail):
                 await bridge.begin_limit("credits", now - started)
                 with suppress(TimeoutError):
                     await asyncio.wait_for(bridge.limit_done.wait(), LIMIT_WAIT_SECONDS)

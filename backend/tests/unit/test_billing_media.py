@@ -366,7 +366,10 @@ async def test_a_call_may_spend_the_balance_only_in_enforce(monkeypatch):
         await admit(wid)  # the free allowance does not cover a deep debt
     assert info.value.code == "INSUFFICIENT_CREDITS"
     job, asset, rich = await _fixtures(balance=Decimal("5"))
-    assert (await admit(rich)).limit == media.VOICE_HOLD_YUAN  # one window at a time, topped up as it talks
+    # Its greeting and goodbye (at the default model's prices: "m" has none) and one window at a time,
+    # topped up as it talks.
+    from voice.meter import CallMeter
+    assert (await admit(rich)).limit == CallMeter().tail_yuan() + media.VOICE_HOLD_YUAN
 
 
 async def test_ambiguous_legacy_image_debit_is_not_charged_twice(monkeypatch):

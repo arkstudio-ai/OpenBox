@@ -706,29 +706,45 @@ async def test_a_call_past_the_old_duration_caps_keeps_its_socket_until_hangup(h
 
 async def test_a_call_ends_with_a_goodbye_when_its_credits_are_spent_and_is_billed(http, providers, app,
                                                                                  monkeypatch):
-    """No time quota: the call may spend the balance; reaching it says goodbye and ends as ``quota``."""
+    """No time quota: the call may spend the balance down to what its last words cost, then says goodbye and ends
+    as ``quota``, paid from the balance (review 8 V3: a call admitted on 0.0003 credits ended at -8.76)."""
     from decimal import Decimal
     from sqlalchemy import select
+    from billing.denomination import video_ratio
     from db.base import get_db_session
-    from db.models.billing import UsageEvent
+    from db.models.billing import CreditBalance, UsageEvent
+    from voice.meter import CallMeter, call_prices
 
     monkeypatch.setenv("BILLING_MODE", "enforce")
     client = TestClient(app)
     headers = await account(http)
-    await set_balance(await workspace_of(http, headers), "0.0003")  # less than the greeting costs
+    workspace_id = await workspace_of(http, headers)
+    # Less than the greeting and the goodbye cost: refused before anything is dialled.
+    await set_balance(workspace_id, "0.0003")
+    made = len(providers.made)
     with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
-        call_id = socket.receive_json()["call_id"]
+        assert socket.receive()["code"] == 4029
+    assert len(providers.made) == made
+    # Just enough for them: after the greeting only the tail is left, so the call says goodbye at once.
+    tail = CallMeter(call_prices(AUDIO_MODEL).rates).tail_yuan() * video_ratio()
+    await set_balance(workspace_id, tail)
+    with client.websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        ready = socket.receive_json()
         heard = read_until(socket, lambda item: item["type"] == "ended")
+    assert ready["model"] == AUDIO_MODEL
     limit = next(item for item in heard if isinstance(item, dict) and item["type"] == "limit")
     assert limit["reason"] == "credits"
     assert heard[-1]["reason"] == "quota"
     goodbye = providers.made[-1].response_purposes()[-1][1]
     assert "积分用完了" in goodbye
     async with get_db_session() as db:
-        [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
+        [event] = (await db.scalars(select(UsageEvent).where(
+            UsageEvent.idempotency_key == f"voice:{ready['call_id']}"))).all()
+        balance = (await db.get(CreditBalance, (workspace_id, "video"))).balance
     assert (event.kind, event.status, event.session_title) == ("voice_call", "charged", "语音通话")
     # Credits are stored in the event's own denomination (credits_per_cny per yuan).
     assert event.credits == Decimal(heard[-1]["cost"]["total_yuan"]) * event.credits_per_cny > 0
+    assert balance == tail - event.credits >= 0  # the greeting and the goodbye fit in what was there
 
 
 async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(http, providers, app, monkeypatch):
@@ -739,11 +755,13 @@ async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(
     from db.base import get_db_session
     from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
     from db.models.voice import VoiceCall
+    from voice.meter import CallMeter, call_prices
 
     monkeypatch.setenv("BILLING_MODE", "enforce")
     headers = await account(http)
     workspace_id = await workspace_of(http, headers)
-    window = media.VOICE_HOLD_YUAN * video_ratio()
+    # Its greeting and goodbye, and a window of talk.
+    window = (CallMeter(call_prices(AUDIO_MODEL).rates).tail_yuan() + media.VOICE_HOLD_YUAN) * video_ratio()
     await set_balance(workspace_id, window + 100)
     with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         call_id = socket.receive_json()["call_id"]

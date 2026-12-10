@@ -1,5 +1,5 @@
 import { matchPath } from "react-router"
-import { paths } from "@/shared/router/paths"
+import { paths, routePatterns } from "@/shared/router/paths"
 
 /** Pages under /app that are not a conversation. Everything else is the chat
  *  surface — a session or the new-chat greeting. */
@@ -12,6 +12,7 @@ export type StandalonePage =
   | "resources"
   | "authCenter"
   | "skills"
+  | "mediaWorkshop"
   | "wiki"
   | "memory"
   | "memoryDebug"
@@ -28,6 +29,7 @@ const PAGES: ReadonlyArray<readonly [StandalonePage, string]> = [
   ["resources", paths.resources()],
   ["authCenter", paths.authCenter],
   ["skills", paths.skills],
+  ["mediaWorkshop", `${paths.app}/${routePatterns.mediaWorkshop}`],
   ["memory", paths.memory],
   ["wiki", `${paths.wiki()}/*`],
   ["memoryDebug", `${paths.memoryDebug()}/*`],

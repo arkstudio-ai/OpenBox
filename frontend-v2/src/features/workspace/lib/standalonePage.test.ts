@@ -7,6 +7,7 @@ describe("standalonePage", () => {
     expect(standalonePage("/app/s/abc123")).toBeNull()
     // A session id that contains a page name is still a session.
     expect(standalonePage("/app/s/settings-notes")).toBeNull()
+    expect(standalonePage("/app/s/media-workshop")).toBeNull()
   })
 
   it("matches every centre with and without a sub-route", () => {
@@ -20,6 +21,9 @@ describe("standalonePage", () => {
     expect(standalonePage("/app/resources")).toBe("resources")
     expect(standalonePage("/app/auth-center")).toBe("authCenter")
     expect(standalonePage("/app/skills")).toBe("skills")
+    expect(standalonePage("/app/media-workshop")).toBe("mediaWorkshop")
+    expect(standalonePage("/app/media-workshop/draft-1")).toBe("mediaWorkshop")
+    expect(standalonePage("/app/media-workshop/draft-1/extra")).toBeNull()
     expect(standalonePage("/app/memory")).toBe("memory")
     expect(standalonePage("/app/memory-debug")).toBe("memoryDebug")
     expect(standalonePage("/app/memory-debug/run-1")).toBe("memoryDebug")

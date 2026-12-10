@@ -12,7 +12,11 @@ import { standalonePage, type StandalonePage } from "../lib/standalonePage"
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
-function pageHeading(page: StandalonePage, t: Translate, assistantName: string): { title: string; subtitle: string } {
+function pageHeading(
+  page: StandalonePage,
+  t: Translate,
+  assistantName: string,
+): { title: string; subtitle: string } {
   switch (page) {
     case "assistant":
       return { title: assistantName, subtitle: t("assistantHint") }
@@ -30,6 +34,8 @@ function pageHeading(page: StandalonePage, t: Translate, assistantName: string):
       return { title: t("authCenter"), subtitle: t("authCenterHint") }
     case "skills":
       return { title: t("skillCenter"), subtitle: t("skillCenterHint") }
+    case "mediaWorkshop":
+      return { title: t("mediaTemplates.workshop.title", { ns: "skills" }), subtitle: "" }
     case "wiki":
       return { title: t("wiki"), subtitle: t("wikiHint") }
     case "memory":
@@ -54,18 +60,18 @@ interface Heading {
  *  greeting page is "new chat" plus the project the first message will be
  *  filed under; a session shows its own title and project. */
 export function useTopbarHeading(): Heading {
-  const { t } = useTranslation("workspace")
+  const location = useLocation()
+  const page = standalonePage(location.pathname)
+  const { t } = useTranslation(page === "mediaWorkshop" ? ["workspace", "skills"] : "workspace")
   // Only a chat URL names the viewer's conversation; admin pages reuse the
   // `:sessionId` segment for sessions that belong to other people.
   const sessionId = useMatch(`${paths.app}/${routePatterns.chat}`)?.params.sessionId
-  const location = useLocation()
   const [params] = useSearchParams()
   const sessions = useSessionsQuery()
   const projects = useProjectsQuery()
   const selectedProject = useWorkspaceUi((s) => s.selectedProject)
   const assistantName = useAssistantNames().title
 
-  const page = standalonePage(location.pathname)
   const session = useMemo(
     () => (sessions.data ?? []).find((s) => s.id === sessionId) ?? null,
     [sessions.data, sessionId],

@@ -9,7 +9,7 @@ import { PublishStage } from "./PublishStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
 import { SourceStage } from "./SourceStage"
-import type { Draft, Sample, SamplePlan } from "./api"
+import type { Draft, DraftPatch, Sample, SamplePlan } from "./api"
 
 const plans: SamplePlan[] = [
   {
@@ -91,6 +91,61 @@ afterEach(() => {
 })
 
 describe("Workshop review and existing results", () => {
+  it("adds two details with distinct hidden keys and shows the same details after reloading", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const newDraft = { ...draft, rules: null, sample_plans: [], samples: [] }
+    const props = { busy: false, save, run: vi.fn() }
+    const view = mount(<RulesStage draft={newDraft} {...props} />)
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Action and camera movement" }), {
+      target: { value: "Walk through the market" },
+    })
+    fireEvent.change(screen.getByRole("textbox", { name: "Core story structure" }), {
+      target: { value: "A short trip" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Add a detail" }))
+    const [first, second] = screen.getAllByRole("textbox", { name: /^Detail$/ })
+    fireEvent.change(first, { target: { value: "Keep the camera at eye level" } })
+    fireEvent.change(second, { target: { value: "Set the bag down at the end" } })
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }))
+
+    const savedRules = save.mock.lastCall?.[0].rules
+    expect(savedRules?.skeleton).toEqual([
+      { key: "k1", fact: "Keep the camera at eye level" },
+      { key: "k2", fact: "Set the bag down at the end" },
+    ])
+    view.unmount()
+    mount(<RulesStage draft={{ ...newDraft, rules: savedRules }} {...props} />)
+    expect(screen.getByDisplayValue("Keep the camera at eye level")).toBeVisible()
+    expect(screen.getByDisplayValue("Set the bag down at the end")).toBeVisible()
+    expect(screen.queryByRole("textbox", { name: "Beat key" })).toBeNull()
+    expect(screen.queryByDisplayValue(/^k[12]$/)).toBeNull()
+  })
+
+  it("preserves existing point keys and reserves keys that are still used by sample mappings", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const olderDraft = {
+      ...draft,
+      sample_plans: [{ ...plans[0], mapping: { walk: "Cross the courtyard", k1: "Earlier detail" } }],
+    }
+    mount(<RulesStage draft={olderDraft} busy={false} save={save} run={vi.fn()} />)
+    fireEvent.change(screen.getByRole("textbox", { name: /^Detail$/ }), {
+      target: { value: "Keep walking across the frame" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Add a detail" }))
+    fireEvent.change(screen.getAllByRole("textbox", { name: /^Detail$/ })[1], {
+      target: { value: "Pause at the end" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }))
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
+
+    expect(save.mock.lastCall?.[0].rules?.skeleton).toEqual([
+      { key: "walk", fact: "Keep walking across the frame" },
+      { key: "k2", fact: "Pause at the end" },
+    ])
+    expect(save.mock.lastCall?.[0]).not.toHaveProperty("sample_plans")
+  })
+
   it("keeps two reviewed samples on an equivalent save and confirms before changing rules", () => {
     const save = vi.fn().mockResolvedValue(true)
     mount(<RulesStage draft={draft} busy={false} save={save} run={vi.fn()} />)

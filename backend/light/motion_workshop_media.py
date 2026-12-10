@@ -567,7 +567,7 @@ async def draft_rules(ctx: ToolContext, source_asset_id: str, whitebox_asset_id:
                                    for beat in structure)]).strip()
     core = (analysis.get("hook") or analysis.get("topic") or "").strip()
     if not action or not core:
-        raise LightError("MOTION_WORKSHOP_RULE_DRAFT", "画面分析没有返回可供核对的骨架和戏核。", 409)
+        raise LightError("MOTION_WORKSHOP_RULE_DRAFT", "画面分析没有返回可供核对的要点和戏核。", 409)
     skeleton = [{"key": f"action_{i}", "fact": beat["what"]} for i, beat in enumerate(structure, start=1)][:62]
     if summary:
         skeleton.insert(0, {"key": "camera", "fact": summary})

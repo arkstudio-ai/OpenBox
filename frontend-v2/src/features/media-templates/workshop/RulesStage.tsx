@@ -8,7 +8,7 @@ import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./
 const emptyRules: Rules = {
   action: "",
   speech: [],
-  skeleton: [{ key: "", fact: "" }],
+  skeleton: [],
   core: "",
   directions: [],
   scope: "general",
@@ -18,22 +18,23 @@ const emptyRules: Rules = {
 
 type RowsEditorProps<T> = { value: T[]; change: (value: T[]) => void }
 
-function SkeletonEditor({ value, change }: RowsEditorProps<SkeletonItem>) {
+function nextPointKey(occupied: Iterable<string>) {
+  const keys = new Set(occupied)
+  let index = 1
+  while (keys.has(`k${index}`)) index += 1
+  return `k${index}`
+}
+
+function SkeletonEditor({ value, change, add }: RowsEditorProps<SkeletonItem> & { add: () => void }) {
   const t = useWorkshopText()
   const edit = (index: number, patch: Partial<SkeletonItem>) =>
     change(value.map((row, offset) => (offset === index ? { ...row, ...patch } : row)))
   return (
     <fieldset className="grid gap-3">
       <legend className="text-ink mb-2 font-medium">{t("skeleton")}</legend>
+      <p className="text-n600 text-sm">{t("skeletonHelp")}</p>
       {value.map((row, index) => (
-        <div key={index} className="border-hair grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
-          <TextField
-            name={t("skeletonKey")}
-            value={row.key}
-            onChange={(key) => edit(index, { key })}
-            maxLength={64}
-            required
-          />
+        <div key={row.key} className="border-hair grid gap-2 rounded-lg border p-3 sm:grid-cols-2">
           <TextField
             name={t("skeletonFact")}
             value={row.fact}
@@ -72,7 +73,7 @@ function SkeletonEditor({ value, change }: RowsEditorProps<SkeletonItem>) {
         type="button"
         className={`${button} justify-self-start`}
         disabled={value.length >= 64}
-        onClick={() => change([...value, { key: "", fact: "" }])}
+        onClick={add}
       >
         {t("addSkeleton")}
       </button>
@@ -216,10 +217,10 @@ function normalizedRules(rules: Rules, hints: Direction[]) {
       ...(chars ? { chars } : {}),
     })),
     skeleton: rules.skeleton.map(({ key, fact, physical, max_chars }) => ({
-      key: key.trim(),
+      key,
       fact: fact.trim(),
       ...(physical?.trim() ? { physical: physical.trim() } : {}),
-      ...(key.trim() === "speech" && max_chars ? { max_chars } : {}),
+      ...(key === "speech" && max_chars ? { max_chars } : {}),
     })),
   }
 }
@@ -232,7 +233,13 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
   const t = useWorkshopText()
   const categories = useCategories()
   const industries = categories.data?.industries ?? []
-  const [rules, setRules] = useState(draft.rules ?? emptyRules)
+  const reservedKeys = [
+    ...(draft.rules?.skeleton.map(({ key }) => key) ?? []),
+    ...draft.sample_plans.flatMap(({ mapping }) => Object.keys(mapping)),
+  ]
+  const [rules, setRules] = useState(
+    () => draft.rules ?? { ...emptyRules, skeleton: [{ key: nextPointKey(reservedKeys), fact: "" }] },
+  )
   const [hints, setHints] = useState(() => ruleHints(draft.rules))
   const [showDetails, setShowDetails] = useState(false)
   const [pending, setPending] = useState<{ rules: Rules } | "redraft" | null>(null)
@@ -243,6 +250,14 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
     !draft.rules ||
     JSON.stringify(prepared) !== JSON.stringify(normalizedRules(draft.rules, ruleHints(draft.rules)))
   const change = (patch: Partial<Rules>) => setRules((current) => ({ ...current, ...patch }))
+  const addPoint = () =>
+    setRules((current) => ({
+      ...current,
+      skeleton: [
+        ...current.skeleton,
+        { key: nextPointKey([...reservedKeys, ...current.skeleton.map(({ key }) => key)]), fact: "" },
+      ],
+    }))
   const updateRules = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!editing || !changed) return
@@ -279,7 +294,7 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
             required
             rows={3}
           />
-          <SkeletonEditor value={rules.skeleton} change={(skeleton) => change({ skeleton })} />
+          <SkeletonEditor value={rules.skeleton} change={(skeleton) => change({ skeleton })} add={addPoint} />
           <div className="grid gap-3 sm:grid-cols-3">
             <label className={label}>
               {t("scope")}

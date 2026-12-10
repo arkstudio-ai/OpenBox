@@ -786,7 +786,7 @@ describe("Motion workshop", () => {
     }
 
     await press("Classify and submit")
-    fireEvent.change(screen.getByLabelText("Second-level category"), { target: { value: "story" } })
+    fireEvent.change(screen.getByRole("combobox", { name: /^Type$/ }), { target: { value: "story" } })
     fireEvent.change(screen.getByLabelText(/Topic tags/), { target: { value: "night market, chase" } })
     await press("Save category and tags")
     await press("Submit for review")

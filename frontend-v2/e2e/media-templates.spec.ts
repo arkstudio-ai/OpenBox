@@ -182,7 +182,7 @@ test("template catalogue and private guided publication", async ({ page }, info)
   await expect(page.getByRole("button", { name: "媒体制作技能", exact: true })).toBeVisible()
   await expect(page.getByRole("button", { name: "你拍我剪", exact: true })).toBeVisible()
   await page.getByRole("button", { name: "做海报", exact: true }).click()
-  await page.getByRole("combobox", { name: "二级分类" }).selectOption("opening")
+  await page.getByRole("combobox", { name: "类型", exact: true }).selectOption("opening")
   await expect(page.getByText("公开海报模板", { exact: false })).toBeVisible()
   await page.getByRole("button", { name: "预览样片 公开海报模板" }).click()
   await expect(page.getByRole("dialog")).toBeVisible()
@@ -198,13 +198,14 @@ test("template catalogue and private guided publication", async ({ page }, info)
   await page.getByRole("button", { name: "提交审核" }).click()
   const submit = page.getByRole("dialog", { name: "提交审核" })
   await expect(submit.getByRole("button", { name: "提交审核" })).toBeDisabled()
-  await submit.getByLabel("二级分类").selectOption("opening")
+  await submit.getByRole("combobox", { name: "类型", exact: true }).selectOption("opening")
   await submit.getByRole("checkbox").check()
   await submit.getByRole("button", { name: "提交审核" }).click()
   await expect(page.getByText("待审核", { exact: true })).toBeVisible()
   expect(writes.find((item) => item.path.endsWith("/submit"))?.data).toEqual({
     session_id: "trial",
     scene: "opening",
+    industries: [],
     share_finished_preview: true,
   })
   expect(errors).toEqual([])
@@ -218,7 +219,7 @@ test("author submits an untested draft through the existing review dialog", asyn
   const dialog = page.getByRole("dialog", { name: "提交审核" })
   const submit = dialog.getByRole("button", { name: "提交审核" })
   await expect(dialog.getByText(/可以直接提交/)).toBeVisible()
-  await dialog.getByLabel("二级分类").selectOption("opening")
+  await dialog.getByRole("combobox", { name: "类型", exact: true }).selectOption("opening")
   await expect(submit).toBeDisabled()
   await dialog.getByRole("checkbox").check()
   await submit.click()
@@ -317,13 +318,14 @@ test("admin filters and category management align and wrap with the content pane
   await page.setViewportSize({ width: 1024, height: 768 })
   await setup(page, { reviewer: true })
   const fields = [
-    page.getByRole("combobox", { name: "制作类型", exact: true }),
-    page.getByRole("combobox", { name: "二级分类", exact: true }),
+    page.getByRole("combobox", { name: "功能", exact: true }),
+    page.getByRole("combobox", { name: "类型", exact: true }),
+    page.getByRole("combobox", { name: "行业", exact: true }),
     page.getByRole("combobox", { name: "状态", exact: true }),
     page.getByRole("searchbox", { name: "搜索模板", exact: true }),
     page.getByRole("button", { name: "管理分类", exact: true }),
   ]
-  await expect(fields[4]).toBeVisible()
+  await expect(fields[5]).toBeVisible()
   const boxes = () =>
     Promise.all(
       fields.map(async (field) => {
@@ -337,12 +339,13 @@ test("admin filters and category management align and wrap with the content pane
     expect(box.y).toBeCloseTo(desktop[0].y)
     expect(box.height).toBeCloseTo(desktop[0].height)
   }
-  expect(desktop[3].width).toBeGreaterThan(desktop[0].width)
+  expect(desktop[4].width).toBeGreaterThan(desktop[0].width)
 
   await page.setViewportSize({ width: 660, height: 768 })
   const compact = await boxes()
   expect(compact[0].y).toBeCloseTo(compact[1].y)
   expect(compact[2].y).toBeCloseTo(compact[3].y)
+  expect(compact[4].y).toBeCloseTo(compact[5].y)
   expect(compact[2].y).toBeGreaterThan(compact[0].y)
   expect(compact[4].y).toBeGreaterThan(compact[3].y)
 

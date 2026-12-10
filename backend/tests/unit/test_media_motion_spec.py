@@ -1,0 +1,67 @@
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from light.media_motion_spec import MotionSpec
+from light.media_templates import Draft
+from light.media_video_spec import retime
+
+
+@pytest.fixture
+def motion_data():
+    return {
+        "segments": [{"whitebox_key": "media-templates/motion/seed/whitebox.mp4", "duration_sec": 15,
+                      "aspect_ratio": "16:9", "action": "追赶到街尾", "speech": [
+                          {"from_sec": 3, "to_sec": 12, "speaker": "主角", "chars": 55},
+                      ]}],
+        "skeleton": [{"key": "pursuers", "fact": "一群人追主角"},
+                     {"key": "speech", "fact": "主角独白", "max_chars": 55}],
+        "core": "带着宝贝被一群人追",
+        "samples": [{"output_key": "media-templates/motion/seed/sample.mp4", "model": "Metaso-MiniMax-H3",
+                     "prompt": "店员边跑边喊", "mapping": {"pursuers": "顾客", "speech": "今天最后一杯"}}],
+        "source": {"original_key": "media-templates/motion/seed/source.mp4", "whitebox_prompt": "转白模的原始提示词"},
+    }
+
+
+@pytest.mark.parametrize("change", [
+    lambda data: data["segments"].clear(),
+    lambda data: data["segments"].append(data["segments"][0]),
+    lambda data: data["segments"][0].update(duration_sec=16),
+    lambda data: data["segments"][0].update(duration_sec=3),
+    lambda data: data["segments"][0].update(aspect_ratio="8:1"),
+    lambda data: data["segments"][0]["speech"][0].update(to_sec=16),
+    lambda data: data["segments"][0].update(whitebox_key="assets/merchant/upload.mp4"),
+    lambda data: data["segments"][0].update(whitebox_key="media-templates/motion/../private.mp4"),
+    lambda data: data["skeleton"].clear(),
+    lambda data: data["skeleton"].append(data["skeleton"][0]),
+    lambda data: data["samples"].clear(),
+    lambda data: data["samples"][0].update(model="JusuanHub-MiniMax-H3"),
+    lambda data: data["samples"][0]["mapping"].pop("speech"),
+    lambda data: data["samples"][0].update(output_key=data["source"]["original_key"]),
+    lambda data: data["samples"][0].update(prompt=data["source"]["whitebox_prompt"]),
+])
+def test_motion_spec_rejects_invalid_editions(motion_data, change):
+    change(motion_data)
+    with pytest.raises(ValidationError):
+        MotionSpec.model_validate(motion_data)
+
+
+def test_motion_projection_retains_only_adaptation_data(motion_data):
+    spec = MotionSpec.model_validate(motion_data)
+    public = spec.public_spec()
+    encoded = json.dumps(public, ensure_ascii=False)
+    assert "media-templates/motion/" not in encoded and "转白模的原始提示词" not in encoded
+    assert public["samples"][0] == {
+        "prompt": "店员边跑边喊", "mapping": {"pursuers": "顾客", "speech": "今天最后一杯"}, "model": "Metaso-MiniMax-H3",
+    }
+    video = spec.video_spec()
+    assert video["mode"] == "motion" and video["shot_spans"] == [[0, 15]]
+    assert retime(video, 8) == video
+
+
+def test_motion_cannot_be_authored_as_a_merchant_draft(motion_data):
+    spec = MotionSpec.model_validate(motion_data)
+    with pytest.raises(ValidationError, match="platform-owned reference"):
+        Draft(entry_id="video", asset_id="preview", title="动作参考模板", recipe="adapt the action using the approved materials",
+              video_spec=spec.video_spec())

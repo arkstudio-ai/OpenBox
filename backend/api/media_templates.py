@@ -88,6 +88,12 @@ async def mine(user=Depends(get_current_user)):
     return {"items": await library.mine(*_scope(user))}
 
 
+@author.get("/catalog/{edition_id}")
+async def catalog_detail(edition_id: str, entry_id: EntryId, user=Depends(get_current_user)):
+    _scope(user)
+    return await checked(library.public_detail(entry_id, edition_id))
+
+
 @author.post("/{edition_id}/trial", status_code=201)
 async def start_trial(edition_id: str, user=Depends(get_current_user)):
     return await checked(library.start_trial(*_scope(user), edition_id, user.get("ui_language")))

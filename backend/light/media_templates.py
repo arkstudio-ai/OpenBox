@@ -3,7 +3,7 @@
 import hashlib
 from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import JSON, and_, func, or_, select, type_coerce, update
 
 from assets.service import owned_ready_query
@@ -25,6 +25,7 @@ from db.models.video_job import VideoJob
 from db.models.video_template import VideoTemplateEdition
 from db.models.workspace import Workspace
 from light import examples, media_video_spec, media_workflow, taxonomy, video_templates
+from light.media_motion_spec import MOTION_OWNER_ID, MOTION_WORKSPACE_ID, MotionSpec
 from light.mode import LightError
 from light.production_form import EntryId, RETIRED_VIDEO_TEMPLATES
 
@@ -65,6 +66,13 @@ class Draft(BaseModel):
     workflow_prompts: dict[str, str] | None = Field(default=None, max_length=512)
     revises_edition_id: str | None = Field(default=None, max_length=64)
     _clean = field_validator("title", "recipe")(video_templates._portable)
+
+    @field_validator("video_spec")
+    @classmethod
+    def authored_spec(cls, value):
+        if value is not None and value.mode == "motion":
+            raise ValueError("Motion templates must be imported with a platform-owned reference.")
+        return value
 
     @field_validator("workflow_prompts")
     @classmethod
@@ -112,8 +120,10 @@ async def _require_current_draft(db, edition):
 
 
 def _public_query():
+    platform_motion = and_(Family.owner_id == MOTION_OWNER_ID, Family.workspace_id == MOTION_WORKSPACE_ID,
+                           Family.entry_id == "video", Edition.motion_spec.is_not(None))
     return (_edition().join(User, User.id == Family.owner_id).join(Workspace, Workspace.id == Family.workspace_id)
-            .where(Edition.status == "listed", User.is_active.is_(True), User.is_deleted.is_(False),
+            .where(Edition.status == "listed", or_(User.is_active.is_(True), platform_motion), User.is_deleted.is_(False),
                    Workspace.is_deleted.is_(False), Edition.preview_key.is_not(None)))
 
 
@@ -124,9 +134,21 @@ async def public_edition(db, entry_id, edition_id):
     return result
 
 
+def _motion_spec(edition):
+    if (edition.video_spec or {}).get("mode") != "motion":
+        return None
+    try:
+        return MotionSpec.model_validate(edition.motion_spec)
+    except ValidationError:
+        raise LightError("MEDIA_MOTION_SPEC_INVALID", "该动作参考模板暂不可用，请重新选择模板。", 409) from None
+
+
 async def pin(db, edition, entry_id):
     pinned = {"id": edition.id, "title": edition.title, "version": edition.version, "recipe": edition.recipe}
     if entry_id == "video":
+        if motion := _motion_spec(edition):
+            pinned.update(video_spec=motion.video_spec(), motion_spec=motion.public_spec())
+            return pinned
         spec = edition.video_spec
         if spec is None:
             source = await db.get(FileAsset, edition.source_asset_id)
@@ -146,6 +168,11 @@ async def restore_pin(db, form):
     edition = await db.get(Edition, selected["id"])
     if not edition:
         raise missing()
+    if (edition.video_spec or {}).get("mode") == "motion":
+        fresh = await pin(db, edition, "video")
+        if fresh == selected and not form.get("video_duration"):
+            return form
+        return {**form, "media_template": fresh, "video_duration": 0}
     if prior is None:
         selected = await pin(db, edition, "video")
     elif edition.video_spec and prior != edition.video_spec:
@@ -301,14 +328,20 @@ def _attachment(asset, *, public_key=None, mime=None, name=None):
 
 
 def item(edition, family, *, private=False):
+    tax = taxonomy.taxonomy()
     result = {"id": edition.id, "example_id": edition.id, "family_id": family.id, "entry_id": family.entry_id,
               "title": edition.title, "version": edition.version, "scene": edition.scene,
-              "scene_label": taxonomy.taxonomy().scene_label(family.entry_id, edition.scene),
+              "scene_label": tax.scene_label(family.entry_id, edition.scene),
               "status": edition.status, "source": "creator", "created_at": edition.created_at.isoformat()}
     if private:
         return {**result, "recipe": edition.recipe, "source_session_id": edition.source_session_id}
-    if edition.preview_key:
-        result.update(_attachment(None, public_key=edition.preview_key, mime=edition.preview_mime,
+    preview_key, preview_mime = edition.preview_key, edition.preview_mime
+    if motion := _motion_spec(edition):
+        result.update(mode="motion", scope=motion.scope, scope_label=tax.label(motion.scope),
+                      needs=motion.needs.model_dump(), duration_sec=motion.segments[0].duration_sec)
+        preview_key, preview_mime = motion.samples[0].output_key, "video/mp4"
+    if preview_key:
+        result.update(_attachment(None, public_key=preview_key, mime=preview_mime,
                                   name=edition.title) or {})
     return result
 
@@ -335,13 +368,23 @@ async def catalog(entry_id, scene=None):
         editions = (await db.execute(query.order_by(Edition.created_at.desc()))).all()
         durations = {}
         if entry_id == "video" and editions:
-            asset_ids = [edition.source_asset_id for edition, _ in editions]
-            durations = {asset_id: meta.get("duration_sec") for asset_id, meta in (await db.execute(
-                select(FileAsset.id, FileAsset.meta).where(FileAsset.id.in_(asset_ids))
-            )).all() if isinstance(meta, dict)}
-        created = [{**item(edition, family), **({"duration_sec": seconds}
-                    if isinstance(seconds := (edition.video_spec or {}).get("duration_sec") or durations.get(edition.source_asset_id), (int, float)) and seconds > 0
-                    else {})} for edition, family in editions]
+            asset_ids = [edition.source_asset_id for edition, _ in editions if not (edition.video_spec or {}).get("duration_sec")]
+            if asset_ids:
+                durations = {asset_id: meta.get("duration_sec") for asset_id, meta in (await db.execute(
+                    select(FileAsset.id, FileAsset.meta).where(FileAsset.id.in_(asset_ids))
+                )).all() if isinstance(meta, dict)}
+        created = []
+        for edition, family in editions:
+            try:
+                card = item(edition, family)
+            except LightError as exc:
+                if exc.code != "MEDIA_MOTION_SPEC_INVALID":
+                    raise
+                continue
+            seconds = card.get("duration_sec") or (edition.video_spec or {}).get("duration_sec") or durations.get(edition.source_asset_id)
+            if isinstance(seconds, (int, float)) and seconds > 0:
+                card["duration_sec"] = seconds
+            created.append(card)
         legacy = (await db.scalars(select(LightExample).join(Import, Import.example_id == LightExample.id)
                                   .where(LightExample.entry_id == entry_id, LightExample.status == "active")
                                   .order_by(LightExample.rating.desc(), LightExample.created_at.desc()))).all()
@@ -363,6 +406,13 @@ async def catalog(entry_id, scene=None):
                             "status": "listed", "source": "legacy_video"} for row in rows]
     builtin = [builtin_card(key) for key in BUILTIN_VIDEO] if entry_id == "video" and scene in {None, "story"} else []
     return builtin + created + video_cards + legacy_cards
+
+
+async def public_detail(entry_id, edition_id):
+    await taxonomy.refresh()
+    async with get_db_session() as db:
+        edition, family = await public_edition(db, entry_id, edition_id)
+        return item(edition, family)
 
 
 async def start_trial(user_id, workspace_id, edition_id, lang):

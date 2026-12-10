@@ -1368,11 +1368,12 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           (ProductionMusic.fromId(_pending['music_style']) ?? task.music).label(
             _i18n,
           ),
-        _text(
-          (_pending['perfect_film'] as bool? ?? task.perfectFilm)
-              ? 'settingControls.perfectOn'
-              : 'settingControls.perfectOff',
-        ),
+        if (!task.motionTemplate)
+          _text(
+            (_pending['perfect_film'] as bool? ?? task.perfectFilm)
+                ? 'settingControls.perfectOn'
+                : 'settingControls.perfectOff',
+          ),
       ],
       if (task.kind == ProductionKind.footage) ...[
         _text(
@@ -1550,7 +1551,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             }
           },
         ),
-      if (isVideo)
+      if (isVideo && !task.motionTemplate)
         ProductionFilmSetting(
           enabled: _pending['perfect_film'] as bool? ?? task.perfectFilm,
           i18n: _i18n,
@@ -2058,7 +2059,8 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           _productName.text.trim().isNotEmpty,
     ProductionKind.video when task.template == productStory =>
       task.materials.isNotEmpty,
-    ProductionKind.video => task.remake || _script.text.trim().isNotEmpty,
+    ProductionKind.video =>
+      task.motionTemplate || task.remake || _script.text.trim().isNotEmpty,
     ProductionKind.footage => task.materials.isNotEmpty,
     ProductionKind.menu => _dishes.isNotEmpty,
     ProductionKind.poster =>
@@ -2069,6 +2071,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     ProductionKind.menu => _dishes.isNotEmpty || task.materials.isNotEmpty,
     ProductionKind.poster => _posterTitle.text.trim().isNotEmpty,
     ProductionKind.footage => task.materials.isNotEmpty,
+    ProductionKind.video when task.motionTemplate => true,
     ProductionKind.video
         when task.templateFirst && (task.remake || task.communityTemplate) =>
       task.materials.isNotEmpty,

@@ -196,6 +196,15 @@
     "working": "Withdrawing…"
   },
   "mediaTemplates": {
+    "motion": {
+      "title": "Motion reference template",
+      "general": "General",
+      "resolution": "Video quality",
+      "hero_required": "Character image required",
+      "hero_optional": "Character image optional",
+      "product_required": "Product image required",
+      "product_optional": "Product image optional"
+    },
     "automaticLanguage": "Automatic · use interface language",
     "perfectFilmNote": "The agent reviews clips and regenerates them when needed. This may take longer and cost more.",
     "enable": "Enable",

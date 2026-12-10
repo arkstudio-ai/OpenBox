@@ -14,6 +14,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from db.base import Base
 
 
+MOTION_REFERENCE_ID_PREFIX = "asset_motion_"
+
+
 class FileAsset(Base):
     __tablename__ = "file_assets"
 

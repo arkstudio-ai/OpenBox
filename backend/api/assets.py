@@ -30,7 +30,7 @@ from core.identifier import ascending
 from core.log import create_logger
 from core.oss import OssNotConfigured, get_oss
 from db.base import get_db_session
-from db.models.file_asset import FileAsset
+from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX
 
 log = create_logger("api.assets")
 
@@ -193,6 +193,8 @@ async def _owned_asset(
     row = (await db.execute(stmt.with_for_update() if for_update else stmt)).scalar_one_or_none()
     if not row:
         raise HTTPException(404, detail="Asset not found")
+    if for_update and row.id.startswith(MOTION_REFERENCE_ID_PREFIX):
+        raise HTTPException(409, detail="A motion template reference is read-only")
     return row
 
 
@@ -365,7 +367,7 @@ async def complete_asset(
     oss = _oss_or_503()
     async with get_db_session() as db:
         row = await _owned_asset(
-            db, asset_id, current_user["user_id"], current_user["workspace_id"]
+            db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True,
         )
         if row.watermark:
             raise HTTPException(409, detail="This delivery is finalized by the server")
@@ -602,7 +604,7 @@ async def rename_asset(
     oss = _oss_or_503()
     async with get_db_session() as db:
         row = await _owned_asset(
-            db, asset_id, current_user["user_id"], current_user["workspace_id"]
+            db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True,
         )
         if body.name is not None:
             row.name = _clean_name(body.name)

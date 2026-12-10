@@ -28,6 +28,10 @@ export interface Template extends Media {
   entry_id: Entry
   scene?: string | null
   scene_label?: string
+  mode?: "motion"
+  scope?: string
+  scope_label?: string
+  needs?: { hero_image: "required" | "optional"; product_image: "required" | "optional" }
   source: "creator" | "example" | "legacy_video" | "builtin"
   status: MediaStatus
   reason?: string
@@ -77,11 +81,14 @@ export interface Production {
   reference_example_id?: string
   template_duration?: number
   template_aspect_ratio?: string
+  template_mode?: "motion"
   template_script_review?: boolean
   template_requires_original?: boolean
   media_template_trial?: boolean
   remake_prepared?: boolean
   builtin_h3?: boolean
+  video_resolution?: string | null
+  video_tier_options?: { resolutions: string[] }[]
 }
 
 export function useMediaScope() {

@@ -1,0 +1,215 @@
+"""Session material and render rules for a pinned motion template."""
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+from datetime import datetime, timezone
+from pathlib import PurePosixPath
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, StringConstraints
+
+from billing.media import MediaQuote, with_input_fees
+from core.oss import get_oss
+from db.base import get_db_session
+from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX
+from db.models.media_template import MediaTemplateEdition
+from light.media_motion_spec import MOTION_OSS_PREFIX
+from light.motion_adaptation import SUFFIX, pinned as pin, state
+from tool.video_providers import VideoRequestError
+from video.minimax_h3 import dialogue
+
+
+class MotionSpokenLine(BaseModel):
+    speaker: Literal["hero"]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+
+
+def model(pinned: dict) -> str:
+    return pinned["motion_spec"]["samples"][0]["model"]
+
+
+def segment(pinned: dict) -> dict:
+    return pinned["motion_spec"]["segments"][0]
+
+
+def resolution(pinned: dict, requested: str | None = None, selected: str | None = None) -> str:
+    from core.config import get_config
+    from light.mode import LightError
+    from light.motion_adaptation import settings
+
+    config = get_config()
+    try:
+        _, default, allowed = settings(config, pinned, requested)
+    except LightError as exc:
+        raise VideoRequestError(str(exc)) from exc
+    return requested or (selected if selected in allowed else default)
+
+
+async def quote(session_id: str, pinned: dict, resolution: str, image_count: int) -> MediaQuote:
+    from billing.partner import quote_generation_for_session
+
+    seconds = segment(pinned)["duration_sec"]
+    price = await quote_generation_for_session(session_id, model(pinned), resolution, seconds)
+    return with_input_fees(price, images=image_count, video_seconds=seconds)
+
+
+def whitebox_id(ctx, edition_id: str, key: str) -> str:
+    identity = f"{ctx.workspace_id}:{ctx.user_id}:{ctx.session_id}:{edition_id}:{key}"
+    return MOTION_REFERENCE_ID_PREFIX + hashlib.sha256(identity.encode()).hexdigest()[:40]
+
+
+def _copy_key(ctx, asset_id: str) -> str:
+    return f"assets/{ctx.user_id}/{asset_id}/motion-reference.mp4"
+
+
+async def _sealed_spec(db, pinned: dict) -> tuple[dict, str]:
+    row = await db.get(MediaTemplateEdition, pinned["id"])
+    spec = row.motion_spec if row else None
+    segments = (spec or {}).get("segments") or []
+    key = segments[0].get("whitebox_key", "") if len(segments) == 1 else ""
+    if not key.startswith(MOTION_OSS_PREFIX) or ".." in PurePosixPath(key).parts:
+        raise VideoRequestError("找不到当前动作模板的白模，请重新选用模板。")
+    return spec, key
+
+
+def _matches_whitebox(ctx, row, expected_id: str) -> bool:
+    return (row.id == expected_id and row.session_id == ctx.session_id and row.user_id == ctx.user_id
+            and row.workspace_id == ctx.workspace_id and row.oss_key == _copy_key(ctx, expected_id)
+            and row.mime == "video/mp4" and row.transient and row.status == "ready" and not row.is_deleted)
+
+
+async def ensure_whitebox(ctx, pinned: dict) -> str:
+    """Copy once under the session fence, without granting access to the source key."""
+    from session.agent_event_log import prepare_agent_event_write
+
+    await ctx.assert_run_current()
+    async with get_db_session() as db:
+        session = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id,
+                                                  run_fence=ctx.run_fence)
+        current = pin(session.light_production)
+        if session.workspace_id != ctx.workspace_id or not current or current["id"] != pinned["id"]:
+            raise VideoRequestError("会话选用的动作模板已变更，请重新准备改编。")
+        _, key = await _sealed_spec(db, current)
+        asset_id = whitebox_id(ctx, current["id"], key)
+        row = await db.get(FileAsset, asset_id)
+        if row and _matches_whitebox(ctx, row, asset_id):
+            return asset_id
+        if row and (row.session_id != ctx.session_id or row.user_id != ctx.user_id
+                    or row.workspace_id != ctx.workspace_id or row.oss_key != _copy_key(ctx, asset_id)):
+            raise VideoRequestError("本会话的白模素材记录异常，请联系支持人员。")
+
+        oss = get_oss()
+        destination = _copy_key(ctx, asset_id)
+        # A terminated transaction may have left the immutable copy in OSS.
+        copied = (await oss.head(destination) if row is None else None) or await oss.copy(key, destination)
+        if not copied or not 0 < copied["size"] <= 50 * 1024**2:
+            raise VideoRequestError("动作模板白模暂不可用，请检查平台素材后重试。")
+        if row is None:
+            row = FileAsset(id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                            session_id=ctx.session_id, project_id=ctx.project_id or None,
+                            name="motion-reference.mp4", mime="video/mp4", oss_key=destination,
+                            source="agent", transient=True, created_at=datetime.now(timezone.utc))
+            db.add(row)
+        row.status = "ready"
+        row.size = copied["size"]
+        row.is_deleted = False
+        row.deleted_at = None
+        row.meta = {"duration_sec": segment(current)["duration_sec"], "has_audio": False}
+        return asset_id
+
+
+_APPROVAL_FIELDS = {
+    "prompt", "model", "resolution", "ratio", "duration", "generate_audio", "watermark", "seed", "shot",
+    "input_assets", "motion_mapping", "motion_image_roles", "spoken_lines", "no_speech",
+}
+
+
+def request_payload(args) -> dict:
+    """Serialize exactly the fields carried by a confirmed motion take."""
+    return args.model_dump(mode="json", include=_APPROVAL_FIELDS, exclude_none=True)
+
+
+def validate_parameters(args, pinned: dict) -> None:
+    take = segment(pinned)
+    if args.model != model(pinned):
+        raise VideoRequestError(f"该动作模板固定使用 {model(pinned)}，请使用模板模型。")
+    if args.duration != take["duration_sec"] or args.ratio != take["aspect_ratio"]:
+        raise VideoRequestError(f"该动作模板固定 {take['duration_sec']} 秒、{take['aspect_ratio']}，请使用模板规格。")
+    if args.shot != 1:
+        raise VideoRequestError("该动作模板只有一镜，请使用 shot=1。")
+    expected = {item["key"] for item in pinned["motion_spec"]["skeleton"]}
+    if args.motion_mapping.keys() != expected or any(not value.strip() for value in args.motion_mapping.values()):
+        raise VideoRequestError(f"对应表必须为每个骨架项填写非空内容，且只能包含这些键：{', '.join(sorted(expected))}。")
+    if args.spoken_line or bool(args.spoken_lines) == args.no_speech:
+        raise VideoRequestError("请填写主角的逐句 spoken_lines，或设置 no_speech=true，两者只能选一个。")
+    text = [line.text for line in args.spoken_lines]
+    if dialogue(args.prompt or "") != text:
+        raise VideoRequestError("提示词中的 H3 <d>[Language] 台词</d> 必须与逐句 spoken_lines 内容和顺序完全一致。")
+    speech = [line.get("chars") for line in take.get("speech", [])]
+    limit = next((item["max_chars"] for item in pinned["motion_spec"]["skeleton"]
+                  if item["key"] == "speech" and item.get("max_chars") is not None), None)
+    if limit is None and speech and all(value is not None for value in speech):
+        limit = sum(speech)
+    chars = sum(not c.isspace() and not unicodedata.category(c).startswith("P") for line in text for c in line)
+    if limit is not None and chars > limit:
+        raise VideoRequestError(f"该动作模板的主角台词最多 {limit} 字，当前 {chars} 字，请缩短。")
+
+
+def approval(form: dict, args) -> dict:
+    run = form.get("run") or {}
+    approved = state(form)
+    prefix = run.get("job_prefix")
+    if (run.get("action") != "render" or not prefix or args.idempotency_key != prefix + SUFFIX
+            or args.allow_duplicate or not approved.get("approved_credits")):
+        raise VideoRequestError("请使用已确认的动作模板镜头和本次制作的提交键。")
+    if approved.get("approved_request") != request_payload(args):
+        raise VideoRequestError("本次请求和已确认的动作改编不一致，请重新展示确认卡。")
+    return approved
+
+
+def reject_unpinned(args) -> None:
+    if args.motion_mapping or args.motion_image_roles or args.spoken_lines:
+        raise VideoRequestError("当前会话没有选用动作模板，请先选择模板。")
+
+
+_PRIVATE_FIELDS = re.compile(r"\b(?:original_key|whitebox_key|whitebox_prompt|whitebox_model)\b|转白模提示词|原片位置", re.I)
+
+
+def _validate_private_data(args, spec: dict, key: str) -> None:
+    payload = "\n".join([args.prompt or "", *args.motion_mapping.values(), *(line.text for line in args.spoken_lines)])
+    folded = " ".join(unicodedata.normalize("NFKC", payload).casefold().split())
+    source = spec.get("source") or {}
+    secrets = [key, source.get("original_key"), source.get("whitebox_prompt"), source.get("whitebox_model")]
+    if _PRIVATE_FIELDS.search(payload) or any(
+        " ".join(unicodedata.normalize("NFKC", value).casefold().split()) in folded for value in secrets if value
+    ):
+        raise VideoRequestError("成片提示词、对应表和台词只能使用当前改编内容，请移除模板制作资料。")
+
+
+async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
+    requested_roles = [ref.role for ref in args.input_assets]
+    if any(role in {"first_frame", "last_frame"} for role in requested_roles):
+        raise VideoRequestError("动作模板使用全能参考，不支持首帧或尾帧。")
+    if requested_roles.count("reference_video") != 1 or roles.count("reference_video") != 1:
+        raise VideoRequestError("请使用恰好一个 reference_video，并填写本会话下发的白模 ID。")
+    if set(requested_roles) - {"reference_video", "reference_image"}:
+        raise VideoRequestError("动作模板只接受白模和参考图片，请显式指定各素材角色。")
+    async with get_db_session() as db:
+        spec, key = await _sealed_spec(db, pinned)
+    whitebox = inputs[roles.index("reference_video")]
+    if not _matches_whitebox(ctx, whitebox, whitebox_id(ctx, pinned["id"], key)):
+        raise VideoRequestError("请使用当前会话由所选动作模板下发的白模，不能换成其他参考视频。")
+
+    images = [row for row, role in zip(inputs, roles, strict=True) if role == "reference_image"]
+    if any(row.user_id != ctx.user_id or row.workspace_id != ctx.workspace_id for row in images):
+        raise VideoRequestError("主角图和商品图必须属于当前商家的工作区。")
+    image_roles = args.motion_image_roles
+    for name, need in pinned["motion_spec"]["needs"].items():
+        if need == "required" and name not in image_roles:
+            raise VideoRequestError(f"该动作模板需要 {name}，请添加当前商家的对应图片。")
+    if (len(images) != len(image_roles) or requested_roles.count("reference_image") != len(images)
+            or {row.id for row in images} != set(image_roles.values())):
+        raise VideoRequestError("motion_image_roles 必须用主角图或商品图标记各自的参考图片 ID，且每个角色单独一张。")
+    _validate_private_data(args, spec, key)

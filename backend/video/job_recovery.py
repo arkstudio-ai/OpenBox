@@ -335,6 +335,10 @@ RESUME_PROMPT = (
     "只需简短说明现状。不要重新提交已完成或仍在生成的镜头；分镜和要求以对话中已确认的"
     "内容和这些任务记录为准，不要再向用户索要已经提供过的信息。"
 )
+MOTION_RESUME_PROMPT = (
+    '系统提示：动作模板成片 {job_id} 已完成。调用 video_generate(action="status", job_id="{job_id}")，'
+    '取回成片并自动挂到对话里，然后简短交付。'
+)
 
 
 SEGMENT_FAILED_PROMPT = "视频任务 {job_id} 生成失败。用 video_generate(action=status, job_id='{job_id}') 取回原因，并处理这个镜头。"
@@ -383,6 +387,8 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
             # An active agent consumes this receipt in await_ready. The durable
             # pending flag is swept again if that turn exits before delivery.
             return False
+        if prompt is RESUME_PROMPT and (getattr(job, "request_data", None) or {}).get("motion_approval_hash"):
+            prompt = MOTION_RESUME_PROMPT
         if prompt is RESUME_PROMPT and (getattr(job, "request_data", None) or {}).get("background_review"):
             from video.shot_review import group_complete
             if not await group_complete(job):
@@ -397,7 +403,7 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
         reference = await _resume_reference(job)
         if reference is MOVED_ON:
             # Made for a goal the task has since left: no turn may take it up, yet it is paid for.
-            return await deliver_superseded(job) if prompt in (RESUME_PROMPT, REVIEW_RESUME_PROMPT) else False
+            return await deliver_superseded(job) if prompt in (RESUME_PROMPT, MOTION_RESUME_PROMPT, REVIEW_RESUME_PROMPT) else False
         if reference is None:
             return False
         instruction = prompt.format(job_id=job.id)

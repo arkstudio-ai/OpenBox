@@ -1584,7 +1584,7 @@ async def run_loop(
                 inherited_authority,
             )
             from light.production_form import refresh_copy_check, restrict_guided_tools, turn_action, turn_instruction
-            from light import fixed_template
+            from light import fixed_template, motion_adaptation
             guided_action = turn_action(session, last_user)
             copy_check_pending = await refresh_copy_check(session, guided_action)
             fixed_video_template = (fixed_template.for_form(session.light_production)
@@ -1594,6 +1594,8 @@ async def run_loop(
             if fixed_video_template and session.light_production["run"].get("copy_fit") not in {"pending", "review"}:
                 fixed_stage = await fixed_template.tool_stage(fixed_video_template, user_id=user_id, session_id=session_id)
                 required_tools = frozenset({"video_generate" if fixed_stage == "generate" else "video_compose"})
+            if guided_action == "render" and motion_adaptation.pinned(session.light_production):
+                required_tools = frozenset({"motion_adapt", "video_generate"})
             eligible_tools = restrict_guided_tools(eligible_tools, session, guided_action, fixed_stage=fixed_stage)
             assistant_view = None
             if session.kind == "assistant":

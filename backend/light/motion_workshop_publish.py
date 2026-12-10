@@ -49,12 +49,14 @@ async def submit(db, row, data) -> str:
     draft_spec = workshop.specification(data, plans)
     await taxonomy.lock_edit(db)
     known = await taxonomy.for_write(db)
-    chosen = data.get("industries") or []
     scene = data.get("scene")
-    scope = draft_spec.scope
-    if (scene not in known.scene_ids("video") or (scope != "general" and scope not in known.industry_ids())
-            or (chosen and set(chosen) != (set(known.industry_ids()) if scope == "general" else {scope}))):
-        raise workshop._error("请选择有效的视频类型，行业需与改编规则的适用范围一致。", 422)
+    # The author files the template under any number of industries, like every other template.
+    # Drafts saved before that carried a single industry in the rules' scope.
+    chosen = data.get("industries") or ([] if draft_spec.scope == "general" else [draft_spec.scope])
+    filed = known.filed_under(list(chosen))
+    if scene not in known.scene_ids("video") or filed is None:
+        raise workshop._error("请选择有效的视频类型和适用行业。", 422)
+    data = {**data, "rules": {**data["rules"], "scope": filed[0] if len(filed) == 1 else "general"}}
 
     src_id, whitebox_id = data.get("source_asset_id"), whitebox["asset_id"]
     sample_ids = {plan.id: samples[plan.id]["asset_id"] for plan in plans}
@@ -105,7 +107,7 @@ async def submit(db, row, data) -> str:
         id=edition_id, template_id=family_id, version=version, source_session_id=row.session_id,
         source_asset_id=sample_ids[first.id], title=row.title, recipe=spec.core, video_spec=spec.video_spec(),
         motion_spec=spec.model_dump(mode="json"), tags=data.get("tags", []),
-        industries=[] if scope == "general" else [scope], status="pending", scene=scene,
+        industries=filed, status="pending", scene=scene,
         preview_key=keys["samples"][first.id], preview_mime="video/mp4", created_at=stamp, submitted_at=stamp,
     )
     db.add(edition)

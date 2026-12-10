@@ -66,7 +66,11 @@ function mount(ui: ReactNode) {
       if (url.endsWith("/categories")) {
         return Response.json({
           entries: [{ id: "video", label: "Video", scenes: [{ id: "story", label: "Story" }] }],
-          industries: [{ id: "food", label: "Food" }],
+          industries: [
+            { id: "food", label: "Food" },
+            { id: "beauty", label: "Beauty" },
+            { id: "retail", label: "Retail" },
+          ],
         })
       }
       return new Response(null, { status: 404 })
@@ -230,23 +234,28 @@ describe("Workshop review and existing results", () => {
     })
   })
 
-  it("derives the only allowed industry from the rules and explains missing industry options", async () => {
-    const scopedRules = { ...draft.rules!, scope: "food" }
-    const view = mount(
-      <PublishStage
-        draft={{ ...draft, rules: scopedRules, industries: ["food"] }}
-        busy={false}
-        save={vi.fn()}
-        run={vi.fn()}
-      />,
+  it("files the template under any number of industries, like the template library", async () => {
+    const save = vi.fn()
+    const view = mount(<PublishStage draft={draft} busy={false} save={save} run={vi.fn()} />)
+    expect(await screen.findByRole("button", { name: "All industries" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     )
-    expect(await screen.findByText("The adaptation rules set the applicable industry to Food.")).toBeVisible()
-    expect(screen.queryByRole("checkbox")).toBeNull()
+    fireEvent.click(await screen.findByRole("button", { name: "Food" }))
+    fireEvent.click(screen.getByRole("button", { name: "Beauty" }))
+    fireEvent.click(screen.getByRole("button", { name: "Save category and tags" }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ industries: ["food", "beauty"] }))
     view.unmount()
+
+    // A draft saved before this carried a single industry in the rules.
+    const legacy = { ...draft, rules: { ...draft.rules!, scope: "food" } }
+    const old = mount(<PublishStage draft={legacy} busy={false} save={vi.fn()} run={vi.fn()} />)
+    expect(await screen.findByRole("button", { name: "Food" })).toHaveAttribute("aria-pressed", "true")
+    old.unmount()
 
     mount(
       <PublishStage
-        draft={{ ...draft, rules: { ...scopedRules, scope: "obsolete" } }}
+        draft={{ ...draft, industries: ["obsolete"] }}
         busy={false}
         save={vi.fn()}
         run={vi.fn()}

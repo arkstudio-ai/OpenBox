@@ -3,7 +3,7 @@ import { useState, type FormEvent } from "react"
 import { useCategories } from "../api"
 import type { Draft } from "./api"
 import { HANDHELD_SHAPES, type HandheldShape } from "../motion-filters"
-import { button, field, primary, useMediaText } from "../shared"
+import { button, field, IndustryPicker, primary, useMediaText } from "../shared"
 import { label, panel, SectionHeading, TextField, type StageProps } from "./fields"
 
 function eligibleForReview(draft: Draft, approved: number) {
@@ -24,15 +24,18 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
   const message = useWorkshopErrorMessage()
   const categories = useCategories()
   const scenes = categories.data?.entries.find((item) => item.id === "video")?.scenes
+  const options = categories.data?.industries ?? []
+  // Drafts saved before industries were chosen here carried one industry in the rules.
   const scope = draft.rules?.scope ?? "general"
-  const industry = categories.data?.industries?.find(({ id }) => id === scope)
-  const invalidScope = scope !== "general" && categories.isSuccess && !industry
+  const filed = draft.industries.length || scope === "general" ? draft.industries : [scope]
+  const [industries, setIndustries] = useState(filed)
+  const invalidScope =
+    categories.isSuccess && industries.some((id) => !options.some((item) => item.id === id))
   const [title, setTitle] = useState(draft.title)
   const [scene, setScene] = useState(draft.scene ?? "")
   const [shape, setShape] = useState<HandheldShape | "">(draft.handheld_shape ?? "")
   const [tags, setTags] = useState(draft.tags.join(", "))
   const editing = draft.status === "draft" && !draft.active && !busy
-  const industries = scope === "general" ? [] : [scope]
   const parsedTags = [
     ...new Set(
       tags
@@ -79,11 +82,7 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
               ))}
             </select>
           </label>
-          <p className="text-n700 text-sm">
-            {t("industryFromRules", {
-              industry: scope === "general" ? t("generalScope") : (industry?.label ?? scope),
-            })}
-          </p>
+          <IndustryPicker options={options} value={industries} onChange={setIndustries} />
           {invalidScope && (
             <p role="alert" className="text-dangerink text-sm">
               {t("invalidIndustryScope")}

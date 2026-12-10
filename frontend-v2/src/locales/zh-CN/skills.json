@@ -275,8 +275,6 @@
       "directionExample": "示例",
       "addIndustryHint": "添加行业示例",
       "addDirection": "添加创作方向",
-      "scope": "适用范围",
-      "generalScope": "通用",
       "heroImage": "主角图",
       "productImage": "商品图",
       "optional": "选填",
@@ -362,8 +360,7 @@
       "unknownResolutionReason": "上游确认未受理的依据（必填）",
       "abandonUnknown": "放弃本次请求并解锁草稿",
       "rejectionReason": "审核驳回原因",
-      "industryFromRules": "适用行业由改编规则决定，目前为「{{industry}}」。",
-      "invalidIndustryScope": "该行业已不可选，请回到改编规则更换适用范围。",
+      "invalidIndustryScope": "该行业已不可选，请重新选择适用行业。",
       "job": {
         "preparing_images": "正在准备样片配图",
         "outcome_unknown": "上游受理状态不明",

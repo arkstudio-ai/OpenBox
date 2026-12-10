@@ -275,8 +275,6 @@
       "directionExample": "Example",
       "addIndustryHint": "Add industry example",
       "addDirection": "Add creative direction",
-      "scope": "Applicability",
-      "generalScope": "General",
       "heroImage": "Main character image",
       "productImage": "Product image",
       "optional": "Optional",
@@ -362,8 +360,7 @@
       "unknownResolutionReason": "Provider confirmation that the request was not accepted (required)",
       "abandonUnknown": "Abandon this request and unlock the draft",
       "rejectionReason": "Reason for rejection",
-      "industryFromRules": "The adaptation rules set the applicable industry to {{industry}}.",
-      "invalidIndustryScope": "This industry is no longer available. Choose a different scope in the adaptation rules.",
+      "invalidIndustryScope": "That industry is no longer available. Choose the industries again.",
       "job": {
         "preparing_images": "Preparing sample images",
         "outcome_unknown": "Provider acceptance unknown",

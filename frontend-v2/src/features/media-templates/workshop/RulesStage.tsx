@@ -1,6 +1,5 @@
 import { useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
-import { useCategories } from "../api"
 import { button, field, primary } from "../shared"
 import { ConfirmArtifactClear, label, panel, SectionHeading, TextField, type StageProps } from "./fields"
 import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
@@ -231,8 +230,6 @@ function ruleHints(rules?: Rules | null) {
 
 export function RulesStage({ draft, busy, save, run }: StageProps) {
   const t = useWorkshopText()
-  const categories = useCategories()
-  const industries = categories.data?.industries ?? []
   const reservedKeys = [
     ...(draft.rules?.skeleton.map(({ key }) => key) ?? []),
     ...draft.sample_plans.flatMap(({ mapping }) => Object.keys(mapping)),
@@ -295,25 +292,7 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
             rows={3}
           />
           <SkeletonEditor value={rules.skeleton} change={(skeleton) => change({ skeleton })} add={addPoint} />
-          <div className="grid gap-3 sm:grid-cols-3">
-            <label className={label}>
-              {t("scope")}
-              <select
-                className={field}
-                value={rules.scope}
-                onChange={(event) => change({ scope: event.target.value })}
-              >
-                <option value="general">{t("generalScope")}</option>
-                {rules.scope !== "general" && !industries.some((item) => item.id === rules.scope) && (
-                  <option value={rules.scope}>{rules.scope}</option>
-                )}
-                {industries.map(({ id, label }) => (
-                  <option key={id} value={id}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div className="grid gap-3 sm:grid-cols-2">
             {imageRoles.map((role) => (
               <label key={role} className={label}>
                 {t(role === "hero_image" ? "heroImage" : "productImage")}

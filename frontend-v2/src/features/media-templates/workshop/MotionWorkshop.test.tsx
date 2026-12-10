@@ -279,7 +279,10 @@ function fixture(
       if (path === "/api/media-templates/categories") {
         return Response.json({
           entries: [{ id: "video", label: "Video", scenes: [{ id: "story", label: "Story" }] }],
-          industries: [{ id: "food", label: "Food" }],
+          industries: [
+            { id: "food", label: "Food" },
+            { id: "beauty", label: "Beauty" },
+          ],
         })
       }
       if (options.imageScenario && /^\/api\/assets\/[^/]+\/url$/.test(path)) {
@@ -735,7 +738,6 @@ describe("Motion workshop", () => {
     fireEvent.change(screen.getByLabelText("Core story structure"), {
       target: { value: "Save the last treat for a familiar customer." },
     })
-    fireEvent.change(screen.getByLabelText("Applicability"), { target: { value: "food" } })
     await press("Save rules")
 
     await press("Samples")
@@ -790,6 +792,7 @@ describe("Motion workshop", () => {
 
     await press("Classify and submit")
     fireEvent.change(screen.getByRole("combobox", { name: /^Type$/ }), { target: { value: "story" } })
+    fireEvent.click(screen.getByRole("button", { name: "Food" }))
     fireEvent.change(screen.getByLabelText(/Topic tags/), { target: { value: "night market, chase" } })
     await press("Save category and tags")
     await press("Submit for review")

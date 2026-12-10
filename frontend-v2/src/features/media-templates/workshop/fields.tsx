@@ -145,9 +145,11 @@ export function Block({
 /** Two columns of blocks on a wide dialog, one on a narrow one. */
 export function Columns({ left, right }: { left: ReactNode; right: ReactNode }) {
   return (
-    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
-      <div className="grid min-w-0 content-start gap-4">{left}</div>
-      <div className="grid min-w-0 content-start gap-4">{right}</div>
+    <div className="@container min-w-0">
+      <div className="grid min-w-0 items-start gap-4 @4xl:grid-cols-2">
+        <div className="grid min-w-0 content-start gap-4">{left}</div>
+        <div className="grid min-w-0 content-start gap-4">{right}</div>
+      </div>
     </div>
   )
 }

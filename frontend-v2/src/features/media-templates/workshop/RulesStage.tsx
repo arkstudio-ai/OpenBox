@@ -1,3 +1,4 @@
+import { useChatTarget } from "./ChatPanel"
 import { sampleImageRole, useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent } from "react"
 import { button, field } from "../shared"
@@ -14,7 +15,7 @@ import {
   type StageProps,
 } from "./fields"
 import { useCategories } from "../api"
-import { AssistPanel, RewriteButton } from "./AssistPanel"
+import { RewriteButton } from "./AssistPanel"
 import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
 
 const emptyRules: Rules = {
@@ -374,6 +375,19 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
   const changed =
     !draft.rules ||
     JSON.stringify(prepared) !== JSON.stringify(normalizedRules(draft.rules, ruleHints(draft.rules)))
+  useChatTarget(
+    "rules",
+    editing
+      ? {
+          read: () => prepared,
+          fill: (filled) => {
+            setRules(filled)
+            setHints(ruleHints(filled))
+            setFresh(true)
+          },
+        }
+      : null,
+  )
   const change = (patch: Partial<Rules>) => setRules((current) => ({ ...current, ...patch }))
   const addPoint = () =>
     setRules((current) => ({
@@ -418,19 +432,6 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
         }
       />
       {!draft.whitebox?.approved && <p className="text-n600 text-sm">{t("needWhiteboxApproval")}</p>}
-      {draft.whitebox?.approved && draft.status === "draft" && (
-        <AssistPanel
-          draftId={draft.id}
-          target="rules"
-          fills={[t("blockRulesKeep"), t("blockRulesAdapt")]}
-          disabled={!editing}
-          fill={(filled) => {
-            setRules(filled)
-            setHints(ruleHints(filled))
-            setFresh(true)
-          }}
-        />
-      )}
       <form ref={form} onSubmit={updateRules} className="grid gap-4">
         <fieldset disabled={!editing} className="min-w-0">
           <Columns

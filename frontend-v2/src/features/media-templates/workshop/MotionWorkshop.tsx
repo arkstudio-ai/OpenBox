@@ -1,3 +1,4 @@
+import { ChatPanel } from "./ChatPanel"
 import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
@@ -422,6 +423,7 @@ function DraftStages({
   const edits = useWorkshopEdits(draft, select)
   const flow = useSaveAndContinue()
   const [sampleId, setSampleId] = useState<string>()
+  const [chat, setChat] = useState(() => typeof window === "undefined" || window.innerWidth >= 1280)
   const props = { draft, ...edits, busy: edits.busy || uploadCount > 0, commit: flow.register }
   const uploadCurrent: UploadAsset = async (file, progress) => {
     setUploadCount((count) => count + 1)
@@ -490,59 +492,70 @@ function DraftStages({
               </button>
             </span>
           ))}
+          <button
+            type="button"
+            className={cn(button, "ml-auto", chat && "border-a700 text-a700")}
+            aria-pressed={chat}
+            onClick={() => setChat((open) => !open)}
+          >
+            {t("chatToggle")}
+          </button>
         </nav>
       </header>
-      <div ref={body} className="scr min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
-        <div className="grid items-start gap-5 lg:grid-cols-[16rem_minmax(0,1fr)]">
-          <ReferencePane draft={draft} step={currentStep} sampleId={sampleId} />
-          <div className="grid min-w-0 content-start gap-4">
-            <RunningJob draft={draft} edits={edits} />
-            {draft.rejection_reason && (
-              <div className="border-hair rounded-lg border p-3 text-sm">
-                <p className="font-medium">{t("rejectionReason")}</p>
-                <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <div ref={body} className="scr min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
+          <div className="grid items-start gap-5 lg:grid-cols-[16rem_minmax(0,1fr)]">
+            <ReferencePane draft={draft} step={currentStep} sampleId={sampleId} />
+            <div className="grid min-w-0 content-start gap-4">
+              <RunningJob draft={draft} edits={edits} />
+              {draft.rejection_reason && (
+                <div className="border-hair rounded-lg border p-3 text-sm">
+                  <p className="font-medium">{t("rejectionReason")}</p>
+                  <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
+                </div>
+              )}
+              {draft.step_image_error && <SampleImageFailure error={draft.step_image_error} />}
+              {(edits.error || (!draft.step_image_error && draft.step_error)) && (
+                <p className="text-dangerink text-sm" role="alert">
+                  {message(edits.error || draft.step_error)}
+                </p>
+              )}
+              <div hidden={currentStep !== "source" && currentStep !== "whitebox"}>
+                <SourceStage
+                  part={currentStep === "whitebox" ? "whitebox" : "source"}
+                  key={JSON.stringify([
+                    draft.source_asset_id,
+                    draft.whitebox_prompt,
+                    draft.start_sec,
+                    draft.duration_sec,
+                    draft.aspect_ratio,
+                  ])}
+                  {...stage(position < 2)}
+                  upload={uploadCurrent}
+                />
               </div>
-            )}
-            {draft.step_image_error && <SampleImageFailure error={draft.step_image_error} />}
-            {(edits.error || (!draft.step_image_error && draft.step_error)) && (
-              <p className="text-dangerink text-sm" role="alert">
-                {message(edits.error || draft.step_error)}
-              </p>
-            )}
-            <div hidden={currentStep !== "source" && currentStep !== "whitebox"}>
-              <SourceStage
-                part={currentStep === "whitebox" ? "whitebox" : "source"}
-                key={JSON.stringify([
-                  draft.source_asset_id,
-                  draft.whitebox_prompt,
-                  draft.start_sec,
-                  draft.duration_sec,
-                  draft.aspect_ratio,
-                ])}
-                {...stage(position < 2)}
-                upload={uploadCurrent}
-              />
-            </div>
-            <div hidden={currentStep !== "rules"}>
-              <RulesStage key={JSON.stringify(draft.rules)} {...stage(currentStep === "rules")} />
-            </div>
-            <div hidden={currentStep !== "samples"}>
-              <SamplesStage
-                key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
-                {...stage(currentStep === "samples")}
-                upload={uploadCurrent}
-                selected={sampleId}
-                select={setSampleId}
-              />
-            </div>
-            <div hidden={currentStep !== "submit"}>
-              <PublishStage
-                key={JSON.stringify([draft.title, draft.scene, draft.scenes, draft.industries, draft.tags])}
-                {...stage(currentStep === "submit")}
-              />
+              <div hidden={currentStep !== "rules"}>
+                <RulesStage key={JSON.stringify(draft.rules)} {...stage(currentStep === "rules")} />
+              </div>
+              <div hidden={currentStep !== "samples"}>
+                <SamplesStage
+                  key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
+                  {...stage(currentStep === "samples")}
+                  upload={uploadCurrent}
+                  selected={sampleId}
+                  select={setSampleId}
+                />
+              </div>
+              <div hidden={currentStep !== "submit"}>
+                <PublishStage
+                  key={JSON.stringify([draft.title, draft.scene, draft.scenes, draft.industries, draft.tags])}
+                  {...stage(currentStep === "submit")}
+                />
+              </div>
             </div>
           </div>
         </div>
+        {chat && <ChatPanel draft={draft} step={currentStep} sampleId={sampleId} />}
       </div>
       <StepFooter step={currentStep} locked={locked} moving={flow.moving} go={go} next={next} close={close} />
     </>
@@ -660,7 +673,7 @@ export function MotionWorkshop({
               onClose={close}
               label={detail.data?.title ?? t("title")}
               explicitClose
-              panelClassName="h-[92dvh] w-[84rem] overflow-hidden"
+              panelClassName="h-[92dvh] w-[104rem] overflow-hidden"
             >
               {detail.data ? (
                 <DraftStages

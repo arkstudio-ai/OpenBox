@@ -5,7 +5,7 @@ from api.light import _scope
 from api.media_templates import checked
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
-from light import motion_workshop as workshop, motion_workshop_assist as assistant
+from light import motion_workshop as workshop, motion_workshop_assist as assistant, motion_workshop_chat as conversation
 
 router = APIRouter(prefix="/api/media-templates/workshop", tags=["media-templates"],
                    dependencies=[Depends(get_workspace)])
@@ -40,3 +40,9 @@ async def action(draft_id: str, body: workshop.DraftAction, user=Depends(get_cur
 async def assist(draft_id: str, body: assistant.Assist, user=Depends(get_current_user)):
     """Options from the author's description, or the picked option written out as form content."""
     return await checked(assistant.assist(*_scope(user), draft_id, body))
+
+
+@router.post("/{draft_id}/chat")
+async def chat(draft_id: str, body: conversation.Chat, user=Depends(get_current_user)):
+    """One more turn of the author's conversation about this draft; may carry content for the form."""
+    return await checked(conversation.chat(*_scope(user), draft_id, body))

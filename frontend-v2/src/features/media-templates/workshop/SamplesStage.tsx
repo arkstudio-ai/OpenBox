@@ -1,10 +1,11 @@
+import { useChatTarget } from "./ChatPanel"
 import { sampleImageRole, useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Plus, Sparkles, X } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, useMediaText } from "../shared"
-import { AssistPanel, RewriteButton, type FilledSample } from "./AssistPanel"
+import { RewriteButton, type FilledSample } from "./AssistPanel"
 import {
   Busy,
   doing,
@@ -408,6 +409,22 @@ export function SamplesStage({
   const shown = plans.find((plan) => plan.id === selected) ?? plans[0]
   const update = (id: string, patch: Partial<SamplePlan>) =>
     setPlans((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)))
+  useChatTarget(
+    "sample",
+    editing
+      ? {
+          read: () => shown,
+          fill: (written) => {
+            const plan = shown ? { ...shown, ...written } : { ...newPlan(), ...written }
+            setPlans((current) =>
+              shown ? current.map((item) => (item.id === shown.id ? plan : item)) : [...current, plan],
+            )
+            setFilled((existing) => [...existing, plan.id])
+            select(plan.id)
+          },
+        }
+      : null,
+  )
   const prepared = () => {
     const keys = draft.rules?.skeleton.map(({ key }) => key) ?? []
     return {
@@ -454,21 +471,6 @@ export function SamplesStage({
   return (
     <section className="grid gap-4">
       <StageHead title={t("steps.samples")} hint={t(draft.rules ? "sampleTarget" : "needRules")} />
-      {editing && plans.length < 3 && (
-        <AssistPanel
-          draftId={draft.id}
-          target="sample"
-          disabled={!editing}
-          many={3 - plans.length}
-          fills={[t("blockSampleWrite")]}
-          fill={(written) => {
-            const plan = { ...newPlan(), ...written }
-            setPlans((existing) => [...existing, plan].slice(0, 3))
-            setFilled((existing) => [...existing, plan.id])
-            select(plan.id)
-          }}
-        />
-      )}
       <form ref={form} noValidate className="grid min-w-0 gap-4" onSubmit={persist}>
         <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t("steps.samples")}>
           {plans.map((plan, index) => (

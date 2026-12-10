@@ -11,7 +11,10 @@
     "resume": "View trial",
     "try": "Try in guided production",
     "submit": "Submit for review",
-    "category": "Subcategory",
+    "category": "Type",
+    "industry": "Industry",
+    "universal": "All industries",
+    "industryHint": "Choose any number. None or all means every industry.",
     "consent": "I have the rights to share the original and agree to show its preview in the library.",
     "cancel": "Cancel",
     "states": {

@@ -16,6 +16,70 @@ export function useMediaText() {
   }
 }
 
+/** 功能 · 类型 · 行业 as one line; a template without industries serves all of them. */
+export function useClassification() {
+  const { tx } = useMediaText()
+  const industries = (row: Template) =>
+    row.industries === undefined ? "" : row.industry_labels?.join("、") || tx("universal")
+  return {
+    industries,
+    line: (row: Template) =>
+      [tx(`entries.${row.entry_id}`), row.scene_label, industries(row)].filter(Boolean).join(" · "),
+  }
+}
+
+/** Any number of industries; none, or all of them, is the universal template. */
+export function IndustryPicker({
+  options,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  options: { id: string; label: string }[]
+  value: string[]
+  onChange: (value: string[]) => void
+  disabled?: boolean
+}) {
+  const { tx } = useMediaText()
+  const universal = value.length === 0 || value.length === options.length
+  const chip = (on: boolean) => cn(button, "min-h-8 px-3", on && "border-a700 bg-hairsoft text-a700")
+  return (
+    <fieldset className="grid gap-1.5 text-sm" disabled={disabled}>
+      <legend className="mb-1.5">{tx("industry")}</legend>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          aria-pressed={universal}
+          className={chip(universal)}
+          onClick={() => onChange([])}
+        >
+          {tx("universal")}
+        </button>
+        {options.map((option) => {
+          const on = !universal && value.includes(option.id)
+          return (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={on}
+              className={chip(on)}
+              onClick={() => {
+                const next = on
+                  ? value.filter((id) => id !== option.id)
+                  : [...(universal ? [] : value), option.id]
+                onChange(next.length === options.length ? [] : next)
+              }}
+            >
+              {option.label}
+            </button>
+          )
+        })}
+      </div>
+      <p className="text-n600 text-xs">{tx("industryHint")}</p>
+    </fieldset>
+  )
+}
+
 export function Preview({ media, thumbnail = false }: { media?: Media | null; thumbnail?: boolean }) {
   const { tx } = useMediaText()
   const video = media?.mime?.startsWith("video/")

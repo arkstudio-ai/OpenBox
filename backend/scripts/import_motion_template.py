@@ -202,6 +202,15 @@ async def _platform_project(db, stamp: datetime) -> None:
         raise ValueError("Reserved platform template project is already in use")
 
 
+async def _check_classification(db, scene: str, industries: list[str]) -> None:
+    known = await taxonomy.for_write(db)
+    if scene not in known.scene_ids("video"):
+        raise ValueError(f"Unknown video scene: {scene}")
+    for industry in industries:
+        if known.industry(industry) is None:
+            raise ValueError(f"Unknown motion template industry: {industry}")
+
+
 async def import_template(db, oss, manifest: Manifest, motion: MotionSpec, assets: list[MediaFile], *,
                           version: int = 1) -> tuple[MediaTemplateEdition, bool]:
     """List an immutable edition. Retrying fills any missing platform objects."""
@@ -222,8 +231,9 @@ async def import_template(db, oss, manifest: Manifest, motion: MotionSpec, asset
     session_id = f"ses_motion_{identity}"
     asset_id = f"asset_motion_{identity}"
     preview_key = motion.samples[0].output_key
+    industries = [] if motion.scope == "general" else [motion.scope]
     content = {
-        "title": manifest.title, "scene": manifest.scene,
+        "title": manifest.title, "scene": manifest.scene, "industries": industries,
         "recipe": motion.core, "motion_spec": motion.model_dump(mode="json"), "tags": manifest.tags,
         "video_spec": motion.video_spec(), "preview_key": preview_key, "preview_mime": MIME,
     }
@@ -254,8 +264,7 @@ async def import_template(db, oss, manifest: Manifest, motion: MotionSpec, asset
     if existing is None:
         if await db.get(Session, session_id) or await db.get(FileAsset, asset_id):
             raise ValueError("This import edition collides with existing provenance records")
-        if manifest.scene not in (await taxonomy.for_write(db)).scene_ids("video"):
-            raise ValueError(f"Unknown video scene: {manifest.scene}")
+        await _check_classification(db, manifest.scene, industries)
 
     stamp = datetime.now(timezone.utc)
     await _platform_project(db, stamp)
@@ -266,8 +275,7 @@ async def import_template(db, oss, manifest: Manifest, motion: MotionSpec, asset
     # A taxonomy edit during media upload must not leave a newly listed
     # version with an out-of-date scene.
     await taxonomy.lock_edit(db)
-    if manifest.scene not in (await taxonomy.for_write(db)).scene_ids("video"):
-        raise ValueError(f"Unknown video scene: {manifest.scene}")
+    await _check_classification(db, manifest.scene, industries)
     preview = next(asset for asset in assets if asset.key == preview_key)
     db.add(Session(id=session_id, user_id=MOTION_OWNER_ID, workspace_id=MOTION_WORKSPACE_ID,
                    project_id=PLATFORM_PROJECT_ID, title=manifest.title, visibility="private",

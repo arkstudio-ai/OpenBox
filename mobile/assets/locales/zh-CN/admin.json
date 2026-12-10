@@ -51,6 +51,7 @@
   "title": "舰队管理",
   "subtitle": "查看预热池、桌面状态与对账告警。",
   "mediaTemplates": {
+    "universal": "通用",
     "entry": "模板审核",
     "title": "媒体模板库",
     "empty": "当前没有符合状态的模板。",

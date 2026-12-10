@@ -51,6 +51,7 @@
   "title": "Fleet management",
   "subtitle": "Inspect the warm pool, desktop state, and reconciliation alerts.",
   "mediaTemplates": {
+    "universal": "All industries",
     "entry": "Template review",
     "title": "Media templates",
     "empty": "No templates match this status.",

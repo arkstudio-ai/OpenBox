@@ -786,8 +786,11 @@ async def test_create_trial_review_and_reuse(scenario, entry, scene, mime):
     assert confirmed.status_code == 200, confirmed.text
     wrong = await client.post(edition + "/submit", json={**submission, "scene": "does_not_exist"})
     assert wrong.status_code == 422, wrong.text
+    wrong = await client.post(edition + "/submit", json={**submission, "industries": ["does_not_exist"]})
+    assert wrong.status_code == 422, wrong.text
     pending = await client.post(edition + "/submit", json=submission)
     assert pending.status_code == 200 and pending.json()["status"] == "pending", pending.text
+    assert pending.json()["industries"] == [] and pending.json()["industry_labels"] == []
     assert (await client.post(edition + "/submit", json=submission)).json()["status"] == "pending"
     assert edition_id not in (await client.get(catalog, headers=other)).text
     queue = await client.get("/api/media-templates/admin?status=pending", headers=admin)
@@ -1282,3 +1285,68 @@ async def test_extracted_tail_frame_follows_the_selected_video(scenario):
     extracted = trace["steps"][root["inputs"][0]["step"]]
     assert extracted["op"] == "extract_frame" and extracted["position"] == "last_frame"
     assert trace["evidence"][extracted["input"]]["asset_id"] == video
+
+
+async def test_templates_are_filed_under_industries(scenario):
+    """功能 → 类型 → 行业: a template serves the industries it names; none or all of them is every industry."""
+    from db.models.media_template import MediaTemplateEdition
+    client = scenario.client
+    admin = {"X-Test-User": scenario.admin}
+    scope = scenario.scopes[scenario.author]
+    pro = await create_session(user_id=scenario.author, workspace_id=scope["workspace_id"], title="Professional")
+    categories = (await client.get("/api/media-templates/categories")).json()
+    every = [industry["id"] for industry in categories["industries"]]
+    assert {"food", "beauty"} <= set(every) and set(categories["industries"][0]) == {"id", "label"}
+
+    async def submitted(title, industries):
+        original = await asset(scenario, pro, "image/png")
+        await deliver(scenario, pro, original, "image/png", guided=False)
+        draft = media_templates.library.Draft(entry_id="poster", asset_id=original, title=title,
+                                             recipe="Keep the composition and visual hierarchy; adapt to current assets.")
+        saved = await media_templates.library.save(pro.user_id, pro.workspace_id, pro.id, draft)
+        body = {"scene": "opening", "industries": industries, "share_finished_preview": True}
+        response = await client.post(f"/api/media-templates/{saved['id']}/submit", json=body)
+        assert response.status_code == 200, response.text
+        assert (await client.post(f"/api/media-templates/{saved['id']}/submit", json=body)).status_code == 200
+        return response.json()
+
+    food = await submitted("Food only", ["food"])
+    both = await submitted("Two industries", ["beauty", "food"])
+    everything = await submitted("Every industry", list(reversed(every)))
+    assert food["industries"] == ["food"] and food["industry_labels"] == ["餐饮"]
+    assert both["industries"] == ["food", "beauty"]
+    assert everything["industries"] == []
+
+    async def queue(query=""):
+        response = await client.get("/api/media-templates/admin?entry_id=poster" + query, headers=admin)
+        assert response.status_code == 200, response.text
+        return {row["id"] for row in response.json()["items"]}
+
+    assert await queue("&industry=food") >= {food["id"], both["id"], everything["id"]}
+    served = await queue("&industry=beauty")
+    assert {both["id"], everything["id"]} <= served and food["id"] not in served
+    assert (await client.get("/api/media-templates/admin?industry=Bad%22id", headers=admin)).status_code == 422
+
+    url = f"/api/media-templates/admin/{food['id']}/classification"
+    refiled = {"scene": "holiday", "industries": ["beauty"]}
+    assert (await client.put(url, json=refiled)).status_code == 403
+    assert (await client.put(url, json={**refiled, "scene": "menu_red"}, headers=admin)).status_code == 422
+    assert (await client.put(url, json={**refiled, "industries": ["nowhere"]}, headers=admin)).status_code == 422
+    moved = await client.put(url, json=refiled, headers=admin)
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["scene"] == "holiday" and moved.json()["industry_labels"] == ["美业"]
+    assert food["id"] not in await queue("&industry=food")
+    assert food["id"] in await queue("&industry=beauty&scene=holiday")
+
+    async with get_db_session() as db:
+        for row in (food, both, everything):
+            (await db.get(MediaTemplateEdition, row["id"])).status = "listed"
+    listed = {"food": set(), "beauty": set(), "": set()}
+    for industry in listed:
+        response = await client.get("/api/media-templates?entry_id=poster" + (f"&industry={industry}" if industry else ""))
+        assert response.status_code == 200, response.text
+        listed[industry] = {row["id"] for row in response.json()["items"]}
+    mine = {food["id"], both["id"], everything["id"]}
+    assert listed[""] & mine == mine
+    assert listed["food"] & mine == {both["id"], everything["id"]}
+    assert listed["beauty"] & mine == mine

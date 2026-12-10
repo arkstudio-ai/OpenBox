@@ -11,7 +11,10 @@
     "resume": "Xem bản thử",
     "try": "Chạy thử có hướng dẫn",
     "submit": "Gửi duyệt",
-    "category": "Danh mục phụ",
+    "category": "Loại",
+    "industry": "Ngành",
+    "universal": "Mọi ngành",
+    "industryHint": "Có thể chọn nhiều. Không chọn hoặc chọn tất cả là mọi ngành.",
     "consent": "Tôi có quyền công bố tác phẩm gốc và đồng ý hiển thị bản xem trước trong thư viện.",
     "cancel": "Hủy",
     "states": {

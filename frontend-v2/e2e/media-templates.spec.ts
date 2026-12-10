@@ -226,7 +226,7 @@ test("author submits an untested draft through the existing review dialog", asyn
   expect(writes).toEqual([
     {
       path: "/api/media-templates/mt_sample/submit",
-      data: { scene: "opening", share_finished_preview: true },
+      data: { scene: "opening", industries: [], share_finished_preview: true },
     },
   ])
   expect(errors).toEqual([])

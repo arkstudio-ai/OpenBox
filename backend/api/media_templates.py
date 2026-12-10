@@ -1,6 +1,6 @@
 """The shared app catalogue, owner-scoped trials and the administrator's review queue."""
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -26,11 +26,23 @@ class Confirmation(BaseModel):
     output_asset_id: str = Field(min_length=1, max_length=64)
 
 
+IndustryId = Annotated[str, Field(min_length=1, max_length=32, pattern=taxonomy.ID)]
+#: The industries a template is filed under; none, or all of them, is the universal template.
+Industries = Annotated[list[IndustryId], Field(default_factory=list, max_length=taxonomy.MAX_INDUSTRIES)]
+
+
 class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str | None = Field(default=None, min_length=1, max_length=64)
     scene: str = Field(min_length=1, max_length=32)
+    industries: Industries
     share_finished_preview: Literal[True]
+
+
+class Classification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scene: str = Field(min_length=1, max_length=32)
+    industries: Industries
 
 
 class Decision(BaseModel):
@@ -74,13 +86,17 @@ async def builtin_sample(key: str, kind: Literal["video", "cover"]):
 @author.get("/categories")
 async def categories(user=Depends(get_current_user)):
     _scope(user)
-    return {"entries": [entry.model_dump() for entry in (await taxonomy.refresh()).entries]}
+    known = await taxonomy.refresh()
+    return {"entries": [entry.model_dump() for entry in known.entries],
+            "industries": [{"id": industry.id, "label": industry.label} for industry in known.industries]}
 
 
 @author.get("")
-async def catalog(entry_id: EntryId, scene: str | None = Query(None, max_length=32), user=Depends(get_current_user)):
+async def catalog(entry_id: EntryId, scene: str | None = Query(None, max_length=32),
+                  industry: str | None = Query(None, max_length=32, pattern=taxonomy.ID),
+                  user=Depends(get_current_user)):
     _scope(user)
-    return {"items": await library.catalog(entry_id, scene)}
+    return {"items": await library.catalog(entry_id, scene, industry)}
 
 
 @author.get("/mine")
@@ -106,7 +122,7 @@ async def confirm(edition_id: str, body: Confirmation, user=Depends(get_current_
 
 @author.post("/{edition_id}/submit")
 async def submit(edition_id: str, body: Submission, user=Depends(get_current_user)):
-    return await checked(library.submit(*_scope(user), edition_id, body.session_id, body.scene))
+    return await checked(library.submit(*_scope(user), edition_id, body.session_id, body.scene, body.industries))
 
 
 @author.post("/{edition_id}/reopen", status_code=201)
@@ -116,10 +132,11 @@ async def reopen(edition_id: str, user=Depends(get_current_user)):
 
 @admin.get("")
 async def queue(entry_id: EntryId | None = None, scene: str | None = Query(None, max_length=32),
+                industry: str | None = Query(None, max_length=32, pattern=taxonomy.ID),
                 status: Literal["pending", "listed", "rejected", "superseded", "withdrawn"] | None = None,
                 q: str = Query("", max_length=80), limit: int = Query(30, ge=1, le=50),
                 offset: int = Query(0, ge=0, le=10000)):
-    return await library.admin_list(entry_id, scene, status, q.strip(), limit, offset)
+    return await library.admin_list(entry_id, scene, status, q.strip(), limit, offset, industry)
 
 
 @admin.get("/{edition_id}", dependencies=[Depends(get_workspace)])
@@ -137,6 +154,11 @@ async def start_admin_trial(edition_id: str, user=Depends(live_admin)):
 @admin.post("/{edition_id}/confirm", dependencies=[Depends(get_workspace)])
 async def confirm_admin_trial(edition_id: str, body: Confirmation, user=Depends(live_admin)):
     return await checked(library.confirm_admin_trial(*_scope(user), edition_id, body.session_id, body.output_asset_id))
+
+
+@admin.put("/{edition_id}/classification")
+async def classify(edition_id: str, body: Classification):
+    return await checked(library.classify(edition_id, body.scene, body.industries))
 
 
 @admin.post("/{edition_id}/decision", dependencies=[Depends(get_workspace)])

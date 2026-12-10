@@ -32,6 +32,9 @@ export interface Template extends Media {
   scope?: string
   scope_label?: string
   needs?: { hero_image: "required" | "optional"; product_image: "required" | "optional" }
+  /** Industries the template is filed under; empty means every industry. */
+  industries?: string[]
+  industry_labels?: string[]
   source: "creator" | "example" | "legacy_video" | "builtin"
   status: MediaStatus
   reason?: string
@@ -56,6 +59,7 @@ export interface Review extends Template {
 
 interface Categories {
   entries: { id: Entry; label: string; scenes: { id: string; label: string }[] }[]
+  industries?: { id: string; label: string }[]
 }
 
 export type Dish = { name: string; price: string }

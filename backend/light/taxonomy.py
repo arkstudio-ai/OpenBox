@@ -1,5 +1,8 @@
 """The example library's classification: entry → industry → shop type.
 
+The media template library files a template as entry (功能) → scene (类型) →
+industries (行业, any number; none means every industry).
+
 A JSON file in the repository so the console's drop-downs and the matcher in
 ``light/examples.py`` read one dictionary. Industries are the four of the
 first-video form (``first_video_templates.json``); each has a short list of
@@ -115,6 +118,19 @@ class Taxonomy(BaseModel):
 
     def industry_ids(self) -> list[str]:
         return [item.id for item in self.industries]
+
+    def filed_under(self, chosen: list[str]) -> list[str] | None:
+        """The industries a template is filed under, in the taxonomy's order.
+
+        Every industry, or none, is the universal template and is stored as
+        ``[]`` so an industry added later is covered too. None when an id is
+        not an industry.
+        """
+        known = self.industry_ids()
+        if set(chosen) - set(known):
+            return None
+        picked = [industry for industry in known if industry in chosen]
+        return [] if len(picked) == len(known) else picked
 
     def shop_type_ids(self, industry_id: str) -> list[str]:
         industry = self.industry(industry_id)

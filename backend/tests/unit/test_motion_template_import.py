@@ -147,6 +147,7 @@ async def test_repeat_import_preserves_edition_and_public_projection(import_db, 
     async with base.get_db_session() as db:
         edition, created = await importer.import_template(db, store, manifest, motion, assets)
         assert created and edition.status == "listed"
+        assert edition.industries == []
         edition_id = edition.id
     async with base.get_db_session() as db:
         repeated, created = await importer.import_template(db, store, manifest, motion, assets)
@@ -166,6 +167,7 @@ async def test_repeat_import_preserves_edition_and_public_projection(import_db, 
         assert source_asset.oss_key == motion.samples[0].output_key
 
         card = media_templates.item(listed, family)
+        assert card["industries"] == [] and card["scope"] == "general"
         assert motion.samples[0].output_key in card["media_url"]
         pinned = await media_templates.pin(db, listed, "video")
         for merchant_value in (card, pinned):
@@ -178,6 +180,25 @@ async def test_repeat_import_preserves_edition_and_public_projection(import_db, 
     async with base.get_db_session() as db:
         with pytest.raises(ValueError, match="slug and version already identify a different edition"):
             await importer.import_template(db, store, changed, motion, assets)
+
+
+async def test_industry_motion_template_uses_versioned_catalog_classification(import_db, seed, monkeypatch):
+    manifest, _ = seed
+    manifest.motion_spec["scope"] = "food"
+    motion, assets = importer._bind_media(*seed)
+    store = FixtureOSS()
+    monkeypatch.setattr(oss, "get_oss", lambda: store)
+    async with base.get_db_session() as db:
+        edition, created = await importer.import_template(db, store, manifest, motion, assets)
+        assert created and edition.industries == ["food"]
+        edition_id = edition.id
+    rows = await media_templates.catalog("video", manifest.scene, "food")
+    card = next(row for row in rows if row["id"] == edition_id)
+    assert card["industries"] == ["food"] and card["industry_labels"] == ["餐饮"]
+    assert card["scope"] == "food" and card["mode"] == "motion"
+    assert edition_id not in {row["id"] for row in await media_templates.catalog("video", manifest.scene, "beauty")}
+    with pytest.raises(LightError, match="请发布新版本"):
+        await media_templates.classify(edition_id, manifest.scene, ["beauty"])
 
 
 async def test_explicit_next_version_replaces_listing_without_invalidating_pins(import_db, seed):

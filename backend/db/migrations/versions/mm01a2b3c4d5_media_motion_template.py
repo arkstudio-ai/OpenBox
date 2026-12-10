@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from db.base import JSONType
 
 revision = "mm01a2b3c4d5"
-down_revision = "ct01a1b2c3d4"
+down_revision = "mx2b3c4d5e6f"
 branch_labels = None
 depends_on = None
 

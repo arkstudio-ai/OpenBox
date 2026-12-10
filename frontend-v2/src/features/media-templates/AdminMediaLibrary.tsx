@@ -18,11 +18,11 @@ import {
   type Template,
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
-import { button, field, Preview, primary, useMediaText } from "./shared"
+import { button, field, IndustryPicker, Preview, primary, useClassification, useMediaText } from "./shared"
 
 const states: MediaStatus[] = ["pending", "listed", "rejected", "superseded", "withdrawn"]
 const pageSize = 30
-const headers = ["name", "type", "category", "state", "actions"]
+const headers = ["name", "type", "category", "industry", "state", "actions"]
 const filterLabel = "text-n700 grid min-w-0 gap-1.5 text-xs leading-4 font-medium"
 const filterField = cn(
   field,
@@ -217,6 +217,70 @@ function ReviewActions({
   )
 }
 
+/** A reviewer files a submitted template under another type or other industries. */
+function Classification({ item, reviewKey }: { item: Review; reviewKey: readonly unknown[] }) {
+  const { tx: t } = useMediaText()
+  const errorMessage = useApiErrorMessage()
+  const scope = useMediaScope()
+  const cache = useQueryClient()
+  const categories = useCategories()
+  const [scene, setScene] = useState(item.scene ?? "")
+  const [industries, setIndustries] = useState<string[]>(item.industries ?? [])
+  const save = useMutation({
+    mutationFn: () => http.put<Review>(`${MEDIA}/admin/${item.id}/classification`, { scene, industries }),
+    onSuccess: () =>
+      Promise.all([
+        cache.invalidateQueries({ queryKey: [...scope, "admin"] }),
+        cache.invalidateQueries({ queryKey: [...scope, "catalog"] }),
+        cache.invalidateQueries({ queryKey: reviewKey }),
+      ]),
+  })
+  const changed =
+    scene !== (item.scene ?? "") ||
+    [...industries].sort().join() !== [...(item.industries ?? [])].sort().join()
+  return (
+    <section className="border-hair grid gap-3 rounded-xl border p-3">
+      <p className="text-n700 text-sm">
+        {t("type")}：{t(`entries.${item.entry_id}`)}
+      </p>
+      <label className="grid max-w-60 gap-1 text-sm">
+        {t("category")}
+        <select className={field} value={scene} onChange={(event) => setScene(event.target.value)}>
+          <option value="">{t("selectCategory")}</option>
+          {categories.data?.entries
+            .find((entry) => entry.id === item.entry_id)
+            ?.scenes.map((child) => (
+              <option key={child.id} value={child.id}>
+                {child.label}
+              </option>
+            ))}
+        </select>
+      </label>
+      <IndustryPicker
+        options={categories.data?.industries ?? []}
+        value={industries}
+        onChange={setIndustries}
+        disabled={save.isPending}
+      />
+      {save.error && (
+        <p role="alert" className="text-dangerink text-sm">
+          {errorMessage(save.error)}
+        </p>
+      )}
+      <div>
+        <button
+          type="button"
+          className={button}
+          disabled={!scene || !changed || save.isPending}
+          onClick={() => save.mutate()}
+        >
+          {t("saveClassification")}
+        </button>
+      </div>
+    </section>
+  )
+}
+
 function Comparison({ row, close }: { row: Template; close: () => void }) {
   const { tx: t } = useMediaText()
   const errorMessage = useApiErrorMessage()
@@ -301,6 +365,13 @@ function Comparison({ row, close }: { row: Template; close: () => void }) {
       {item && (
         <>
           <ReviewEvidence item={item} />
+          {item.source === "creator" && item.mode !== "motion" && (
+            <Classification
+              key={`${item.scene}:${item.industries?.join()}`}
+              item={item}
+              reviewKey={reviewKey}
+            />
+          )}
           {error && (
             <p role="alert" className="text-dangerink text-sm">
               {errorMessage(error)}
@@ -371,6 +442,8 @@ export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: Admin
   const [params] = useSearchParams()
   const [entry, setEntry] = useState<Entry | "">("")
   const [scene, setScene] = useState("")
+  const [industry, setIndustry] = useState("")
+  const classification = useClassification()
   const [status, setStatus] = useState<MediaStatus | "">(() =>
     params.get("status") === "pending" ? "pending" : "",
   )
@@ -383,6 +456,7 @@ export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: Admin
   const search = new URLSearchParams({ limit: String(pageSize), offset: String(page * pageSize) })
   if (entry) search.set("entry_id", entry)
   if (scene) search.set("scene", scene)
+  if (industry) search.set("industry", industry)
   if (status) search.set("status", status)
   if (keyword.trim()) search.set("q", keyword.trim())
   const query = useQuery({
@@ -396,7 +470,7 @@ export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: Admin
 
   return (
     <section className="@container flex min-w-0 flex-col gap-4">
-      <div className="border-hair bg-card grid grid-cols-1 items-end gap-3 rounded-xl border p-4 @min-[28rem]:grid-cols-2 @min-[46rem]:grid-cols-[repeat(3,minmax(0,1fr))_minmax(10rem,1.6fr)_auto]">
+      <div className="border-hair bg-card grid grid-cols-1 items-end gap-3 rounded-xl border p-4 @min-[28rem]:grid-cols-2 @min-[46rem]:grid-cols-[repeat(4,minmax(0,1fr))_minmax(10rem,1.6fr)_auto]">
         <label className={filterLabel}>
           {t("type")}
           <select
@@ -436,6 +510,24 @@ export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: Admin
           </select>
         </label>
         <label className={filterLabel}>
+          {t("industry")}
+          <select
+            className={filterField}
+            value={industry}
+            onChange={(event) => {
+              setIndustry(event.target.value)
+              setPage(0)
+            }}
+          >
+            <option value="">{t("allIndustries")}</option>
+            {categories.data?.industries?.map((child) => (
+              <option key={child.id} value={child.id}>
+                {child.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className={filterLabel}>
           {t("state")}
           <select
             className={filterField}
@@ -468,10 +560,7 @@ export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: Admin
         </label>
         <button
           type="button"
-          className={cn(
-            button,
-            "h-9 justify-self-end whitespace-nowrap @min-[28rem]:col-span-2 @min-[46rem]:col-span-1",
-          )}
+          className={cn(button, "h-9 justify-self-end whitespace-nowrap @min-[46rem]:col-span-1")}
           onClick={() => setTaxonomyOpen(true)}
         >
           <Settings2 size={16} aria-hidden="true" />
@@ -506,6 +595,7 @@ export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: Admin
                   </td>
                   <td className="px-3 py-2">{t(`entries.${row.entry_id}`)}</td>
                   <td className="px-3 py-2">{row.scene_label || "—"}</td>
+                  <td className="px-3 py-2">{classification.industries(row) || "—"}</td>
                   <td className="px-3 py-2">{t(`states.${row.status}`)}</td>
                   <td className="px-3 py-2">
                     <button type="button" className={button} onClick={() => setSelected(row)}>

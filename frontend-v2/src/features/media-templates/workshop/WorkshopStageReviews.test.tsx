@@ -181,7 +181,7 @@ describe("Workshop review and existing results", () => {
     expect(run).toHaveBeenCalledWith({ action: "draft_rules" })
     view.unmount()
 
-    mount(<SourceStage draft={draft} busy={false} save={save} run={run} upload={vi.fn()} />)
+    mount(<SourceStage part="source" draft={draft} busy={false} save={save} run={run} upload={vi.fn()} />)
     const saveSource = screen.getByRole("button", { name: "Save source settings" })
     expect(saveSource).toBeDisabled()
     fireEvent.change(screen.getByDisplayValue("A white model"), { target: { value: "Use plain models" } })

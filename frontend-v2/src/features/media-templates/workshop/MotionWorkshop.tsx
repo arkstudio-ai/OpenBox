@@ -1,12 +1,13 @@
 import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { Link } from "react-router"
-import { Film, Plus } from "lucide-react"
+import { Link, useNavigate } from "react-router"
+import { ArrowLeft, ArrowRight, Check, Film, Plus, X } from "lucide-react"
 import { ApiError, http } from "@/shared/api/http"
 import { cn } from "@/shared/lib/cn"
 import { paths } from "@/shared/router/paths"
-import { button, field, useMediaText } from "../shared"
+import { Dialog } from "@/shared/ui/Dialog"
+import { button, field, primary, useMediaText } from "../shared"
 import { useMediaScope } from "../api"
 import {
   WORKSHOP,
@@ -26,7 +27,7 @@ import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
 import { PublishStage } from "./PublishStage"
 
-const steps = ["source", "rules", "samples", "submit"] as const
+const steps = ["source", "whitebox", "rules", "samples", "submit"] as const
 const PROGRESS_INTERVAL_MS = 5000
 type Step = (typeof steps)[number]
 
@@ -203,7 +204,8 @@ function initialStep(draft: Draft): Step {
     )
   if (draft.status !== "draft" || ready) return "submit"
   if (draft.active?.sample_id || draft.rules) return "samples"
-  return draft.whitebox?.approved ? "rules" : "source"
+  if (draft.whitebox?.approved) return "rules"
+  return draft.whitebox ? "whitebox" : "source"
 }
 
 function AbandonRequest({
@@ -236,19 +238,69 @@ function AbandonRequest({
   )
 }
 
+function useWorkshopStep(draft: Draft) {
+  const [step, setStep] = useState<Step>(() => initialStep(draft))
+  // A finished reference moves the author on to its check.
+  const [seenWhitebox, setSeenWhitebox] = useState(draft.whitebox?.job_id)
+  if (seenWhitebox !== draft.whitebox?.job_id) {
+    setSeenWhitebox(draft.whitebox?.job_id)
+    if (step === "source" && draft.whitebox) setStep("whitebox")
+  }
+  return [step, setStep] as const
+}
+
+function StepFooter({
+  position,
+  locked,
+  go,
+  close,
+}: {
+  position: number
+  locked: boolean
+  go: (step: Step) => void
+  close: () => void
+}) {
+  const t = useWorkshopText()
+  return (
+    <footer className="border-hair flex items-center justify-between gap-3 border-t px-5 py-3.5 sm:px-7">
+      <span className="text-n600 text-sm">{t("stepOf", { current: position + 1, total: steps.length })}</span>
+      <div className="flex gap-2">
+        {!locked && position > 0 && (
+          <button type="button" className={button} onClick={() => go(steps[position - 1])}>
+            <ArrowLeft size={16} aria-hidden="true" />
+            {t("prevStep")}
+          </button>
+        )}
+        {!locked && position < steps.length - 1 ? (
+          <button type="button" className={primary} onClick={() => go(steps[position + 1])}>
+            {t("nextStep")}
+            <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        ) : (
+          <button type="button" className={button} onClick={close}>
+            {t("closeWorkshop")}
+          </button>
+        )}
+      </div>
+    </footer>
+  )
+}
+
 function DraftStages({
   draft,
   select,
   upload,
+  close,
 }: {
   draft: Draft
   select: (id: string) => void
   upload: UploadWorkshopAsset
+  close: () => void
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
   const message = useWorkshopErrorMessage()
-  const [step, setStep] = useState<Step>(() => initialStep(draft))
+  const [step, setStep] = useWorkshopStep(draft)
   const [uploadCount, setUploadCount] = useState(0)
   const edits = useWorkshopEdits(draft, select)
   const props: StageProps = { draft, ...edits, busy: edits.busy || uploadCount > 0 }
@@ -263,126 +315,167 @@ function DraftStages({
   const currentStep = draft.status === "draft" ? step : "submit"
   const preparingImages = draft.active?.status === "preparing_images"
 
+  const position = steps.indexOf(currentStep)
+  const locked = draft.status !== "draft"
+  const body = useRef<HTMLDivElement>(null)
+  const go = (value: Step) => {
+    setStep(value)
+    body.current?.scrollTo({ top: 0 })
+  }
+
   return (
-    <div className="grid min-w-0 content-start gap-4">
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-ink min-w-0 text-xl font-semibold break-words">{draft.title}</h2>
-        <span className="bg-hairsoft text-n700 rounded-full px-2.5 py-1 text-xs font-medium">
-          {tx(`states.${draft.status}`)}
-        </span>
-      </header>
-      <nav className="border-hair flex flex-wrap gap-1 border-b" aria-label={t("steps.label")}>
-        {steps.map((value) => (
+    <>
+      <header className="border-hair grid gap-4 border-b px-5 pt-5 pb-4 sm:px-7">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h2 className="text-ink min-w-0 text-xl font-semibold break-words">{draft.title}</h2>
+            <span className="bg-hairsoft text-n700 rounded-full px-2.5 py-1 text-xs font-medium">
+              {tx(`states.${draft.status}`)}
+            </span>
+          </div>
           <button
             type="button"
-            key={value}
-            className={cn(
-              "text-n700 border-b-2 border-transparent px-2 py-2 text-sm font-medium",
-              currentStep === value && "border-a700 text-a700",
-            )}
-            aria-current={currentStep === value ? "step" : undefined}
-            onClick={() => setStep(value)}
-            disabled={draft.status !== "draft" && value !== "submit"}
+            className="text-n700 hover:bg-hairsoft -m-1.5 rounded-full p-1.5"
+            aria-label={t("closeWorkshop")}
+            onClick={close}
           >
-            {t(`steps.${value}`)}
+            <X size={20} aria-hidden="true" />
           </button>
-        ))}
-      </nav>
-      {draft.active && (
-        <div className="border-hair bg-hairsoft flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-          <div role="status" className="grid gap-1 text-sm">
-            <span className="font-medium">
-              {preparingImages ? t("preparingSampleImages") : t(`actions.${draft.active.action}`)}
+        </div>
+        <nav className="flex flex-wrap items-center gap-x-1 gap-y-2" aria-label={t("steps.label")}>
+          {steps.map((value, index) => (
+            <span key={value} className="flex items-center gap-1">
+              {index > 0 && <span className="bg-hair mx-1 hidden h-px w-6 sm:block" aria-hidden="true" />}
+              <button
+                type="button"
+                className={cn(
+                  "text-n600 flex items-center gap-2 rounded-full py-1 pr-3 pl-1 text-sm font-medium",
+                  currentStep === value && "bg-hairsoft text-ink",
+                )}
+                aria-current={currentStep === value ? "step" : undefined}
+                onClick={() => go(value)}
+                disabled={locked && value !== "submit"}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "border-hair grid size-6 place-items-center rounded-full border text-xs",
+                    currentStep === value && "bg-ink text-bg border-ink",
+                    index < position && "bg-hairsoft text-ink",
+                  )}
+                >
+                  {index < position ? <Check size={13} /> : index + 1}
+                </span>
+                {t(`steps.${value}`)}
+              </button>
             </span>
-            <span className="text-n600">{t("runningHint")}</span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={button}
-              disabled={edits.busy}
-              onClick={() => edits.run({ action: "refresh" })}
-            >
-              {t("checkProgress")}
-            </button>
-            {draft.active.status !== "outcome_unknown" && (
+          ))}
+        </nav>
+      </header>
+      <div
+        ref={body}
+        className="scr grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-5 py-5 sm:px-7"
+      >
+        {draft.active && (
+          <div className="border-hair bg-hairsoft flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+            <div role="status" className="grid gap-1 text-sm">
+              <span className="font-medium">
+                {preparingImages ? t("preparingSampleImages") : t(`actions.${draft.active.action}`)}
+              </span>
+              <span className="text-n600">{t("runningHint")}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 className={button}
-                disabled={preparingImages ? edits.imageExitBusy : edits.busy}
-                onClick={() => (preparingImages ? edits.exitImages : edits.run)({ action: "cancel" })}
+                disabled={edits.busy}
+                onClick={() => edits.run({ action: "refresh" })}
               >
-                {t("cancelJob")}
+                {t("checkProgress")}
               </button>
+              {draft.active.status !== "outcome_unknown" && (
+                <button
+                  type="button"
+                  className={button}
+                  disabled={preparingImages ? edits.imageExitBusy : edits.busy}
+                  onClick={() => (preparingImages ? edits.exitImages : edits.run)({ action: "cancel" })}
+                >
+                  {t("cancelJob")}
+                </button>
+              )}
+            </div>
+            {preparingImages && !!draft.active.image_tasks?.length && (
+              <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
+                {draft.active.image_tasks.map((image) => (
+                  <li key={image.role} className="text-n700 flex flex-wrap gap-2">
+                    <span className="font-medium">{sampleImageRole(t, image.role)}</span>
+                    <span>{t(`sampleImageStatus.${image.status}`)}</span>
+                    {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
+                    {image.source === "generated" && image.status === "ready" && (
+                      <span>{t("sampleImageSource.generated")}</span>
+                    )}
+                    {image.error && (
+                      <span className="text-dangerink break-words">{message(image.error)}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(draft.active.status === "outcome_unknown" || (preparingImages && draft.active.can_abandon)) && (
+              <AbandonRequest
+                key={draft.active.request_id}
+                busy={preparingImages ? edits.imageExitBusy : edits.busy}
+                run={preparingImages ? edits.exitImages : edits.run}
+                stalledImages={preparingImages}
+              />
             )}
           </div>
-          {preparingImages && !!draft.active.image_tasks?.length && (
-            <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
-              {draft.active.image_tasks.map((image) => (
-                <li key={image.role} className="text-n700 flex flex-wrap gap-2">
-                  <span className="font-medium">{sampleImageRole(t, image.role)}</span>
-                  <span>{t(`sampleImageStatus.${image.status}`)}</span>
-                  {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
-                  {image.source === "generated" && image.status === "ready" && (
-                    <span>{t("sampleImageSource.generated")}</span>
-                  )}
-                  {image.error && <span className="text-dangerink break-words">{message(image.error)}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
-          {(draft.active.status === "outcome_unknown" || (preparingImages && draft.active.can_abandon)) && (
-            <AbandonRequest
-              key={draft.active.request_id}
-              busy={preparingImages ? edits.imageExitBusy : edits.busy}
-              run={preparingImages ? edits.exitImages : edits.run}
-              stalledImages={preparingImages}
-            />
-          )}
+        )}
+        {draft.rejection_reason && (
+          <div className="border-hair rounded-lg border p-3 text-sm">
+            <p className="font-medium">{t("rejectionReason")}</p>
+            <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
+          </div>
+        )}
+        {draft.step_image_error && <SampleImageFailure error={draft.step_image_error} />}
+        {(edits.error || (!draft.step_image_error && draft.step_error)) && (
+          <p className="text-dangerink text-sm" role="alert">
+            {message(edits.error || draft.step_error)}
+          </p>
+        )}
+        <div hidden={currentStep !== "source" && currentStep !== "whitebox"}>
+          <SourceStage
+            part={currentStep === "whitebox" ? "whitebox" : "source"}
+            key={JSON.stringify([
+              draft.source_asset_id,
+              draft.whitebox_prompt,
+              draft.start_sec,
+              draft.duration_sec,
+              draft.aspect_ratio,
+            ])}
+            {...props}
+            upload={uploadCurrent}
+          />
         </div>
-      )}
-      {draft.rejection_reason && (
-        <div className="border-hair rounded-lg border p-3 text-sm">
-          <p className="font-medium">{t("rejectionReason")}</p>
-          <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
+        <div hidden={currentStep !== "rules"}>
+          <RulesStage key={JSON.stringify(draft.rules)} {...props} />
         </div>
-      )}
-      {draft.step_image_error && <SampleImageFailure error={draft.step_image_error} />}
-      {(edits.error || (!draft.step_image_error && draft.step_error)) && (
-        <p className="text-dangerink text-sm" role="alert">
-          {message(edits.error || draft.step_error)}
-        </p>
-      )}
-      <div hidden={currentStep !== "source"}>
-        <SourceStage
-          key={JSON.stringify([
-            draft.source_asset_id,
-            draft.whitebox_prompt,
-            draft.start_sec,
-            draft.duration_sec,
-            draft.aspect_ratio,
-          ])}
-          {...props}
-          upload={uploadCurrent}
-        />
+        <div hidden={currentStep !== "samples"}>
+          <SamplesStage
+            key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
+            {...props}
+            upload={uploadCurrent}
+          />
+        </div>
+        <div hidden={currentStep !== "submit"}>
+          <PublishStage
+            key={JSON.stringify([draft.title, draft.scene, draft.industries, draft.tags])}
+            {...props}
+          />
+        </div>
       </div>
-      <div hidden={currentStep !== "rules"}>
-        <RulesStage key={JSON.stringify(draft.rules)} {...props} />
-      </div>
-      <div hidden={currentStep !== "samples"}>
-        <SamplesStage
-          key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
-          {...props}
-          upload={uploadCurrent}
-        />
-      </div>
-      <div hidden={currentStep !== "submit"}>
-        <PublishStage
-          key={JSON.stringify([draft.title, draft.scene, draft.industries, draft.tags])}
-          {...props}
-        />
-      </div>
-    </div>
+      <StepFooter position={position} locked={locked} go={go} close={close} />
+    </>
   )
 }
 
@@ -395,8 +488,8 @@ function NewDraft({ create, pending }: { create: (title: string) => void; pendin
     create(title.trim())
   }
   return (
-    <form onSubmit={submit} className="grid min-w-0 gap-2">
-      <label className="grid gap-1.5 text-sm">
+    <form onSubmit={submit} className="flex min-w-0 flex-wrap items-end gap-3">
+      <label className="grid min-w-48 flex-1 gap-1.5 text-sm">
         {t("draftTitle")}
         <input
           className={field}
@@ -440,6 +533,8 @@ export function MotionWorkshop({
       select(draft.id)
     },
   })
+  const navigate = useNavigate()
+  const close = () => void navigate(paths.mediaWorkshop())
   const forbidden = list.error instanceof ApiError && list.error.status === 403
   const error = detail.error || create.error || list.error
 
@@ -465,37 +560,55 @@ export function MotionWorkshop({
             )}
             {list.isPending && <p role="status">{loading}</p>}
             {list.isSuccess && (
-              <div className="grid items-start gap-5 md:grid-cols-[minmax(11rem,15rem)_minmax(0,1fr)]">
-                <aside className={cn(panel, "grid gap-4")}>
+              <div className="grid gap-5">
+                <div className={panel}>
                   <NewDraft create={create.mutate} pending={create.isPending} />
-                  {!!list.data.items.length && (
-                    <nav className="border-hair grid gap-1 border-t pt-3" aria-label={t("drafts")}>
-                      {list.data.items.map((draft) => (
-                        <Link
-                          key={draft.id}
-                          to={paths.mediaWorkshop(draft.id)}
-                          aria-current={id === draft.id ? "page" : undefined}
-                          className={cn(
-                            "hover:bg-hairsoft grid gap-0.5 rounded-lg px-2 py-1.5 text-sm",
-                            id === draft.id && "bg-hairsoft",
-                          )}
-                        >
-                          <span className="break-words">{draft.title}</span>
-                          <span className="text-n600 text-xs">{tx(`states.${draft.status}`)}</span>
-                        </Link>
-                      ))}
-                    </nav>
-                  )}
-                </aside>
-                {detail.data ? (
-                  <DraftStages key={detail.data.id} draft={detail.data} select={select} upload={upload} />
-                ) : id && detail.isPending ? (
-                  <p role="status">{loading}</p>
-                ) : !id ? (
+                </div>
+                {list.data.items.length ? (
+                  <nav className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label={t("drafts")}>
+                    {list.data.items.map((draft) => (
+                      <Link
+                        key={draft.id}
+                        to={paths.mediaWorkshop(draft.id)}
+                        aria-current={id === draft.id ? "page" : undefined}
+                        className={cn(panel, "hover:bg-hairsoft grid gap-2")}
+                      >
+                        <span className="text-ink font-medium break-words">{draft.title}</span>
+                        <span className="bg-hairsoft text-n700 w-fit rounded-full px-2.5 py-1 text-xs font-medium">
+                          {tx(`states.${draft.status}`)}
+                        </span>
+                      </Link>
+                    ))}
+                  </nav>
+                ) : (
                   <p className="text-n600 text-sm">{t("chooseDraft")}</p>
-                ) : null}
+                )}
               </div>
             )}
+            <Dialog
+              open={!!id}
+              onClose={close}
+              label={detail.data?.title ?? t("title")}
+              explicitClose
+              panelClassName="h-[92dvh] w-[64rem] overflow-hidden"
+            >
+              {detail.data ? (
+                <DraftStages
+                  key={detail.data.id}
+                  draft={detail.data}
+                  select={select}
+                  upload={upload}
+                  close={close}
+                />
+              ) : (
+                <div className="grid flex-1 place-items-center gap-3 p-8">
+                  {detail.isPending && <p role="status">{loading}</p>}
+                  <button type="button" className={button} onClick={close}>
+                    {t("closeWorkshop")}
+                  </button>
+                </div>
+              )}
+            </Dialog>
           </>
         )}
       </section>

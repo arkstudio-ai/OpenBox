@@ -35,8 +35,10 @@ interface Turn {
   sample?: FilledSample
   dropped?: boolean
   applied?: boolean
+  /** Clips the assistant has watched by this turn; sent back so it keeps what it saw. */
+  seen?: string[]
 }
-type Answer = { reply: string } & Pick<Turn, "rules" | "sample" | "dropped">
+type Answer = { reply: string } & Pick<Turn, "rules" | "sample" | "dropped" | "seen">
 const KEPT = 40
 
 function stored(id: string): Turn[] {
@@ -67,6 +69,7 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
         step,
         sample_id: sampleId ?? null,
         on_screen: (kind && targets[kind]?.read()) ?? null,
+        seen: [...new Set(said.flatMap((turn) => turn.seen ?? []))],
       }),
     onSuccess: ({ reply, ...suggested }) =>
       setTurns((existing) => [...existing, { role: "assistant", content: reply, ...suggested }]),
@@ -140,6 +143,11 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
                 </div>
               )}
               {turn.dropped && <span className="text-n600 text-xs">{t("chatDropped")}</span>}
+              {!!turn.seen?.length && (
+                <span className="text-n600 text-xs">
+                  {t("chatSaw", { clips: turn.seen.map((clip) => t(`chatClip.${clip}`)).join("、") })}
+                </span>
+              )}
             </div>
           )
         })}

@@ -46,8 +46,11 @@ function say(text: string) {
 
 describe("Workshop chat", () => {
   it("keeps the whole conversation across turns and puts a suggestion into the form on request", async () => {
-    const sent: { messages: unknown[]; on_screen: unknown; step: string }[] = []
-    const answers = [{ reply: "Clothes or bags?" }, { reply: "Written for the bags.", rules }]
+    const sent: { messages: unknown[]; on_screen: unknown; step: string; seen: string[] }[] = []
+    const answers = [
+      { reply: "Clothes or bags?", seen: ["whitebox"] },
+      { reply: "Written for the bags.", rules },
+    ]
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
@@ -67,7 +70,8 @@ describe("Workshop chat", () => {
       { role: "assistant", content: "Clothes or bags?" },
       { role: "user", content: "Bags. Fill it in" },
     ])
-    expect(sent[1]).toMatchObject({ step: "rules", on_screen: { core: "On screen" } })
+    expect(sent[1]).toMatchObject({ step: "rules", on_screen: { core: "On screen" }, seen: ["whitebox"] })
+    expect(screen.getByText("Watched: whitebox")).toBeVisible()
     expect(fill).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Put into adaptation rules" }))
     expect(fill).toHaveBeenCalledWith(rules)

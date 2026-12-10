@@ -166,8 +166,10 @@ def _json(text: str, model: type[T]) -> T:
     return model.model_validate_json(payload[payload.find("{"): payload.rfind("}") + 1])
 
 
-async def _ask(ctx, instruction: str, material: dict, model: type[T]) -> T:
-    """One JSON answer; a malformed one is asked for once more, then given up on."""
+async def _ask(ctx, instruction: str, material: dict, model: type[T], messages: list[dict] | None = None) -> T:
+    """One JSON answer; a malformed one is asked for once more, then given up on.
+
+    With ``messages`` the answer continues that conversation and the material is background."""
     from agent.llm import reasoning_profile, stream_llm
 
     variants = reasoning_profile(PRODUCT_CHAT_MODEL).variants
@@ -175,7 +177,8 @@ async def _ask(ctx, instruction: str, material: dict, model: type[T]) -> T:
     content = json.dumps(material, ensure_ascii=False)
     for attempt in range(2):
         parts, finished = [], False
-        stream = stream_llm(None, [COMMON, instruction], [{"role": "user", "content": content}], {},
+        system = [COMMON, instruction, *([f"Template data (JSON): {content}"] if messages else [])]
+        stream = stream_llm(None, system, messages or [{"role": "user", "content": content}], {},
                             PRODUCT_CHAT_MODEL, ctx, billing_kind="chat", variant=variant, max_output_tokens=4000)
         async with aclosing(stream):
             async for event in stream:

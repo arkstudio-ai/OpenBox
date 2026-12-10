@@ -661,3 +661,46 @@ async def test_assist_lists_options_then_fills_the_picked_one(client, scenario, 
 
     monkeypatch.setattr(assist, "_ask", broken)
     assert (await client.post(url, json={"target": "sample", "choice": option})).status_code == 502
+
+
+async def test_chat_remembers_the_conversation_and_hands_back_form_content(client, scenario, monkeypatch):
+    from light import motion_workshop_assist as assist
+
+    draft, _session, _video = await _sample_draft(client, scenario, monkeypatch)
+    url = f"{BASE}/{draft['id']}/chat"
+    answers, seen = [], []
+
+    async def ask(ctx, instruction, material, model, messages=None):
+        seen.append((material, messages))
+        return model.model_validate(answers.pop(0))
+
+    monkeypatch.setattr(assist, "_ask", ask)
+    talk = [{"role": "user", "content": "这条是两个模特的穿搭展示"}]
+    answers.append({"reply": "明白，两位模特。想突出衣服还是包？"})
+    first = await client.post(url, json={"messages": talk, "step": "rules"})
+    assert first.status_code == 200, first.text
+    assert first.json() == {"reply": "明白，两位模特。想突出衣服还是包？"}
+    assert seen[-1][0]["saved_rules"]["core"] == RULES["core"] and seen[-1][0]["step_on_screen"] == "rules"
+
+    talk += [{"role": "assistant", "content": first.json()["reply"]}, {"role": "user", "content": "突出包，帮我填"}]
+    kept = RULES["skeleton"][0]["fact"]
+    answers.append({"reply": "已按突出手包写好。", "rules": {"core": "两位模特同框展示手包。", "points": [kept, "各提一只包"]}})
+    second = await client.post(url, json={"messages": talk, "step": "rules", "on_screen": draft["rules"]})
+    rules = second.json()["rules"]
+    assert seen[-1][1] == talk and rules["core"] == "两位模特同框展示手包。" and rules["action"] == RULES["action"]
+    assert rules["skeleton"][0]["key"] == draft["rules"]["skeleton"][0]["key"] and rules["skeleton"][1]["fact"] == "各提一只包"
+    assert rules["skeleton"][1]["key"] not in {item["key"] for item in draft["rules"]["skeleton"]}
+    assert (await client_get(client, draft))["rules"] == draft["rules"]  # nothing is saved
+
+    keys = [item["key"] for item in draft["rules"]["skeleton"]]
+    sample = {"idea": "两位模特提包走过店门", "mapping": {key: "照做" for key in keys},
+              "prompt": "15秒竖屏，动作与镜头完全遵循<Video 1>。S1、S2 是两位女模特，各提一只棕色手包。无人说话。"}
+    answers.append({"reply": "写好了。", "sample": sample})
+    third = await client.post(url, json={"messages": talk, "step": "samples", "sample_id": "take"})
+    assert third.json()["sample"]["no_speech"] is True and third.json()["sample"]["mapping"].keys() == set(keys)
+
+    answers.append({"reply": "写好了。", "sample": {**sample, "mapping": {}}})
+    unfit = await client.post(url, json={"messages": talk, "step": "samples"})
+    assert unfit.json() == {"reply": "写好了。", "dropped": True}
+    assert (await client.post(url, json={"messages": talk[:2], "step": "rules"})).status_code == 422
+

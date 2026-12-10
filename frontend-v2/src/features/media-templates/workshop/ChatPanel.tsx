@@ -1,0 +1,184 @@
+import { useEffect, useRef, useState } from "react"
+import { useMutation } from "@tanstack/react-query"
+import { Sparkles } from "lucide-react"
+import { http } from "@/shared/api/http"
+import { cn } from "@/shared/lib/cn"
+import { button, field, primary } from "../shared"
+import { workshopPath, type Draft, type Rules, type SamplePlan } from "./api"
+import type { FilledSample } from "./AssistPanel"
+import { Waiting } from "./fields"
+import { useWorkshopErrorMessage, useWorkshopText } from "./text"
+
+/** What the step on screen lets the conversation read and fill. */
+interface Targets {
+  rules?: { read: () => object; fill: (rules: Rules) => void }
+  sample?: { read: () => SamplePlan | undefined; fill: (sample: FilledSample) => void }
+}
+// One workshop dialog is open at a time, so the step on screen registers here.
+const targets: Targets = {}
+
+/** A step offers its form to the conversation while it is on screen and editable. */
+export function useChatTarget<K extends keyof Targets>(kind: K, target: Targets[K] | null) {
+  useEffect(() => {
+    if (!target) return
+    targets[kind] = target
+    return () => {
+      delete targets[kind]
+    }
+  })
+}
+
+interface Turn {
+  role: "user" | "assistant"
+  content: string
+  rules?: Rules
+  sample?: FilledSample
+  dropped?: boolean
+  applied?: boolean
+}
+type Answer = { reply: string } & Pick<Turn, "rules" | "sample" | "dropped">
+const KEPT = 40
+
+function stored(id: string): Turn[] {
+  try {
+    const turns = JSON.parse(localStorage.getItem(`workshop-chat:${id}`) ?? "[]") as Turn[]
+    return Array.isArray(turns) ? turns : []
+  } catch {
+    return []
+  }
+}
+
+/** The running conversation beside the form: it remembers what was said and can fill the step on screen. */
+export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: string; sampleId?: string }) {
+  const t = useWorkshopText()
+  const message = useWorkshopErrorMessage()
+  const [turns, setTurns] = useState(() => stored(draft.id))
+  const [words, setWords] = useState("")
+  const end = useRef<HTMLDivElement>(null)
+  const kind = step === "rules" ? "rules" : step === "samples" ? "sample" : null
+  useEffect(() => {
+    localStorage.setItem(`workshop-chat:${draft.id}`, JSON.stringify(turns.slice(-KEPT)))
+    end.current?.scrollIntoView?.({ block: "end" })
+  }, [draft.id, turns])
+  const ask = useMutation({
+    mutationFn: (said: Turn[]) =>
+      http.post<Answer>(`${workshopPath}/${draft.id}/chat`, {
+        messages: said.slice(-KEPT).map(({ role, content }) => ({ role, content })),
+        step,
+        sample_id: sampleId ?? null,
+        on_screen: (kind && targets[kind]?.read()) ?? null,
+      }),
+    onSuccess: ({ reply, ...suggested }) =>
+      setTurns((existing) => [...existing, { role: "assistant", content: reply, ...suggested }]),
+  })
+  const send = () => {
+    const content = words.trim()
+    if (!content || ask.isPending) return
+    const said: Turn[] = [...turns, { role: "user", content }]
+    setTurns(said)
+    setWords("")
+    ask.mutate(said)
+  }
+  const apply = (index: number) => {
+    const turn = turns[index]
+    if (turn.rules) targets.rules?.fill(turn.rules)
+    else if (turn.sample) targets.sample?.fill(turn.sample)
+    setTurns((existing) => existing.map((item, at) => (at === index ? { ...item, applied: true } : item)))
+  }
+  return (
+    <aside
+      aria-label={t("chatTitle")}
+      className="border-hair bg-card flex min-h-0 w-full flex-col border-t lg:w-[22rem] lg:shrink-0 lg:border-t-0 lg:border-l"
+    >
+      <header className="border-hair flex items-center justify-between gap-2 border-b px-4 py-3">
+        <p className="text-ink flex items-center gap-1.5 text-sm font-semibold">
+          <Sparkles size={15} className="text-a700" aria-hidden="true" />
+          {t("chatTitle")}
+        </p>
+        {!!turns.length && (
+          <button type="button" className="text-n600 hover:text-ink text-xs" onClick={() => setTurns([])}>
+            {t("chatClear")}
+          </button>
+        )}
+      </header>
+      <div className="scr grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-4 py-3" role="log">
+        {!turns.length && <p className="text-n600 text-sm leading-relaxed">{t("chatEmpty")}</p>}
+        {turns.map((turn, index) => {
+          const fits = turn.rules ? kind === "rules" : turn.sample ? kind === "sample" : false
+          return (
+            <div
+              key={index}
+              className={cn(
+                "grid max-w-[92%] gap-2 rounded-xl px-3 py-2 text-sm leading-relaxed break-words whitespace-pre-wrap",
+                turn.role === "user"
+                  ? "bg-ink text-bg justify-self-end"
+                  : "bg-hairsoft text-ink justify-self-start",
+              )}
+            >
+              {turn.content}
+              {(turn.rules || turn.sample) && (
+                <div className="border-hair grid gap-1 border-t pt-2">
+                  <button
+                    type="button"
+                    className={`${button} border-a700 text-a700 justify-self-start`}
+                    disabled={!fits}
+                    onClick={() => apply(index)}
+                  >
+                    {t(turn.applied ? "chatApplyAgain" : turn.rules ? "chatApplyRules" : "chatApplySample")}
+                  </button>
+                  <span className="text-n600 text-xs">
+                    {t(
+                      turn.applied
+                        ? "chatApplied"
+                        : fits
+                          ? "chatApplyHint"
+                          : turn.rules
+                            ? "chatGoRules"
+                            : "chatGoSamples",
+                    )}
+                  </span>
+                </div>
+              )}
+              {turn.dropped && <span className="text-n600 text-xs">{t("chatDropped")}</span>}
+            </div>
+          )
+        })}
+        {ask.isPending && <Waiting text={t("chatThinking")} />}
+        {ask.error && (
+          <p role="alert" className="text-dangerink text-sm">
+            {message(ask.error)}
+          </p>
+        )}
+        <div ref={end} />
+      </div>
+      <form
+        className="border-hair grid gap-2 border-t px-4 py-3"
+        onSubmit={(event) => {
+          event.preventDefault()
+          send()
+        }}
+      >
+        <textarea
+          aria-label={t("chatInput")}
+          placeholder={t("chatPlaceholder")}
+          className={`${field} min-h-20 resize-none`}
+          value={words}
+          maxLength={4000}
+          onChange={(event) => setWords(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              send()
+            }
+          }}
+        />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-n600 text-xs">{t("chatSeesText")}</span>
+          <button type="submit" className={primary} disabled={!words.trim() || ask.isPending}>
+            {t("chatSend")}
+          </button>
+        </div>
+      </form>
+    </aside>
+  )
+}

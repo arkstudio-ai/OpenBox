@@ -217,9 +217,9 @@ def register_builtin_tasks() -> None:
     register("desktop_events_purge", 6 * 60 * 60, run_purge_task)
     register("model_request_contents_prune", 24 * 60 * 60, _prune_model_request_contents)
 
-    from notifications.runtime import run_prune_task as run_push_prune_task
+    from notifications.runtime import PRUNE_INTERVAL, run_prune_task as run_push_prune_task
 
-    register("push_prune", 24 * 60 * 60, run_push_prune_task)
+    register("push_prune", int(PRUNE_INTERVAL.total_seconds()), run_push_prune_task)
 
     from platforms.tasks import register_platform_tasks
 

@@ -1,0 +1,36 @@
+"""Creative-team access to private motion workshop drafts."""
+from fastapi import APIRouter, Depends
+
+from api.light import _scope
+from api.media_templates import checked
+from auth.middleware import get_current_user
+from auth.workspace import get_workspace
+from light import motion_workshop as workshop
+
+router = APIRouter(prefix="/api/media-templates/workshop", tags=["media-templates"],
+                   dependencies=[Depends(get_workspace)])
+
+
+@router.get("")
+async def drafts(user=Depends(get_current_user)):
+    return {"items": await checked(workshop.list_drafts(*_scope(user)))}
+
+
+@router.post("", status_code=201)
+async def create(body: workshop.CreateDraft, user=Depends(get_current_user)):
+    return await checked(workshop.create(*_scope(user), body))
+
+
+@router.get("/{draft_id}")
+async def get(draft_id: str, user=Depends(get_current_user)):
+    return await checked(workshop.get(*_scope(user), draft_id))
+
+
+@router.patch("/{draft_id}")
+async def edit(draft_id: str, body: workshop.EditDraft, user=Depends(get_current_user)):
+    return await checked(workshop.edit(*_scope(user), draft_id, body))
+
+
+@router.post("/{draft_id}/actions")
+async def action(draft_id: str, body: workshop.DraftAction, user=Depends(get_current_user)):
+    return await checked(workshop.action(*_scope(user), draft_id, body))

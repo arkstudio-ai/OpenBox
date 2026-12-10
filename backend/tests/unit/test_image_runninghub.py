@@ -247,6 +247,96 @@ async def test_text_to_image_submits_once_keeps_the_task_receipt_and_bills_its_t
     assert runninghub.settled[0]["tier"] == "1k" and runninghub.settled[0]["model_id"] == "seedream-v5-pro"
 
 
+@pytest.mark.parametrize("acceptance_write_fails_once", [False, True])
+async def test_workshop_image_persists_receipt_before_lookup_and_recovers_one_original_task(
+    runninghub, acceptance_write_fails_once,
+):
+    from dataclasses import replace
+    from light.motion_workshop_images import poll_image, start_image
+
+    _user, lease, context = await _seed("rh-workshop")
+    ctx = replace(context("unused"), workspace_id="workshop-fixture", _assert_current=None)
+    receipts = []
+    fail_acceptance_write = acceptance_write_fails_once
+
+    async def record(receipt):
+        nonlocal fail_acceptance_write
+        assert KEY not in str(receipt)
+        assert runninghub.queries == 0
+        assert len(runninghub.submits) == len(receipts)
+        if receipt.get("task_id") and fail_acceptance_write:
+            fail_acceptance_write = False
+            raise OSError("temporary receipt storage interruption")
+        receipts.append(receipt)
+
+    try:
+        started = await start_image(ctx, "A fictional honey jar", "role-key", record)
+        assert started["status"] == "pending"
+        reservation, accepted = receipts
+        assert reservation["asset_id"] == accepted["asset_id"]
+        assert "task_id" not in reservation and accepted["task_id"] == "rh-task-1"
+        assert (len(runninghub.submits), runninghub.queries) == (1, 0)
+
+        foreign = await poll_image(replace(ctx, workspace_id="different-workspace"), accepted)
+        assert foreign == {"status": "failed", "reason": "image_asset_missing"}
+        moved = await poll_image(ctx, {**accepted, "provider_route_fingerprint": "changed"})
+        assert moved == {"status": "pending", "reason": "image_recovery_unavailable"}
+        assert runninghub.queries == 0
+
+        completed = await poll_image(ctx, accepted)
+        assert completed == {"status": "ready", "asset_id": accepted["asset_id"]}
+        assert (len(runninghub.submits), runninghub.queries) == (1, 1)
+    finally:
+        await lease.release(session_status="idle")
+    assert [item["key"] for item in runninghub.settled] == ["image:role-key"]
+
+
+async def test_workshop_cancelled_reservation_does_not_dispatch_an_image(runninghub):
+    from dataclasses import replace
+    from light.motion_workshop_images import start_image
+
+    _user, lease, context = await _seed("rh-workshop-cancel")
+    ctx = replace(context("unused"), workspace_id="workshop-fixture", _assert_current=None)
+
+    async def cancelled(receipt):
+        assert "task_id" not in receipt
+        return False
+
+    try:
+        result = await start_image(ctx, "A fictional reference", "role-cancelled", cancelled)
+    finally:
+        await lease.release(session_status="idle")
+    assert result["status"] == "failed"
+    assert runninghub.submits == [] and runninghub.queries == 0 and runninghub.settled == []
+
+
+async def test_workshop_lost_submit_response_neither_guesses_a_task_nor_resends(runninghub):
+    from dataclasses import replace
+    from light.motion_workshop_images import poll_image, start_image
+
+    _user, lease, context = await _seed("rh-workshop-timeout")
+    ctx = replace(context("unused"), workspace_id="workshop-fixture", _assert_current=None)
+    receipts = []
+
+    async def record(receipt):
+        receipts.append(receipt)
+
+    def lose_response(request):
+        raise httpx.ReadTimeout("response lost after submit", request=request)
+
+    runninghub.submit_reply = lose_response
+    try:
+        started = await start_image(ctx, "A fictional product", "role-timeout", record)
+        assert started["status"] == "pending"
+        [reservation] = receipts
+        assert "task_id" not in reservation
+        polled = await poll_image(ctx, reservation)
+        assert polled == {"status": "pending", "reason": "image_provider_outcome_unknown"}
+    finally:
+        await lease.release(session_status="idle")
+    assert len(runninghub.submits) == 1 and runninghub.queries == 0 and runninghub.settled == []
+
+
 @pytest.mark.parametrize("reply,kind,reason", [
     # HTTP 200 business refusals: only our own words are shown.
     (httpx.Response(200, json={"taskId": None, "errorCode": "605", "errorMessage": "SECRET balance"}),

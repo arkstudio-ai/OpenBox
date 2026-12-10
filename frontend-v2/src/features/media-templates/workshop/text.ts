@@ -1,0 +1,52 @@
+import { useTranslation } from "react-i18next"
+import { ApiError } from "@/shared/api/http"
+import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
+import { useMediaText } from "../shared"
+
+type WorkshopText = (key: string, values?: Record<string, string | number>) => string
+
+export function useWorkshopText(): WorkshopText {
+  const { tx } = useMediaText()
+  return (key: string, values?: Record<string, string | number>) => tx(`workshop.${key}`, values)
+}
+
+export function sampleImageRole(t: WorkshopText, role: string) {
+  if (role === "hero_image") return t("heroImage")
+  if (role === "product_image") return t("productImage")
+  return t("sampleImageRole", { role })
+}
+
+function validationReason(message: string) {
+  try {
+    const issues: unknown = JSON.parse(message)
+    const first = Array.isArray(issues) ? issues[0] : null
+    return typeof first?.msg === "string" ? first.msg : ""
+  } catch {
+    return ""
+  }
+}
+
+export function useWorkshopErrorMessage() {
+  const { t } = useTranslation("errors")
+  const fallback = useApiErrorMessage()
+  const reasonText = (reason: string) => {
+    const detail = reason.trim().replace(/^Value error, /, "")
+    return t(`workshopDetails.${detail}`, { defaultValue: detail, nsSeparator: false })
+  }
+  return (error: unknown) => {
+    if (typeof error === "string") return reasonText(error)
+    if (error instanceof ApiError) {
+      if (error.code.startsWith("MOTION_WORKSHOP_")) {
+        const reason = error.message.trim() === error.code ? "" : reasonText(error.message)
+        const byCode = t(error.code, { defaultValue: "", detail: reason })
+        if (byCode) return byCode
+        if (reason) return reason
+      }
+      if (error.code === "HTTP_422") {
+        const reason = validationReason(error.message)
+        if (reason) return reasonText(reason)
+      }
+    }
+    return fallback(error)
+  }
+}

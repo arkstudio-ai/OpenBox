@@ -16,6 +16,7 @@ import hashlib
 import re
 import shlex
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
@@ -39,6 +40,7 @@ _OLDER_GPT_IMAGE_SIZES = {"auto", "1024x1024", "1536x1024", "1024x1536"}
 _FLEXIBLE_GPT_IMAGE_MODELS = {"gpt-image-2", "gpt-image-2.6"}
 _IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp"}
 _image_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+WorkshopReceiptWriter = Callable[[dict[str, Any]], Awaitable[bool | None]]
 
 
 class ImageGenArgs(BaseModel):
@@ -560,6 +562,7 @@ async def _runninghub_generate(
     effect_claim,
     receipt: dict[str, Any],
     asset_urls: dict[str, str],
+    workshop_accepted: Callable[[str], Awaitable[None]] | None = None,
 ) -> list[bytes]:
     """Submit one RunningHub task, record its taskId as the receipt, then poll.
 
@@ -589,6 +592,11 @@ async def _runninghub_generate(
 
         await record_effect_accepted(effect_claim, provider_handle=task_id,
                                      receipt={"task_id": task_id, "endpoint": planned.endpoint})
+    if workshop_accepted is not None:
+        await workshop_accepted(task_id)
+        # The workshop persists this receipt and checks the task on subsequent
+        # refreshes. Do not keep a browser request waiting for the image.
+        raise runninghub.ImageTaskPending(task_id, "the workshop will check its progress")
 
     async def progress(state: str, elapsed: float) -> None:
         await ctx.update_output(f"RunningHub image task {state} ({int(elapsed)}s)…")
@@ -1493,7 +1501,8 @@ def _rejected_result(mode: str, failure: _ProviderFailure, *, operation_key: str
     )
 
 
-async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = None) -> ToolResult:
+async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = None, *,
+                   workshop_receipt: WorkshopReceiptWriter | None = None) -> ToolResult:
     from core.oss import OssNotConfigured, get_oss
 
     ctx._trajectory_image_request_id = None
@@ -1658,7 +1667,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                              "size": size, "quality": quality, "output_format": output_format}
         if mask:
             generation_record["mask_asset_id"] = mask.asset_id
-        if getattr(settings, "dedupe", False) and args.n == 1:
+        if workshop_receipt is None and getattr(settings, "dedupe", False) and args.n == 1:
             cached = await _find_reusable_image(fingerprint)
             if cached:
                 reused = await _store_reused(
@@ -1877,6 +1886,22 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             )
             if not claimed:
                 raise RuntimeError("image operation send reservation was lost")
+            if workshop_receipt is not None:
+                recovery = {"role_key": ctx.part_id, "operation_key": operation_key, "asset_id": reservations[0].id,
+                            "provider": target.provider, "model": target.model, "output_format": output_format,
+                            "billing_key": f"image:{ctx.part_id}"}
+                if planned is not None:
+                    recovery.update(_runninghub_effect_context(target, planned))
+                elif volc_plan is not None:
+                    recovery["billing_tier"] = volc_plan.tier
+                if await workshop_receipt(recovery) is False:
+                    await _set_reserved_image_status(reservations, "rejected", ctx=ctx, expected={"generating"})
+                    return ToolResult(title="Image generation cancelled",
+                                      metadata={"error": True, "failure_code": "image_workshop_cancelled"})
+
+                async def remember_workshop_task(task_id: str) -> None:
+                    await workshop_receipt({**recovery, "task_id": task_id})
+
             await ctx.update_output(
                 "Editing image with the configured provider…"
                 if images
@@ -1907,6 +1932,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
                     provider_operation = _runninghub_generate(
                         target, planned, ctx=ctx, effect_claim=effect_claim,
                         receipt=task_receipt, asset_urls=input_urls,
+                        **({"workshop_accepted": remember_workshop_task} if workshop_receipt is not None else {}),
                     )
                 else:
                     provider_operation = _call_provider(
@@ -2256,7 +2282,7 @@ async def _execute(args: ImageGenArgs, ctx: ToolContext, channel: str | None = N
             metadata={"error": True, "failure_code": "image_preflight_failed"},
         )
 
-    if fingerprint and provider_called:
+    if fingerprint and provider_called and workshop_receipt is None:
         await _record_cache(
             fingerprint,
             mode,
@@ -2370,7 +2396,8 @@ async def _notify_image_failure(ctx: ToolContext) -> None:
         log.warning("image failure notification could not be persisted", exc_info=True)
 
 
-async def execute(args: ImageGenArgs, ctx: ToolContext, *, channel: str | None = None) -> ToolResult:
+async def execute(args: ImageGenArgs, ctx: ToolContext, *, channel: str | None = None,
+                  workshop_receipt: WorkshopReceiptWriter | None = None) -> ToolResult:
     # A guided Light page shows its example card before anything is drawn (light/example_gate.py).
     from light import example_gate
     held = await example_gate.before(ctx, tool="image_gen")
@@ -2384,7 +2411,10 @@ async def execute(args: ImageGenArgs, ctx: ToolContext, *, channel: str | None =
     try:
         async with slots:
             await ctx.assert_run_current()
-            result = await _execute(args, ctx) if channel is None else await _execute(args, ctx, channel)
+            if workshop_receipt is not None:
+                result = await _execute(args, ctx, channel, workshop_receipt=workshop_receipt)
+            else:
+                result = await _execute(args, ctx) if channel is None else await _execute(args, ctx, channel)
     except asyncio.CancelledError:
         await _notify_image_failure(ctx)
         raise
@@ -2526,6 +2556,15 @@ class _ImageEffectReconciler:
 
 
 async def _reconcile_runninghub_task(effect, rows: list[Any]):
+    return await reconcile_runninghub_receipt(
+        provider=effect.provider, task_id=effect.provider_handle, context=effect.safe_context,
+        owner_id=effect.tenant_id, session_id=effect.session_id, rows=rows,
+        billing_key=effect.safe_context.get("billing_key") or f"image:effect:{effect.effect_id}",
+    )
+
+
+async def reconcile_runninghub_receipt(*, provider: str, task_id: str, context: dict[str, Any],
+                                       owner_id: str, session_id: str, rows: list[Any], billing_key: str):
     """Finish an accepted RunningHub task by querying its taskId, never resending.
 
     SUCCESS projects the image into the reserved assets (resource centre; the
@@ -2537,10 +2576,8 @@ async def _reconcile_runninghub_task(effect, rows: list[Any]):
     from tool import image_runninghub as runninghub
     from tool import video_providers
 
-    task_id = effect.provider_handle
-    context = effect.safe_context
     try:
-        route = runninghub.configured_route(effect.provider, str(context.get("model") or ""), get_config())
+        route = runninghub.configured_route(provider, str(context.get("model") or ""), get_config())
     except Exception:
         return ReconcileDecision(state="manual_review", provider_handle=task_id,
                                  evidence={"code": "runninghub_route_unavailable"})
@@ -2567,8 +2604,8 @@ async def _reconcile_runninghub_task(effect, rows: list[Any]):
     try:
         from billing.media import settle_image
 
-        await settle_image(key=context.get("billing_key") or f"image:effect:{effect.effect_id}", workspace_id=rows[0].workspace_id,
-                           user_id=effect.tenant_id, session_id=effect.session_id,
+        await settle_image(key=billing_key, workspace_id=rows[0].workspace_id,
+                           user_id=owner_id, session_id=session_id,
                            model_id=str(context.get("model") or ""), count=len(rows),
                            tier=context.get("billing_tier"))
     except Exception:  # billing must never undo a delivered image

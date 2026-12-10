@@ -1,0 +1,202 @@
+import "@testing-library/jest-dom/vitest"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { type ReactNode } from "react"
+import { I18nextProvider } from "react-i18next"
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import i18n from "@/shared/i18n"
+import { PublishStage } from "./PublishStage"
+import { RulesStage } from "./RulesStage"
+import { SamplesStage } from "./SamplesStage"
+import { SourceStage } from "./SourceStage"
+import type { Draft, Sample, SamplePlan } from "./api"
+
+const plans: SamplePlan[] = [
+  {
+    id: "a",
+    idea: "First story",
+    prompt: "A scene",
+    mapping: {},
+    spoken_lines: [{ speaker: "hero", text: "Meet me by the sea" }],
+  },
+  { id: "b", idea: "Second story", prompt: "Another scene", mapping: {}, spoken_lines: [], no_speech: true },
+]
+const samples: Sample[] = plans.map(({ id }) => ({
+  sample_id: id,
+  status: "completed",
+  job_id: `job-${id}`,
+  asset_id: `asset-${id}`,
+  media_url: "https://media.invalid/sample.mp4",
+  approved: true,
+  dialogue_matches: true,
+}))
+const draft: Draft = {
+  id: "draft",
+  session_id: "session",
+  revision: 3,
+  status: "draft",
+  title: "Market stories",
+  source_asset_id: "source",
+  start_sec: 0,
+  duration_sec: 15,
+  aspect_ratio: "16:9",
+  whitebox_prompt: "A white model",
+  whitebox: { asset_id: "whitebox", status: "completed", approved: true },
+  rules: {
+    action: "Walk through the market",
+    core: "A short trip",
+    scope: "general",
+    skeleton: [{ key: "walk", fact: "Keep walking", physical: "" }],
+    speech: [],
+    directions: [],
+    industry_hints: {},
+    needs: { hero_image: "optional", product_image: "optional" },
+  },
+  sample_plans: plans,
+  samples,
+  scene: "story",
+  industries: [],
+  tags: [],
+}
+
+function mount(ui: ReactNode) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.endsWith("/categories")) {
+        return Response.json({
+          entries: [{ id: "video", label: "Video", scenes: [{ id: "story", label: "Story" }] }],
+          industries: [{ id: "food", label: "Food" }],
+        })
+      }
+      return new Response(null, { status: 404 })
+    }),
+  )
+  return render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        {ui}
+      </QueryClientProvider>
+    </I18nextProvider>,
+  )
+}
+
+beforeAll(async () => {
+  await i18n.changeLanguage("en-US")
+  await i18n.loadNamespaces(["skills", "errors"])
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+describe("Workshop review and existing results", () => {
+  it("keeps two reviewed samples on an equivalent save and confirms before changing rules", () => {
+    const save = vi.fn().mockResolvedValue(true)
+    mount(<RulesStage draft={draft} busy={false} save={save} run={vi.fn()} />)
+    const saveRules = screen.getByRole("button", { name: "Save rules" })
+    fireEvent.click(saveRules)
+    const core = screen.getByRole("textbox", { name: "Core story structure" })
+    fireEvent.change(core, { target: { value: " A short trip " } })
+    fireEvent.click(saveRules)
+    expect(save).not.toHaveBeenCalled()
+    expect(screen.queryByRole("dialog")).toBeNull()
+
+    fireEvent.change(core, { target: { value: "A new story" } })
+    fireEvent.click(saveRules)
+    let dialog = within(screen.getByRole("dialog", { name: "Clear existing results?" }))
+    expect(dialog.getByText(/including approved samples/)).toBeVisible()
+    fireEvent.click(dialog.getByRole("button", { name: "Keep existing results" }))
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(saveRules)
+    dialog = within(screen.getByRole("dialog"))
+    fireEvent.click(dialog.getByRole("button", { name: "Continue" }))
+    expect(save).toHaveBeenCalledWith({ rules: expect.objectContaining({ core: "A new story" }) })
+  })
+
+  it("confirms before redrafting or changing source settings with existing results", () => {
+    const run = vi.fn()
+    const save = vi.fn().mockResolvedValue(true)
+    const view = mount(<RulesStage draft={draft} busy={false} save={save} run={run} />)
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Redraft|Redraft rules|Generate a new rules draft)/i }),
+    )
+    expect(run).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
+    expect(run).toHaveBeenCalledWith({ action: "draft_rules" })
+    view.unmount()
+
+    mount(<SourceStage draft={draft} busy={false} save={save} run={run} upload={vi.fn()} />)
+    const saveSource = screen.getByRole("button", { name: "Save source settings" })
+    expect(saveSource).toBeDisabled()
+    fireEvent.change(screen.getByDisplayValue("A white model"), { target: { value: "Use plain models" } })
+    fireEvent.click(saveSource)
+    expect(save).not.toHaveBeenCalled()
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.getByText(/whitebox, adaptation rules, and generated samples/)).toBeVisible()
+    fireEvent.click(dialog.getByRole("button", { name: "Continue" }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ whitebox_prompt: "Use plain models" }))
+  })
+
+  it.each([
+    { index: 0, expected: "Meet me by the sea", actual: "Meet me by the see" },
+    { index: 1, expected: "No dialogue", actual: "Background noise" },
+  ])("requires an override reason for a mismatched result (sample $index)", ({ index, expected, actual }) => {
+    const run = vi.fn()
+    const reviewDraft = {
+      ...draft,
+      samples: samples.map((sample, offset) =>
+        offset === index
+          ? { ...sample, approved: false, dialogue_matches: false, transcript: actual }
+          : sample,
+      ),
+    }
+    mount(<SamplesStage draft={reviewDraft} busy={false} save={vi.fn()} run={run} upload={vi.fn()} />)
+    const area = within(screen.getAllByRole("article")[index])
+    const comparison = within(area.getByText("Expected dialogue").parentElement!)
+    expect(comparison.getByText(expected)).toBeVisible()
+    expect(area.getByText(actual)).toBeVisible()
+    fireEvent.click(area.getByRole("checkbox", { name: /watched/ }))
+    const approve = area.getByRole("button", { name: "Approve manually" })
+    expect(approve).toBeDisabled()
+    fireEvent.change(area.getByRole("textbox", { name: /reason for manual approval/i }), {
+      target: { value: "  " },
+    })
+    expect(approve).toBeDisabled()
+    fireEvent.change(area.getByRole("textbox", { name: /reason for manual approval/i }), {
+      target: { value: "Checked the audio" },
+    })
+    fireEvent.click(approve)
+    expect(run).toHaveBeenCalledWith({
+      action: "review_sample",
+      sample_id: samples[index].sample_id,
+      approved: true,
+      override_reason: "Checked the audio",
+    })
+  })
+
+  it("derives the only allowed industry from the rules and explains missing industry options", async () => {
+    const scopedRules = { ...draft.rules!, scope: "food" }
+    const view = mount(
+      <PublishStage
+        draft={{ ...draft, rules: scopedRules, industries: ["food"] }}
+        busy={false}
+        save={vi.fn()}
+        run={vi.fn()}
+      />,
+    )
+    expect(await screen.findByText("The adaptation rules set the applicable industry to Food.")).toBeVisible()
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    view.unmount()
+
+    mount(
+      <PublishStage
+        draft={{ ...draft, rules: { ...scopedRules, scope: "obsolete" } }}
+        busy={false}
+        save={vi.fn()}
+        run={vi.fn()}
+      />,
+    )
+    expect(await screen.findByRole("alert")).toHaveTextContent(/industry is no longer available/i)
+  })
+})

@@ -724,9 +724,16 @@ async def review_detail(edition_id, reviewer_id, workspace_id):
         trial = await db.get(Trial, submission.trial_session_id) if submission and submission.trial_session_id else None
         snapshot = (trial.snapshot or {}) if trial else {}
         evidence = snapshot.get("evidence", {})
+        motion = _motion_spec(edition) if edition.motion_spec is not None else None
 
         def display(asset):
             return _attachment(None, public_key=asset["key"], mime=asset["mime"], name=asset["name"]) if asset else None
+
+        def workshop_sample(sample, index):
+            media = _attachment(None, public_key=sample.output_key, mime="video/mp4", name=f"样片 {index}")
+            if media and sample.workshop_image_sources:
+                return {**media, "image_sources": sample.workshop_image_sources}
+            return media
 
         return {**item(edition, family, private=True), "owner_id": family.owner_id,
                 "original": _attachment(None, public_key=edition.preview_key, mime=edition.preview_mime,
@@ -734,6 +741,11 @@ async def review_detail(edition_id, reviewer_id, workspace_id):
                 "input": snapshot.get("fields"),
                 "materials": [display(material) for material in evidence.get("materials", [])],
                 "trial_result": display(evidence.get("result")),
+                **({"workshop_samples": [workshop_sample(sample, index)
+                                          for index, sample in enumerate(motion.samples, 1)],
+                    "workshop_sample_reviews": [sample.workshop_review.model_dump(mode="json")
+                                                for sample in motion.samples if sample.workshop_review]}
+                   if motion else {}),
                 "trial_session_id": submission.trial_session_id if submission else None,
                 "admin_trial": await _admin_trial_view(db, edition, reviewer_id, workspace_id),
                 "decisions": [{"decision": review.decision, "reviewer_id": review.reviewer_id, "reason": review.reason,

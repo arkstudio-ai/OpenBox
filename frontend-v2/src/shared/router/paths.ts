@@ -29,6 +29,7 @@ export const paths = {
   /** One scheduled task: settings, run history and the picked run's transcript. */
   cronJob: (jobId: string) => `/app/cron/${encodeURIComponent(jobId)}`,
   skills: "/app/skills",
+  mediaWorkshop: (draftId?: string) => draftId ? `/app/media-workshop/${encodeURIComponent(draftId)}` : "/app/media-workshop",
   authCenter: "/app/auth-center",
   inbox: "/app/inbox",
   /** Kept for old links; it opens the knowledge page on its memories. */
@@ -110,6 +111,7 @@ export const routePatterns = {
   cron: "cron",
   cronJob: "cron/:jobId",
   skills: "skills",
+  mediaWorkshop: "media-workshop/:draftId?",
   authCenter: "auth-center",
   inbox: "inbox",
   memory: "memory",

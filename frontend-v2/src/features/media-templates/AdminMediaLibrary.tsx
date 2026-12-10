@@ -19,6 +19,7 @@ import {
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
 import { button, field, IndustryPicker, Preview, primary, useClassification, useMediaText } from "./shared"
+import { DialogueOverrideDetails } from "./workshop/fields"
 
 const states: MediaStatus[] = ["pending", "listed", "rejected", "superseded", "withdrawn"]
 const pageSize = 30
@@ -132,6 +133,67 @@ function ReviewEvidence({ item }: { item: Review }) {
           )}
         </section>
       </div>
+      {!!item.workshop_samples?.length && (
+        <section className="border-hair grid gap-2 rounded-xl border p-3">
+          <h3 className="font-medium">{t("workshop.steps.samples")}</h3>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {item.workshop_samples.map((sample, index) => (
+              <div className="min-w-0" key={index}>
+                <Preview media={sample} />
+                {sample.name && <p className="text-n600 mt-1 text-xs break-words">{sample.name}</p>}
+                {!!Object.keys(sample.image_sources ?? {}).length && (
+                  <ul className="text-n700 mt-2 grid gap-1 text-xs">
+                    {Object.entries(sample.image_sources ?? {}).map(([role, source]) => {
+                      const labelKey =
+                        role === "hero_image" ? "heroImage" : role === "product_image" ? "productImage" : null
+                      return (
+                        <li key={role}>
+                          {t(
+                            source === "generated"
+                              ? "workshop.reviewerImageAuto"
+                              : "workshop.reviewerImageUpload",
+                            {
+                              role: labelKey ? t(`workshop.${labelKey}`) : role,
+                            },
+                          )}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+                {sample.image_sources?.product_image === "generated" && (
+                  <p className="text-n600 mt-1 text-xs">{t("workshop.reviewerSyntheticProduct")}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {!!item.workshop_sample_reviews?.length && (
+        <section className="border-hair grid gap-3 rounded-xl border p-3">
+          <h3 className="font-medium">{t("workshop.dialogueOverridden")}</h3>
+          {item.workshop_sample_reviews.map((sample) => (
+            <div key={sample.sample_id} className="border-hair grid gap-2 border-t pt-2 text-sm">
+              <p className="font-medium break-words">{sample.idea}</p>
+              <dl className="grid gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
+                  <dt className="text-n600">{t("workshop.expectedDialogue")}</dt>
+                  <dd className="break-words whitespace-pre-wrap">
+                    {sample.expected_dialogue || t("workshop.sampleSilent")}
+                  </dd>
+                </div>
+                <div className="min-w-0">
+                  <dt className="text-n600">{t("workshop.actualTranscript")}</dt>
+                  <dd className="break-words whitespace-pre-wrap">
+                    {sample.transcript || t("workshop.emptyTranscript")}
+                  </dd>
+                </div>
+              </dl>
+              <DialogueOverrideDetails override={sample.dialogue_override} />
+            </div>
+          ))}
+        </section>
+      )}
       {item.recipe && (
         <details className="mt-2 text-sm">
           <summary className="cursor-pointer">{t("recipe")}</summary>

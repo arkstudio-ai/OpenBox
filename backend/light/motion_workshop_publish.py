@@ -1,0 +1,122 @@
+"""Promote verified workshop media into the existing template review queue."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+
+from core.oss import get_oss
+from db.models.media_template import MediaTemplate, MediaTemplateEdition, MediaTemplateSubmission
+from db.models.user import User
+from light import motion_workshop as workshop, taxonomy
+from light.media_motion_spec import MOTION_OSS_PREFIX, WorkshopSampleReview
+from notifications.inbox import add_inbox
+
+
+async def _copy(oss, asset, key):
+    existing = await oss.head_object_info(key)
+    stored = existing or await oss.copy(asset.oss_key, key)
+    if not stored or stored["size"] != asset.size:
+        raise workshop._error("工坊素材归档失败，现有版本不受影响，可以重试。", 503)
+    return key
+
+
+async def withdraw_pending(db, row) -> None:
+    from light.media_templates import _require_pending, _review_edition
+
+    # Serialize with the existing reviewer decision on this same family.
+    edition, family = await _review_edition(db, row.edition_id, lock=True)
+    if (family.id, family.owner_id, family.workspace_id) != (f"mf_{row.id}", row.owner_id, row.workspace_id):
+        raise workshop._error("模板归属已变化。")
+    _require_pending(edition)
+    edition.status = "withdrawn"
+
+
+async def submit(db, row, data) -> str:
+    whitebox = data.get("whitebox") or {}
+    if not whitebox.get("approved") or not workshop._physical_ok(whitebox.get("facts") or {}):
+        raise workshop._error("请先通过白模过检。")
+    plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
+    for plan in plans:
+        plan.check_prompt_dialogue()
+    samples = data.get("samples", {})
+    if not 2 <= len(plans) <= 3 or any(
+        not samples.get(plan.id, {}).get("approved") or not workshop.dialogue_passed(plan, samples[plan.id])
+        for plan in plans
+    ):
+        raise workshop._error("提交前需有 2–3 条不同立意的样片通过台词核对和人工检查。")
+    plans = [plan.model_copy(update={"prompt": samples[plan.id].get("prompt") or plan.prompt}) for plan in plans]
+    draft_spec = workshop.specification(data, plans)
+    await taxonomy.lock_edit(db)
+    known = await taxonomy.for_write(db)
+    chosen = data.get("industries") or []
+    scene = data.get("scene")
+    scope = draft_spec.scope
+    if (scene not in known.scene_ids("video") or (scope != "general" and scope not in known.industry_ids())
+            or (chosen and set(chosen) != (set(known.industry_ids()) if scope == "general" else {scope}))):
+        raise workshop._error("请选择有效的视频类型，行业需与改编规则的适用范围一致。", 422)
+
+    src_id, whitebox_id = data.get("source_asset_id"), whitebox["asset_id"]
+    sample_ids = {plan.id: samples[plan.id]["asset_id"] for plan in plans}
+    if not src_id or len({src_id, whitebox_id, *sample_ids.values()}) != len(plans) + 2:
+        raise workshop._error("原片、白模和各条样片必须是不同的素材。")
+    owned = await workshop._assets(db, row, {key: "video" for key in (src_id, whitebox_id, *sample_ids.values())},
+                                   lock=True)
+    family_id = f"mf_{row.id}"
+    family = await db.get(MediaTemplate, family_id, with_for_update=True)
+    if family is None:
+        family = MediaTemplate(id=family_id, owner_id=row.owner_id, workspace_id=row.workspace_id, entry_id="video")
+        db.add(family)
+        version = 1
+    else:
+        if (family.owner_id, family.workspace_id, family.entry_id) != (row.owner_id, row.workspace_id, "video"):
+            raise workshop._error("模板归属已变化。")
+        previous = await db.get(MediaTemplateEdition, row.edition_id)
+        if not previous or previous.template_id != family.id or previous.status not in {"listed", "rejected", "withdrawn"}:
+            raise workshop._error("前一个版本的审核状态已变化，请刷新。")
+        version = (await db.scalar(select(func.max(MediaTemplateEdition.version)).where(
+            MediaTemplateEdition.template_id == family.id))) + 1
+
+    edition_id = f"mt_{row.id}_{version}"
+    prefix = f"{MOTION_OSS_PREFIX}{edition_id}"
+    source = {"original_key": f"{prefix}/source/{src_id}", "whitebox_prompt": data["whitebox_prompt"],
+              "whitebox_model": "wan3.0-video"}
+    keys = {"whitebox": f"{prefix}/whitebox/{whitebox_id}.mp4", "source": source,
+            "samples": {plan_id: f"{prefix}/samples/{asset_id}.mp4" for plan_id, asset_id in sample_ids.items()}}
+    # Validate the final public/private projection before writing any OSS bytes.
+    spec = workshop.specification(data, plans, keys=keys)
+    for plan, sample in zip(plans, spec.samples, strict=True):
+        record = samples[plan.id]
+        sample.workshop_image_sources = record.get("image_sources", {})
+        if override := record.get("dialogue_override"):
+            sample.workshop_review = WorkshopSampleReview(
+                sample_id=plan.id, idea=plan.idea, expected_dialogue=" ".join(line.text for line in plan.spoken_lines),
+                transcript=record["transcript"], dialogue_override=override,
+            )
+    oss = get_oss()
+    await _copy(oss, owned[src_id], source["original_key"])
+    await _copy(oss, owned[whitebox_id], keys["whitebox"])
+    for plan_id, asset_id in sample_ids.items():
+        await _copy(oss, owned[asset_id], keys["samples"][plan_id])
+
+    first = plans[0]
+    stamp = datetime.now(timezone.utc)
+    edition = MediaTemplateEdition(
+        id=edition_id, template_id=family_id, version=version, source_session_id=row.session_id,
+        source_asset_id=sample_ids[first.id], title=row.title, recipe=spec.core, video_spec=spec.video_spec(),
+        motion_spec=spec.model_dump(mode="json"), tags=data.get("tags", []),
+        industries=[] if scope == "general" else [scope], status="pending", scene=scene,
+        preview_key=keys["samples"][first.id], preview_mime="video/mp4", created_at=stamp, submitted_at=stamp,
+    )
+    db.add(edition)
+    await db.flush()
+    db.add(MediaTemplateSubmission(edition_id=edition_id))
+    reviewers = await db.execute(select(User.id, User.default_workspace_id).where(
+        User.role == "admin", User.is_active.is_(True), User.is_deleted.is_(False),
+    ))
+    for reviewer_id, workspace_id in reviewers:
+        if workspace_id:
+            await add_inbox(db, workspace_id=workspace_id, user_id=reviewer_id, kind="media_template_pending",
+                            title="有媒体模板待审核", body=f"《{row.title}》v{version}",
+                            source_key=f"media-template:pending:{edition_id}", link={"kind": "admin_media_templates"})
+    return edition_id

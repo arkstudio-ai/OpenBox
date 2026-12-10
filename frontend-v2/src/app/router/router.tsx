@@ -20,6 +20,7 @@ const CronRoute = lazy(() => import("@/routes/cron/CronRoute"))
 const DesktopRoute = lazy(() => import("@/routes/desktop/DesktopRoute"))
 const ResourcesRoute = lazy(() => import("@/routes/resources/ResourcesRoute"))
 const SkillsRoute = lazy(() => import("@/routes/skills/SkillsRoute"))
+const MotionWorkshopRoute = lazy(() => import("@/routes/skills/MotionWorkshopRoute"))
 const AuthCenterRoute = lazy(() => import("@/routes/auth-center/AuthCenterRoute"))
 const InboxRoute = lazy(() => import("@/routes/inbox/InboxRoute"))
 const WikiRoute = lazy(() => import("@/routes/memory/WikiRoute"))
@@ -107,6 +108,7 @@ export const router = createBrowserRouter([
           { path: routePatterns.cronJob, element: <CronRoute /> },
           { path: routePatterns.resources, element: <ResourcesRoute /> },
           { path: routePatterns.skills, element: <SkillsRoute /> },
+          { path: routePatterns.mediaWorkshop, element: <MotionWorkshopRoute /> },
           { path: routePatterns.authCenter, element: <AuthCenterRoute /> },
           { path: routePatterns.inbox, element: <InboxRoute /> },
           { path: routePatterns.memory, element: <MemoryRoute /> },

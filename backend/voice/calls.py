@@ -99,9 +99,10 @@ def _usage(snapshot: dict) -> dict:
 
 
 async def finish_call(call_id: str, *, status: str, end_reason: str | None, duration_seconds: float,
-                      turns: int, snapshot: dict) -> None:
-    async with get_db_session() as db:
-        await db.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
+                      turns: int, snapshot: dict, db=None) -> None:
+    """With ``db`` the caller's transaction ends the call (hang-up bills it in the same one) and the caller commits."""
+    async with (get_db_session() if db is None else nullcontext(db)) as session:
+        await session.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
             status=status, end_reason=end_reason, ended_at=_now(), duration_seconds=int(round(duration_seconds)),
             turns=turns, **_usage(snapshot)))
 

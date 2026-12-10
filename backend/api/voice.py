@@ -567,24 +567,29 @@ async def _end(websocket, bridge, provider, ending: CallEnded, *, call_id, user_
         await provider.close()
     bridge.meter.finish()
     snapshot = bridge.meter.snapshot()
+    from db.base import get_db_session
     try:
-        await calls.finish_call(call_id, status=STATUS[ending.reason], end_reason=ending.reason,
-                                duration_seconds=duration, turns=len(bridge.refs), snapshot=snapshot)
+        # One transaction ends the call and books its one usage row (``voice:<call id>``: the provider's usage at
+        # the billing catalogue's prices), dropping its reservation, as the stale-call sweep does. When the bill
+        # fails nothing commits: the call stays active with its reservation, and the sweep bills it from the final
+        # usage written below (voice.calls.finish_stale).
+        async with get_db_session() as db:
+            await calls.finish_call(call_id, status=STATUS[ending.reason], end_reason=ending.reason,
+                                    duration_seconds=duration, turns=len(bridge.refs), snapshot=snapshot, db=db)
+            await settle_voice_call(call_id=call_id, workspace_id=workspace_id, user_id=user_id, session_id=main_id,
+                                    model_id=model, snapshot=snapshot, duration_sec=duration, hold=credit.hold, db=db)
     except Exception as exc:
-        log.error("voice call=%s not recorded error=%s", call_id, type(exc).__name__)
+        log.error("voice call=%s not billed, left to the stale-call sweep error=%s", call_id, type(exc).__name__)
+        try:
+            await calls.record_progress(call_id, duration_seconds=duration, snapshot=snapshot)
+        except Exception as progress_error:  # the sweep bills the last progress the call wrote while it ran
+            log.warning("voice call=%s final usage not recorded error=%s", call_id, type(progress_error).__name__)
     try:
         # Cards the caller put away during the call do not outlive it.
         from question.question import expire_folded
         await expire_folded(user_id)
     except Exception as exc:
         log.warning("voice call=%s folded cards not expired error=%s", call_id, type(exc).__name__)
-    try:
-        # One usage row per call, keyed on it: the provider's usage at the billing catalogue's prices.
-        await settle_voice_call(call_id=call_id, workspace_id=workspace_id, user_id=user_id, session_id=main_id,
-                                model_id=model, snapshot=snapshot, duration_sec=duration, hold=credit.hold)
-    except Exception as exc:  # the call is over either way; an unbilled call is in the log and in voice_calls
-        log.error("voice call=%s not billed error=%s", call_id, type(exc).__name__)
-    await credit.release()  # left only when settlement failed
     log.info("voice call=%s user=%s client=%s duration=%.1fs turns=%s pending=%s tokens=%s yuan=%s end=%s "
              "close=%s connect=%s recoveries=%s", call_id, user_id, client, duration, len(bridge.refs), pending,
              snapshot["tokens"], snapshot["total_yuan"], ending.reason, ending.close,

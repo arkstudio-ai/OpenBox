@@ -767,6 +767,57 @@ async def test_a_live_call_holds_its_credits_against_every_other_paid_admission(
         assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == window + 100 - event.credits
 
 
+async def test_a_hang_up_whose_bill_fails_is_billed_once_by_the_stale_call_sweep(http, providers, app, monkeypatch):
+    """Review 8 V4: hang-up ended the call, then billed it apart; a failed bill was only logged, never retried."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from sqlalchemy import update
+    from billing import media
+    from billing.denomination import video_ratio
+    from db.base import get_db_session
+    from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
+    from db.models.voice import VoiceCall
+    from kernel_plugins import production_extensions
+    from voice import calls
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    original, failed = media.settle_locked, []
+
+    async def fails_once(*args, **kwargs):
+        if not failed:
+            failed.append(kwargs["key"])
+            raise ConnectionError("the database went away")
+        return await original(*args, **kwargs)
+    monkeypatch.setattr(media, "settle_locked", fails_once)
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    await set_balance(workspace_id, 100)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        socket.send_json({"type": "stop"})
+        ended = read_until(socket, lambda item: item["type"] == "ended")[-1]
+    assert failed == [f"voice:{call_id}"] and Decimal(ended["cost"]["total_yuan"]) > 0
+    # Nothing of the hang-up committed: the call is still active with its final usage and its reservation.
+    async with get_db_session() as db:
+        row = await db.get(VoiceCall, call_id)
+        assert (row.status, row.estimated_yuan) == ("active", ended["cost"]["total_yuan"])
+        assert await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}")) is None
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is not None
+        await db.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
+            started_at=datetime.now(timezone.utc) - timedelta(seconds=calls.STALE_SECONDS + row.duration_seconds + 5)))
+
+    [sweep] = [hook for hook in production_extensions().recovery_hooks if hook.name == "billing.voice_calls"]
+    assert await sweep.recover() == 1
+    assert await sweep.recover() == 0
+    async with get_db_session() as db:
+        [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
+        assert event.status == "charged" and event.credits == Decimal(ended["cost"]["total_yuan"]) * video_ratio()
+        assert (await db.get(VoiceCall, call_id)).status == "failed"
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == 100 - event.credits
+
+
 async def test_a_live_call_writes_what_it_has_used_for_the_stale_call_sweep(http, providers, app, monkeypatch):
     """Review 7 V2: a crashed worker's call is billed from the progress it wrote while it ran."""
     from db.base import get_db_session

@@ -92,6 +92,13 @@
   "MOTION_WORKSHOP_RULE_DRAFT": "{{detail}}",
   "MOTION_WORKSHOP_IMAGE_RESOLUTION_REQUIRED": "Enter a reason for abandoning the sample images.",
   "workshopDetails": {
+    "image_preflight_failed": "The image request could not be prepared. Check the sample and try again.",
+    "image_provider_response_incomplete": "The image provider returned an incomplete result.",
+    "image_receipt_fenced_out": "This image attempt ended before the result could be saved.",
+    "image_workshop_cancelled": "This image attempt was cancelled.",
+    "image_outcome_unknown": "The provider has not confirmed whether the image request was accepted.",
+    "image_effect_reconciliation_required": "The original image result is still being checked.",
+    "image_task_pending": "The provider accepted the image task and is still generating it.",
     "image_task_failed": "The image generation task failed.",
     "image_task_cancelled": "The image provider cancelled the task.",
     "image_provider_rejected": "The provider rejected the image request.",

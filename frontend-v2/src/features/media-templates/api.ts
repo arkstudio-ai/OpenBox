@@ -28,6 +28,9 @@ export interface Template extends Media {
   entry_id: Entry
   scene?: string | null
   scene_label?: string
+  /** Industries the template is filed under; empty means every industry. */
+  industries?: string[]
+  industry_labels?: string[]
   source: "creator" | "example" | "legacy_video" | "builtin"
   status: MediaStatus
   reason?: string
@@ -52,6 +55,7 @@ export interface Review extends Template {
 
 interface Categories {
   entries: { id: Entry; label: string; scenes: { id: string; label: string }[] }[]
+  industries?: { id: string; label: string }[]
 }
 
 export type Dish = { name: string; price: string }

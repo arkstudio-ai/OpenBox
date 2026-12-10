@@ -89,7 +89,9 @@ class _ReviewQueueState
                     AdminRecordTile(
                       title: row.string('title'),
                       subtitle: [
-                        row.string('scene_label'),
+                        row.classification(
+                          i.t('admin:mediaTemplates.universal'),
+                        ),
                         if (row.integer('version') > 0)
                           'v${row.integer('version')}',
                       ].where((part) => part.isNotEmpty).join(' · '),

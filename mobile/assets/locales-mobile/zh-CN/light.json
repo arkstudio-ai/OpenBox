@@ -11,7 +11,10 @@
     "resume": "查看试做",
     "try": "到精简版试做",
     "submit": "提交审核",
-    "category": "二级分类",
+    "category": "类型",
+    "industry": "行业",
+    "universal": "通用",
+    "industryHint": "可多选；不选或全选即通用，适用所有行业。",
     "consent": "我有权公开原作，并同意在模板库展示原作样片。",
     "cancel": "取消",
     "states": {

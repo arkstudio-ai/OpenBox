@@ -18,14 +18,14 @@ import {
   type Trial,
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
-import { button, field, Preview, primary, useMediaText } from "./shared"
+import { button, field, IndustryPicker, Preview, primary, useClassification, useMediaText } from "./shared"
 
 const icons = { video: Clapperboard, footage_edit: Film, menu: Utensils, poster: Image }
 
 export function EntryTabs({ entry, onSelect }: { entry: Entry; onSelect: (entry: Entry) => void }) {
   const { tx } = useMediaText()
   return (
-    <div className="flex flex-wrap gap-2" aria-label={tx("category")}>
+    <div className="flex flex-wrap gap-2" aria-label={tx("type")}>
       {ENTRIES.map((key) => {
         const Icon = icons[key]
         return (
@@ -52,12 +52,14 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial?: Trial;
   const categories = useCategories()
   const errorMessage = useApiErrorMessage()
   const [scene, setScene] = useState("")
+  const [industries, setIndustries] = useState<string[]>([])
   const [allow, setAllow] = useState(false)
   const submit = useMutation({
     mutationFn: () =>
       http.post(`${MEDIA}/${row.id}/submit`, {
         ...(trial ? { session_id: trial.session_id } : {}),
         scene,
+        industries,
         share_finished_preview: true,
       }),
     onSuccess: async () => {
@@ -82,6 +84,12 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial?: Trial;
             ))}
         </select>
       </label>
+      <IndustryPicker
+        options={categories.data?.industries ?? []}
+        value={industries}
+        onChange={setIndustries}
+        disabled={submit.isPending}
+      />
       <label className="flex items-start gap-2 text-sm">
         <input
           className="mt-1"
@@ -122,16 +130,19 @@ export function MediaLibrary() {
   const mine = search.get("tab") === "mine"
   const [entry, setEntry] = useState<Entry>("video")
   const [scene, setScene] = useState("")
+  const [industry, setIndustry] = useState("")
+  const classification = useClassification()
   const [preview, setPreview] = useState<Template | null>(null)
   const [active, setActive] = useState<{ sessionId: string; editionId?: string } | null>(null)
   const [submit, setSubmit] = useState<{ row: Template; trial?: Trial } | null>(null)
   const categories = useCategories()
   const children = categories.data?.entries.find((category) => category.id === entry)?.scenes ?? []
   const list = useQuery({
-    queryKey: [...scope, mine ? "mine" : "catalog", ...(mine ? [] : [entry, scene])],
+    queryKey: [...scope, mine ? "mine" : "catalog", ...(mine ? [] : [entry, scene, industry])],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({ entry_id: entry })
       if (scene) params.set("scene", scene)
+      if (industry) params.set("industry", industry)
       return http.get<{ items: Template[] }>(mine ? `${MEDIA}/mine` : `${MEDIA}?${params}`, { signal })
     },
   })
@@ -209,17 +220,34 @@ export function MediaLibrary() {
               setScene("")
             }}
           />
-          <label className="grid max-w-60 gap-1 text-sm">
-            {tx("category")}
-            <select className={field} value={scene} onChange={(event) => setScene(event.target.value)}>
-              <option value="">{tx("allCategories")}</option>
-              {children.map((child) => (
-                <option key={child.id} value={child.id}>
-                  {child.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="flex flex-wrap gap-3">
+            <label className="grid w-60 max-w-full gap-1 text-sm">
+              {tx("category")}
+              <select className={field} value={scene} onChange={(event) => setScene(event.target.value)}>
+                <option value="">{tx("allCategories")}</option>
+                {children.map((child) => (
+                  <option key={child.id} value={child.id}>
+                    {child.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid w-60 max-w-full gap-1 text-sm">
+              {tx("industry")}
+              <select
+                className={field}
+                value={industry}
+                onChange={(event) => setIndustry(event.target.value)}
+              >
+                <option value="">{tx("allIndustries")}</option>
+                {categories.data?.industries?.map((child) => (
+                  <option key={child.id} value={child.id}>
+                    {child.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         </>
       )}
       {mine && (
@@ -273,10 +301,7 @@ export function MediaLibrary() {
                     </span>
                   )}
                 </div>
-                <p className="text-n600 text-xs">
-                  {tx(`entries.${row.entry_id}`)}
-                  {row.scene_label ? ` · ${row.scene_label}` : ""}
-                </p>
+                <p className="text-n600 text-xs">{classification.line(row)}</p>
                 {mine && (
                   <>
                     {row.reason && <p className="text-n700 text-sm">{row.reason}</p>}

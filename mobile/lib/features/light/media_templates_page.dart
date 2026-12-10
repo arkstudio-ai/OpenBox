@@ -57,15 +57,20 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
   Future<void> _submit(String edition, String entry, String? session) =>
       _run(() async {
         final api = ref.read(lightApiProvider);
-        final categories = await api.templateCategories();
+        final classification = await api.templateClassification();
         if (!mounted) return;
-        final parent = categories
-            .where((category) => category['id'] == entry)
-            .firstOrNull;
+        final parent = asList(
+          classification['entries'],
+        ).map(asMap).where((category) => category['id'] == entry).firstOrNull;
         final options = asList(parent?['scenes']).map(asMap).toList();
+        final industries = asList(
+          classification['industries'],
+        ).map(asMap).toList();
         String? scene;
+        // None chosen, or all of them, is the universal template.
+        final chosen = <String>{};
         var consent = false;
-        final category = await showDialog<String>(
+        final confirmed = await showDialog<bool>(
           context: context,
           builder: (dialog) => StatefulBuilder(
             builder: (dialog, setDialogState) => AlertDialog(
@@ -86,6 +91,47 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
                       ],
                       onChanged: (value) => setDialogState(() => scene = value),
                     ),
+                    if (industries.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(_t('industry')),
+                      ),
+                      const SizedBox(height: 4),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Wrap(
+                          spacing: 8,
+                          children: [
+                            FilterChip(
+                              label: Text(_t('universal')),
+                              selected: chosen.isEmpty,
+                              onSelected: (_) =>
+                                  setDialogState(() => chosen.clear()),
+                            ),
+                            for (final industry in industries)
+                              FilterChip(
+                                label: Text(asString(industry['label']) ?? ''),
+                                selected: chosen.contains(industry['id']),
+                                onSelected: (on) => setDialogState(() {
+                                  final id = asString(industry['id']) ?? '';
+                                  on ? chosen.add(id) : chosen.remove(id);
+                                  if (chosen.length == industries.length) {
+                                    chosen.clear();
+                                  }
+                                }),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(
+                          _t('industryHint'),
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ],
                     CheckboxListTile(
                       value: consent,
                       onChanged: (value) =>
@@ -104,7 +150,7 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
                 ),
                 FilledButton(
                   onPressed: consent && scene != null
-                      ? () => Navigator.pop(dialog, scene)
+                      ? () => Navigator.pop(dialog, true)
                       : null,
                   child: Text(_t('submit')),
                 ),
@@ -112,8 +158,13 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
             ),
           ),
         );
-        if (category != null) {
-          await api.submitTemplate(edition, category, sessionId: session);
+        if (confirmed == true && scene != null) {
+          await api.submitTemplate(
+            edition,
+            scene!,
+            industries: chosen.toList(),
+            sessionId: session,
+          );
         }
       });
 
@@ -146,6 +197,12 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
     );
   }
 
+  String _industries(Map<String, dynamic> row) {
+    if (row['industries'] == null) return '';
+    final labels = asList(row['industry_labels']).whereType<String>();
+    return labels.isEmpty ? _t('universal') : labels.join('、');
+  }
+
   Widget _card(Map<String, dynamic> row) {
     final id = asString(row['id']) ?? '';
     final status = asString(row['status']) ?? 'draft';
@@ -175,6 +232,15 @@ class _MediaTemplatesPageState extends ConsumerState<MediaTemplatesPage> {
               style: Theme.of(context).textTheme.titleMedium,
             ),
             Text(_t('states.$status')),
+            if (asString(row['scene_label']) case final String scene
+                when scene.isNotEmpty)
+              Text(
+                [
+                  scene,
+                  _industries(row),
+                ].where((part) => part.isNotEmpty).join(' · '),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             if (asString(row['reason']) case final String reason
                 when reason.isNotEmpty)
               Text(reason),

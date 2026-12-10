@@ -14,6 +14,17 @@ class AdminRecord {
 
   int integer(String key, [int fallback = 0]) => asInt(data[key]) ?? fallback;
   bool flag(String key) => data[key] == true;
+
+  /// 类型 · 行业 of a media template; one without industries serves all of them.
+  String classification(String universal) {
+    final labels = asList(data['industry_labels']).whereType<String>();
+    return [
+      string('scene_label'),
+      if (data['industries'] != null)
+        labels.isEmpty ? universal : labels.join('、'),
+    ].where((part) => part.isNotEmpty).join(' · ');
+  }
+
   AdminRecord record(String key) => AdminRecord(asMap(data[key]));
   List<AdminRecord> records(String key) => asList(
     data[key],

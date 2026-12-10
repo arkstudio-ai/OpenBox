@@ -386,6 +386,10 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             data["samples"] = {key: value for key, value in data.get("samples", {}).items() if key in keep}
             data["sample_fallbacks"] = {key: value for key, value in data.get("sample_fallbacks", {}).items()
                                         if key in keep}
+        if "industries" in changed and data.get("rules"):
+            # The rules keep one industry code for older readers; the chosen industries decide it.
+            chosen = data["industries"]
+            data["rules"] = {**data["rules"], "scope": chosen[0] if len(chosen) == 1 else "general"}
         if body.title and row.title != body.title:
             row.title = body.title
             # A title participates in the edition snapshot too.

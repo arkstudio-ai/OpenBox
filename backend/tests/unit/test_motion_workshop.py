@@ -12,7 +12,7 @@ from db.base import get_db_session
 from db.models.billing import CreativeTeamWorkspace
 from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
-from light import media_templates, motion_workshop, motion_workshop_images as images, motion_workshop_media as media, motion_workshop_publish
+from light import media_templates, taxonomy, motion_workshop, motion_workshop_images as images, motion_workshop_media as media, motion_workshop_publish
 from light.mode import LightError
 from tests.unit.test_media_template_library import asset, isolated_media_db, scenario  # noqa: F401
 
@@ -137,12 +137,21 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     draft = await act(client, retaken, "review_sample", sample_id="one", approved=False)
     samples = {sample["sample_id"]: sample for sample in draft["samples"]}
     assert samples["one"]["asset_id"] == one and samples["one"]["approved"]
+    known = taxonomy.taxonomy().industry_ids()
+    unknown = await patch(client, draft, industries=["no_such_industry"])
+    await act(client, unknown, "submit", expected=422)
+    one_industry = await patch(client, unknown, industries=[known[1]])
+    assert one_industry["rules"]["scope"] == known[1] and one_industry["samples"] == draft["samples"]
+    # Any number of industries, as in the template library; picked order does not matter.
+    draft = await patch(client, one_industry, industries=[known[2], known[0]])
+    assert draft["rules"]["scope"] == "general" and draft["samples"] == one_industry["samples"]
     pending = await act(client, draft, "submit")
     assert pending["status"] == "pending"
     edition_id = pending["edition_id"]
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, edition_id)
-        assert edition.industries == [] and edition.tags == ["追逐"]
+        assert edition.industries == [known[0], known[2]] and edition.tags == ["追逐"]
+        assert edition.motion_spec["scope"] == "general"
         assert edition.motion_spec["handheld_shape"] == "long"
         pin = await media_templates.pin(db, edition, "video")
         assert len(pin["motion_spec"]["samples"]) == 2

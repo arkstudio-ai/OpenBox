@@ -275,8 +275,6 @@
       "directionExample": "Ví dụ",
       "addIndustryHint": "Thêm ví dụ theo ngành",
       "addDirection": "Thêm hướng sáng tạo",
-      "scope": "Phạm vi áp dụng",
-      "generalScope": "Phổ thông",
       "heroImage": "Ảnh nhân vật chính",
       "productImage": "Ảnh sản phẩm",
       "optional": "Không bắt buộc",
@@ -362,8 +360,7 @@
       "unknownResolutionReason": "Căn cứ xác nhận nhà cung cấp chưa tiếp nhận (bắt buộc)",
       "abandonUnknown": "Bỏ yêu cầu này và mở khóa bản nháp",
       "rejectionReason": "Lý do từ chối",
-      "industryFromRules": "Quy tắc chuyển thể xác định ngành áp dụng là {{industry}}.",
-      "invalidIndustryScope": "Không còn chọn được ngành này. Hãy đổi phạm vi trong quy tắc chuyển thể.",
+      "invalidIndustryScope": "Ngành này không còn khả dụng. Hãy chọn lại ngành áp dụng.",
       "job": {
         "preparing_images": "Đang chuẩn bị ảnh cho video mẫu",
         "outcome_unknown": "Chưa rõ nhà cung cấp đã tiếp nhận hay chưa",

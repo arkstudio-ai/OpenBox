@@ -247,7 +247,10 @@ class _Counting(edit._Budget):
 @pytest.mark.parametrize("strategy", [s for s in edit.ALL_REPLACERS
                                       if s not in (edit.simple_replacer, edit.block_anchor_replacer)])
 def test_every_approximate_strategy_stops_inside_its_loop_when_the_budget_runs_out(strategy):
-    case = _many_small_blocks if strategy is edit.context_aware_replacer else _blank_first_line
+    # whitespace_normalized passes over blank lines to the text that starts a block: of
+    # _blank_first_line's blocks, none could match.
+    many_candidates = (edit.whitespace_normalized_replacer, edit.context_aware_replacer)
+    case = _many_small_blocks if strategy in many_candidates else _blank_first_line
     content, old_string = case()
     budget = _Counting(1_000_000)
     with pytest.raises(edit._Exhausted):
@@ -272,7 +275,7 @@ def test_an_ordinary_miss_spends_a_small_part_of_the_budget():
     budget = _Counting(edit.FUZZY_MATCH_BUDGET)
     for strategy in edit.ALL_REPLACERS:
         assert list(strategy(content, old_string, budget)) == []
-    assert budget.spent == 3_651_756  # 2.3 % of FUZZY_MATCH_BUDGET
+    assert budget.spent == 1_839_148  # 1.1 % of FUZZY_MATCH_BUDGET
 
 
 @pytest.mark.parametrize("tool, args", [
@@ -338,10 +341,12 @@ def _module_with_spaced_block(lines, block_lines):
     return "\n".join(content_lines), block, block.replace(" = ", "  =  ")
 
 
-async def test_a_long_block_that_differs_only_in_spacing_is_still_replaced():
+@pytest.mark.parametrize("lines", [40_000, 80_000])
+async def test_a_long_block_that_differs_only_in_spacing_is_still_replaced(lines):
     """W1: line_trimmed was charged each candidate block's characters, 127 M of the 160 M units in
-    0.01 s on this 1.4 MB file, and whitespace_normalized ran out of budget before the block."""
-    content, block, old_string = _module_with_spaced_block(40_000, 500)
+    0.01 s on the 1.3 MB file, and whitespace_normalized ran out of budget before the block. On the
+    2.7 MB file whitespace_normalized alone did: it compared a window at every blank line."""
+    content, block, old_string = _module_with_spaced_block(lines, 500)
     files = Files({"/workspace/module.py": content})
     result, elapsed, longest = await edit_while_ticking(
         edit_tool, files, {"file_path": "module.py", "old_string": old_string, "new_string": "# replaced"})

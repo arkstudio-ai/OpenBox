@@ -295,9 +295,14 @@ def whitespace_normalized_replacer(content: str, find: str, budget: _Budget) -> 
     find_lines = find.split("\n")
     if len(find_lines) > 1:
         offsets = _line_offsets(lines)
+        text_at = 0  # The first line from line i on with text, or len(lines).
         for i in range(len(lines) - len(find_lines) + 1):
-            # A block that matches begins with its first line's text, when it has any.
-            if normalized_lines[i] and not normalized_find.startswith(normalized_lines[i]):
+            text_at = max(text_at, i)
+            while text_at < len(lines) and not normalized_lines[text_at]:
+                text_at += 1
+            # A block that matches begins with the text of its first line that has
+            # any: blank lines before it would otherwise make every blank line a candidate.
+            if text_at < i + len(find_lines) and not normalized_find.startswith(normalized_lines[text_at]):
                 continue
             budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
             block = lines[i:i + len(find_lines)]

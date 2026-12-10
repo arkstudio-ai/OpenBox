@@ -74,6 +74,7 @@ export type ActionName =
   | "review_sample"
   | "cancel"
   | "submit"
+  | "withdraw"
   | "reopen"
 
 export type Action = { action: ActionName; sample_id?: string; approved?: boolean }

@@ -17,7 +17,7 @@ from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
 from db.models.session import Session
 from light.media_motion_spec import Direction, ImageNeeds, MotionSpec, SkeletonItem, SpeechWindow
-from light.mode import LightError
+from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
 from video.minimax_h3 import _words, dialogue
@@ -28,7 +28,7 @@ Token = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r"
 Title = Annotated[str, StringConstraints(min_length=1, max_length=120)]
 Ratio = Literal["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
 Stage = Literal["start_whitebox", "refresh", "review_whitebox", "draft_rules", "start_sample",
-                "transcribe_sample", "review_sample", "cancel", "submit", "reopen"]
+                "transcribe_sample", "review_sample", "cancel", "submit", "reopen", "withdraw"]
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
 WHITEBOX_PROMPT = (
@@ -198,7 +198,7 @@ async def _show(db, row) -> dict:
         }},
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": await _edition_status(db, row), "edition_id": row.edition_id,
-        "source_media_url": signed.get(source_id), "updated_at": row.updated_at.isoformat(),
+        "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
         "whitebox": preview(whitebox) if whitebox else None,
         "samples": [{"sample_id": key, **preview(record)} for key, record in samples.items()],
         "active": ({key: data["active"][key] for key in ("action", "request_id", "sample_id", "job_id", "status")
@@ -214,7 +214,7 @@ async def list_drafts(user_id: str, workspace_id: str) -> list[dict]:
             MotionWorkshop.owner_id == user_id, MotionWorkshop.workspace_id == workspace_id,
         ).order_by(MotionWorkshop.updated_at.desc()).limit(50))
         return [{"id": row.id, "title": row.title, "revision": row.revision, "session_id": row.session_id,
-                 "status": await _edition_status(db, row), "updated_at": row.updated_at.isoformat()} for row in rows]
+                 "status": await _edition_status(db, row), "updated_at": _iso(row.updated_at)} for row in rows]
 
 
 async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
@@ -464,9 +464,15 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         _check_revision(row, body.revision)
         name = body.action
         status = await _edition_status(db, row)
-        if name == "reopen":
-            if status not in {"rejected", "withdrawn"}:
-                raise _error("驳回或下架后才可继续修改。")
+        if name in {"reopen", "withdraw"}:
+            if name == "withdraw":
+                from light.motion_workshop_publish import withdraw_pending
+
+                if status != "pending":
+                    raise _error("只有待审核版本可以撤回审核。")
+                await withdraw_pending(db, row)
+            elif status not in {"listed", "rejected", "withdrawn"}:
+                raise _error("上架、驳回或下架后可新建修订草稿。")
             data["reopened"] = True
             _finish(data, body.request_id)
         elif status != "draft":

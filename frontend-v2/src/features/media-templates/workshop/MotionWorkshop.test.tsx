@@ -109,6 +109,7 @@ function fixture(overrides: Partial<Draft> = {}) {
         return store({ samples: changeSample(action, "review") })
       case "submit":
         return store({ status: "pending", edition_id: "edition-1" })
+      case "withdraw":
       case "reopen":
         return store({ status: "draft" })
     }
@@ -188,6 +189,25 @@ const press = async (name: string, area: () => Pick<typeof screen, "getByRole"> 
 }
 
 describe("Motion workshop", () => {
+  it.each([
+    ["listed", "Open a revision draft", "reopen", "Withdraw from review"],
+    ["pending", "Withdraw from review", "withdraw", "Open a revision draft"],
+  ] as const)(
+    "opens an editable draft from %s without re-entering the title",
+    async (status, label, action, other) => {
+      const { actions } = fixture({ status, edition_id: "edition-1" })
+      mount()
+      await screen.findByRole("button", { name: label })
+      expect(screen.queryByRole("button", { name: other })).not.toBeInTheDocument()
+      await press(label)
+      await press("Classify and submit")
+      const title = screen.getByDisplayValue("Market Lantern")
+      await waitFor(() => expect(title).toBeEnabled())
+      expect(title).toBeVisible()
+      expect(actions).toEqual([{ action, revision: 1, request_id: expect.any(String) }])
+    },
+  )
+
   it("uses the workshop session for source upload and submits only after reviewing two sample runs", async () => {
     const { actions, patches } = fixture()
     const { upload } = mount()

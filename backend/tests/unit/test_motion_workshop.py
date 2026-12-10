@@ -139,6 +139,34 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     again = await act(client, reopened, "submit")
     assert again["edition_id"] != edition_id and again["status"] == "pending"
 
+    # Start from an already published edition to exercise a concurrent public
+    # listing and revision. The review queue's approval flow is tested separately.
+    published_id = again["edition_id"]
+    async with get_db_session() as db:
+        (await db.get(MediaTemplateEdition, published_id)).status = "listed"
+    revision_url = f"{BASE}/{draft['id']}"
+    current = (await client.get(revision_url)).json()
+    await act(client, current, "withdraw", expected=409)
+    revision = await act(client, current, "reopen")
+    revision = await patch(client, revision, title="同一模板的新版本")
+    pending = await act(client, revision, "submit")
+    rejected = await client.post(f"/api/media-templates/admin/{pending['edition_id']}/decision",
+                                 headers={"X-Test-User": scenario.admin},
+                                 json={"decision": "rejected", "reason": "保留旧版本"})
+    assert rejected.status_code == 200, rejected.text
+    current = (await client.get(revision_url)).json()
+    pending = await act(client, await act(client, current, "reopen"), "submit")
+    request = uuid4().hex
+    withdrawn = await act(client, pending, "withdraw", request_id=request)
+    assert withdrawn["status"] == "draft"
+    assert await act(client, pending, "withdraw", request_id=request) == withdrawn
+    async with get_db_session() as db:
+        assert (await db.get(MediaTemplateEdition, pending["edition_id"])).status == "withdrawn"
+    public = await client.get("/api/media-templates?entry_id=video", headers={"X-Test-User": scenario.other})
+    assert public.status_code == 200
+    assert published_id in {item["id"] for item in public.json()["items"]}
+    assert pending["edition_id"] not in {item["id"] for item in public.json()["items"]}
+
 
 async def test_rejected_whitebox_cancel_and_changed_source(client, scenario, monkeypatch):
     draft, session = await setup(client, scenario, monkeypatch)

@@ -291,6 +291,7 @@
       "sampleApprovalCount": "Video mẫu đã duyệt {{approved}} / {{total}}",
       "saveClassification": "Lưu danh mục và thẻ",
       "submitReview": "Gửi duyệt",
+      "withdraw": "Rút khỏi xét duyệt",
       "reopen": "Mở bản nháp chỉnh sửa",
       "runningHint": "Bạn có thể rời đi và kiểm tra công việc này khi quay lại.",
       "checkProgress": "Kiểm tra tiến độ",

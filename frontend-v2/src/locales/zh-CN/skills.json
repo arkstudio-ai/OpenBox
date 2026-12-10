@@ -292,6 +292,7 @@
       "saveClassification": "保存分类和标签",
       "submitReview": "提交审核",
       "reopen": "新建修订版草稿",
+      "withdraw": "撤回审核",
       "runningHint": "离开后可以回来查看原任务。",
       "checkProgress": "检查进度",
       "cancelJob": "取消当前任务",

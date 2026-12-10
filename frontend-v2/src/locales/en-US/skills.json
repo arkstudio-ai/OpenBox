@@ -291,6 +291,7 @@
       "sampleApprovalCount": "Samples approved {{approved}} / {{total}}",
       "saveClassification": "Save category and tags",
       "submitReview": "Submit for review",
+      "withdraw": "Withdraw from review",
       "reopen": "Open a revision draft",
       "runningHint": "You can leave and check this job when you return.",
       "checkProgress": "Check progress",

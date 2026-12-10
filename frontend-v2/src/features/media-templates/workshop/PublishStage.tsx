@@ -116,7 +116,17 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
             </button>
           </div>
         )}
-        {(draft.status === "rejected" || draft.status === "withdrawn") && (
+        {draft.status === "pending" && (
+          <button
+            type="button"
+            className={`${button} justify-self-start`}
+            disabled={busy}
+            onClick={() => run({ action: "withdraw" })}
+          >
+            {t("withdraw")}
+          </button>
+        )}
+        {(draft.status === "listed" || draft.status === "rejected" || draft.status === "withdrawn") && (
           <button
             type="button"
             className={`${primary} justify-self-start`}

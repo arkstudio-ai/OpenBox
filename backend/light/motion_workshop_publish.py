@@ -21,6 +21,17 @@ async def _copy(oss, asset, key):
     return key
 
 
+async def withdraw_pending(db, row) -> None:
+    from light.media_templates import _require_pending, _review_edition
+
+    # Serialize with the existing reviewer decision on this same family.
+    edition, family = await _review_edition(db, row.edition_id, lock=True)
+    if (family.id, family.owner_id, family.workspace_id) != (f"mf_{row.id}", row.owner_id, row.workspace_id):
+        raise workshop._error("模板归属已变化。")
+    _require_pending(edition)
+    edition.status = "withdrawn"
+
+
 async def submit(db, row, data) -> str:
     whitebox = data.get("whitebox") or {}
     if not whitebox.get("approved") or not workshop._physical_ok(whitebox.get("facts") or {}):
@@ -59,7 +70,7 @@ async def submit(db, row, data) -> str:
         if (family.owner_id, family.workspace_id, family.entry_id) != (row.owner_id, row.workspace_id, "video"):
             raise workshop._error("模板归属已变化。")
         previous = await db.get(MediaTemplateEdition, row.edition_id)
-        if not previous or previous.template_id != family.id or previous.status not in {"rejected", "withdrawn"}:
+        if not previous or previous.template_id != family.id or previous.status not in {"listed", "rejected", "withdrawn"}:
             raise workshop._error("前一个版本的审核状态已变化，请刷新。")
         version = (await db.scalar(select(func.max(MediaTemplateEdition.version)).where(
             MediaTemplateEdition.template_id == family.id))) + 1

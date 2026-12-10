@@ -86,7 +86,7 @@ class LightApi {
       '/api/media-templates',
       queryParameters: {
         'entry_id': entryId,
-        if (entryId == 'video' && filters != unfilteredMotionTemplates) ...{
+        if (entryId == 'video' && filters.onlyMotion) ...{
           'mode': 'motion',
           'aspect_ratio': ?filters.aspectRatio,
           'duration_sec': ?filters.durationSec,

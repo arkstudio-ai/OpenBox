@@ -330,9 +330,40 @@ void main() {
     expect(find.text('使用这个模板'), findsNothing);
   });
 
-  testWidgets('video motion filters send catalog criteria and reset the list', (
-    tester,
-  ) async {
+  test('catalog ignores motion criteria when onlyMotion is off', () async {
+    final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid'))
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            expect(request.uri.queryParameters, {'entry_id': 'video'});
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: request,
+                data: const {'items': <Map<String, dynamic>>[]},
+              ),
+            );
+          },
+        ),
+      );
+    expect(
+      await LightApi(dio).productionExamples(
+        'video',
+        filters: (
+          onlyMotion: false,
+          aspectRatio: '9:16',
+          durationSec: 15,
+          hasDialogue: null,
+          heroImage: null,
+          productImage: null,
+          handheldShape: null,
+          tags: '追逐',
+        ),
+      ),
+      isEmpty,
+    );
+  });
+
+  testWidgets('video motion switch controls filters and reset', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(430, 1000);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -361,7 +392,7 @@ void main() {
                 requestOptions: request,
                 data: {
                   'items': [
-                    if (!query.containsKey('mode'))
+                    if (query.keys.length == 1)
                       {
                         'example_id': 'mt_regular',
                         'title': '餐品模板',
@@ -408,6 +439,11 @@ void main() {
     expect(motion, findsOneWidget);
     await tester.tap(filter);
     await tester.pumpAndSettle();
+    final modeSwitch = find.byKey(const Key('motion-filter-mode'));
+    final ratio = find.byKey(const Key('motion-filter-aspectRatio'));
+    expect(ratio, findsNothing);
+    await tester.tap(modeSwitch);
+    await tester.pumpAndSettle();
 
     Future<void> choose(String name, String label) async {
       final field = find.byKey(Key('motion-filter-$name'));
@@ -448,6 +484,30 @@ void main() {
     });
     expect(regular, findsNothing);
     expect(motion, findsOneWidget);
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+    await tester.tap(modeSwitch);
+    await tester.pumpAndSettle();
+    expect(ratio, findsNothing);
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(requests.last, {
+      'entry_id': ['video'],
+    });
+    expect(regular, findsOneWidget);
+    expect(motion, findsOneWidget);
+
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+    await tester.tap(modeSwitch);
+    await tester.pumpAndSettle();
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(requests.last, {
+      'entry_id': ['video'],
+      'mode': ['motion'],
+    });
+    expect(regular, findsNothing);
     await tester.tap(filter);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('motion-filter-clear')));

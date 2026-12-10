@@ -44,6 +44,10 @@ class _MotionFilterSheetState extends ConsumerState<_MotionFilterSheet> {
   }
 
   void _apply() {
+    if (!_onlyMotion) {
+      Navigator.pop(context, unfilteredMotionTemplates);
+      return;
+    }
     final tags = _tags.text
         .split(RegExp('[,，、]'))
         .map((tag) => tag.trim())
@@ -54,7 +58,7 @@ class _MotionFilterSheetState extends ConsumerState<_MotionFilterSheet> {
       return;
     }
     final filters = (
-      onlyMotion: _onlyMotion,
+      onlyMotion: true,
       aspectRatio: _aspectRatio,
       durationSec: _durationSec,
       hasDialogue: _hasDialogue,
@@ -100,46 +104,48 @@ class _MotionFilterSheetState extends ConsumerState<_MotionFilterSheet> {
             value: _onlyMotion,
             onChanged: (value) => setState(() => _onlyMotion = value),
           ),
-          _field('aspectRatio', _aspectRatio, {
-            for (final ratio in ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'])
-              ratio: ratio,
-          }, (value) => _aspectRatio = value),
-          _field('duration', _durationSec, {
-            for (var seconds = 4; seconds <= 15; seconds++)
-              seconds: _t('seconds', vars: {'seconds': seconds}),
-          }, (value) => _durationSec = value),
-          _field('dialogue', _hasDialogue, {
-            true: _t('hasDialogue'),
-            false: _t('noDialogue'),
-          }, (value) => _hasDialogue = value),
-          _field(
-            'heroImage',
-            _heroImage,
-            imageNeeds,
-            (value) => _heroImage = value,
-          ),
-          _field(
-            'productImage',
-            _productImage,
-            imageNeeds,
-            (value) => _productImage = value,
-          ),
-          _field('handheldShape', _handheldShape, {
-            for (final shape in ['none', 'compact', 'long', 'wide', 'other'])
-              shape: _t('shapes.$shape'),
-          }, (value) => _handheldShape = value),
-          TextField(
-            key: const Key('motion-filter-tags'),
-            controller: _tags,
-            decoration: InputDecoration(
-              labelText: _t('tags'),
-              hintText: _t('tagsHint'),
-              errorText: _invalidTags ? _t('tagsError') : null,
+          if (_onlyMotion) ...[
+            _field('aspectRatio', _aspectRatio, {
+              for (final ratio in ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'])
+                ratio: ratio,
+            }, (value) => _aspectRatio = value),
+            _field('duration', _durationSec, {
+              for (var seconds = 4; seconds <= 15; seconds++)
+                seconds: _t('seconds', vars: {'seconds': seconds}),
+            }, (value) => _durationSec = value),
+            _field('dialogue', _hasDialogue, {
+              true: _t('hasDialogue'),
+              false: _t('noDialogue'),
+            }, (value) => _hasDialogue = value),
+            _field(
+              'heroImage',
+              _heroImage,
+              imageNeeds,
+              (value) => _heroImage = value,
             ),
-            onChanged: (_) {
-              if (_invalidTags) setState(() => _invalidTags = false);
-            },
-          ),
+            _field(
+              'productImage',
+              _productImage,
+              imageNeeds,
+              (value) => _productImage = value,
+            ),
+            _field('handheldShape', _handheldShape, {
+              for (final shape in ['none', 'compact', 'long', 'wide', 'other'])
+                shape: _t('shapes.$shape'),
+            }, (value) => _handheldShape = value),
+            TextField(
+              key: const Key('motion-filter-tags'),
+              controller: _tags,
+              decoration: InputDecoration(
+                labelText: _t('tags'),
+                hintText: _t('tagsHint'),
+                errorText: _invalidTags ? _t('tagsError') : null,
+              ),
+              onChanged: (_) {
+                if (_invalidTags) setState(() => _invalidTags = false);
+              },
+            ),
+          ],
         ],
       ),
       actions: [

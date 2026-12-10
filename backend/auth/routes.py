@@ -268,7 +268,7 @@ async def login(body: LoginRequest, request: Request, response: Response):
         count = await _user_repo.increment_failed_login(user["id"])
         if count >= 5:
             lock_until = datetime.now(timezone.utc) + timedelta(minutes=15)
-            await _user_repo.lock_until(user["id"], lock_until.isoformat())
+            await _user_repo.lock_until(user["id"], lock_until)
             from audit import record
             await record(
                 user["id"],

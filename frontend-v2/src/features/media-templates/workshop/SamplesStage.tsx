@@ -267,6 +267,14 @@ function SampleReview({
   const sampleId = plan.id
   const mismatch = sample?.dialogue_matches === false
   const canOverride = mismatch && sample.status === "completed" && !sample.transcription_error
+  const unchecked = !!sample?.media_url && !sample.approved && sample.dialogue_matches == null
+  const blocked = unchecked
+    ? "approveNeedsCheck"
+    : mismatch && !sample?.approved
+      ? "approveNeedsReason"
+      : sample?.media_url && !sample.approved && !watched
+        ? "approveNeedsWatch"
+        : null
 
   return (
     <div className="grid gap-3">
@@ -338,7 +346,7 @@ function SampleReview({
           <>
             <button
               type="button"
-              className={button}
+              className={unchecked ? `${button} ${action}` : button}
               disabled={!enabled || sample.approved}
               onClick={() => run({ action: "transcribe_sample", sample_id: sampleId })}
             >
@@ -381,6 +389,7 @@ function SampleReview({
           </>
         )}
       </div>
+      {blocked && enabled && <p className="text-n600 text-xs">{t(blocked)}</p>}
     </div>
   )
 }

@@ -73,6 +73,7 @@ INTENT_PACKS: Mapping[str, tuple[str, ...]] = MappingProxyType({
         # Generate, recover and deliver first: an in-progress production needs
         # these to fetch completed clips without resubmitting (and paying) again.
         "video_generate",
+        "motion_adapt",
         "share_file",
         "video_compose",
         "music_search",
@@ -476,7 +477,7 @@ def portable_plan(
     reasons: dict[str, str] = {tool_id: "resident" for tool_id in direct}
 
     # The mobile button has already selected this workflow and fenced out every other tool.
-    if len(eligible) == 1 and eligible <= {"light_wan_story", "light_gallery", "light_production_form"}:
+    if len(eligible) == 1 and eligible <= {"light_wan_story", "light_gallery", "light_production_form", "motion_adapt"}:
         direct.update(eligible)
         reasons.update(dict.fromkeys(eligible, "resident"))
 

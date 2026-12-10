@@ -175,6 +175,119 @@ async def deliver(scenario, session, asset_id, mime, *, guided):
                             created_at=stamp, updated_at=stamp, completed_at=stamp))
 
 
+@pytest.mark.parametrize("client_action", ["prepare", "render"])
+async def test_motion_catalog_and_guided_render_keep_source_private(scenario, monkeypatch, client_action):
+    from core.config import OpenBoxConfig
+    from db.models.media_template import MediaTemplate
+    from light.media_motion_spec import MOTION_OWNER_ID, MOTION_WORKSPACE_ID, MotionSpec
+
+    provider_model = "Metaso-MiniMax-H3"
+    config = OpenBoxConfig(
+        provider={"motion_fixture": {"base_url": "https://provider.invalid", "api_key": "test-fixture"}},
+        video_generation={"default_resolution": "768p", "models": [
+            {"id": provider_model, "channel": "jusuanhub", "provider": "motion_fixture",
+             "resolutions": ["768p", "1080p"]},
+        ]},
+    )
+    monkeypatch.setattr("core.config.get_config", lambda: config)
+    preview_key = "media-templates/motion/seed/sample.mp4"
+    model = MotionSpec.model_validate({
+        "segments": [{"whitebox_key": "media-templates/motion/seed/whitebox.mp4", "duration_sec": 15,
+                      "aspect_ratio": "16:9", "action": "主角扛着物品逃跑"}],
+        "skeleton": [{"key": "carried", "fact": "左肩扛物"}], "core": "带着宝贝被人追",
+        "needs": {"hero_image": "required", "product_image": "optional"},
+        "samples": [{"output_key": preview_key, "model": provider_model, "prompt": "主角扛着托盘逃跑",
+                     "mapping": {"carried": "托盘"}}],
+        "source": {"original_key": "media-templates/motion/seed/source.mp4", "whitebox_prompt": "仅供内部的转白模提示词"},
+    })
+    stamp = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        db.add(User(id=MOTION_OWNER_ID, username=MOTION_OWNER_ID, is_active=False, created_at=stamp, updated_at=stamp))
+        await db.flush()
+        db.add(Workspace(id=MOTION_WORKSPACE_ID, name="Platform", owner_user_id=MOTION_OWNER_ID,
+                         created_at=stamp, updated_at=stamp))
+    source = await create_session(user_id=MOTION_OWNER_ID, workspace_id=MOTION_WORKSPACE_ID, visibility="private")
+    source_asset = await asset(scenario, source, "video/mp4")
+    edition_id = "mt_demo_motion"
+    async with get_db_session() as db:
+        db.add(MediaTemplate(id="mf_demo_motion", owner_id=MOTION_OWNER_ID, workspace_id=MOTION_WORKSPACE_ID,
+                             entry_id="video"))
+        await db.flush()
+        db.add(MediaTemplateEdition(id=edition_id, template_id="mf_demo_motion", version=1,
+                                    source_session_id=source.id, source_asset_id=source_asset,
+                                    title="追着宝贝跑", recipe="固定动作运镜，按商家经营内容改编人物和台词。",
+                                    status="listed", scene="story", created_at=stamp,
+                                    preview_key=preview_key, preview_mime="video/mp4", video_spec=model.video_spec(),
+                                    motion_spec=model.model_dump(mode="json"), tags=["追逐"]))
+    client = scenario.client
+    headers = {"x-test-user": scenario.other}
+    catalog = await client.get("/api/media-templates?entry_id=video", headers=headers)
+    detail = await client.get(f"/api/media-templates/catalog/{edition_id}?entry_id=video", headers=headers)
+    assert catalog.status_code == detail.status_code == 200
+    card = next(item for item in catalog.json()["items"] if item["id"] == edition_id)
+    assert card == detail.json()
+    assert card["mode"] == "motion" and card["scope"] == "general" and card["duration_sec"] == 15
+    assert card["needs"] == {"hero_image": "required", "product_image": "optional"}
+    assert card["media_url"] == f"https://media.invalid/{preview_key}"
+    response = await client.post("/api/light/productions", headers=headers, json={"entry_id": "video"})
+    form = response.json()
+    url = f"/api/light/productions/{form['session_id']}"
+    selected = await client.patch(url, headers=headers,
+                                  json={"revision": form["revision"], "reference_example_id": edition_id})
+    assert selected.status_code == 200, selected.text
+    view = selected.json()
+    assert view["template_mode"] == "motion" and view["template_duration_locked"] is True
+    assert view["template_duration"] == 15 and view["template_aspect_ratio"] == "16:9"
+    options, = view["video_tier_options"]
+    assert options["model"] == provider_model and options["resolutions"] == ["768p", "1080p"]
+    assert view["video_resolution"] == "768p" and view["script"] == ""
+    refused = await client.patch(url, headers=headers, json={"revision": view["revision"], "video_duration": 8})
+    assert refused.status_code == 409
+    refused = await client.patch(url, headers=headers, json={"revision": view["revision"], "video_resolution": "720p"})
+    assert refused.status_code == 409
+    changed = await client.patch(url, headers=headers, json={"revision": view["revision"], "video_resolution": "1080p"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["video_resolution"] == "1080p"
+    async with get_db_session() as db:
+        row = await db.get(Session, form["session_id"])
+        pin = row.light_production["media_template"]
+        assert pin["id"] == edition_id and pin["motion_spec"] == model.public_spec()
+        row.light_production = {**row.light_production, "video_duration": 8,
+                                "media_template": {**pin, "motion_spec": model.model_dump()},
+                                "motion_adaptation": {"internal_state": "private-adaptation-check"}}
+    restored = await client.get(url, headers=headers)
+    assert restored.status_code == 200 and restored.json()["template_duration"] == 15
+    request = {"revision": changed.json()["revision"], "action": client_action, "request_id": uuid4().hex}
+    started = await client.post(f"{url}/actions", headers=headers, json=request)
+    assert started.status_code == 200, started.text
+    repeated = await client.post(f"{url}/actions", headers=headers, json=request)
+    assert repeated.status_code == 200, repeated.text
+    async with get_db_session() as db:
+        row = await db.get(Session, form["session_id"])
+        queued, = (await db.scalars(select(AgentInboxItem).where(AgentInboxItem.session_id == row.id))).all()
+        execution = row.light_production["run"]
+        assert execution["action"] == queued.origin_ref["action"] == "render" and execution["id"] == queued.id
+        assert execution.get("client_action", execution["action"]) == client_action
+        assert row.video_model == queued.video_model == provider_model
+        assert row.video_resolution == queued.video_resolution == "1080p"
+        assert execution["target_duration"] == 15 and row.light_production["video_duration"] == 0
+        assert row.light_production["media_template"] == pin
+        assert "source.mp4" not in queued.prompt and "仅供内部的转白模提示词" not in queued.prompt
+    for result in (catalog.text, detail.text, selected.text, restored.text, started.text, repeated.text, str(pin)):
+        assert "source.mp4" not in result and "whitebox.mp4" not in result and "仅供内部的转白模提示词" not in result
+        assert "private-adaptation-check" not in result
+    # Apply the persisted state of this edition after a downgrade and re-upgrade.
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, edition_id)
+        edition.status = "withdrawn"
+        edition.motion_spec = None
+        edition.tags = None
+    archived = await client.get("/api/media-templates/admin?status=withdrawn", headers={"x-test-user": scenario.admin})
+    assert archived.status_code == 200, archived.text
+    assert any(row["id"] == edition_id and row["status"] == "withdrawn" for row in archived.json()["items"])
+    assert (await client.get(f"/api/media-templates/catalog/{edition_id}?entry_id=video", headers=headers)).status_code == 404
+
+
 @pytest.mark.parametrize(("answer", "source_available", "expected_title", "entry"), (
     (SAVE_LABEL, True, "模板草稿已保存", "poster"),
     (SAVE_LABEL, True, "模板草稿已保存", "video"),

@@ -206,6 +206,7 @@ class LightProduction {
       templateDurationLocked = json['template_duration_locked'] == true,
       templateScriptReview = json['template_script_review'] == true,
       templateRequiresOriginal = json['template_requires_original'] == true,
+      motionTemplate = json['template_mode'] == 'motion',
       templateAspectRatio = json['template_aspect_ratio'] as String?,
       replaceSameDishes = json['replace_same_dishes'] == true,
       productVideo = json.containsKey('video_tier_options'),
@@ -277,7 +278,7 @@ class LightProduction {
   final String? videoResolution;
   final int videoDuration;
   final bool templateFirst, templateSelected, templateDurationLocked;
-  final bool templateScriptReview, templateRequiresOriginal;
+  final bool templateScriptReview, templateRequiresOriginal, motionTemplate;
   final String? templateAspectRatio;
   final double? templateDuration;
   final bool replaceSameDishes;
@@ -323,6 +324,7 @@ class LightProduction {
       manualPreparation && template != productStory;
   bool get supportsMusic =>
       kind == ProductionKind.video &&
+      !motionTemplate &&
       template != productStory &&
       template != galleryWishes;
   bool get wanRemake => manualPreparation || template == 'wan_story';

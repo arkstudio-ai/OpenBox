@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from video import minimax_h3
-from light import fixed_template, product_story_plan, remake_case, shortcut_plan, silk_road, video_language, wan_story
+from light import fixed_template, motion_adaptation, product_story_plan, remake_case, shortcut_plan, silk_road, video_language, wan_story
 from light.production_music import MusicStyle, preference as music_preference
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE, PromotionBrief
 from light.video_tiers import VideoTier
@@ -180,7 +180,7 @@ def duration_source(form: dict, *, has_template: bool) -> str:
 
 def duration_locked(form: dict) -> bool:
     spec = (form.get("media_template") or {}).get("video_spec") or {}
-    return bool(form.get("media_template_trial") or spec.get("mode") == "replace"
+    return bool(form.get("media_template_trial") or spec.get("mode") in {"replace", "motion"}
                 or (form.get("template_recipe") or {}).get("duration_locked") is True)
 
 
@@ -322,7 +322,12 @@ async def refresh_copy_check(session, action):
 def restrict_guided_tools(tools, session, action, *, fixed_stage: Literal["generate", "compose"] | None = None):
     bound = {"light_remake", "light_wan_story", "light_gallery"}
     if not getattr(session, "light_production", None):
-        return {name: tool for name, tool in tools.items() if tool.id not in bound | {"light_production_form"}}
+        return {name: tool for name, tool in tools.items() if tool.id not in bound | {"light_production_form", "motion_adapt"}}
+    if motion_adaptation.pinned(session.light_production):
+        if action == "render":
+            return {name: tool for name, tool in tools.items() if tool.id in {"motion_adapt", "video_generate"}}
+    else:
+        tools = {name: tool for name, tool in tools.items() if tool.id != "motion_adapt"}
     if action == "render" and session.light_production.get("media_template"):
         fit = (session.light_production.get("run") or {}).get("copy_fit")
         if fit == "pending":
@@ -372,6 +377,13 @@ def system_fragment(session, *, app_language: str | None = None) -> str:
                        if entry != "video" or key not in RETIRED_VIDEO_TEMPLATES or key == form["template"])
     template_hint = ("Use the creator template edition pinned in this form." if form.get("template_ref") or form.get("media_template")
                      else f"Valid template keys: {values}.")
+    if motion_adaptation.pinned(form):
+        template_hint += (
+            " This is an action-reference template. When the merchant wants to continue its story, use motion_adapt. "
+            "If the merchant asks for another idea before submission, show new options using motion_adapt(action=ideas). "
+            "When the merchant supplies a requested reference image in chat, resume the story using it. "
+            "For a separate video requested in ordinary chat, use the ordinary video workflow."
+        )
     return (
         f"This is a guided production ({entry}) in the same persistent Agent conversation. "
         "The app already collected the owner's choices. Do not start the legacy guided question or example-pick flow. "
@@ -489,6 +501,8 @@ def turn_instruction(session, action: str) -> str:
     if action == "render" and session.light_entry == "video":
         form = session.light_production
         model = (form.get("run") or {}).get("video_model") or getattr(session, "video_model", None)
+        if motion_adaptation.pinned(form) and motion_adaptation.state(form).get("approved_request"):
+            return instruction
         if not model and form.get("template") == GALLERY_WISHES:
             model = COMFYUI_H3
         if guide := minimax_h3.guidance(model):
@@ -527,6 +541,8 @@ def _fixed_template_instruction(form, template: fixed_template.FixedTemplate) ->
 
 def _production_instruction(session, action: str) -> str:
     form = session.light_production
+    if action == "render" and motion_adaptation.pinned(form):
+        return motion_adaptation.instruction(form) + "\nForm: " + prompt_data(form)
     if form.get("template_ref") or form.get("builtin_h3") or form.get("agent_recipe"):
         return edition_instruction(form, action)
     if remake_case.applies(session.light_entry, form):

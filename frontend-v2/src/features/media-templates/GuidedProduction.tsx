@@ -21,6 +21,7 @@ interface DraftInputs {
   perfectFilm: boolean
   language: string
   assetIds: string[]
+  resolution: string
 }
 
 function Result({ output }: { output: NonNullable<Production["output"]> }) {
@@ -33,6 +34,36 @@ function Result({ output }: { output: NonNullable<Production["output"]> }) {
       </button>
     )
   return <Preview media={{ name: output.name, mime: output.mime, media_url: link.data?.url }} />
+}
+
+function ResolutionField({
+  choices,
+  resolution,
+  onChange,
+}: {
+  choices: string[]
+  resolution: string
+  onChange: (value: string) => void
+}) {
+  const { tx } = useMediaText()
+  const label = tx("motion.resolution")
+  if (choices.length === 0) return null
+  return (
+    <label className="grid gap-1 text-sm">
+      {label}
+      <select
+        className={field}
+        value={resolution || choices[0]}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {choices.map((choice) => (
+          <option key={choice} value={choice}>
+            {choice}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
 }
 
 function ProductionForm({ task, save }: { task: Production; save: (task: Production) => void }) {
@@ -49,9 +80,11 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
     perfectFilm: task.perfect_film === true,
     language: task.output_language ?? "",
     assetIds: task.materials.map((asset) => asset.id),
+    resolution: task.video_resolution ?? "",
   })
   const [files, setFiles] = useState<File[]>([])
   const video = task.entry_id === "video"
+  const motion = task.template_mode === "motion"
   const footage = task.entry_id === "footage_edit"
   const poster = task.entry_id === "poster"
   const menu = task.entry_id === "menu"
@@ -91,6 +124,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           : {}),
         ...(poster ? { poster_title: inputs.headline } : {}),
         ...(footage ? { keep_original: inputs.keepOriginal } : {}),
+        ...(motion && inputs.resolution ? { video_resolution: inputs.resolution } : {}),
       })
       setCurrent(saved)
       setInputs((value) => ({ ...value, assetIds: ids }))
@@ -189,7 +223,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
             rows={4}
             value={referenceMode ? inputs.referenceCopy : inputs.script}
             maxLength={2400}
-            required={video && !referenceMode}
+            required={video && !referenceMode && !motion}
             onChange={(event) => update(referenceMode ? "referenceCopy" : "script", event.target.value)}
           />
         </label>
@@ -249,7 +283,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           className={field}
           type="file"
           multiple={!gallery}
-          accept={menu || poster || gallery ? "image/*" : "image/*,video/*"}
+          accept={menu || poster || gallery || motion ? "image/*" : "image/*,video/*"}
           required={inputs.assetIds.length === 0 && (footage || gallery || requiresPlan)}
           onChange={(event) => {
             setFiles(Array.from(event.target.files ?? []))
@@ -296,7 +330,14 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           onChange={(event) => update("language", event.target.value)}
         />
       </label>
-      {video && (
+      {motion && (
+        <ResolutionField
+          choices={current.video_tier_options?.[0]?.resolutions ?? []}
+          resolution={inputs.resolution}
+          onChange={(value) => update("resolution", value)}
+        />
+      )}
+      {video && !motion && (
         <>
           <label className="flex gap-2 text-sm">
             <input

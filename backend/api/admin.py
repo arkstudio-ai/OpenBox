@@ -13,6 +13,7 @@ from auth.workspace import get_workspace
 from db.base import get_db_session
 from db.models.audit_log import AuditLog
 from db.models.internal_task import InternalTaskState
+from db.models.media_template import MOTION_OWNER_ID
 from db.models.user import User
 from db.repository.workspace_repo import PgWorkspaceRepo
 
@@ -44,6 +45,7 @@ def _masked_email(email: str | None) -> str | None:
 
 
 async def _users(stmt, request, admin, offset, limit, *, lookup=None):
+    stmt = stmt.where(User.id != MOTION_OWNER_ID)
     async with get_db_session() as db:
         total = await db.scalar(select(func.count()).select_from(stmt.subquery()))
         users = (await db.scalars(stmt.order_by(User.created_at.desc(), User.id).offset(offset).limit(limit))).all()

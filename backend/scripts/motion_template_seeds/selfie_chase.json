@@ -1,0 +1,138 @@
+{
+  "slug": "selfie-chase",
+  "title": "扛着宝贝跑",
+  "scene": "story",
+  "tags": [
+    "追逐",
+    "自拍",
+    "喜剧",
+    "商品亮相"
+  ],
+  "motion_spec": {
+    "segments": [
+      {
+        "whitebox_key": "assets/whitebox-libtv-mute.mp4",
+        "duration_sec": 15,
+        "aspect_ratio": "16:9",
+        "action": "自拍杆一镜到底。领跑者右手握杆伸向画面左下，左肩扛物、左手扶住，沿街朝后退的镜头奔跑。身后一群人追赶，路边有人驻足。最后约三秒单膝跪地放下肩上物件，镜头随动作下摇给近景。",
+        "speech": [
+          {
+            "from_sec": 3,
+            "to_sec": 12,
+            "speaker": "主角",
+            "chars": 55
+          }
+        ]
+      }
+    ],
+    "skeleton": [
+      {
+        "key": "right_hand",
+        "fact": "右手前伸握自拍杆，全程在画面左下"
+      },
+      {
+        "key": "carried",
+        "fact": "左肩扛一件长条物，左手扶着",
+        "physical": "单肩扛得动或单手托得住"
+      },
+      {
+        "key": "pursuers",
+        "fact": "身后一群人沿街追赶，路边有人驻足"
+      },
+      {
+        "key": "pursuer_prop",
+        "fact": "前排追赶者手持长杆状物"
+      },
+      {
+        "key": "street_gate",
+        "fact": "街道尽头的门楼"
+      },
+      {
+        "key": "speech",
+        "fact": "如有台词，约 3–12 秒主角对镜头连续说话",
+        "max_chars": 55
+      },
+      {
+        "key": "ending",
+        "fact": "最后三秒单膝跪地，把扛着的东西放到地面，镜头给它特写"
+      }
+    ],
+    "core": "主角带着一件【宝贝】被【一群人】追，边跑边【喊冤或炫耀】，结尾【亮出宝贝】",
+    "directions": [
+      {
+        "name": "换追的人",
+        "example": "排队的顾客、催稿的老板"
+      },
+      {
+        "name": "换追的理由",
+        "example": "太抢手、最后一份"
+      },
+      {
+        "name": "反转结尾",
+        "example": "追上来是要下单"
+      },
+      {
+        "name": "换时代",
+        "example": "夜市、九十年代"
+      }
+    ],
+    "scope": "general",
+    "industry_hints": {
+      "美业": "扛着转灯被洗到一半的顾客追",
+      "健身": "扛着瑜伽垫被会员追"
+    },
+    "needs": {
+      "hero_image": "optional",
+      "product_image": "optional"
+    },
+    "samples": [
+      {
+        "output_key": "samples/G3-milktea-product.mp4",
+        "prompt": "subject_definitions:\n<Subject 1> is a man with the face and short beard of the man in <Picture 1>. In this film he is a modern milk tea shop clerk: short black hair, a dark green apron over a white shirt and a dark green cap. He is the protagonist and the only speaker (S1).\n<Subject 2> is one small round wooden tray carrying a single cup of the osmanthus oolong milk tea shown in <Picture 2>: a clear cup with pale golden tea, a thick white foam top sprinkled with golden osmanthus, a dark green lid and a dark green sleeve printed with a white deer-head logo. He balances the tray on his left shoulder with his left hand.\n<Picture 2> is the real product photo of the drink.\n<Video 1> is a silent grey previsualisation with featureless white mannequins. It is one continuous selfie-stick shot and supplies the body movement, the staging of the pursuers, the camera position and the camera movement.\n\nsummary:\n[reference generation] <Subject 1> films himself with a selfie stick while running down a modern pedestrian shopping street in bright afternoon light with shopfronts and trees with <Subject 2> on his left shoulder, chased by a crowd of young customers in modern casual clothes waving paper queue tickets and phones, then drops to one knee and sets it on the ground, reproducing the action and camera work of <Video 1> as a modern live-action comedy.\n\nretention_analysis:\n<Subject 1> (whole shot): partially_preserved - keep the face and beard from <Picture 1>. Replace the ancient hat and robes with short black hair, a dark green apron over a white shirt and a dark green cap.\n<Subject 2> (whole shot): fully_preserved - keep the cup shape, dark green lid, dark green sleeve with the white deer-head logo, the white foam with golden osmanthus on top and the pale golden tea exactly as in <Picture 2>.\n<Video 1> (movement and camera): partially_preserved - retain the single continuous take, the selfie-stick framing, every pose, the running rhythm, the pursuers' positions and the final kneel with the camera tilting down. The lead mannequin becomes <Subject 1>. His right arm keeps reaching to the lower left of frame holding the selfie stick. The bundle of long rods on his left shoulder is replaced by <Subject 2>. The mannequins running behind him become a crowd of young customers in modern casual clothes waving paper queue tickets and phones. The standing mannequins at the roadside become shoppers in modern casual clothes. The grey block street becomes a modern pedestrian shopping street in bright afternoon light with shopfronts and trees.\n\ndetailed_description:\nPhotorealistic modern live-action comedy, bright afternoon daylight, wide-angle selfie-stick look. [Shot 1] One continuous take matching <Video 1>. <Subject 1> runs toward the retreating camera, his right arm extended to the lower left of frame gripping the selfie stick, his left hand steadying <Subject 2> on his left shoulder at the right of frame. Behind him a crowd of young customers in modern casual clothes waving paper queue tickets and phones sprint after him down the middle of the street while shoppers in modern casual clothes turn and watch with closed mouths. For the first two seconds he only pants and glances back. From about the third second he looks into the lens and talks fast without stopping, lips clearly in sync. (S1), in a loud, breathless, comic Mandarin voice, shouts <d>[Chinese] 哎哎哎, 别追了别追了!</d> He glances over his shoulder at the customers and adds <d>[Chinese] 这是今天最后一杯!</d> He steadies the tray and says <d>[Chinese] 桂花乌龙真的卖完了!</d> Looking back into the lens he finishes <d>[Chinese] 明天早点来排队啊!</d> His last word lands around the twelfth second. In the final three seconds, exactly as in <Video 1>, he drops to one knee, the camera tilts down toward the ground, and he lowers the tray to the pavement in front of his knee so the cup of <Subject 2> stands upright in close view with the white deer-head logo facing the camera and not a drop spilled, breathing hard and saying nothing more. Only <Subject 1> speaks. The pursuers make wordless yells and no bystander says a word. No on-screen text or subtitles.\n\noverall_soundscape: Fast sneakers on pavement, wordless shouts from the customers behind, his heavy breathing, and a soft wooden knock as the tray touches the ground.\n\nnon_diegetic_music: N/A",
+        "mapping": {
+          "right_hand": "右手持自拍杆始终在画面左下，一镜到底",
+          "carried": "奶茶店员用左手扶住左肩托盘，盘上是同款桂花乌龙奶茶",
+          "pursuers": "穿便装的排队顾客追最后一杯，路边顾客回头看",
+          "pursuer_prop": "顾客挥举纸质排队号码和手机",
+          "street_gate": "换成下午的步行购物街，有沿街店面和行道树。样片提示词未单独指定门楼替身。",
+          "speech": "店员独自着急喊话，从别追了说到明天早点排队，顾客无词喊叫",
+          "ending": "最后三秒单膝跪地，把托盘放下，镜头向下给杯身鹿头标志特写"
+        },
+        "model": "Metaso-MiniMax-H3"
+      },
+      {
+        "output_key": "samples/E-ancient-dish.mp4",
+        "prompt": "subject_definitions:\n<Subject 1> is the middle-aged man in <Picture 1>, with a topknot under a tall black official hat, a short beard and dark layered Han-dynasty robes. He is the protagonist and the only speaker (S1).\n<Subject 2> is one large round wooden serving tray carrying a single plate of freshly cooked, steaming Chinese food. <Subject 1> balances it on his left shoulder with his left hand.\n<Video 1> is a silent grey previsualisation with featureless white mannequins. It is one continuous selfie-stick shot and supplies the body movement, the staging of the pursuers, the camera position and the camera movement.\n\nsummary:\n[reference generation] <Subject 1> films himself with a selfie stick while running down an ancient market street with <Subject 2> on his shoulder, chased by soldiers, then drops to one knee and sets the dish on the ground, reproducing the action and camera work of <Video 1> as a live-action period comedy.\n\nretention_analysis:\n<Subject 1> (whole shot): fully_preserved - keep his face, beard, black hat and dark robes exactly as in <Picture 1>.\n<Video 1> (movement and camera): partially_preserved - retain the single continuous take, the selfie-stick framing, every pose, the running rhythm, the pursuers' positions and the final kneel with the camera tilting down. The lead mannequin becomes <Subject 1>. His right arm keeps reaching to the lower left of frame holding the selfie stick. The bundle of long rods on his left shoulder is replaced by <Subject 2>. The mannequins running behind him become ancient Chinese soldiers in armour and helmets carrying spears. The standing mannequins at the stalls become townspeople in period clothing. The grey block street becomes an ancient Chang'an market street in early morning light with wooden shopfronts, cloth awnings, stone paving and a city gate in the distance.\n\ndetailed_description:\nPhotorealistic live-action historical comedy, natural morning light, wide-angle selfie-stick look. [Shot 1] One continuous take matching <Video 1>. <Subject 1> runs toward the retreating camera, his right arm extended to the lower left of frame gripping the selfie stick, his left hand steadying <Subject 2> on his left shoulder at the right of frame. A troop of armoured soldiers sprints after him down the middle of the street while townspeople at the stalls turn and watch with closed mouths. For the first two seconds he only pants and glances back. From about the third second he looks into the lens and talks fast without stopping, lips clearly in sync. (S1), in a loud, breathless, comic Mandarin voice, shouts <d>[Chinese] 哎哎哎, 别追了别追了!</d> He glances over his shoulder at the soldiers and adds <d>[Chinese] 我就端了一盘招牌菜!</d> He steadies the tray and says <d>[Chinese] 刚出锅的, 洒了算谁的!</d> Looking back into the lens he finishes <d>[Chinese] 想吃去店里排队啊!</d> His last word lands around the twelfth second. In the final three seconds, exactly as in <Video 1>, he drops to one knee, the camera tilts down toward the paving, and he lowers <Subject 2> to rest on the stones in front of his knee with the food intact, breathing hard and saying nothing more. Only <Subject 1> speaks. The soldiers make wordless yells and no bystander says a word. Only one plate of food appears.\n\noverall_soundscape: Fast footsteps on stone paving, clattering armour, wordless shouts from the soldiers behind, his heavy breathing, and a soft wooden knock as the tray touches the ground.\n\nnon_diegetic_music: N/A",
+        "mapping": {
+          "right_hand": "右手持自拍杆始终在画面左下，一镜到底",
+          "carried": "古装主角左肩托木盘，盘上只有一碟刚出锅的菜",
+          "pursuers": "穿盔甲的古代士兵追人，集市行人在摊边观望",
+          "pursuer_prop": "领头士兵的长矛与古装街市相符",
+          "street_gate": "街尾是长安集市的城门",
+          "speech": "主角独自说四句，喊冤并叫大家到店排队，士兵无词喊叫",
+          "ending": "最后三秒单膝跪地，把菜盘稳稳放在石板上，镜头下摇"
+        },
+        "model": "Metaso-MiniMax-H3"
+      },
+      {
+        "output_key": "samples/G1-barber.mp4",
+        "prompt": "subject_definitions:\n<Subject 1> is a man with the face and short beard of the man in <Picture 1>. In this film he is a modern neighbourhood barber: short tidy black hair, a black barber apron over a white T-shirt with scissors and combs in the chest pocket. He is the protagonist and the only speaker (S1).\n<Subject 2> is one tall red, white and blue striped barber pole about one metre long with chrome caps, carried lengthwise on his left shoulder.\n<Video 1> is a silent grey previsualisation with featureless white mannequins. It is one continuous selfie-stick shot and supplies the body movement, the staging of the pursuers, the camera position and the camera movement.\n\nsummary:\n[reference generation] <Subject 1> films himself with a selfie stick while running down a modern Chinese neighbourhood shopping street in daytime with small shopfronts and parked scooters with <Subject 2> on his left shoulder, chased by a crowd of half-finished barbershop customers wearing salon capes, some with shampoo foam on their heads and some with foil strips or curlers in their hair, then drops to one knee and sets it on the ground, reproducing the action and camera work of <Video 1> as a modern live-action comedy.\n\nretention_analysis:\n<Subject 1> (whole shot): partially_preserved - keep the face and beard from <Picture 1>. Replace the ancient hat and robes with short tidy black hair, a black barber apron over a white T-shirt with scissors and combs in the chest pocket.\n<Video 1> (movement and camera): partially_preserved - retain the single continuous take, the selfie-stick framing, every pose, the running rhythm, the pursuers' positions and the final kneel with the camera tilting down. The lead mannequin becomes <Subject 1>. His right arm keeps reaching to the lower left of frame holding the selfie stick. The bundle of long rods on his left shoulder is replaced by <Subject 2>. The mannequins running behind him become a crowd of half-finished barbershop customers wearing salon capes, some with shampoo foam on their heads and some with foil strips or curlers in their hair. The standing mannequins at the roadside become passers-by in modern casual clothes. The grey block street becomes a modern Chinese neighbourhood shopping street in daytime with small shopfronts and parked scooters.\n\ndetailed_description:\nPhotorealistic modern live-action comedy, bright natural daylight, wide-angle selfie-stick look. [Shot 1] One continuous take matching <Video 1>. <Subject 1> runs toward the retreating camera, his right arm extended to the lower left of frame gripping the selfie stick, his left hand steadying <Subject 2> on his left shoulder at the right of frame. Behind him a crowd of half-finished barbershop customers wearing salon capes, some with shampoo foam on their heads and some with foil strips or curlers in their hair sprint after him down the middle of the street while passers-by in modern casual clothes turn and watch with closed mouths. For the first two seconds he only pants and glances back. From about the third second he looks into the lens and talks fast without stopping, lips clearly in sync. (S1), in a loud, breathless, comic Mandarin voice, shouts <d>[Chinese] 哎哎哎, 别追了别追了!</d> He glances over his shoulder at the customers and adds <d>[Chinese] 我就出来修个转灯!</d> He pats the barber pole and says <d>[Chinese] 洗到一半的先回去坐好!</d> Looking back into the lens he finishes <d>[Chinese] 剪到一半的也别着急啊!</d> His last word lands around the twelfth second. In the final three seconds, exactly as in <Video 1>, he drops to one knee, the camera tilts down toward the ground, and he stands <Subject 2> upright on the pavement in front of his knee, one hand holding it steady, breathing hard and saying nothing more. Only <Subject 1> speaks. The pursuers make wordless yells and no bystander says a word. No on-screen text or subtitles.\n\noverall_soundscape: Fast sneakers on pavement, rustling salon capes, wordless shouts from the customers behind, his heavy breathing, and a soft clunk as the barber pole touches the ground.\n\nnon_diegetic_music: N/A",
+        "mapping": {
+          "right_hand": "右手持自拍杆始终在画面左下，一镜到底",
+          "carried": "理发师左肩扛约一米长的红白蓝转灯",
+          "pursuers": "做头发到一半的顾客披着理发围布追来，路人回头看",
+          "pursuer_prop": "样片保留了白模中的长矛状物",
+          "street_gate": "社区商业街的街尾仍保留古城门",
+          "speech": "理发师独自喊四句，解释去修转灯并安抚两类顾客",
+          "ending": "最后三秒单膝跪地，镜头下摇，转灯在地面立住"
+        },
+        "model": "Metaso-MiniMax-H3",
+        "preview_only": true
+      }
+    ],
+    "source": {
+      "original_key": "assets/source-15s-mute.mp4",
+      "whitebox_model": "LibTV"
+    }
+  }
+}

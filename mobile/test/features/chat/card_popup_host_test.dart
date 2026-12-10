@@ -2,6 +2,7 @@ import 'package:bossip_mobile/features/chat/api/chat_api.dart';
 import 'package:bossip_mobile/features/chat/cards/card_popup_host.dart';
 import 'package:bossip_mobile/features/chat/cards/server_card.dart';
 import 'package:bossip_mobile/features/chat/state/pending_store.dart';
+import 'package:bossip_mobile/features/chat/widgets/cards/question_dock.dart';
 import 'package:bossip_mobile/shared/api/providers.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
@@ -70,8 +71,9 @@ QuestionRequest _switchCard(String id, {String present = 'sheet'}) =>
 
 Future<(_FakeApi, ProviderContainer)> _mount(
   WidgetTester tester,
-  List<QuestionRequest> questions,
-) async {
+  List<QuestionRequest> questions, {
+  bool asTranscript = false,
+}) async {
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
   final api = _FakeApi();
@@ -105,14 +107,55 @@ Future<(_FakeApi, ProviderContainer)> _mount(
             BossipTokens.resolve(BossipThemeName.default_, Brightness.light),
           ],
         ),
-        builder: (context, child) => CardPopupHost(child: child!),
-        home: const Scaffold(body: Text('page')),
+        builder: asTranscript
+            ? null
+            : (context, child) => CardPopupHost(child: child!),
+        home: Scaffold(
+          body: asTranscript
+              ? SingleChildScrollView(
+                  child: QuestionDock(request: questions.single),
+                )
+              : const Text('page'),
+        ),
       ),
     ),
   );
   await tester.pumpAndSettle();
   return (api, container);
 }
+
+QuestionRequest _motionCard({required bool confirm}) =>
+    QuestionRequest.fromJson({
+      'id': confirm ? 'motion-confirm' : 'motion-ideas',
+      'session_id': 'task-1',
+      'questions': [
+        {
+          'header': confirm ? '确认改编' : '选择立意',
+          'question': confirm
+              ? '奶茶店员带着最后一杯跑出店门。\n\n**对应表**\n\n- 左肩扛物 → 托着奶茶\n\n'
+                    '**逐句台词**\n\n1. 今天最后一杯！\n\n**预估积分 90**'
+              : '请选择一个立意。',
+          'custom': false,
+          'options': [
+            {'label': confirm ? '确认生成' : '1. 最后一杯奶茶'},
+            {'label': confirm ? '再改一下' : '2. 顾客排队来追'},
+          ],
+          'detail': {
+            'kind': confirm
+                ? 'motion_template_confirm'
+                : 'motion_template_ideas',
+            'present': 'sheet',
+            'options': [
+              {'id': confirm ? 'generate' : '1', 'role': 'choose'},
+              {
+                'id': confirm ? 'cancel' : '2',
+                'role': confirm ? 'cancel' : 'choose',
+              },
+            ],
+          },
+        },
+      ],
+    });
 
 void main() {
   test('a question without a server-card detail is not a server card', () {
@@ -165,6 +208,47 @@ void main() {
     expect(api.rejected, isEmpty);
     expect(container.read(pendingProvider).questionsOf('task-1'), hasLength(1));
   });
+
+  for (final confirm in [false, true]) {
+    for (final asTranscript in [false, true]) {
+      testWidgets('motion card uses standard text and replies by label '
+          '(confirm=$confirm, transcript=$asTranscript)', (tester) async {
+        final request = _motionCard(confirm: confirm);
+        final (api, _) = await _mount(tester, [
+          request,
+        ], asTranscript: asTranscript);
+        expect(tester.takeException(), isNull);
+        if (confirm) {
+          for (final text in ['托着奶茶', '今天最后一杯！', '预估积分 90']) {
+            expect(
+              find.textContaining(text, findRichText: true),
+              findsOneWidget,
+            );
+          }
+        } else {
+          expect(
+            find.textContaining('请选择一个立意。', findRichText: true),
+            findsOneWidget,
+          );
+        }
+        final label = request.questions.single.options.first.label;
+        final choice = find.text(label);
+        expect(choice, findsOneWidget);
+        await tester.ensureVisible(choice);
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        if (asTranscript) {
+          final submit = find.byType(FilledButton);
+          await tester.ensureVisible(submit);
+          await tester.tap(submit);
+          await tester.pumpAndSettle();
+        }
+        expect(api.replies[request.id], [
+          [label],
+        ]);
+      });
+    }
+  }
 
   testWidgets('an inline card or one answered elsewhere does not pop up', (
     tester,

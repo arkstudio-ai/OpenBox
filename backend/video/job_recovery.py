@@ -304,7 +304,7 @@ async def _recover_job(job, *, wake_inbox: bool = True) -> bool:
         return done
 
     if state in ("failed", "cancelled"):
-        values = vp._provider_failure(target, data, state, job.result_data)
+        values = vp._provider_failure(target, data, state, job)
         if state == "failed" and video_ready.managed(job):
             values["result_data"] = {**(values.get("result_data") or job.result_data or {}),
                                      "completion_delivery_pending": True}
@@ -334,6 +334,14 @@ RESUME_PROMPT = (
     "（已标明 shown_in_chat=true 的不要重复挂载），再完成剩余镜头或合成，最后交付成片；若上一轮已处理完这些结果，"
     "只需简短说明现状。不要重新提交已完成或仍在生成的镜头；分镜和要求以对话中已确认的"
     "内容和这些任务记录为准，不要再向用户索要已经提供过的信息。"
+)
+MOTION_RESUME_PROMPT = (
+    '系统提示：动作模板成片 {job_id} 已完成。调用 video_generate(action="status", job_id="{job_id}")，'
+    '取回成片并自动挂到对话里，然后简短交付。'
+)
+MOTION_FAILED_PROMPT = (
+    '系统提示：动作模板任务 {job_id} 失败。用 video_generate(action="status", job_id="{job_id}") 取回并告知失败原因。'
+    '请保留旧回执。若受理状态不明，先核对旧任务。若已明确失败，新的付费生成须先换立意并重新确认改编。'
 )
 
 
@@ -383,6 +391,11 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
             # An active agent consumes this receipt in await_ready. The durable
             # pending flag is swept again if that turn exits before delivery.
             return False
+        if (getattr(job, "request_data", None) or {}).get("motion_approval_hash"):
+            if prompt is RESUME_PROMPT:
+                prompt = MOTION_RESUME_PROMPT
+            elif prompt is SEGMENT_FAILED_PROMPT:
+                prompt = MOTION_FAILED_PROMPT
         if prompt is RESUME_PROMPT and (getattr(job, "request_data", None) or {}).get("background_review"):
             from video.shot_review import group_complete
             if not await group_complete(job):
@@ -397,7 +410,7 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
         reference = await _resume_reference(job)
         if reference is MOVED_ON:
             # Made for a goal the task has since left: no turn may take it up, yet it is paid for.
-            return await deliver_superseded(job) if prompt in (RESUME_PROMPT, REVIEW_RESUME_PROMPT) else False
+            return await deliver_superseded(job) if prompt in (RESUME_PROMPT, MOTION_RESUME_PROMPT, REVIEW_RESUME_PROMPT) else False
         if reference is None:
             return False
         instruction = prompt.format(job_id=job.id)

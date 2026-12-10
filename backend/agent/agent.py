@@ -190,6 +190,7 @@ BUILD_ONLY_WORKFLOW_TOOLS = frozenset({
     # owner's own conversation (tool/image_to_pdf.py, tool/example_pick.py).
     "image_to_pdf",
     "example_pick",
+    "motion_adapt",
 })
 
 
@@ -205,7 +206,7 @@ AGENTS: dict[str, AgentDef] = {
             "web_fetch", "web_search", "cron", "view_image",
             "share_file", "computer", "browser_mode", "browser_action", "desktop_takeover",
             "image_gen", "image_to_pdf", "example_pick",
-            "light_production_form", "media_template", "light_remake", "light_wan_story", "light_gallery",
+            "light_production_form", "motion_adapt", "media_template", "light_remake", "light_wan_story", "light_gallery",
             "video_generate", "video_transcribe", "video_compose", "music_search", "video_analyze", "footage_analyze", "hot_trends",
             "creator_context", "skill_manage", "douyin_publish", "desktop_publish", "autopilot_run", "desktop_login",
             "memory_prepare", "memory_search", "memory_read_sources", "memory_read_more", "current_task_state", "memory_forget",
@@ -216,6 +217,7 @@ AGENTS: dict[str, AgentDef] = {
         permission=[
             # Override defaults: build agent can ask questions and enter plan mode
             {"permission": "question", "pattern": "*", "action": "allow"},
+            {"permission": "motion_adapt", "pattern": "*", "action": "allow"},
             {"permission": "plan_enter", "pattern": "*", "action": "allow"},
             # Same shape as question: it blocks on the user, so a permission
             # prompt in front of it would be a prompt about a prompt.

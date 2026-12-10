@@ -1,0 +1,131 @@
+"""Platform-owned motion references and the directions shared with merchants."""
+
+import json
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from db.models.media_template import MOTION_OWNER_ID as MOTION_OWNER_ID, MOTION_WORKSPACE_ID as MOTION_WORKSPACE_ID
+from light.media_video_spec import VideoSpec
+from light.video_templates import _portable
+from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
+
+MOTION_OSS_PREFIX = "media-templates/motion/"
+
+ObjectKey = Annotated[str, Field(
+    max_length=512, pattern=r"^media-templates/motion/(?:[a-zA-Z0-9][a-zA-Z0-9._-]*/)*[a-zA-Z0-9][a-zA-Z0-9._-]*$",
+)]
+DirectionText = Annotated[str, Field(min_length=1, max_length=7000), AfterValidator(_portable)]
+SkeletonKey = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z][a-zA-Z0-9_]*$")]
+
+
+class _Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
+
+
+class SpeechWindow(_Spec):
+    from_sec: float = Field(ge=0)
+    to_sec: float = Field(gt=0)
+    speaker: DirectionText
+    chars: int | None = Field(default=None, gt=0)
+
+
+class Segment(_Spec):
+    whitebox_key: ObjectKey
+    duration_sec: int = Field(strict=True, ge=LIMITS[METASO_MODEL]["480p"][0], le=15)
+    aspect_ratio: str
+    action: DirectionText
+    speech: list[SpeechWindow] = Field(default_factory=list, max_length=32)
+
+    @model_validator(mode="after")
+    def check_media(self):
+        if self.aspect_ratio not in RATIOS:
+            raise ValueError("whitebox aspect ratio must be supported by Metaso-MiniMax-H3")
+        if any(not window.from_sec < window.to_sec <= self.duration_sec for window in self.speech):
+            raise ValueError("speech windows must fall within the whitebox duration")
+        return self
+
+
+class SkeletonItem(_Spec):
+    key: SkeletonKey
+    fact: DirectionText
+    physical: DirectionText | None = None
+    max_chars: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def check_cap(self):
+        if self.max_chars is not None and self.key != "speech":
+            raise ValueError("max_chars applies to the speech skeleton item")
+        return self
+
+
+class Direction(_Spec):
+    name: DirectionText
+    example: DirectionText
+
+
+class ImageNeeds(_Spec):
+    hero_image: Literal["optional", "required"] = "optional"
+    product_image: Literal["optional", "required"] = "optional"
+
+
+class Sample(_Spec):
+    output_key: ObjectKey
+    prompt: DirectionText
+    mapping: dict[SkeletonKey, DirectionText] = Field(min_length=1, max_length=64)
+    model: Literal[METASO_MODEL]
+    # Older experiments may be useful previews without modeling a complete adaptation.
+    preview_only: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class Source(_Spec):
+    original_key: ObjectKey | None = None
+    whitebox_prompt: str | None = Field(default=None, min_length=1, max_length=12000)
+    whitebox_model: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class MotionSpec(_Spec):
+    segments: list[Segment] = Field(min_length=1, max_length=1)
+    skeleton: list[SkeletonItem] = Field(min_length=1, max_length=64)
+    core: DirectionText
+    directions: list[Direction] = Field(default_factory=list, max_length=32)
+    scope: str = Field(default="general", min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_]*$")
+    industry_hints: dict[DirectionText, DirectionText] = Field(default_factory=dict, max_length=32)
+    needs: ImageNeeds = Field(default_factory=ImageNeeds)
+    samples: list[Sample] = Field(min_length=1, max_length=16)
+    source: Source | None = None
+
+    @model_validator(mode="after")
+    def check_public_content(self):
+        keys = {item.key for item in self.skeleton}
+        if len(keys) != len(self.skeleton):
+            raise ValueError("skeleton keys must be unique")
+        if any(sample.mapping.keys() != keys for sample in self.samples):
+            raise ValueError("each sample mapping must cover every skeleton key")
+        if all(sample.preview_only for sample in self.samples):
+            raise ValueError("at least one sample must be usable as an adaptation example")
+        private_keys = {self.segments[0].whitebox_key}
+        if self.source and self.source.original_key:
+            private_keys.add(self.source.original_key)
+        if any(sample.output_key in private_keys for sample in self.samples):
+            raise ValueError("sample output must differ from the source and whitebox")
+        public = json.dumps(self.public_spec(), ensure_ascii=False)
+        if MOTION_OSS_PREFIX in public or (self.source and self.source.whitebox_prompt
+                                          and json.dumps(self.source.whitebox_prompt, ensure_ascii=False)[1:-1] in public):
+            raise ValueError("public directions must not contain platform keys or the private whitebox prompt")
+        return self
+
+    def video_spec(self) -> dict:
+        segment = self.segments[0]
+        return VideoSpec(mode="motion", duration_sec=segment.duration_sec, aspect_ratio=segment.aspect_ratio,
+                         shot_spans=[(0, segment.duration_sec)]).model_dump(mode="json")
+
+    def public_spec(self) -> dict:
+        public = self.model_dump(mode="json", exclude_none=True, exclude={
+            "source": True,
+            "segments": {"__all__": {"whitebox_key"}},
+            "samples": {"__all__": {"output_key", "preview_only"}},
+        })
+        public["samples"] = [example for sample, example in zip(self.samples, public["samples"], strict=True)
+                             if not sample.preview_only]
+        return public

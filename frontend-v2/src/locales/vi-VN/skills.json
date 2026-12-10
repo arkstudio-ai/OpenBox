@@ -196,6 +196,15 @@
     "working": "Đang rút khỏi kho…"
   },
   "mediaTemplates": {
+    "motion": {
+      "title": "Mẫu chuyển động tham chiếu",
+      "general": "Đa ngành",
+      "resolution": "Chất lượng video",
+      "hero_required": "Cần ảnh nhân vật chính",
+      "hero_optional": "Ảnh nhân vật chính tùy chọn",
+      "product_required": "Cần ảnh sản phẩm",
+      "product_optional": "Ảnh sản phẩm tùy chọn"
+    },
     "automaticLanguage": "Tự động · dùng ngôn ngữ giao diện",
     "perfectFilmNote": "Trợ lý kiểm tra các đoạn và tạo lại khi cần. Quá trình có thể lâu hơn và tốn thêm chi phí.",
     "enable": "Xác nhận bật",

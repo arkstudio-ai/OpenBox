@@ -20,9 +20,9 @@ from video.timeline import Timeline
 class VideoSpec(BaseModel):
     """Fields shown to the author for confirmation. Times are on the final edit."""
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    mode: Literal["remake", "replace"] = Field(default="remake", description=(
+    mode: Literal["remake", "replace", "motion"] = Field(default="remake", description=(
         "Remake with the next user's materials, even when only the product or words change. "
-        "Propose replace only for editing the actual original footage."
+        "Propose replace only for editing the actual original footage. Motion is reserved for platform references."
     ))
     duration_sec: float | None = Field(default=None, gt=0)
     aspect_ratio: str | None = Field(default=None, pattern=r"^[1-9]\d{0,3}:[1-9]\d{0,3}$")
@@ -128,7 +128,7 @@ async def probe(asset):
 
 
 def retime(spec, seconds):
-    if not seconds or seconds == spec.get("duration_sec"):
+    if spec.get("mode") == "motion" or not seconds or seconds == spec.get("duration_sec"):
         return spec
     spans = spec.get("shot_spans") or []
     end = spans[-1][1] if spans else None

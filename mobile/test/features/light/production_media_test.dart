@@ -812,6 +812,83 @@ void main() {
     });
   }
 
+  testWidgets('a motion template starts without uploaded media or a script', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const session = 'motion-draft';
+    final saved = <String, dynamic>{
+      'session_id': session,
+      'entry_id': 'video',
+      'page': 'materials',
+      'revision': 1,
+      'template_first': true,
+      'template_selected': true,
+      'reference_example_id': 'mt_motion_selfie-chase',
+      'reference_example_title': '扛着宝贝跑',
+      'template_mode': 'motion',
+      'template_duration': 15,
+      'template_duration_locked': true,
+      'template_aspect_ratio': '16:9',
+    };
+    final actions = <String>[];
+    final dio = Dio()
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.method == 'PATCH') {
+              saved.addAll(request.data as Map<String, dynamic>);
+              saved['revision'] = (saved['revision'] as int) + 1;
+            } else if (request.path.endsWith('/actions')) {
+              final body = request.data as Map<String, dynamic>;
+              actions.add(body['action'] as String);
+            }
+            handler.resolve(
+              Response(requestOptions: request, data: Map.of(saved)),
+            );
+          },
+        ),
+      );
+    final motion = LightProduction.fromJson(saved);
+    expect(motion.motionTemplate, isTrue);
+    expect(motion.materials, isEmpty);
+    expect(motion.script, isEmpty);
+    expect(motion.supportsMusic, isFalse);
+    final classic = LightProduction.fromJson(
+      Map.of(saved)..remove('template_mode'),
+    );
+    expect(classic.motionTemplate, isFalse);
+    expect(classic.supportsMusic, isTrue);
+    await tester.pumpWidget(
+      host(
+        ProductionPage(sessionId: session, initial: motion),
+        overrides: [
+          lightProductionApiProvider.overrideWithValue(LightProductionApi(dio)),
+          lightApiProvider.overrideWithValue(LightApi(dio)),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final primary = find.byKey(const Key('production-primary'));
+    expect(
+      find.descendant(of: primary, matching: find.text('下一步')),
+      findsOneWidget,
+    );
+    await tester.tap(primary);
+    await tester.pumpAndSettle();
+    expect(saved['page'], 'review');
+    expect(
+      find.descendant(of: primary, matching: find.text('生成视频')),
+      findsOneWidget,
+    );
+    await tester.tap(primary);
+    await tester.pumpAndSettle();
+    expect(actions, ['render']);
+  });
+
   testWidgets(
     'the commercial saves the selected product and renders in one tap',
     (tester) async {

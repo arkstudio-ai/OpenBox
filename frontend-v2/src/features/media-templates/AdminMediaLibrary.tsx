@@ -365,7 +365,7 @@ function Comparison({ row, close }: { row: Template; close: () => void }) {
       {item && (
         <>
           <ReviewEvidence item={item} />
-          {item.source === "creator" && (
+          {item.source === "creator" && item.mode !== "motion" && (
             <Classification
               key={`${item.scene}:${item.industries?.join()}`}
               item={item}

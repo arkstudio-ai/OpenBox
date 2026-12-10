@@ -156,6 +156,7 @@ def _upgrade_desktop_assistant_columns(connection) -> None:
                         "description_state": "VARCHAR(16) NOT NULL DEFAULT 'none'",
                         "description_attempts": "INTEGER NOT NULL DEFAULT 0", "description_lease_until": "DATETIME",
                         "watermark": "JSON"},
+        "media_template_editions": {"industries": "TEXT NOT NULL DEFAULT '[]'", "motion_spec": "TEXT", "tags": "TEXT"},
         "sessions": {
             "visibility": "VARCHAR(16) NOT NULL DEFAULT 'workspace'",
             "memory_policy": "VARCHAR(32) NOT NULL DEFAULT 'standard'",
@@ -732,7 +733,9 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
         "created_at", "updated_at", "expires_at", "detached",
     }),
     "media_templates": frozenset({"id", "owner_id", "workspace_id", "entry_id"}),
-    "media_template_editions": frozenset({"id", "template_id", "source_asset_id", "status", "scene"}),
+    "media_template_editions": frozenset({
+        "id", "template_id", "source_asset_id", "status", "scene", "industries", "motion_spec", "tags",
+    }),
     "media_template_trials": frozenset({"session_id", "edition_id", "output_asset_id", "snapshot"}),
     "media_template_admin_trials": frozenset({"session_id", "edition_id", "output_asset_id", "confirmed_at"}),
     "media_template_submissions": frozenset({"edition_id", "trial_session_id"}),

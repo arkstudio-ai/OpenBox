@@ -8,6 +8,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from db.base import Base, JSONType
 
 ENTRY_CHECK = "entry_id in ('video', 'footage_edit', 'menu', 'poster')"
+MOTION_OWNER_ID = "platform_motion_templates"
+MOTION_WORKSPACE_ID = "platform_motion_templates_ws"
 
 
 class MediaTemplate(Base):
@@ -36,6 +38,8 @@ class MediaTemplateEdition(Base):
     title: Mapped[str] = mapped_column(String(120))
     recipe: Mapped[str] = mapped_column(Text)
     video_spec: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    motion_spec: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    tags: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
     source_workflow: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
     #: The type within the entry (light/taxonomy.json ``entries[].scenes``).

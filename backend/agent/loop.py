@@ -1584,8 +1584,9 @@ async def run_loop(
                 inherited_authority,
             )
             from light.production_form import refresh_copy_check, restrict_guided_tools, turn_action, turn_instruction
-            from light import fixed_template
+            from light import fixed_template, motion_adaptation
             guided_action = turn_action(session, last_user)
+            motion_form = session.light_production if motion_adaptation.pinned(session.light_production) else None
             copy_check_pending = await refresh_copy_check(session, guided_action)
             fixed_video_template = (fixed_template.for_form(session.light_production)
                                     if guided_action == "render" and session.light_entry == "video" else None)
@@ -1594,6 +1595,10 @@ async def run_loop(
             if fixed_video_template and session.light_production["run"].get("copy_fit") not in {"pending", "review"}:
                 fixed_stage = await fixed_template.tool_stage(fixed_video_template, user_id=user_id, session_id=session_id)
                 required_tools = frozenset({"video_generate" if fixed_stage == "generate" else "video_compose"})
+            if motion_form and (motion_form.get("run") or {}).get("action") == "render":
+                # A replacement idea and its confirm can resume in ordinary
+                # chat after the user cancels the original confirmation card.
+                required_tools = frozenset({"motion_adapt", "video_generate"})
             eligible_tools = restrict_guided_tools(eligible_tools, session, guided_action, fixed_stage=fixed_stage)
             assistant_view = None
             if session.kind == "assistant":
@@ -2322,7 +2327,8 @@ async def run_loop(
                 result = await resolve_images(result, model_id,
                     media_sources=ctx._trajectory_media_sources, media_inputs=ctx._trajectory_inline_media,
                     resource_images=ctx._resource_image_inputs, image_inputs=ctx._image_input_uris,
-                    compact_generated=(guided_action == "render" and getattr(session, "light_entry", None) == "video"))
+                    compact_generated=(guided_action == "render" and getattr(session, "light_entry", None) == "video"),
+                    identify_user_images=bool(motion_form) and not for_compaction)
                 if assistant_view is not None and not for_compaction:
                     from assistant.evidence import projection_digest
                     ctx._assistant_context["messages_digest"] = projection_digest(result)
@@ -4545,7 +4551,8 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
                          media_inputs: dict[str, dict] | None = None,
                          resource_images: dict[str, dict] | None = None,
                          image_inputs: dict[str, str] | None = None,
-                         compact_generated: bool = False) -> list[dict]:
+                         compact_generated: bool = False,
+                         identify_user_images: bool = False) -> list[dict]:
     """Turn image references into inline base64 data URIs.
 
     Deliberately NOT presigned URLs. Several providers (Vertex-backed Gemini
@@ -4567,6 +4574,7 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
     """
     import asyncio as _asyncio
     import base64
+    import json
 
     import httpx
 
@@ -4637,6 +4645,7 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
         if not images:
             continue
         resolved = []
+        visible_ids = []
         for ref in images:
             if not isinstance(ref, dict):
                 continue
@@ -4646,6 +4655,7 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
                 continue
             resolved.append(uri)
             asset_id = ref["asset_id"]
+            visible_ids.append(asset_id)
             preview = key != asset_id
             if image_inputs is not None and (not preview or asset_id not in image_inputs):
                 image_inputs[asset_id] = uri
@@ -4667,6 +4677,10 @@ async def resolve_images(messages: list[dict], model_id: str | None = None, *,
         missing = len(images) - len(resolved)
         if resolved:
             msg["_images"] = resolved
+            if identify_user_images and msg.get("role") == "user":
+                msg["content"] = (f'{msg.get("content") or ""}\n\n'
+                                  "Visible attached images in the order shown (asset IDs): "
+                                  + json.dumps(visible_ids))
         else:
             msg.pop("_images", None)
         if missing:

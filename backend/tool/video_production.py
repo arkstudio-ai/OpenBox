@@ -23,14 +23,15 @@ from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlsplit
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
-from sqlalchemy import select, update
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from agent.driver import LeaseLostError
 from question.question import QuestionSuspended
 from question.runtime import RunRevoked
 from core.log import create_logger
+from light import motion_render
 from tool.tool import ToolContext, ToolResult, define_tool
 from video import ready as video_ready, transfer
 
@@ -119,7 +120,7 @@ class VideoInputRef(BaseModel):
 
 
 class VideoGenerateArgs(BaseModel):
-    action: Literal["models", "prepare_template", "validate", "submit", "retry_rejected", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
+    action: Literal["models", "prepare_template", "validate", "submit", "submit_motion", "retry_rejected", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
@@ -197,7 +198,7 @@ class VideoGenerateArgs(BaseModel):
 
     @model_validator(mode="after")
     def _required_by_action(self):
-        if self.action == "models":
+        if self.action in {"models", "submit_motion"}:
             return self
         if self.action == "await_ready":
             return self
@@ -224,6 +225,16 @@ class VideoGenerateArgs(BaseModel):
         if not self.job_id:
             raise ValueError(f"{self.action} requires job_id")
         return self
+
+
+class MotionTake(VideoGenerateArgs):
+    """Internal adaptation receipt shared by preflight and approved dispatch."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["validate", "submit"] = "validate"
+    spoken_lines: list[motion_render.MotionSpokenLine] = Field(default_factory=list, max_length=32)
+    motion_mapping: dict[str, Annotated[str, StringConstraints(max_length=1200)]] = Field(default_factory=dict, max_length=64)
+    motion_image_roles: dict[Literal["hero_image", "product_image"], str] = Field(default_factory=dict)
 
 
 class VideoTranscribeArgs(BaseModel):
@@ -468,12 +479,14 @@ def _safe_audio_filename(requested: str | None, job_id: str) -> str:
 
 async def _find_owned_asset(ref: str, ctx: ToolContext, *, ready: bool = True):
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX
 
     value = ref.strip()
     if value.startswith("asset:"):
         value = value[6:]
-    conditions = [FileAsset.user_id == ctx.user_id, FileAsset.is_deleted.is_(False)]
+    conditions = [FileAsset.user_id == ctx.user_id, FileAsset.is_deleted.is_(False),
+                  or_(FileAsset.session_id == ctx.session_id,
+                      ~FileAsset.id.startswith(MOTION_REFERENCE_ID_PREFIX, autoescape=True))]
     if ready:
         conditions.append(FileAsset.status == "ready")
     async with get_db_session() as db:
@@ -714,12 +727,30 @@ async def _create_pending_job(
     key = f"assets/{ctx.user_id}/{asset_id}/{name}"
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
+        if kind == "segment" and ctx.session_id:
+            from db.models.session import Session
+
+            motion_hash = request_data.get("motion_approval_hash")
+            session = await db.get(Session, ctx.session_id, with_for_update=bool(motion_hash))
+            form = getattr(session, "light_production", None) or {}
+            scoped_motion = motion_render.guided_motion(ctx, form) or motion_render.reserved_key(form, idempotency_key)
+            if motion_hash or scoped_motion:
+                state = motion_render.state(form)
+                run = form.get("run") or {}
+                if (not motion_hash or not motion_render.current_pin(form) or not state.get("approved_request")
+                        or session is None or session.is_deleted or session.user_id != ctx.user_id
+                        or session.workspace_id != ctx.workspace_id or session.light_entry != "video"
+                        or idempotency_key != run["job_prefix"] + motion_render.SUFFIX
+                        or content_hash(state["approved_request"]) != motion_hash
+                        or not motion_render.prices_equal(state.get("approved_credits"),
+                                                          (request_data.get("billing_quote") or {}).get("credits"))):
+                    raise _RequestError("动作模板或确认内容已更改，请在当前会话确认后再提交。")
         project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
         watermark = None
         if (output_mime == "video/mp4" and not transient
                 and await requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id)):
             watermark = delivery_link(ctx.workspace_id, asset_id, key)
-        if kind == "segment":
+        if kind == "segment" and not request_data.get("motion_approval_hash"):
             from video import shot_review
             review = await shot_review.policy(db, ctx, idempotency_key)
             if review:
@@ -854,7 +885,8 @@ async def _guided_retry_source(job_id: str, ctx: ToolContext):
     if not ctx.guided_video_render:
         return None
     job = await _owned_job(job_id, ctx, "segment")
-    if not job or job.session_id != ctx.session_id or not retryable_safety_refusal(job):
+    if (not job or job.session_id != ctx.session_id or (job.request_data or {}).get("motion_approval_hash")
+            or not retryable_safety_refusal(job)):
         return None
     async with get_db_session() as db:
         session = await db.get(Session, ctx.session_id)
@@ -916,16 +948,21 @@ async def _update_job(job_id: str, *, expected_statuses=None, **values) -> bool:
     return True
 
 
-def _provider_failure(target, data: dict, state: str, result_data: dict | None) -> dict:
+def _provider_failure(target, data: dict, state: str, job) -> dict:
     from tool.video_providers import failure_detail
     from tool.video_runninghub import INPUT_DOWNLOAD_FAILED, terminal_input_download_failure
 
+    result_data = getattr(job, "result_data", None) or {}
+    if (getattr(job, "request_data", None) or {}).get("motion_approval_hash"):
+        reason = "cancelled" if state == "cancelled" else motion_render.provider_failure_reason(data)
+        return {"error": motion_render.FAILURE_MESSAGES[reason], "completed_at": datetime.now(timezone.utc),
+                "result_data": {**result_data, "motion_failure": reason, "failure_code": "motion_generation_failed"}}
     detail = data.get("error")
     message = failure_detail(target, data) or str(detail or state)
     values = {"error": message[:1000], "completed_at": datetime.now(timezone.utc)}
     if (getattr(target, "channel", "ark") == "runninghub" and state == "failed"
             and terminal_input_download_failure(data)):
-        values["result_data"] = {**(result_data or {}), "failure_code": INPUT_DOWNLOAD_FAILED}
+        values["result_data"] = {**result_data, "failure_code": INPUT_DOWNLOAD_FAILED}
     return values
 
 
@@ -1013,7 +1050,8 @@ async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = N
             run = ((session.light_production or {}).get("run") or {}) if session else {}
         if not wan_story.is_complete_cut(run, job):
             return False
-    if not job.output_asset_id or not ctx.message_id or job.attached_message_id:
+    if (not job.output_asset_id or not ctx.message_id
+            or (job.attached_message_id and job.attached_message_id != claimed_as)):
         return bool(job.attached_message_id)
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -1047,6 +1085,7 @@ async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = N
     if not asset:
         await _update_job(job.id, attached_message_id=None)
         return False
+    intermediate = job.kind == "segment" and not (job.request_data or {}).get("motion_approval_hash")
     try:
         await save_part(
             FilePart(
@@ -1060,11 +1099,11 @@ async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = N
                     source_part_id=ctx.part_id or None,
                     group_id=(
                         f"video:{job.production_id}:segment:{job.segment_id}"
-                        if job.kind == "segment" and job.segment_id
+                        if intermediate and job.segment_id
                         else f"video:{job.production_id or job.id}:final"
                     ),
-                    role="intermediate" if job.kind == "segment" else "final",
-                    kind="video_segment" if job.kind == "segment" else "video_final",
+                    role="intermediate" if intermediate else "final",
+                    kind="video_segment" if intermediate else "video_final",
                     label=(production.title if production else asset.name),
                     caption=(
                         segment.script_text
@@ -1692,8 +1731,8 @@ def _job_lines(
 
         lines.append(f"credits={credits}")
         lines += billing_status_lines()
-    if job.error:
-        lines.append(f"error={job.error}")
+    if message := motion_render.failure_feedback(job) or job.error:
+        lines.append(f"error={message}")
     if getattr(job, "kind", None) == "segment" and job.status == "completed" and production_id and segment_id:
         lines.extend(
             [
@@ -2067,7 +2106,21 @@ async def _resolve_open_submission(
     requested_model = (args.model or "").strip()
     requested_resolution = (args.resolution or "").strip()
     session_row, selected_model, selected_resolution = await video_model_card.session_state(ctx)
-    if video_model_card.unattended(session_row, getattr(ctx, "session_id", "")):
+    form = getattr(session_row, "light_production", None) or {}
+    pinned_motion = motion_render.current_pin(form) if isinstance(args, MotionTake) else None
+    motion_approval = None
+    if isinstance(args, MotionTake):
+        if (not pinned_motion or session_row.workspace_id != ctx.workspace_id or session_row.is_deleted
+                or session_row.light_entry != "video"):
+            raise motion_render.ApprovalRequired("请从当前动作模板制作流程确认并提交改编。")
+        motion_render.validate_parameters(args, pinned_motion)
+        if args.action == "submit":
+            motion_approval = motion_render.approval(form, args)
+        model = motion_render.model(pinned_motion)
+        resolution = motion_render.resolution(pinned_motion, requested_resolution, selected_resolution)
+    elif motion_render.guided_motion(ctx, form) or motion_render.reserved_key(form, args.idempotency_key):
+        raise motion_render.ApprovalRequired("动作模板制作请先确认改编，再单独调用 video_generate(action=submit_motion)。")
+    elif video_model_card.unattended(session_row, getattr(ctx, "session_id", "")):
         # Nobody can answer a card: the session's pick if any, else the caller's.
         if selected_model and requested_model and requested_model != selected_model:
             raise _RequestError(
@@ -2142,7 +2195,7 @@ async def _resolve_open_submission(
         ratio = "adaptive"
     duration = settings.default_duration if duration_arg is None else duration_arg
     generate_audio = (
-        settings.default_generate_audio if args.generate_audio is None else args.generate_audio
+        (True if pinned_motion else settings.default_generate_audio) if args.generate_audio is None else args.generate_audio
     )
     watermark = settings.default_watermark if args.watermark is None else args.watermark
     if watermark and ctx.workspace_id:
@@ -2173,7 +2226,7 @@ async def _resolve_open_submission(
             prompt = prompt.replace(marker, marker + " " + direction, 1)
         else:
             prompt = direction + prompt
-    if run.get("perfect_film") is False and args.action == "submit" and run.get("job_prefix"):
+    if not pinned_motion and run.get("perfect_film") is False and args.action == "submit" and run.get("job_prefix"):
         # One stable slot per shot makes concurrent/resumed direct submissions idempotent.
         suffix = (args.idempotency_key or "").removeprefix(run["job_prefix"] + ":")
         match = re.fullmatch(r"shot([1-9]\d*)(?::retry:([1-9]\d*))?", suffix)
@@ -2220,6 +2273,7 @@ async def _resolve_open_submission(
         **({"output_language": output_language} if output_language else {}),
         **({"h3_profile": h3_profile} if h3_profile else {}),
         **({"poster_motion_region": args.poster_motion_region} if args.poster_motion_region is not None else {}),
+        **({"motion_pin": pinned_motion, "motion_args": args, "motion_approval": motion_approval} if pinned_motion else {}),
     }
 
 
@@ -2544,9 +2598,14 @@ async def _execute_models(ctx: ToolContext) -> ToolResult:
 
 async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save_copies=False) -> dict[str, str]:
     from core.config import get_config
+    from db.models.file_asset import MOTION_REFERENCE_ID_PREFIX
     from tool import video_providers
 
-    workflow = getattr(ctx, "production_template_workflow", None)
+    if pinned_motion := approved.get("motion_pin"):
+        await motion_render.validate_inputs(ctx, approved["motion_args"], pinned_motion, inputs, roles)
+    elif any(row.id.startswith(MOTION_REFERENCE_ID_PREFIX) for row in inputs):
+        raise motion_render.ApprovalRequired("动作模板白模只能用于其已确认的模板镜头。")
+    workflow = None if pinned_motion else getattr(ctx, "production_template_workflow", None)
     if workflow and (getattr(ctx, "production_video_spec", None) or {}).get("mode") != "replace":
         from light.media_workflow import inputs_for_shot
         try:
@@ -2600,7 +2659,7 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
 
 
 async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
-    """Validate capabilities and owned inputs without quoting or submitting."""
+    """Validate capabilities and owned inputs, including the motion confirmation quote."""
     from core.config import get_config
     from tool.video_runninghub import FrameValidationError
 
@@ -2609,6 +2668,12 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
         target, _settings = _configured_target(approved["model"])
         inputs, roles = await _resolve_open_inputs(approved["input_assets"], ctx)
         await _prepare_provider_inputs(target, approved, inputs, roles, ctx)
+        quote = None
+        if pinned_motion := approved.get("motion_pin"):
+            price = await _quote_motion(approved, roles, ctx)
+            duration = motion_render.segment(pinned_motion)["duration_sec"]
+            quote = {"credits": str(price.credits), "model_id": price.model_id, "tier": price.tier,
+                     "reference_seconds": duration, "output_seconds": duration}
     except Exception as exc:
         return ToolResult.failure(
             "This request would be rejected", _public_error(exc), "video_validation_failed",
@@ -2629,6 +2694,7 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
         *([f"h3_profile={approved['h3_profile']}"] if approved.get("h3_profile") else []),
         *([f"poster_motion_region={approved['poster_motion_region']}"] if approved.get("poster_motion_region") else []),
         f"inputs={len(inputs)}" + (f" roles={'/'.join(roles)}" if roles else ""),
+        *([f"estimated_credits={quote['credits']}"] if quote else []),
         f"seed={approved['seed']}" if approved["seed"] is not None else "seed=unset",
         *(
             [f"dropped={'; '.join(approved['dropped'])}"]
@@ -2669,8 +2735,43 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
         output="\n".join(lines),
         metadata={"valid": True, "model": target.model,
                   "input_bindings": input_bindings,
-                  "model_unavailable": bool(unavailable)},
+                  "model_unavailable": bool(unavailable), **({"quote": quote} if quote else {})},
     )
+
+
+async def _quote_motion(approved, roles, ctx):
+    price = await motion_render.quote(ctx.session_id, approved["motion_pin"], approved["resolution"],
+                                     roles.count("reference_image"))
+    if price.credits is None:
+        raise _RequestError("此动作模板的所选清晰度暂无积分报价，请换一个清晰度后重试。")
+    if approval := approved.get("motion_approval"):
+        if not motion_render.prices_equal(price.credits, approval["approved_credits"]):
+            raise motion_render.QuoteChanged("这次生成的积分报价已变更，请重新展示确认卡后再提交。")
+    return price
+
+
+async def validate_motion(take: MotionTake, ctx: ToolContext) -> ToolResult:
+    """Run the same guard and live quote used at submit, without dispatching."""
+    return await _execute_validate(take.model_copy(update={"action": "validate"}), ctx)
+
+
+async def _load_motion_take(ctx: ToolContext) -> MotionTake:
+    from tool.video_model_card import session_state, unattended
+
+    await ctx.assert_run_current()
+    session, _, _ = await session_state(ctx)
+    form = getattr(session, "light_production", None) or {}
+    state = motion_render.state(form)
+    run = form.get("run") or {}
+    if (session is None or session.is_deleted or session.workspace_id != ctx.workspace_id
+            or session.light_entry != "video" or session.parent_id or unattended(session, ctx.session_id)
+            or not motion_render.current_pin(form) or not state.get("approved_request")):
+        raise motion_render.ApprovalRequired("请先确认当前动作模板的改编，再提交视频生成。")
+    try:
+        return MotionTake.model_validate({**state["approved_request"], "action": "submit",
+                                          "idempotency_key": run["job_prefix"] + motion_render.SUFFIX})
+    except (TypeError, ValidationError) as exc:
+        raise motion_render.ApprovalRequired("已确认的改编需要刷新，请重新展示确认卡。") from exc
 
 
 async def _execute_fetch(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
@@ -2988,8 +3089,8 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
         if prompt:
             lines.append("  prompt=" + (prompt if len(prompt) <= _LIST_PROMPT_CHARS
                                        else prompt[:_LIST_PROMPT_CHARS - 1] + "…"))
-        if job.status == "failed" and job.error:
-            lines.append("  error=" + str(job.error)[:200])
+        if job.status == "failed" and (message := motion_render.failure_feedback(job) or job.error):
+            lines.append("  error=" + str(message)[:200])
         rows.append({"job_id": job.id, "status": job.status, "shot": request.get("shot"),
                      "asset_id": asset.id if ready else None})
     lines.append(
@@ -3047,7 +3148,36 @@ async def _fixed_shot_request(args: VideoGenerateArgs, ctx: ToolContext) -> Vide
     })
 
 
+async def _existing_submission_result(job, asset, ctx) -> ToolResult:
+    if job.status == "completed":
+        await _attach_completed(job, ctx)
+    lines = await _tool_job_lines(job, ctx, asset)
+    ambiguous = job.status == "submitting" and not job.provider_task_id
+    if ambiguous:
+        lines.extend([
+            "recovery=ambiguous_submit_without_provider_task_id",
+            "instruction=do_not_resubmit; cancel or obtain operator review before creating a revision",
+        ])
+    if reason := motion_render.failure_reason(job):
+        return ToolResult.failure("动作模板生成未完成", "\n".join(lines), "motion_generation_failed",
+                                  job_id=job.id, status=job.status, idempotent_reuse=True,
+                                  motion_failure=reason, do_not_resubmit=True)
+    return ToolResult(
+        title="Existing video submission needs operator review" if ambiguous else "Existing video generation job",
+        output="\n".join(lines),
+        metadata={"job_id": job.id, "status": job.status, "idempotent_reuse": True, "ambiguous_submit": ambiguous},
+    )
+
+
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
+    if args.action == "submit_motion":
+        if args.model_dump(exclude={"action"}, exclude_defaults=True):
+            return ToolResult.failure("无法提交动作模板", "只需调用 video_generate(action=submit_motion)。",
+                                      "motion_use_approved_request", validation_failed=True)
+        try:
+            args = await _load_motion_take(ctx)
+        except motion_render.ApprovalRequired as exc:
+            return ToolResult.failure("动作模板尚未确认", str(exc), "motion_approval_required", validation_failed=True)
     template = getattr(ctx, "fixed_video_template", None)
     if (args.template_slot or args.template_retry) and (not template or args.action not in {"submit", "validate"}):
         return ToolResult.failure("Template slot unavailable", "Open the current fixed-template render.", "invalid_template_slot")
@@ -3130,8 +3260,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             number = confirmed_slots.get(job.id, (job.request_data or {}).get("shot"))
             receipt = {"job_id": job.id, "shot": number, "status": job.status}
             if job.status == "completed":
-                await _attach_completed(job, ctx)
+                attached = await _attach_completed(job, ctx)
                 receipt["asset_id"] = job.output_asset_id
+                if attached and (job.request_data or {}).get("motion_approval_hash"):
+                    receipt["delivered_as"] = "final"
                 if job.id in reviews:
                     review = reviews[job.id]
                     if review.state == "ready":
@@ -3141,7 +3273,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             elif job.status == "submitting":
                 receipt["error"] = "Submission outcome unknown; reconcile this job before any fresh take."
             else:
-                receipt["error"] = job.error or job.status
+                receipt["error"] = motion_render.failure_feedback(job) or job.error or job.status
+                if reason := motion_render.failure_reason(job):
+                    receipt.update(motion_failure=reason, do_not_resubmit=True)
                 await video_ready.acknowledge_failure(job)
             receipts.append(receipt)
         received = {job.id for job in jobs}
@@ -3152,7 +3286,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         if any("review_error" in receipt for receipt in receipts):
             return ToolResult.failure("A shot review did not complete", json.dumps(batch, ensure_ascii=False),
                                       "video_shot_review_failed", preserve_output=True, **batch)
-        return ToolResult(title="Shot results ready for review", output=json.dumps(batch, ensure_ascii=False, separators=(",", ":")),
+        motion_final = len(receipts) == 1 and receipts[0].get("delivered_as") == "final"
+        title = "Final motion video ready" if motion_final else "Shot results ready for review"
+        return ToolResult(title=title, output=json.dumps(batch, ensure_ascii=False, separators=(",", ":")),
                           metadata=batch)
     if args.action == "validate":
         return await _execute_validate(args, ctx)
@@ -3166,11 +3302,16 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         accepted_task_id = ""
         rate_limit_retried = False
         try:
-            target, settings = _configured_target(None)
-        except Exception as exc:
-            return ToolResult.failure("Video generation is not configured", _public_error(exc), "video_not_configured")
-        try:
             approved = await _resolve_open_submission(args, ctx)
+            motion_hash = None
+            if pinned_motion := approved.get("motion_pin"):
+                motion_hash = content_hash(motion_render.request_payload(args))
+                existing = await _existing_job_for_key(ctx, "segment", args.idempotency_key or "")
+                if existing:
+                    if (existing.session_id != ctx.session_id or existing.model != motion_render.model(pinned_motion)
+                            or (existing.request_data or {}).get("motion_approval_hash") != motion_hash):
+                        raise _RequestError("本次动作模板提交键已被其他请求使用，请恢复当前制作后再试。")
+                    return await _existing_submission_result(existing, await _job_asset(existing), ctx)
             if retry_source:
                 if approved["prompt"] != retry_source.prompt:
                     # The old request was definitively rejected. A corrected native prompt
@@ -3191,9 +3332,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             duration = approved["duration"]
             generate_audio = approved["generate_audio"]
             watermark = approved["watermark"]
-            if approved.get("model"):
-                # Per-segment model override routes to its own channel.
-                target, settings = _configured_target(approved["model"])
+            try:
+                target, settings = _configured_target(approved.get("model"))
+            except Exception as exc:
+                return ToolResult.failure("Video generation is not configured", _public_error(exc), "video_not_configured")
             from video import h3_queue
 
             queue_h3 = h3_queue.configured_for(target)
@@ -3203,13 +3345,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             from billing.partner import quote_generation_for_session as _quote_generation
 
             _autopilot.check_lock(ctx.session_id, model_id=target.model, resolution=resolution)
-            _quote = await _quote_generation(ctx.session_id, target.model, resolution, None if duration == -1 else duration)
-            if _quote.snapshot.get("partner") and _quote.credits is None:
-                raise _RequestError(f"This resolution is not offered by your tariff tier: {_quote.snapshot.get('reason')}")
-            if getattr(target, "channel", "ark") == "runninghub" and _quote.credits is None:
-                raise _RequestError("RunningHub video has no verified price for these parameters; no paid request was submitted")
-            if getattr(target, "channel", "ark") == "jusuanhub" and _quote.credits is None:
-                raise _RequestError("星海云 H3 尚未配置此规格的积分价格，当前请求未提交。")
+            if not pinned_motion:
+                _quote = await _quote_generation(ctx.session_id, target.model, resolution, None if duration == -1 else duration)
+                if _quote.snapshot.get("partner") and _quote.credits is None:
+                    raise _RequestError(f"This resolution is not offered by your tariff tier: {_quote.snapshot.get('reason')}")
+                if getattr(target, "channel", "ark") == "runninghub" and _quote.credits is None:
+                    raise _RequestError("RunningHub video has no verified price for these parameters; no paid request was submitted")
+                if getattr(target, "channel", "ark") == "jusuanhub" and _quote.credits is None:
+                    raise _RequestError("星海云 H3 尚未配置此规格的积分价格，当前请求未提交。")
             rejected = await _run_rejected_submission(ctx, target)
             if rejected is not None:
                 return _rejected_submission_result(
@@ -3227,7 +3370,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             provider_image_keys = await _prepare_provider_inputs(
                 target, approved, inputs, roles, ctx, save_copies=True,
             )
-            if _quote.credits is not None and inputs:
+            if pinned_motion:
+                _quote = await _quote_motion(approved, roles, ctx)
+            elif _quote.credits is not None and inputs:
                 # A vendor that bills reference material adds it to this take's price.
                 from billing.media import with_input_fees
                 from video.media_probe import ensure_meta
@@ -3277,6 +3422,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 "generate_audio": generate_audio,
                 "watermark": watermark,
                 **h3_options,
+                **({"motion_approval_hash": motion_hash} if motion_hash else {}),
             }
             if approved.get("spoken_line"):
                 # What the take must say, for the transcript comparison later.
@@ -3410,31 +3556,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 return ToolResult(title="Video generation queued", output="\n".join(lines),
                                   metadata={"job_id": job.id, "status": job.status, "retry_after_seconds": 5})
             if not created:
-                if job.status == "completed":
-                    await _attach_completed(job, ctx)
-                lines = await _tool_job_lines(job, ctx, asset)
-                ambiguous_submit = job.status == "submitting" and not job.provider_task_id
-                if ambiguous_submit:
-                    lines.extend(
-                        [
-                            "recovery=ambiguous_submit_without_provider_task_id",
-                            "instruction=do_not_resubmit; cancel or obtain operator review before creating a revision",
-                        ]
-                    )
-                return ToolResult(
-                    title=(
-                        "Existing video submission needs operator review"
-                        if ambiguous_submit
-                        else "Existing video generation job"
-                    ),
-                    output="\n".join(lines),
-                    metadata={
-                        "job_id": job.id,
-                        "status": job.status,
-                        "idempotent_reuse": True,
-                        "ambiguous_submit": ambiguous_submit,
-                    },
-                )
+                return await _existing_submission_result(job, asset, ctx)
 
             # A new key denotes a new take, including identical prompts. Only
             # same-key retries return existing work above. Content similarity
@@ -3520,7 +3642,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     try:
                         submitted = await send_once()
                     except Exception as first_error:
-                        # Retry one known refusal with the same request and provider key.
+                        if pinned_motion:
+                            raise
+                        # Ordinary generation may retry one known refusal with the same provider key.
                         delay = video_providers.submission_retry_delay(first_error, channel=channel)
                         if delay is None:
                             raise
@@ -3543,7 +3667,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 # in OSS, so retain an in-progress state until finalization wins
                 # the database claim and completes that transfer.
                 stored_state = "in_progress" if submitted_state == "completed" else submitted_state
-                terminal = (_provider_failure(target, submitted, stored_state, getattr(job, "result_data", None))
+                terminal = (_provider_failure(target, submitted, stored_state, job)
                             if stored_state in {"failed", "cancelled"} else {"error": None})
                 await _update_job(
                     job.id,
@@ -3597,6 +3721,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             }
             if job.status in {"failed", "cancelled"}:
                 code = (job.result_data or {}).get("failure_code") or "video_shot_failed"
+                if reason := motion_render.failure_reason(job):
+                    metadata.update(motion_failure=reason, do_not_resubmit=True)
                 return ToolResult.failure("Video generation did not complete", "\n".join(lines), code, **metadata)
             return ToolResult(title="Video ready" if job.status == "completed" else "Video generation submitted",
                               output="\n".join(lines), metadata=metadata)
@@ -3662,6 +3788,22 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             },
                         )
                 rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
+                if pinned_motion and "critical_submit" in locals():
+                    response = getattr(exc, "response", None)
+                    reason = (motion_render.provider_failure_reason(video_providers._bounded_json(response), rejection=rejection)
+                              if rejection and response is not None else "submission_unknown")
+                    message = motion_render.FAILURE_MESSAGES[reason]
+                    refusal = rejection or {"code": "motion_submit_unconfirmed", "submission_outcome": "ambiguous",
+                                            "http_status": getattr(response, "status_code", None)}
+                    evidence = {"motion_failure": reason, "failure_code": "motion_generation_failed",
+                                "submit_error": {**refusal, "retryable": False, "message": message}}
+                    await _update_job(job.id, status="failed", error=message, result_data=evidence,
+                                      completed_at=datetime.now(timezone.utc))
+                    await _mark_asset(job.output_asset_id, status="failed")
+                    return ToolResult.failure("动作模板生成未完成", message, "motion_generation_failed",
+                                              job_id=job.id, status="failed", motion_failure=reason,
+                                              submission_outcome="ambiguous" if reason == "submission_unknown" else "rejected",
+                                              do_not_resubmit=True)
                 if rejection is None and getattr(target, "channel", "ark") == "runninghub" and "critical_submit" in locals():
                     rejection = {
                         "http_status": None, "code": "runninghub_ambiguous_submit",
@@ -3710,7 +3852,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                   "failure_code": "video_submit_outcome_unknown",
                                   "submission_outcome": "ambiguous", "do_not_resubmit": True},
                     )
-            code = "video_submission_refused" if isinstance(exc, _RequestError) else "video_submission_failed"
+            if isinstance(exc, motion_render.QuoteChanged):
+                code = "motion_quote_changed"
+            elif isinstance(exc, motion_render.ApprovalRequired):
+                code = "motion_approval_required"
+            else:
+                code = "video_submission_refused" if isinstance(exc, _RequestError) else "video_submission_failed"
             return ToolResult.failure("Video generation submit failed", _public_error(exc), code,
                                       validation_failed=isinstance(exc, _RequestError))
 
@@ -3903,7 +4050,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 await _update_job(
                     job.id,
                     status=state,
-                    **_provider_failure(target, data, state, getattr(job, "result_data", None)),
+                    **_provider_failure(target, data, state, job),
                 )
                 await _mark_asset(job.output_asset_id, status="failed")
                 job = await _owned_job(job.id, ctx, "segment")
@@ -4023,6 +4170,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         )
     if job.status in {"failed", "cancelled"}:
         code = (getattr(job, "result_data", None) or {}).get("failure_code") or "video_shot_failed"
+        if reason := motion_render.failure_reason(job):
+            metadata.update(motion_failure=reason, do_not_resubmit=True)
         return ToolResult.failure(title, "\n".join(lines), code, **metadata)
     return ToolResult(
         title=title,
@@ -4297,7 +4446,7 @@ Submit approved shots with stable keys, without a separate fee confirmation. Hon
 Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech for silent shots. Status without job_id recovers chat jobs. \
 Use await_ready for all outstanding jobs and reviews. A requested fresh take uses a new key. \
 retry_rejected requires explicit App authorization. fetch materializes an owned video; attach displays it. \
-For fixed templates follow the active workflow skill."""
+For fixed templates follow the workflow skill. Use submit_motion alone for the confirmed motion take."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\
 Transcribe owned audio/video directly using asset_id and idempotency_key. \

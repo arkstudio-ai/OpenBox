@@ -887,6 +887,7 @@ async def _attach_file_parts(
     from core.identifier import ascending
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
+    from db.models.file_asset import MOTION_REFERENCE_ID_PREFIX
     from db.models.session import Session as SessionRow
     from models.message import FilePart, FileRelation
     from project.workspace import asset_sandbox_path
@@ -912,6 +913,8 @@ async def _attach_file_parts(
         ).scalar_one_or_none()
         changed = False
         for row in rows:
+            if row.id.startswith(MOTION_REFERENCE_ID_PREFIX):
+                continue
             if not row.session_id:
                 row.session_id = session_id
                 changed = True
@@ -920,7 +923,8 @@ async def _attach_file_parts(
                 changed = True
         if changed:
             await db.commit()
-    by_id = {r.id: r for r in rows}
+    by_id = {r.id: r for r in rows
+             if not r.id.startswith(MOTION_REFERENCE_ID_PREFIX) or r.session_id == session_id}
     for asset_id in asset_ids:
         row = by_id.get(asset_id)
         if not row:

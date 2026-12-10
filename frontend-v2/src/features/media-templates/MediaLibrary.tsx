@@ -22,6 +22,22 @@ import { button, field, IndustryPicker, Preview, primary, useClassification, use
 
 const icons = { video: Clapperboard, footage_edit: Film, menu: Utensils, poster: Image }
 
+function MotionDetails({ row }: { row: Template }) {
+  const { tx } = useMediaText()
+  if (row.mode !== "motion") return null
+  const label = tx("motion.title")
+  return (
+    <div className="text-n600 space-y-1 text-xs">
+      <p>{label}</p>
+      {row.needs && (
+        <p>
+          {tx(`motion.hero_${row.needs.hero_image}`)} · {tx(`motion.product_${row.needs.product_image}`)}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function EntryTabs({ entry, onSelect }: { entry: Entry; onSelect: (entry: Entry) => void }) {
   const { tx } = useMediaText()
   return (
@@ -302,6 +318,7 @@ export function MediaLibrary() {
                   )}
                 </div>
                 <p className="text-n600 text-xs">{classification.line(row)}</p>
+                <MotionDetails row={row} />
                 {mine && (
                   <>
                     {row.reason && <p className="text-n700 text-sm">{row.reason}</p>}
@@ -381,6 +398,8 @@ export function MediaLibrary() {
         <Dialog open onClose={() => setPreview(null)} label={tx("preview")} wide>
           <DialogTitle>{title(preview)}</DialogTitle>
           <Preview media={preview} />
+          <p className="text-n600 text-xs">{classification.line(preview)}</p>
+          <MotionDetails row={preview} />
           <DialogActions>
             <button
               className={primary}

@@ -251,7 +251,7 @@ function DraftStages({
           </div>
           {draft.active.accepted_hero ? (
             <p role="status" className="text-n700 w-full text-sm">
-              {t("acceptedHeroHint", { task: draft.active.hero_task_id ?? "" })}
+              {t("acceptedHeroHint")}
             </p>
           ) : draft.active.status === "outcome_unknown" ? (
             <UnknownAcceptance key={draft.active.request_id} busy={edits.busy} run={edits.run} />

@@ -315,7 +315,7 @@
       "approveOverride": "Approve manually",
       "dialogueOverridden": "Dialogue approved manually",
       "overrideBy": "Approved by {{operator}} · {{time}}",
-      "acceptedHeroHint": "The provider accepted the character image request. Use its original task ID {{task}} to check the image status with the provider.",
+      "acceptedHeroHint": "The provider accepted the character image request. The workshop saved the original task and needs to recover it before sample generation can continue.",
       "unknownAcceptanceHint": "The workshop will keep checking the original request. Abandon it only after the provider confirms it was not accepted. Record the basis for that confirmation below. This does not resubmit the job.",
       "unknownResolutionReason": "Provider confirmation that the request was not accepted (required)",
       "abandonUnknown": "Abandon this request and unlock the draft",

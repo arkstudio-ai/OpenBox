@@ -125,7 +125,6 @@ export interface Draft extends DraftSummary {
     job_id?: string
     status?: string
     accepted_hero?: boolean
-    hero_task_id?: string | null
   } | null
   edition_id?: string | null
   can_submit?: boolean

@@ -225,8 +225,7 @@ async def _show(db, row) -> dict:
         "whitebox": preview(whitebox) if whitebox else None,
         "samples": [sample_preview(key, record) for key, record in samples.items()],
         "active": ({**{key: data["active"][key] for key in ("action", "request_id", "sample_id", "job_id", "status")
-                       if key in data["active"]}, "accepted_hero": bool(data["active"].get("accepted_hero")),
-                    "hero_task_id": (data["active"].get("accepted_hero") or {}).get("task_id")}
+                       if key in data["active"]}, "accepted_hero": bool(data["active"].get("accepted_hero"))}
                    if data.get("active") else None),
     }
 

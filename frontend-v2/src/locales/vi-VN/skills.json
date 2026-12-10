@@ -315,7 +315,7 @@
       "approveOverride": "Duyệt thủ công",
       "dialogueOverridden": "Lời thoại đã được duyệt thủ công",
       "overrideBy": "Người duyệt {{operator}} · {{time}}",
-      "acceptedHeroHint": "Nhà cung cấp đã tiếp nhận yêu cầu tạo ảnh nhân vật. Hãy dùng mã tác vụ {{task}} để hỏi nhà cung cấp về trạng thái ảnh.",
+      "acceptedHeroHint": "Nhà cung cấp đã tiếp nhận yêu cầu tạo ảnh nhân vật. Xưởng đã lưu tác vụ ban đầu và cần khôi phục tác vụ đó để tiếp tục tạo video mẫu.",
       "unknownAcceptanceHint": "Xưởng sẽ tiếp tục kiểm tra yêu cầu ban đầu. Chỉ bỏ yêu cầu sau khi nhà cung cấp xác nhận chưa tiếp nhận. Hãy ghi lại căn cứ xác nhận bên dưới. Thao tác này không gửi lại yêu cầu.",
       "unknownResolutionReason": "Căn cứ xác nhận nhà cung cấp chưa tiếp nhận (bắt buộc)",
       "abandonUnknown": "Bỏ yêu cầu này và mở khóa bản nháp",

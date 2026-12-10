@@ -2,6 +2,7 @@ import { sampleImageRole, useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, primary, useMediaText } from "../shared"
+import { AssistPanel } from "./AssistPanel"
 import {
   DialogueOverrideDetails,
   FileUploadField,
@@ -351,6 +352,16 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
     <section className={panel}>
       <SectionHeading>{t("steps.samples")}</SectionHeading>
       <p className="text-n600 mt-1.5 text-sm">{t(draft.rules ? "sampleTarget" : "needRules")}</p>
+      {editing && plans.length < 3 && (
+        <div className="mt-4">
+          <AssistPanel
+            draftId={draft.id}
+            target="sample"
+            disabled={!editing}
+            fill={(filled) => setPlans((current) => [...current, { ...newPlan(), ...filled }].slice(0, 3))}
+          />
+        </div>
+      )}
       <form className="mt-4 grid min-w-0 gap-4" onSubmit={persist}>
         {plans.map((plan, index) => {
           const sample = draft.samples.find((row) => row.sample_id === plan.id)

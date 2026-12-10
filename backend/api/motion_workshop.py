@@ -5,7 +5,7 @@ from api.light import _scope
 from api.media_templates import checked
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
-from light import motion_workshop as workshop
+from light import motion_workshop as workshop, motion_workshop_assist as assistant
 
 router = APIRouter(prefix="/api/media-templates/workshop", tags=["media-templates"],
                    dependencies=[Depends(get_workspace)])
@@ -34,3 +34,9 @@ async def edit(draft_id: str, body: workshop.EditDraft, user=Depends(get_current
 @router.post("/{draft_id}/actions")
 async def action(draft_id: str, body: workshop.DraftAction, user=Depends(get_current_user)):
     return await checked(workshop.action(*_scope(user), draft_id, body))
+
+
+@router.post("/{draft_id}/assist")
+async def assist(draft_id: str, body: assistant.Assist, user=Depends(get_current_user)):
+    """Options from the author's description, or the picked option written out as form content."""
+    return await checked(assistant.assist(*_scope(user), draft_id, body))

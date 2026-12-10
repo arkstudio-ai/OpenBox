@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react"
 import { button, field, primary } from "../shared"
 import { ConfirmArtifactClear, label, panel, SectionHeading, TextField, type StageProps } from "./fields"
 import { useCategories } from "../api"
+import { AssistPanel } from "./AssistPanel"
 import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
 
 const emptyRules: Rules = {
@@ -299,6 +300,19 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
         </button>
       </div>
       {!draft.whitebox?.approved && <p className="text-n600 mt-3 text-sm">{t("needWhiteboxApproval")}</p>}
+      {draft.whitebox?.approved && draft.status === "draft" && (
+        <div className="mt-4">
+          <AssistPanel
+            draftId={draft.id}
+            target="rules"
+            disabled={!editing}
+            fill={(filled) => {
+              setRules(filled)
+              setHints(ruleHints(filled))
+            }}
+          />
+        </div>
+      )}
       <form onSubmit={updateRules} className="mt-4 grid gap-4">
         <fieldset disabled={!editing} className="grid min-w-0 gap-4">
           <TextField

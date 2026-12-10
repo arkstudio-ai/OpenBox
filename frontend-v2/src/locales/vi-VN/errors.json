@@ -29,6 +29,7 @@
   "CONCURRENT_AGENT_QUOTA_EXCEEDED": "Quá nhiều việc đang chạy cùng lúc ({{used}}/{{limit}}). Bạn chờ chút nhé.",
   "CONTAINER_QUOTA_EXCEEDED": "Đã đầy sandbox ({{used}}/{{limit}}). Hãy giải phóng một cái.",
   "STORAGE_QUOTA_EXCEEDED": "Bộ nhớ đã đầy. Hãy xóa các tệp không cần dùng rồi tải lên lại.",
+  "CONCURRENT_UPLOAD_QUOTA_EXCEEDED": "Đang tải lên quá nhiều tệp cùng lúc ({{used}}/{{limit}}). Hãy chờ một số tệp tải xong rồi thử lại.",
   "DESKTOP_NOT_READY": "Máy tính đám mây của bạn chưa sẵn sàng. Hãy xem tiến độ thiết lập; trò chuyện bình thường vẫn dùng được.",
   "SANDBOX_SUBSCRIPTION_REQUIRED": "Bạn cần có gói trả phí đang hiệu lực mới chạy được việc trên máy tính đám mây. Số dư điểm không thay thế được quyền của gói. Hãy mở gói hoặc gia hạn trong mục Thanh toán, rồi làm tiếp việc ban đầu. Trò chuyện bằng chữ bình thường vẫn dùng được.",
   "runFailed": "Lượt trả lời này không thành công. Bạn thử lại nhé.",

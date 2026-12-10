@@ -6,7 +6,9 @@ landed, copies it inside the bucket to the asset's own key and records the
 upload in `file_assets`. The cloud desktop later pulls the object with `obx-file`
 (sandbox/assets.py) — solving the tunnel-bandwidth problem the old chunked
 base64 upload had. 503 here tells the frontend to fall back to that legacy
-sandbox upload (e.g. local docker dev without OSS configured).
+sandbox upload (e.g. local docker dev without OSS configured). How many links
+one person may hold open, and the daily sweep of what expired links left
+behind, are in assets/uploads.py.
 
 The same table backs the resource centre: every row knows its project and
 whether a person or the agent produced it, which is exactly the two-level
@@ -22,6 +24,7 @@ from sqlalchemy import or_, select
 
 from api.asset_kinds import KINDS, kind_of
 from assets.service import stored_bytes
+from assets.uploads import OPEN_UPLOAD_CAP, UPLOAD_URL_TTL_SECONDS, lock_open_uploads, upload_key
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from bus import bus
@@ -38,7 +41,6 @@ log = create_logger("api.assets")
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
 _MAX_SIZE = 1024 * 1024 * 1024  # 1 GB; OSS handles it, the tunnel never sees it
-_UPLOAD_URL_TTL_SECONDS = 6 * 60 * 60
 #: Rows one listing request will classify in Python. A personal workspace does
 #: not come near it; beyond it the tail is dropped rather than the request.
 _SCAN_CAP = 3000
@@ -83,21 +85,19 @@ def _oss_or_503():
         raise HTTPException(503, detail=str(e))
 
 
-def _upload_key(oss_key: str) -> str:
-    """Where the presigned PUT lands; /complete copies it to ``oss_key``.
-
-    The PUT link stays valid for hours after /complete. Signing it for a key
-    that no reader uses keeps a confirmed asset's bytes and size fixed.
-    """
-    folder, _, name = oss_key.rpartition("/")
-    return f"{folder}/upload/{name}"
-
-
 def _quota_exceeded(used: int, quota: int) -> HTTPException:
     return HTTPException(413, detail={
         "code": "STORAGE_QUOTA_EXCEEDED", "used": used, "limit": quota,
         "message": f"Storage quota exceeded: {used}/{quota} bytes in use. Delete files you no longer need.",
     })
+
+
+def _too_many_open_uploads(opened: int) -> HTTPException:
+    code = "CONCURRENT_UPLOAD_QUOTA_EXCEEDED"
+    return HTTPException(429, detail={
+        "code": code, "used": opened, "limit": OPEN_UPLOAD_CAP,
+        "message": f"Too many uploads in progress: {opened}/{OPEN_UPLOAD_CAP}. Wait for some to finish.",
+    }, headers={"X-Error-Code": code})
 
 
 async def _session_project(
@@ -152,6 +152,9 @@ async def create_asset(
             if not await db.scalar(select(Project.id).where(Project.id == project_id,
                 Project.workspace_id == current_user["workspace_id"], Project.is_deleted.is_(False))):
                 raise HTTPException(404, detail="Project not found")
+        opened = await lock_open_uploads(db, user_id, current_user["workspace_id"])
+        if opened >= OPEN_UPLOAD_CAP:
+            raise _too_many_open_uploads(opened)
         # The declared size only spares an honest client a doomed upload;
         # /complete enforces the quota against the stored object.
         quota = get_config().oss_user_quota_bytes
@@ -182,8 +185,7 @@ async def create_asset(
         "id": asset_id,
         "name": name,
         "sandboxPath": f"/workspace/uploads/{name}",
-        # A 1 GB upload can exceed the old 30-minute URL on a slow connection.
-        "putUrl": oss.presign_put(_upload_key(key), mime, expires_sec=_UPLOAD_URL_TTL_SECONDS),
+        "putUrl": oss.presign_put(upload_key(key), mime, expires_sec=UPLOAD_URL_TTL_SECONDS),
         # The PUT must send exactly what was signed (bossip's hard-won rule).
         "headers": {"Content-Type": mime},
     }
@@ -391,10 +393,10 @@ async def _land_upload(oss, key: str) -> dict | None:
     head = await oss.head(key)
     if head:
         return head
-    staged = await oss.head(_upload_key(key))
+    staged = await oss.head(upload_key(key))
     if not staged or int(staged["size"] or 0) > _MAX_SIZE:
         return staged
-    return await oss.copy(_upload_key(key), key, forbid_overwrite=True) or await oss.head(key)
+    return await oss.copy(upload_key(key), key, forbid_overwrite=True) or await oss.head(key)
 
 
 @router.post("/{asset_id}/complete")
@@ -431,7 +433,7 @@ async def complete_asset(
             from trajectory.artifacts import revoke_asset_in_tx
             revoke_asset_in_tx(db, row.id, user_id=row.user_id, deleted_at=row.deleted_at)
             await db.commit()
-            for key in (row.oss_key, _upload_key(row.oss_key)):
+            for key in (row.oss_key, upload_key(row.oss_key)):
                 try:
                     await oss.delete(key)
                 except Exception as e:
@@ -455,7 +457,7 @@ async def complete_asset(
         await db.commit()
         _updated(row)
         try:
-            await oss.delete(_upload_key(row.oss_key))
+            await oss.delete(upload_key(row.oss_key))
         except Exception as e:
             log.warning(f"Upload object cleanup failed for {row.id}: {e}")
         if probe_video:
@@ -678,7 +680,7 @@ async def delete_asset(
         keys = {row.oss_key}
         if row.source == "user":
             # Its upload link may have written there again after /complete.
-            keys.add(_upload_key(row.oss_key))
+            keys.add(upload_key(row.oss_key))
         if row.watermark:
             keys.update((row.watermark["preview_key"], row.watermark["original_key"]))
         row.is_deleted = True

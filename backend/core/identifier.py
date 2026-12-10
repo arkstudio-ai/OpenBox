@@ -1,5 +1,7 @@
 """ULID-based ID generation for sessions, messages, and parts."""
 import time
+from datetime import datetime
+
 from ulid import ULID
 
 
@@ -7,6 +9,14 @@ def ascending(prefix: str) -> str:
     """Generate a time-ordered ascending ID (newer IDs sort later).
     Used for messages, parts, etc."""
     return f"{prefix}_{ULID()}"
+
+
+def ascending_floor(prefix: str, when: datetime) -> str:
+    """The lowest id ``ascending(prefix)`` can mint at ``when``; earlier ids sort below it.
+
+    A primary-key bound for scanning rows by creation time.
+    """
+    return f"{prefix}_{ULID.from_int(int(when.timestamp() * 1000) << 80)}"
 
 
 def descending(prefix: str, custom_id: str | None = None) -> str:

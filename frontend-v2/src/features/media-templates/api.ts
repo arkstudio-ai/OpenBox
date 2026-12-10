@@ -40,7 +40,8 @@ export interface Template extends Media {
   has_dialogue?: boolean
   handheld_shape?: HandheldShape | null
   tags?: string[]
-  needs?: { hero_image: "required" | "optional"; product_image: "required" | "optional" }
+  needs?: Record<string, "required" | "optional">
+  need_names?: Record<string, string>
   /** Industries the template is filed under; empty means every industry. */
   industries?: string[]
   industry_labels?: string[]

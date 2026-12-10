@@ -68,9 +68,24 @@ class Direction(_Spec):
     example: DirectionText
 
 
-class ImageNeeds(_Spec):
-    hero_image: ImageRequirement = "optional"
-    product_image: ImageRequirement = "optional"
+# The reference pictures a template takes, each "optional" or "required". A template names its own:
+# none, one, or several people and objects. The two legacy keys keep their built-in names.
+LEGACY_IMAGE_KEYS = ("hero_image", "product_image")
+MAX_REFERENCE_IMAGES = 8
+ImageNeeds = Annotated[dict[SampleImageRole, ImageRequirement], Field(max_length=MAX_REFERENCE_IMAGES)]
+ImageName = Annotated[str, Field(min_length=1, max_length=40)]
+ImageNames = Annotated[dict[SampleImageRole, ImageName], Field(max_length=MAX_REFERENCE_IMAGES)]
+
+
+def default_needs() -> dict:
+    return {key: "optional" for key in LEGACY_IMAGE_KEYS}
+
+
+def check_image_names(needs: dict, names: dict) -> None:
+    if set(names) - set(needs):
+        raise ValueError("need_names may only name pictures listed in needs")
+    if missing := [key for key in needs if key not in LEGACY_IMAGE_KEYS and key not in names]:
+        raise ValueError(f"reference pictures need a name: {', '.join(missing)}")
 
 
 class DialogueOverride(_Spec):
@@ -113,13 +128,15 @@ class MotionSpec(_Spec):
     directions: list[Direction] = Field(default_factory=list, max_length=32)
     scope: str = Field(default="general", min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_]*$")
     industry_hints: dict[DirectionText, DirectionText] = Field(default_factory=dict, max_length=32)
-    needs: ImageNeeds = Field(default_factory=ImageNeeds)
+    needs: ImageNeeds = Field(default_factory=default_needs)
+    need_names: ImageNames = Field(default_factory=dict, exclude_if=lambda value: not value)
     handheld_shape: HandheldShape | None = Field(default=None, exclude_if=lambda value: value is None)
     samples: list[Sample] = Field(min_length=1, max_length=16)
     source: Source | None = None
 
     @model_validator(mode="after")
     def check_public_content(self):
+        check_image_names(self.needs, self.need_names)
         keys = {item.key for item in self.skeleton}
         if len(keys) != len(self.skeleton):
             raise ValueError("skeleton keys must be unique")

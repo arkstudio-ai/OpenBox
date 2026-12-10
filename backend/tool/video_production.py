@@ -234,7 +234,7 @@ class MotionTake(VideoGenerateArgs):
     action: Literal["validate", "submit"] = "validate"
     spoken_lines: list[motion_render.MotionSpokenLine] = Field(default_factory=list, max_length=32)
     motion_mapping: dict[str, Annotated[str, StringConstraints(max_length=1200)]] = Field(default_factory=dict, max_length=64)
-    motion_image_roles: dict[Literal["hero_image", "product_image"], str] = Field(default_factory=dict)
+    motion_image_roles: dict[str, str] = Field(default_factory=dict, max_length=8)
 
 
 class WorkshopTake(VideoGenerateArgs):

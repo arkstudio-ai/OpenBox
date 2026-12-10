@@ -380,7 +380,7 @@ function RunningJob({ draft, edits }: { draft: Draft; edits: ReturnType<typeof u
         <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
           {draft.active.image_tasks.map((image) => (
             <li key={image.role} className="text-n700 flex flex-wrap gap-2">
-              <span className="font-medium">{sampleImageRole(t, image.role)}</span>
+              <span className="font-medium">{image.name ?? sampleImageRole(t, image.role)}</span>
               <span>{t(`sampleImageStatus.${image.status}`)}</span>
               {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
               {image.source === "generated" && image.status === "ready" && (

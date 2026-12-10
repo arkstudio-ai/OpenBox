@@ -353,4 +353,52 @@ describe("Workshop review and existing results", () => {
     )
     expect(await screen.findByRole("alert")).toHaveTextContent(/industry is no longer available/i)
   })
+
+  it("lets each sample picture be uploaded, generated, or left to the video model", () => {
+    const save = vi.fn().mockResolvedValue(true)
+    mount(
+      <SamplesStage
+        select={vi.fn()}
+        selected={draft.sample_plans[0].id}
+        draft={draft}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={vi.fn()}
+        upload={vi.fn()}
+      />,
+    )
+    const [hero] = screen.getAllByRole("button", { name: "Leave to video model" })
+    fireEvent.click(hero)
+    expect(hero).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByText(/No picture is sent/)).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Save sample plans" }))
+    expect(save.mock.calls[0][0].sample_plans[0]).toMatchObject({
+      hero_image_mode: "model",
+      hero_image_id: null,
+    })
+  })
+
+  it("lets a template list its own reference pictures: none, or several", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const fresh = { ...draft, sample_plans: [], samples: [] }
+    mount(<RulesStage draft={fresh} busy={false} commit={vi.fn()} current save={save} run={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "Remove reference picture 1" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remove reference picture 1" }))
+    expect(screen.getByText(/No reference pictures/)).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Add a reference picture" }))
+    fireEvent.click(screen.getByRole("button", { name: "Add a reference picture" }))
+    fireEvent.change(screen.getByRole("textbox", { name: "Name of reference picture 1" }), {
+      target: { value: "Pursuer" },
+    })
+    fireEvent.change(screen.getByRole("textbox", { name: "Name of reference picture 2" }), {
+      target: { value: "Second drink" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }))
+    expect(save.mock.lastCall?.[0].rules).toMatchObject({
+      needs: { image_1: "optional", image_2: "optional" },
+      need_names: { image_1: "Pursuer", image_2: "Second drink" },
+    })
+  })
 })

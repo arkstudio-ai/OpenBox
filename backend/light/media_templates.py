@@ -371,7 +371,7 @@ def item(edition, family, *, private=False, motion=None):
     if motion:
         segment = motion.segments[0]
         result.update(scope=motion.scope, scope_label=tax.label(motion.scope),
-                      needs=motion.needs.model_dump(), duration_sec=segment.duration_sec,
+                      needs=dict(motion.needs), need_names=dict(motion.need_names), duration_sec=segment.duration_sec,
                       aspect_ratio=segment.aspect_ratio, has_dialogue=bool(segment.speech),
                       handheld_shape=motion.handheld_shape, tags=edition.tags or [])
         preview_key, preview_mime = motion.samples[0].output_key, "video/mp4"

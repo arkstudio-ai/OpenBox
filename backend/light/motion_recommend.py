@@ -41,8 +41,8 @@ class MotionFilters(BaseModel):
         return (self.aspect_ratio in (None, segment.aspect_ratio)
                 and self.duration_sec in (None, segment.duration_sec)
                 and self.has_dialogue in (None, bool(segment.speech))
-                and self.hero_image in (None, motion.needs.hero_image)
-                and self.product_image in (None, motion.needs.product_image)
+                and self.hero_image in (None, motion.needs.get("hero_image", "optional"))
+                and self.product_image in (None, motion.needs.get("product_image", "optional"))
                 and self.handheld_shape in (None, motion.handheld_shape)
                 and _topics(self.tags).issubset(_topics(tags)))
 

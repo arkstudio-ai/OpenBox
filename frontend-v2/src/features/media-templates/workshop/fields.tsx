@@ -284,6 +284,7 @@ export function FileUploadField({
   onChange,
   upload,
   disabled,
+  hideLabel,
   onFile,
 }: {
   accept: string
@@ -292,6 +293,8 @@ export function FileUploadField({
   onChange: (id: string) => void
   upload: UploadAsset
   disabled: boolean
+  /** The caller already shows the name next to the field. */
+  hideLabel?: boolean
   onFile?: (file: File) => void
 }) {
   const t = useWorkshopText()
@@ -321,7 +324,7 @@ export function FileUploadField({
   return (
     <div className="grid gap-1.5">
       <label className={label}>
-        {name}
+        {!hideLabel && name}
         <span className="flex flex-wrap items-center gap-3">
           <span
             className={`${button} focus-within:ring-ink cursor-pointer focus-within:ring-2 ${disabled || progress !== undefined ? "opacity-50" : ""}`}

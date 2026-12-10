@@ -10,7 +10,8 @@ export function useWorkshopText(): WorkshopText {
   return (key: string, values?: Record<string, string | number>) => tx(`workshop.${key}`, values)
 }
 
-export function sampleImageRole(t: WorkshopText, role: string) {
+export function sampleImageRole(t: WorkshopText, role: string, names?: Record<string, string>) {
+  if (names?.[role]) return names[role]
   if (role === "hero_image") return t("heroImage")
   if (role === "product_image") return t("productImage")
   return t("sampleImageRole", { role })

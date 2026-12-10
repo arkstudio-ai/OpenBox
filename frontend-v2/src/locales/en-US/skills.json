@@ -258,7 +258,7 @@
         "start_sample": "The model is generating the sample video from the prompt. This usually takes a few minutes, then this page updates.",
         "draft_rules": "The model is watching the whitebox and drafting the adaptation rules. This usually takes under a minute.",
         "transcribe_sample": "Listening to what is said in the sample and comparing it with the lines. This usually takes under a minute.",
-        "images": "Preparing the protagonist and product images; any you did not upload are generated. This usually takes a minute or two, then the sample starts generating."
+        "images": "Preparing the reference pictures: any set to be generated are made first. This usually takes a minute or two, then the sample starts generating."
       },
       "saveAndContinue": "Save and continue",
       "refLabel": "Reference clip",
@@ -289,7 +289,7 @@
       "blockSampleWrite": "What to write",
       "blockSampleWriteHint": "Idea, prompt, how each key point lands, and the lines.",
       "blockSampleImages": "Which images",
-      "blockSampleImagesHint": "Anything you don't upload is generated.",
+      "blockSampleImagesHint": "Pick one way for each picture: upload your own, have one generated, or send none and let the video model decide.",
       "blockSampleRun": "Generate and check",
       "blockSampleRunHint": "After generating, check the lines and watch it before approving.",
       "blockSampleRunUnsaved": "You have unsaved changes. Save the sample plan before generating.",
@@ -425,6 +425,25 @@
       "sampleImageRole": "Image ({{role}})",
       "sampleImageSources": "Sample image sources",
       "sampleImageWillGenerate": "The workshop generates this image if you leave it blank.",
+      "imageNeeds": "Reference pictures the merchant provides",
+      "imageNeedsHelp": "List each person or object this template swaps for the merchant's own, such as \"lead\", \"pursuer\" or \"first drink\". Use none, one or several, up to 8.",
+      "imageNeedsNone": "No reference pictures: the video model casts every person and object from the prompt.",
+      "imageNeedName": "Name of reference picture {{number}}",
+      "imageNeedRequirement": "Must the merchant provide it",
+      "imageNeedRemove": "Remove reference picture {{number}}",
+      "imageNeedAdd": "Add a reference picture",
+      "sampleNoImages": "This template takes no reference pictures; the video model sees only the whitebox and the prompt.",
+      "sampleImageMode": {
+        "upload": "Upload my own",
+        "generate": "Generate one",
+        "model": "Leave to video model"
+      },
+      "sampleImageModeHint": {
+        "upload": "Uses the picture you upload.",
+        "generate": "Before the sample is made, a picture is generated from the prompt and given to the video model. A generated product picture is only illustrative.",
+        "generated": "This is the picture generated last time; it is reused while the prompt is unchanged.",
+        "model": "No picture is sent. The video model sees only the whitebox and the prompt and decides the look itself."
+      },
       "sampleSyntheticProductHint": "An automatically generated product image is an illustration. Upload a photo to show the real product.",
       "sampleImagesStalled": "Image generation is taking longer than expected",
       "sampleImagesStalledHint": "You can keep waiting or give a reason to abandon this sample. Any images already ready will be saved.",
@@ -493,6 +512,9 @@
       "title": "Motion reference template",
       "general": "General",
       "resolution": "Video quality",
+      "image_required": "Needs {{name}}",
+      "image_optional": "{{name}} optional",
+      "image_none": "No reference pictures",
       "hero_required": "Character image required",
       "hero_optional": "Character image optional",
       "product_required": "Product image required",

@@ -1,4 +1,4 @@
-import { useWorkshopText } from "./text"
+import { sampleImageRole, useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent } from "react"
 import { button, field } from "../shared"
 import {
@@ -243,7 +243,81 @@ function DirectionEditor({ value, change, industry }: RowsEditorProps<Direction>
   )
 }
 
-const imageRoles = ["hero_image", "product_image"] as const
+const builtInImages = ["hero_image", "product_image"]
+const maxImages = 8
+
+/** The reference pictures this template takes: none, one, or several people and objects. */
+function ImageNeedsEditor({
+  needs,
+  names,
+  change,
+}: {
+  needs: Record<string, ImageNeed>
+  names: Record<string, string>
+  change: (needs: Record<string, ImageNeed>, names: Record<string, string>) => void
+}) {
+  const t = useWorkshopText()
+  const keys = Object.keys(needs)
+  const without = (key: string, from: Record<string, string>) =>
+    Object.fromEntries(Object.entries(from).filter(([name]) => name !== key))
+  const add = () => {
+    let next = 1
+    while (`image_${next}` in needs) next += 1
+    change({ ...needs, [`image_${next}`]: "optional" }, { ...names, [`image_${next}`]: "" })
+  }
+  return (
+    <fieldset className="grid gap-3">
+      <legend className="text-ink mb-1 font-medium">{t("imageNeeds")}</legend>
+      <p className="text-n600 text-sm">{t("imageNeedsHelp")}</p>
+      {!keys.length && <p className="text-n600 text-sm">{t("imageNeedsNone")}</p>}
+      {keys.map((key, index) => (
+        <div
+          key={key}
+          className="border-hair grid items-end gap-2 rounded-lg border p-3 sm:grid-cols-[1fr_8rem_auto]"
+        >
+          <TextField
+            name={t("imageNeedName", { number: index + 1 })}
+            value={names[key] ?? (builtInImages.includes(key) ? sampleImageRole(t, key) : "")}
+            onChange={(name) => change(needs, { ...names, [key]: name })}
+            required
+          />
+          <label className={label}>
+            {t("imageNeedRequirement")}
+            <select
+              className={field}
+              value={needs[key]}
+              onChange={(event) => change({ ...needs, [key]: event.target.value as ImageNeed }, names)}
+            >
+              <option value="optional">{t("optional")}</option>
+              <option value="required">{t("required")}</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className={button}
+            aria-label={t("imageNeedRemove", { number: index + 1 })}
+            onClick={() =>
+              change(
+                Object.fromEntries(Object.entries(needs).filter(([name]) => name !== key)) as Record<
+                  string,
+                  ImageNeed
+                >,
+                without(key, names),
+              )
+            }
+          >
+            {t("remove")}
+          </button>
+        </div>
+      ))}
+      {keys.length < maxImages && (
+        <button type="button" className={`${button} justify-self-start`} onClick={add}>
+          {t("imageNeedAdd")}
+        </button>
+      )}
+    </fieldset>
+  )
+}
 
 function normalizedRules(rules: Rules, hints: Direction[]) {
   return {
@@ -251,6 +325,11 @@ function normalizedRules(rules: Rules, hints: Direction[]) {
     core: rules.core.trim(),
     scope: rules.scope.trim(),
     needs: rules.needs,
+    need_names: Object.fromEntries(
+      Object.entries(rules.need_names ?? {})
+        .map(([key, name]) => [key, name.trim()])
+        .filter(([key, name]) => key in rules.needs && name),
+    ),
     directions: rules.directions.map(({ name, example }) => ({ name: name.trim(), example: example.trim() })),
     industry_hints: Object.fromEntries(
       hints
@@ -384,23 +463,11 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                 <Block assisted fresh={fresh} title={t("blockRulesAdapt")} hint={t("blockRulesAdaptHint")}>
                   <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
                   <DirectionEditor value={hints} change={setHints} industry />
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {imageRoles.map((role) => (
-                      <label key={role} className={label}>
-                        {t(role === "hero_image" ? "heroImage" : "productImage")}
-                        <select
-                          className={field}
-                          value={rules.needs[role]}
-                          onChange={(event) =>
-                            change({ needs: { ...rules.needs, [role]: event.target.value as ImageNeed } })
-                          }
-                        >
-                          <option value="optional">{t("optional")}</option>
-                          <option value="required">{t("required")}</option>
-                        </select>
-                      </label>
-                    ))}
-                  </div>
+                  <ImageNeedsEditor
+                    needs={rules.needs}
+                    names={rules.need_names ?? {}}
+                    change={(needs, need_names) => change({ needs, need_names })}
+                  />
                 </Block>
                 <Block
                   title={t("blockRulesFixed")}

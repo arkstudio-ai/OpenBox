@@ -49,7 +49,17 @@ function MotionDetails({ row }: { row: Template }) {
       <p>{caption}</p>
       {row.needs && (
         <p>
-          {tx(`motion.hero_${row.needs.hero_image}`)} · {tx(`motion.product_${row.needs.product_image}`)}
+          {Object.entries(row.needs)
+            .map(([key, need]) =>
+              row.need_names?.[key]
+                ? tx(`motion.image_${need}`, { name: row.need_names[key] })
+                : key === "hero_image"
+                  ? tx(`motion.hero_${need}`)
+                  : key === "product_image"
+                    ? tx(`motion.product_${need}`)
+                    : tx(`motion.image_${need}`, { name: key }),
+            )
+            .join(" · ") || tx("motion.image_none")}
         </p>
       )}
       {!!row.tags?.length && (

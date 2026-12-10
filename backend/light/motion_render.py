@@ -307,10 +307,14 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     if any(row.user_id != ctx.user_id or row.workspace_id != ctx.workspace_id for row in images):
         raise VideoRequestError("主角图和商品图必须属于当前商家的工作区。")
     image_roles = args.motion_image_roles
-    for name, need in pinned["motion_spec"]["needs"].items():
+    needs = pinned["motion_spec"]["needs"]
+    if unknown := set(image_roles) - set(needs):
+        raise VideoRequestError(f"该动作模板没有这些参考图位：{', '.join(sorted(unknown))}。")
+    names = pinned["motion_spec"].get("need_names") or {}
+    for name, need in needs.items():
         if need == "required" and name not in image_roles:
-            raise VideoRequestError(f"该动作模板需要 {name}，请添加当前商家的对应图片。")
+            raise VideoRequestError(f"该动作模板需要 {names.get(name, name)}，请添加当前商家的对应图片。")
     if (len(images) != len(image_roles) or requested_roles.count("reference_image") != len(images)
             or {row.id for row in images} != set(image_roles.values())):
-        raise VideoRequestError("motion_image_roles 必须用主角图或商品图标记各自的参考图片 ID，且每个角色单独一张。")
+        raise VideoRequestError("motion_image_roles 必须用模板的参考图位标记各自的参考图片 ID，且每个图位单独一张。")
     _validate_private_data(args, spec, key)

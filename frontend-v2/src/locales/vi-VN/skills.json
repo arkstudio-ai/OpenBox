@@ -258,7 +258,7 @@
         "start_sample": "Mô hình đang tạo video mẫu theo câu lệnh, thường mất vài phút. Xong trang này sẽ tự cập nhật.",
         "draft_rules": "Mô hình đang xem bản mô hình trắng và soạn quy tắc chuyển thể, thường chưa đến một phút.",
         "transcribe_sample": "Đang nghe lời thoại trong video mẫu và đối chiếu với kịch bản, thường chưa đến một phút.",
-        "images": "Đang chuẩn bị ảnh nhân vật chính và ảnh sản phẩm; ảnh chưa tải lên sẽ được tạo tự động, thường mất một hai phút, sau đó bắt đầu tạo video mẫu."
+        "images": "Đang chuẩn bị ảnh tham chiếu: ảnh chọn \"tạo giúp tôi\" sẽ được tạo trước, thường mất một hai phút, sau đó bắt đầu tạo video mẫu."
       },
       "saveAndContinue": "Lưu và tiếp tục",
       "refLabel": "Video đối chiếu",
@@ -289,7 +289,7 @@
       "blockSampleWrite": "Viết gì",
       "blockSampleWriteHint": "Ý tưởng, câu lệnh, cách thể hiện từng điểm mấu chốt và lời thoại.",
       "blockSampleImages": "Dùng ảnh nào",
-      "blockSampleImagesHint": "Ảnh không tải lên sẽ được tạo tự động.",
+      "blockSampleImagesHint": "Chọn một cách cho mỗi ảnh: tự tải lên, nhờ hệ thống tạo, hoặc không gửi ảnh để mô hình video tự quyết định.",
       "blockSampleRun": "Tạo và kiểm tra",
       "blockSampleRunHint": "Sau khi tạo, đối chiếu lời thoại và xem hết rồi mới duyệt.",
       "blockSampleRunUnsaved": "Có thay đổi chưa lưu. Hãy lưu kế hoạch mẫu trước khi tạo.",
@@ -425,6 +425,25 @@
       "sampleImageRole": "Ảnh ({{role}})",
       "sampleImageSources": "Nguồn ảnh của video mẫu",
       "sampleImageWillGenerate": "Xưởng sẽ tự tạo ảnh này nếu bạn để trống.",
+      "imageNeeds": "Ảnh tham chiếu thương gia cần cung cấp",
+      "imageNeedsHelp": "Liệt kê từng người hoặc vật mà mẫu này thay bằng của thương gia, ví dụ \"nhân vật chính\", \"người đuổi theo\", \"đồ uống thứ nhất\". Có thể không cần ảnh nào, một ảnh hoặc nhiều ảnh, tối đa 8.",
+      "imageNeedsNone": "Không cần ảnh tham chiếu: mô hình video tự tạo mọi nhân vật và vật thể theo câu lệnh.",
+      "imageNeedName": "Tên ảnh tham chiếu {{number}}",
+      "imageNeedRequirement": "Thương gia có bắt buộc cung cấp không",
+      "imageNeedRemove": "Xóa ảnh tham chiếu {{number}}",
+      "imageNeedAdd": "Thêm một ảnh tham chiếu",
+      "sampleNoImages": "Mẫu này không cần ảnh tham chiếu; mô hình video chỉ xem bản mô hình trắng và câu lệnh.",
+      "sampleImageMode": {
+        "upload": "Tự tải lên",
+        "generate": "Tạo giúp tôi",
+        "model": "Để mô hình video tự làm"
+      },
+      "sampleImageModeHint": {
+        "upload": "Dùng ảnh bạn tải lên.",
+        "generate": "Trước khi tạo video mẫu, hệ thống tạo một ảnh theo câu lệnh rồi đưa cho mô hình video. Ảnh sản phẩm được tạo chỉ mang tính minh họa.",
+        "generated": "Đây là ảnh hệ thống đã tạo lần trước; câu lệnh không đổi thì tiếp tục dùng.",
+        "model": "Không gửi ảnh. Mô hình video chỉ xem bản mô hình trắng và câu lệnh, tự quyết định hình dáng nhân vật hoặc vật thể."
+      },
       "sampleSyntheticProductHint": "Ảnh sản phẩm tạo tự động chỉ để minh họa. Hãy tải ảnh thật lên nếu muốn hiển thị sản phẩm thực tế.",
       "sampleImagesStalled": "Tạo ảnh đang mất nhiều thời gian hơn dự kiến",
       "sampleImagesStalledHint": "Bạn có thể chờ tiếp hoặc nhập lý do để bỏ lần tạo mẫu này. Các ảnh đã sẵn sàng sẽ được giữ lại.",
@@ -493,6 +512,9 @@
       "title": "Mẫu chuyển động tham chiếu",
       "general": "Đa ngành",
       "resolution": "Chất lượng video",
+      "image_required": "Cần {{name}}",
+      "image_optional": "Có thể cung cấp {{name}}",
+      "image_none": "Không cần ảnh tham chiếu",
       "hero_required": "Cần ảnh nhân vật chính",
       "hero_optional": "Ảnh nhân vật chính tùy chọn",
       "product_required": "Cần ảnh sản phẩm",

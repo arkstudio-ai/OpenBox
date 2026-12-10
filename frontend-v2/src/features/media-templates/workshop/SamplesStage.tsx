@@ -26,20 +26,40 @@ import {
   type Resolution,
   type Rules,
   type Sample,
+  type SampleImageMode,
   type SampleImageTask,
   type SamplePlan,
   type UploadAsset,
 } from "./api"
 
-const sampleImageRoles = ["hero_image", "product_image"] as const
+const builtInImages = ["hero_image", "product_image"]
+
+/** How one of the template's pictures is filled in this sample, wherever the plan keeps it. */
+function planImage(plan: SamplePlan, role: string): { mode: SampleImageMode; asset?: string | null } {
+  if (role === "hero_image" || role === "product_image") {
+    const asset = plan[`${role}_id`]
+    return { mode: plan[`${role}_mode`] ?? (asset ? "upload" : "generate"), asset }
+  }
+  const image = plan.extra_images?.[role]
+  return { mode: image?.mode ?? "generate", asset: image?.asset_id }
+}
+
+function withPlanImage(plan: SamplePlan, role: string, asset: string | null, mode: SampleImageMode) {
+  if (builtInImages.includes(role)) return { [`${role}_id`]: asset, [`${role}_mode`]: mode }
+  return { extra_images: { ...plan.extra_images, [role]: { mode, asset_id: asset } } }
+}
 
 function newPlan(): SamplePlan {
   return { id: crypto.randomUUID(), idea: "", prompt: "", mapping: {}, spoken_lines: [], no_speech: false }
 }
 
+const imageModes: SampleImageMode[] = ["upload", "generate", "model"]
+
+/** One reference picture: the author's own, one the workshop makes, or none so the video model casts it. */
 function ImageReference({
   name,
   value,
+  mode,
   cached,
   upload,
   disabled,
@@ -47,42 +67,52 @@ function ImageReference({
 }: {
   name: string
   value?: string | null
+  mode: SampleImageMode
   cached?: SampleImageTask
   upload: UploadAsset
   disabled: boolean
-  update: (value: string | null) => void
+  update: (value: string | null, mode: SampleImageMode) => void
 }) {
   const t = useWorkshopText()
-  const asset = value || cached?.asset_id
-  const source = useAssetUrl(asset)
-  const imageSource = value ? "uploaded" : cached?.source
+  const made = mode === "generate" ? cached?.asset_id : undefined
+  const source = useAssetUrl(mode === "upload" ? value : made)
   return (
-    <div className="grid content-start gap-2">
-      <FileUploadField
-        name={name}
-        value={asset}
-        accept="image/*"
-        disabled={disabled}
-        upload={upload}
-        onChange={update}
-      />
+    <fieldset className="grid content-start gap-2">
+      <legend className="text-n700 mb-1 text-sm">{name}</legend>
+      <div className="flex flex-wrap gap-1.5">
+        {imageModes.map((option) => (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={mode === option}
+            disabled={disabled}
+            onClick={() => update(option === "upload" ? (value ?? null) : null, option)}
+            className={`rounded-full border px-3 py-1 text-sm disabled:opacity-50 ${
+              mode === option ? "border-ink bg-ink text-bg" : "border-n300 text-n700 hover:border-n500"
+            }`}
+          >
+            {t(`sampleImageMode.${option}`)}
+          </button>
+        ))}
+      </div>
+      {mode === "upload" && (
+        <FileUploadField
+          name={name}
+          hideLabel
+          value={value}
+          accept="image/*"
+          disabled={disabled}
+          upload={upload}
+          onChange={(asset) => update(asset, "upload")}
+        />
+      )}
       {source.data && (
         <Preview media={{ name, mime: source.data.mime, media_url: source.data.url }} thumbnail />
       )}
       <p className="text-n600 text-xs">
-        {t(imageSource ? `sampleImageSource.${imageSource}` : "sampleImageWillGenerate")}
+        {t(made ? "sampleImageModeHint.generated" : `sampleImageModeHint.${mode}`)}
       </p>
-      {value && (
-        <button
-          type="button"
-          className={`${button} justify-self-start`}
-          disabled={disabled}
-          onClick={() => update(null)}
-        >
-          {t("removeImage")}
-        </button>
-      )}
-    </div>
+    </fieldset>
   )
 }
 
@@ -169,23 +199,26 @@ function SampleEditor({
       </Block>
       <div className="grid min-w-0 content-start gap-4">
         <Block title={t("blockSampleImages")} hint={t("blockSampleImagesHint")}>
+          {!Object.keys(rules?.needs ?? {}).length && (
+            <p className="text-n600 text-sm">{t("sampleNoImages")}</p>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
-            {sampleImageRoles.map((role) => {
-              const field = `${role}_id` as const
+            {Object.keys(rules?.needs ?? {}).map((role) => {
+              const chosen = planImage(plan, role)
               return (
                 <ImageReference
                   key={role}
-                  name={sampleImageRole(t, role)}
-                  value={plan[field]}
+                  name={sampleImageRole(t, role, rules?.need_names)}
+                  value={chosen.asset}
+                  mode={chosen.mode}
                   cached={images?.find((image) => image.role === role)}
                   upload={upload}
                   disabled={disabled}
-                  update={(assetId) => update({ [field]: assetId })}
+                  update={(assetId, mode) => update(withPlanImage(plan, role, assetId, mode))}
                 />
               )
             })}
           </div>
-          {!plan.product_image_id && <p className="text-n600 text-xs">{t("sampleSyntheticProductHint")}</p>}
           <label className={label}>
             {t("resolution")}
             <select

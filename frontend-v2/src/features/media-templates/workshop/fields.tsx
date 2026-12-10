@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode } from "react"
-import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
-import { field } from "../shared"
-import { useWorkshopText } from "./text"
-import type { Action, Draft, DraftPatch, Job, UploadAsset } from "./api"
+import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
+import { button, field } from "../shared"
+import { useWorkshopErrorMessage, useWorkshopText } from "./text"
+import type { Action, DialogueOverride, Draft, DraftPatch, Job, UploadAsset } from "./api"
 
 export const panel = "border-hair bg-card min-w-0 rounded-xl border p-4 sm:p-5"
 export const label = "text-n700 grid min-w-0 gap-1.5 text-sm font-medium"
@@ -60,13 +60,56 @@ export function SectionHeading({ children }: { children: ReactNode }) {
 
 export function JobStatus({ job }: { job: Job }) {
   const t = useWorkshopText()
+  const message = useWorkshopErrorMessage()
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
       <span className="bg-hairsoft text-n700 rounded-full px-2.5 py-0.5">
         {t(`job.${job.approved ? "approved" : job.status}`)}
       </span>
-      {job.error && <p className="text-dangerink break-words">{job.error}</p>}
+      {job.error && <p className="text-dangerink break-words">{message(job.error)}</p>}
     </div>
+  )
+}
+
+export function DialogueOverrideDetails({ override }: { override: DialogueOverride }) {
+  const t = useWorkshopText()
+  return (
+    <div className="text-n700 grid gap-1 text-sm">
+      <p className="font-medium">{t("dialogueOverridden")}</p>
+      <p className="break-words whitespace-pre-wrap">{override.reason}</p>
+      <p className="text-n600 text-xs">
+        {t("overrideBy", {
+          operator: override.operator_id,
+          time: new Date(override.created_at).toLocaleString(),
+        })}
+      </p>
+    </div>
+  )
+}
+
+export function ConfirmArtifactClear({
+  notice,
+  cancel,
+  confirm,
+}: {
+  notice: string | null
+  cancel: () => void
+  confirm: () => void
+}) {
+  const t = useWorkshopText()
+  return (
+    <Dialog label={t("clearArtifactsTitle")} open={notice !== null} onClose={cancel}>
+      <DialogTitle>{t("clearArtifactsTitle")}</DialogTitle>
+      <DialogBody>{notice}</DialogBody>
+      <DialogActions>
+        <button type="button" className={button} onClick={cancel}>
+          {t("keepArtifacts")}
+        </button>
+        <button type="button" className="bg-danger text-bg rounded-full px-4 py-2" onClick={confirm}>
+          {t("confirmClearArtifacts")}
+        </button>
+      </DialogActions>
+    </Dialog>
   )
 }
 
@@ -86,7 +129,7 @@ export function FileUploadField({
   disabled: boolean
 }) {
   const t = useWorkshopText()
-  const message = useApiErrorMessage()
+  const message = useWorkshopErrorMessage()
   const latest = useRef(0)
   const [progress, setProgress] = useState<number>()
   const [failure, setFailure] = useState<unknown>()

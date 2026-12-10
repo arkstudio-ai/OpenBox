@@ -13,7 +13,7 @@ from core.identifier import ascending
 from core.oss import OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
-from db.models.media_template import MediaTemplateEdition
+from db.models.media_template import MediaTemplateEdition, MediaTemplateReview
 from db.models.motion_workshop import MotionWorkshop
 from db.models.session import Session
 from light.media_motion_spec import Direction, ImageNeeds, MotionSpec, SkeletonItem, SpeechWindow
@@ -28,9 +28,12 @@ Token = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r"
 Title = Annotated[str, StringConstraints(min_length=1, max_length=120)]
 Ratio = Literal["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
 Stage = Literal["start_whitebox", "refresh", "review_whitebox", "draft_rules", "start_sample",
-                "transcribe_sample", "review_sample", "cancel", "submit", "reopen", "withdraw"]
+                "transcribe_sample", "review_sample", "cancel", "abandon_unknown", "submit", "reopen", "withdraw"]
+GENERATION = {"start_whitebox", "start_sample"}
+GENERATION_RESERVATION_GRACE_SECONDS = 60
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
+AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs"}
 WHITEBOX_PROMPT = (
     "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
     "保留道具形状和街道结构。把人物全部换成无五官、无服装细节的纯白关节人偶，"
@@ -78,9 +81,11 @@ class SamplePlan(WorkshopFields):
     def valid_dialogue(self):
         if bool(self.spoken_lines) == self.no_speech:
             raise ValueError("填写逐句台词或声明无对白。")
-        if dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
-            raise ValueError("提示词的对白标签须与逐句台词相同。")
         return self
+
+    def check_prompt_dialogue(self):
+        if dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
+            raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH", "提示词的对白标签须与逐句台词相同。", 422)
 
 
 class EditDraft(WorkshopFields):
@@ -119,6 +124,8 @@ class DraftAction(WorkshopFields):
     action: Stage
     sample_id: Token | None = None
     approved: bool | None = None
+    override_reason: str | None = Field(default=None, max_length=1000)
+    resolution_reason: str | None = Field(default=None, max_length=1000)
 
 
 T = TypeVar("T", bound=BaseModel)
@@ -175,7 +182,16 @@ async def _show(db, row) -> dict:
     data = row.data
     whitebox = data.get("whitebox")
     samples = data.get("samples", {})
+    silent_samples = {plan["id"] for plan in data.get("sample_plans", []) if plan.get("no_speech")}
     source_id = data.get("source_asset_id")
+    status = await _edition_status(db, row)
+    rejection_reason = None
+    if row.edition_id and (status == "rejected" or data.get("reopened")):
+        rejection_reason = await db.scalar(
+            select(MediaTemplateReview.reason).where(MediaTemplateReview.edition_id == row.edition_id,
+                                                      MediaTemplateReview.decision == "rejected")
+            .order_by(MediaTemplateReview.created_at.desc()).limit(1)
+        )
     ids = {record["asset_id"] for record in [whitebox or {}, *samples.values()] if record.get("asset_id")}
     if source_id:
         ids.add(source_id)
@@ -192,17 +208,24 @@ async def _show(db, row) -> dict:
     def preview(record):
         return {**record, "media_url": signed.get(record.get("asset_id"))}
 
+    def sample_preview(sample_id, record):
+        if sample_id in silent_samples and (record.get("transcript") or "").strip():
+            record = {**record, "dialogue_matches": False,
+                      "approved": bool(record.get("approved") and record.get("dialogue_override"))}
+        return {"sample_id": sample_id, **preview(record)}
+
     return {
         **{key: value for key, value in data.items() if key not in {
             "active", "last_request", "reopened", "samples", "whitebox", "whitebox_fallback", "sample_fallbacks",
         }},
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
-        "status": await _edition_status(db, row), "edition_id": row.edition_id,
+        "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
         "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
         "whitebox": preview(whitebox) if whitebox else None,
-        "samples": [{"sample_id": key, **preview(record)} for key, record in samples.items()],
-        "active": ({key: data["active"][key] for key in ("action", "request_id", "sample_id", "job_id", "status")
-                    if key in data["active"]}
+        "samples": [sample_preview(key, record) for key, record in samples.items()],
+        "active": ({**{key: data["active"][key] for key in ("action", "request_id", "sample_id", "job_id", "status")
+                       if key in data["active"]}, "accepted_hero": bool(data["active"].get("accepted_hero")),
+                    "hero_task_id": (data["active"].get("accepted_hero") or {}).get("task_id")}
                    if data.get("active") else None),
     }
 
@@ -258,7 +281,38 @@ def _plan(data, sample_id) -> SamplePlan:
     match = next((record for record in data.get("sample_plans", []) if record["id"] == sample_id), None)
     if match is None:
         raise _error("请选择本草稿的一条样片。", 422)
-    return _parse(SamplePlan, match)
+    plan = _parse(SamplePlan, match)
+    plan.check_prompt_dialogue()
+    return plan
+
+
+def _rules_match(current, proposed) -> bool:
+    if current == proposed:
+        return True
+    if current is None or proposed is None:
+        return False
+    try:
+        return Rules.model_validate(current) == Rules.model_validate(proposed)
+    except ValidationError:
+        return False
+
+
+def _replace_rules(data, rules) -> None:
+    if not _rules_match(data.get("rules"), rules):
+        data.update(rules=rules, samples={})
+        data.pop("sample_fallbacks", None)
+
+
+def _completed_transcript(record) -> bool:
+    return isinstance(record.get("transcript"), str) and not record.get("transcription_error")
+
+
+def dialogue_passed(plan: SamplePlan, record: dict) -> bool:
+    if record.get("dialogue_matches") is True and not (plan.no_speech and (record.get("transcript") or "").strip()):
+        return True
+    override = record.get("dialogue_override") or {}
+    return bool(_completed_transcript(record) and override.get("reason") and override.get("operator_id")
+                and override.get("created_at"))
 
 
 def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) -> MotionSpec:
@@ -284,10 +338,14 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         _check_revision(row, body.revision)
         if await _edition_status(db, row) != "draft" or row.data.get("active"):
             raise _error("请先完成或取消当前步骤，再修改草稿。")
+        for plan in body.sample_plans or []:
+            plan.check_prompt_dialogue()
         changes = body.model_dump(mode="json", exclude_unset=True, exclude={"revision", "title"})
         for key in changes.keys() - {"source_asset_id", "rules", "scene"}:
             if changes[key] is None:
                 raise _error("请为所选字段提供有效值。", 422)
+        if "rules" in changes and _rules_match(row.data.get("rules"), changes["rules"]):
+            changes.pop("rules")
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
         data = {**row.data, **changes}
@@ -364,14 +422,14 @@ def _finish(data, request_id):
     data["last_request"] = request_id
 
 
-async def _run(db, row, operation, *, cancel=False) -> None:
+async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
     from light import motion_workshop_media as media
     from light.motion_render import MotionSpokenLine
 
     data = dict(row.data)
     ctx = await _ctx(db, row)
     name, sample_id, key = operation["action"], operation.get("sample_id"), operation["key"]
-    if name in {"start_whitebox", "start_sample"}:
+    if name in GENERATION:
         known = {"job_id": operation["job_id"]} if operation.get("job_id") else await media.existing(ctx, key)
         if known:
             result = await (media.cancel(ctx, known["job_id"]) if cancel else media.status(ctx, known["job_id"]))
@@ -379,6 +437,18 @@ async def _run(db, row, operation, *, cancel=False) -> None:
             return
         elif cancel:
             result = {"status": "cancelled"}
+        elif not dispatch:
+            if operation.get("status") == "outcome_unknown":
+                return
+            reserved_at = operation.get("reserved_at")
+            if reserved_at and (datetime.now(timezone.utc) - datetime.fromisoformat(reserved_at)).total_seconds() < GENERATION_RESERVATION_GRACE_SECONDS:
+                # Reservation and original dispatch use separate transactions.
+                # Leave a fresh reservation intact if another tab polls first.
+                return
+            # A refresh can recover a persisted job but may not send a paid
+            # request if the original operation was interrupted before its receipt.
+            result = {"status": "outcome_unknown", "failure_code": "MOTION_WORKSHOP_UNKNOWN_OUTCOME",
+                      "error": "暂未确认服务商是否受理，请先检查原作业。"}
         elif name == "start_whitebox":
             result = await media.start_whitebox(ctx, data["source_asset_id"], data["whitebox_prompt"],
                                                 data["duration_sec"], data["aspect_ratio"], key,
@@ -402,9 +472,9 @@ async def _run(db, row, operation, *, cancel=False) -> None:
                                                duration_sec=data["duration_sec"], source_start_sec=data["start_sec"])
             if suggested.get("status") in {"queued", "in_progress"}:
                 return
-            data["rules"] = _parse(Rules, suggested).model_dump(mode="json")
-            data["samples"] = {}
-            data.pop("sample_fallbacks", None)
+            current = data.get("rules") or {}
+            suggested = {**suggested, **{key: current[key] for key in AUTHORED_RULE_FIELDS if key in current}}
+            _replace_rules(data, _parse(Rules, suggested).model_dump(mode="json"))
         _finish(data, operation["request_id"])
     elif name == "transcribe_sample":
         record = data["samples"][sample_id]
@@ -412,11 +482,14 @@ async def _run(db, row, operation, *, cancel=False) -> None:
             transcript = await media.transcribe(ctx, record["asset_id"])
             if transcript.get("status") in {"queued", "submitting", "in_progress"}:
                 return
-            expected = " ".join(line.text for line in _plan(data, sample_id).spoken_lines)
+            plan = _plan(data, sample_id)
+            expected = " ".join(line.text for line in plan.spoken_lines)
             text = transcript.get("text") or ""
+            record = {key: value for key, value in record.items()
+                      if key not in {"dialogue_override", "transcription_error"}}
             data["samples"] = {**data["samples"], sample_id: {
                 **record, "transcript": text, "dialogue_matches": transcript.get("status") == "completed"
-                and _words(expected) == _words(text), "approved": False,
+                and (not text.strip() if plan.no_speech else _words(expected) == _words(text)), "approved": False,
                 **({"transcription_error": "样片转写未完成。"} if transcript.get("status") != "completed" else {}),
             }}
         _finish(data, operation["request_id"])
@@ -449,7 +522,8 @@ def _prepare(row, data, body):
         if not data.get("samples", {}).get(sample_id, {}).get("asset_id"):
             raise _error("样片生成完成后才能转写。")
     return {"action": name, "request_id": body.request_id, "sample_id": sample_id,
-            "key": f"motion-workshop:{row.id}:{row.revision}:{body.request_id}"}
+            "key": f"motion-workshop:{row.id}:{row.revision}:{body.request_id}",
+            **({"reserved_at": datetime.now(timezone.utc).isoformat()} if name in GENERATION else {})}
 
 
 async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
@@ -480,6 +554,21 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         elif name in {"refresh", "cancel"}:
             if not current:
                 return await _show(db, row)
+        elif name == "abandon_unknown":
+            from light import motion_workshop_media as media
+
+            if current.get("action") not in GENERATION or current.get("status") != "outcome_unknown":
+                raise LightError("MOTION_WORKSHOP_RESOLUTION_UNAVAILABLE", "当前没有可放弃的受理不明作业。", 409)
+            if not body.resolution_reason:
+                raise LightError("MOTION_WORKSHOP_RESOLUTION_REQUIRED", "请写明如何确认服务商未受理原作业。", 422)
+            resolution = {"reason": body.resolution_reason, "operator_id": user_id,
+                          "created_at": datetime.now(timezone.utc).isoformat()}
+            await media.abandon_unknown(db, await _ctx(db, row), current, resolution)
+            _result(data, current, {"job_id": current.get("job_id"), "status": "cancelled",
+                                    "error": "已确认服务商未受理，草稿已解锁。"})
+            data["last_unknown_resolution"] = {**resolution, "request_id": current["request_id"]}
+            _finish(data, body.request_id)
+            current = {}
         elif current:
             raise _error("请先完成或取消当前步骤。")
         elif name == "review_whitebox":
@@ -501,8 +590,16 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             record = data.get("samples", {}).get(body.sample_id) or {}
             if not record.get("asset_id") or body.approved is None:
                 raise _error("请先等待样片并确认人工检查结果。")
-            if body.approved and record.get("dialogue_matches") is not True:
-                raise _error("样片转写和已给台词需一致，才可标记合格。")
+            plan = _plan(data, body.sample_id)
+            if body.approved and not dialogue_passed(plan, record):
+                if not _completed_transcript(record):
+                    raise LightError("MOTION_WORKSHOP_DIALOGUE_NOT_READY", "请先完成样片转写。", 409)
+                if not body.override_reason:
+                    raise LightError("MOTION_WORKSHOP_DIALOGUE_OVERRIDE_REQUIRED", "请填写对白人工放行理由。", 409)
+                record = {**record, "dialogue_override": {"reason": body.override_reason, "operator_id": user_id,
+                                                         "created_at": datetime.now(timezone.utc).isoformat()}}
+            if not body.approved:
+                record = {key: value for key, value in record.items() if key != "dialogue_override"}
             fallbacks = dict(data.get("sample_fallbacks", {}))
             previous = fallbacks.pop(body.sample_id, None)
             data["sample_fallbacks"] = fallbacks
@@ -529,10 +626,12 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         if row.data.get("active") == current:
             try:
-                await _run(db, row, current, cancel=body.action == "cancel")
+                await _run(db, row, current, dispatch=body.action in GENERATION, cancel=body.action == "cancel")
             except LightError as exc:
                 data = dict(row.data)
                 if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME":
+                    if exc.extra.get("accepted_hero"):
+                        current = {**current, "accepted_hero": exc.extra["accepted_hero"]}
                     _result(data, current, {"status": "outcome_unknown", "error": str(exc)})
                     _save(row, data)
                 elif (current["action"] in {"start_whitebox", "start_sample"} and not current.get("job_id")

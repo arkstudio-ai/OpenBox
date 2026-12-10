@@ -1,10 +1,9 @@
-import { useWorkshopText } from "./text"
-import { useState, type FormEvent } from "react"
+import { useWorkshopErrorMessage, useWorkshopText } from "./text"
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router"
 import { Film, Plus } from "lucide-react"
 import { ApiError, http } from "@/shared/api/http"
-import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { cn } from "@/shared/lib/cn"
 import { paths } from "@/shared/router/paths"
 import { button, field, useMediaText } from "../shared"
@@ -21,13 +20,14 @@ import {
   type UploadAsset,
   type UploadWorkshopAsset,
 } from "./api"
-import { panel, type StageProps } from "./fields"
+import { panel, TextField, type StageProps } from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
 import { PublishStage } from "./PublishStage"
 
 const steps = ["source", "rules", "samples", "submit"] as const
+const PROGRESS_INTERVAL_MS = 5000
 type Step = (typeof steps)[number]
 
 export function WorkshopEntry({ className }: { className?: string }) {
@@ -61,6 +61,7 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
   const scope = useWorkshopScope()
   const mediaScope = useMediaScope()
   const cache = useQueryClient()
+  const writing = useRef(false)
   const path = workshopPath(draft.id)
   const queryKey = [...scope, draft.id] as const
   const update = (next: Draft) => {
@@ -71,11 +72,15 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
   }
   const recover = () => void cache.invalidateQueries({ queryKey, exact: true })
   const stopReading = () => cache.cancelQueries({ queryKey, exact: true })
+  const finishedWriting = () => {
+    writing.current = false
+  }
   const save = useMutation({
     mutationFn: (patch: DraftPatch) => http.patch<Draft>(path, { ...patch, revision: draft.revision }),
     onMutate: stopReading,
     onSuccess: update,
     onError: recover,
+    onSettled: finishedWriting,
   })
   const command = useMutation({
     mutationFn: async (action: Action) => {
@@ -93,11 +98,31 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
     onMutate: stopReading,
     onSuccess: update,
     onError: recover,
+    onSettled: finishedWriting,
   })
+  const busy = save.isPending || command.isPending
+  const resetSave = save.reset
+  const send = command.mutate
+  const run = useCallback(
+    (action: Action) => {
+      if (writing.current) return
+      writing.current = true
+      resetSave()
+      send(action)
+    },
+    [resetSave, send],
+  )
+  useEffect(() => {
+    if (!draft.active || draft.active.accepted_hero || busy) return
+    const timer = setTimeout(() => run({ action: "refresh" }), PROGRESS_INTERVAL_MS)
+    return () => clearTimeout(timer)
+  }, [busy, command.submittedAt, draft.active, draft.revision, run])
   return {
-    busy: save.isPending || command.isPending,
+    busy,
     error: save.error || command.error,
     save: async (patch: DraftPatch) => {
+      if (writing.current) return false
+      writing.current = true
       try {
         command.reset()
         await save.mutateAsync(patch)
@@ -106,10 +131,7 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
         return false
       }
     },
-    run: (action: Action) => {
-      save.reset()
-      command.mutate(action)
-    },
+    run,
   }
 }
 
@@ -124,6 +146,32 @@ function initialStep(draft: Draft): Step {
   return draft.whitebox?.approved ? "rules" : "source"
 }
 
+function UnknownAcceptance({ busy, run }: Pick<StageProps, "busy" | "run">) {
+  const t = useWorkshopText()
+  const [reason, setReason] = useState("")
+  return (
+    <div className="grid w-full gap-2 text-sm">
+      <p className="font-medium">{t("job.outcome_unknown")}</p>
+      <p className="text-n600">{t("unknownAcceptanceHint")}</p>
+      <TextField
+        name={t("unknownResolutionReason")}
+        value={reason}
+        onChange={setReason}
+        rows={2}
+        maxLength={1000}
+      />
+      <button
+        type="button"
+        className={`${button} justify-self-start`}
+        disabled={busy || !reason.trim()}
+        onClick={() => run({ action: "abandon_unknown", resolution_reason: reason.trim() })}
+      >
+        {t("abandonUnknown")}
+      </button>
+    </div>
+  )
+}
+
 function DraftStages({
   draft,
   select,
@@ -135,7 +183,7 @@ function DraftStages({
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
-  const message = useApiErrorMessage()
+  const message = useWorkshopErrorMessage()
   const [step, setStep] = useState<Step>(() => initialStep(draft))
   const [uploadCount, setUploadCount] = useState(0)
   const edits = useWorkshopEdits(draft, select)
@@ -190,20 +238,35 @@ function DraftStages({
             >
               {t("checkProgress")}
             </button>
-            <button
-              type="button"
-              className={button}
-              disabled={edits.busy}
-              onClick={() => edits.run({ action: "cancel" })}
-            >
-              {t("cancelJob")}
-            </button>
+            {draft.active.status !== "outcome_unknown" && (
+              <button
+                type="button"
+                className={button}
+                disabled={edits.busy}
+                onClick={() => edits.run({ action: "cancel" })}
+              >
+                {t("cancelJob")}
+              </button>
+            )}
           </div>
+          {draft.active.accepted_hero ? (
+            <p role="status" className="text-n700 w-full text-sm">
+              {t("acceptedHeroHint", { task: draft.active.hero_task_id ?? "" })}
+            </p>
+          ) : draft.active.status === "outcome_unknown" ? (
+            <UnknownAcceptance key={draft.active.request_id} busy={edits.busy} run={edits.run} />
+          ) : null}
+        </div>
+      )}
+      {draft.rejection_reason && (
+        <div className="border-hair rounded-lg border p-3 text-sm">
+          <p className="font-medium">{t("rejectionReason")}</p>
+          <p className="break-words whitespace-pre-wrap">{draft.rejection_reason}</p>
         </div>
       )}
       {(edits.error || draft.step_error) && (
         <p className="text-dangerink text-sm" role="alert">
-          {edits.error ? message(edits.error) : draft.step_error}
+          {message(edits.error || draft.step_error)}
         </p>
       )}
       <div hidden={currentStep !== "source"}>
@@ -279,7 +342,7 @@ export function MotionWorkshop({
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
-  const message = useApiErrorMessage()
+  const message = useWorkshopErrorMessage()
   const loading = tx("loading")
   const cache = useQueryClient()
   const scope = useWorkshopScope()

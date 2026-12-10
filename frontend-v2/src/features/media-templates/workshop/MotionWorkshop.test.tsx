@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import { I18nextProvider } from "react-i18next"
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
@@ -45,7 +45,16 @@ const playableWhitebox = {
 
 type SavedAction = Action & { revision: number; request_id: string }
 
-function fixture(overrides: Partial<Draft> = {}) {
+function fixture(
+  overrides: Partial<Draft> = {},
+  options: {
+    queueSamples?: boolean
+    holdRefresh?: Promise<void>
+    patchError?: Response
+    unknownStart?: boolean
+    pendingRefreshes?: number
+  } = {},
+) {
   let draft: Draft = {
     id: draftId,
     session_id: workshopSession,
@@ -64,6 +73,7 @@ function fixture(overrides: Partial<Draft> = {}) {
   const actions: SavedAction[] = []
   const patches: DraftPatch[] = []
   let loseRefresh = false
+  let pendingRefreshes = options.pendingRefreshes ?? 0
   const store = (values: Partial<Draft>) => {
     draft = { ...draft, revision: draft.revision + 1, ...values }
     return Response.json(draft)
@@ -75,19 +85,56 @@ function fixture(overrides: Partial<Draft> = {}) {
         ? { ...sample, dialogue_matches: true, transcript: "" }
         : { ...sample, approved: action.approved }
     })
-  const command = (action: SavedAction) => {
+  const completeSample = (sample_id: string) => {
+    const sample = {
+      sample_id,
+      status: "completed",
+      job_id: `job-${sample_id}`,
+      media_url: "https://media.invalid/sample.mp4",
+    }
+    return store({
+      active: null,
+      samples: [...draft.samples.filter((row) => row.sample_id !== sample_id), sample],
+    })
+  }
+  const command = async (action: SavedAction) => {
     expect(action.revision).toBe(draft.revision)
     actions.push(action)
     switch (action.action) {
       case "start_whitebox":
+        if (options.unknownStart) {
+          return store({
+            active: { action: action.action, request_id: action.request_id, status: "outcome_unknown" },
+          })
+        }
         return store({ active: { action: action.action, request_id: action.request_id, job_id: "wan-job" } })
       case "refresh":
         if (loseRefresh) {
           loseRefresh = false
           throw new TypeError("Lost connection")
         }
+        if (options.holdRefresh) await options.holdRefresh
+        if (draft.active?.status === "outcome_unknown") return Response.json(draft)
+        if (pendingRefreshes > 0) {
+          pendingRefreshes--
+          return Response.json(draft)
+        }
+        if (draft.active?.sample_id) return completeSample(draft.active.sample_id)
         return store({ active: null, whitebox: playableWhitebox })
       case "cancel":
+        return store({ active: null })
+      case "abandon_unknown":
+        if (!action.resolution_reason?.includes("support confirmed")) {
+          return Response.json(
+            {
+              detail: {
+                code: "MOTION_WORKSHOP_RESOLUTION_UNAVAILABLE",
+                message: "原任务记录已变化，请先检查进度。",
+              },
+            },
+            { status: 409 },
+          )
+        }
         return store({ active: null })
       case "review_whitebox":
         return store({ whitebox: { ...playableWhitebox, approved: action.approved } })
@@ -95,13 +142,17 @@ function fixture(overrides: Partial<Draft> = {}) {
         return store({ rules: suppliedRules })
       case "start_sample": {
         const sample_id = action.sample_id!
-        const sample = {
-          sample_id,
-          status: "completed",
-          job_id: `job-${sample_id}`,
-          media_url: "https://media.invalid/sample.mp4",
+        if (options.queueSamples) {
+          return store({
+            active: {
+              action: action.action,
+              request_id: action.request_id,
+              sample_id,
+              job_id: `job-${sample_id}`,
+            },
+          })
         }
-        return store({ samples: [...draft.samples.filter((row) => row.sample_id !== sample_id), sample] })
+        return completeSample(sample_id)
       }
       case "transcribe_sample":
         return store({ samples: changeSample(action, "transcribe") })
@@ -125,6 +176,7 @@ function fixture(overrides: Partial<Draft> = {}) {
           const { revision, ...patch } = JSON.parse(String(init.body)) as DraftPatch & { revision: number }
           expect(revision).toBe(draft.revision)
           patches.push(patch)
+          if (options.patchError) return options.patchError
           return store(patch)
         }
         return Response.json(draft)
@@ -172,11 +224,13 @@ beforeAll(async () => {
   await i18n.loadNamespaces(["skills", "errors"])
 })
 beforeEach(() => useWorkspaceStore.setState({ currentId: "creative-workspace" }))
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  vi.useRealTimers()
   useWorkspaceStore.getState().clear()
   sessionStorage.clear()
   vi.unstubAllGlobals()
+  await i18n.changeLanguage("en-US")
 })
 
 const press = async (name: string, area: () => Pick<typeof screen, "getByRole"> = () => screen) => {
@@ -189,6 +243,184 @@ const press = async (name: string, area: () => Pick<typeof screen, "getByRole"> 
 }
 
 describe("Motion workshop", () => {
+  const advanceTime = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  it.each([
+    ["whitebox", false],
+    ["whitebox", true],
+    ["sample", false],
+    ["sample", true],
+  ] as const)("tracks %s from submission to completion automatically (reload=%s)", async (kind, reload) => {
+    vi.useFakeTimers()
+    const sample = kind === "sample"
+    const { actions } = fixture(
+      {
+        source_asset_id: "source-asset",
+        whitebox_prompt: "Use a gray mannequin.",
+        ...(sample && {
+          whitebox: { ...playableWhitebox, approved: true },
+          rules: suppliedRules,
+          sample_plans: [
+            {
+              id: "sample-one",
+              idea: "Greeting",
+              prompt: "Quiet market.",
+              mapping: { street: "Shop" },
+              spoken_lines: [],
+              no_speech: true,
+            },
+          ],
+        }),
+      },
+      { queueSamples: true, pendingRefreshes: 1 },
+    )
+    const start = sample ? "start_sample" : "start_whitebox"
+    const ongoing = sample ? "Generating sample" : "Generating motion reference"
+    const finished = sample ? "Transcribe and check dialogue" : "Approve"
+    const mounted = mount()
+    await advanceTime(10)
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: sample ? "Generate sample with Metaso H3" : "Generate reference with Wan 3.0",
+      }),
+    )
+    await advanceTime(10)
+    expect(screen.getByText(ongoing)).toBeVisible()
+    expect(actions.map((action) => action.action)).toEqual([start])
+    if (reload) {
+      mounted.unmount()
+      mount()
+      await advanceTime(10)
+      expect(screen.getByText(ongoing)).toBeVisible()
+    }
+    await advanceTime(5_010)
+    expect(screen.getByText(ongoing)).toBeVisible()
+    expect(actions.map((action) => action.action)).toEqual([start, "refresh"])
+    await advanceTime(5_010)
+    expect(screen.queryByText(ongoing)).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: finished })).toBeVisible()
+    expect(actions.map((action) => action.action)).toEqual([start, "refresh", "refresh"])
+    expect(new Set(actions.map((action) => action.request_id)).size).toBe(3)
+    await advanceTime(10_000)
+    expect(actions).toHaveLength(3)
+  })
+
+  it("does not overlap a manual refresh and recovers from a failed refresh without resubmitting", async () => {
+    vi.useFakeTimers()
+    let releaseRefresh!: () => void
+    const holdRefresh = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    const { actions, loseRefresh } = fixture(
+      { active: { action: "start_whitebox", request_id: "wan-request", job_id: "same-job" } },
+      { holdRefresh },
+    )
+    loseRefresh()
+    mount()
+    await advanceTime(10)
+    await advanceTime(5_010)
+    expect(screen.getByRole("alert")).toBeVisible()
+    await advanceTime(5_010)
+    const checkProgress = screen.getByRole("button", { name: "Check progress" })
+    expect(checkProgress).toBeDisabled()
+    fireEvent.click(checkProgress)
+    await advanceTime(10_000)
+    expect(actions.map((action) => action.action)).toEqual(["refresh", "refresh"])
+    expect(actions[1].request_id).toBe(actions[0].request_id)
+    releaseRefresh()
+    await advanceTime(10)
+    expect(screen.queryByText("Generating motion reference")).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["en-US", "The dialogue tags in the prompt must match the script line by line."],
+    ["zh-CN", "提示词的对白标签须与逐句台词相同。"],
+    ["vi-VN", "Thẻ thoại trong câu lệnh phải khớp từng câu trong kịch bản."],
+  ])("shows the specific dialogue validation error in %s", async (language, expected) => {
+    await i18n.changeLanguage(language)
+    fixture(
+      {
+        whitebox: { ...playableWhitebox, approved: true },
+        rules: suppliedRules,
+        sample_plans: [
+          {
+            id: "sample-one",
+            idea: "Greeting",
+            prompt: "<d>[English]Hi.</d>",
+            mapping: { street: "Shop" },
+            spoken_lines: [{ speaker: "hero", text: "Hi." }],
+          },
+        ],
+      },
+      {
+        patchError: Response.json(
+          {
+            detail: {
+              code: "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH",
+              message: "提示词的对白标签须与逐句台词相同。",
+            },
+          },
+          { status: 422 },
+        ),
+      },
+    )
+    mount()
+    const prompt = await screen.findByLabelText(
+      i18n.t("mediaTemplates.workshop.samplePrompt", { ns: "skills" }),
+    )
+    fireEvent.change(prompt, { target: { value: "<d>[English]Hello.</d>" } })
+    const save = await screen.findByRole("button", {
+      name: i18n.t("mediaTemplates.workshop.saveSamples", { ns: "skills" }),
+    })
+    expect(save).toBeEnabled()
+    fireEvent.click(save)
+    expect(await screen.findByRole("alert")).toHaveTextContent(expected)
+  })
+
+  it("keeps unknown acceptance locked until the recorded confirmation is accepted", async () => {
+    const { actions, patches } = fixture(
+      { source_asset_id: "source-asset", whitebox_prompt: "Use a gray mannequin." },
+      { unknownStart: true },
+    )
+    mount()
+    await press("Generate reference with Wan 3.0")
+    expect(await screen.findByText("Provider acceptance unknown")).toBeVisible()
+    expect(screen.getByText(/only after the provider confirms/)).toBeVisible()
+    expect(screen.getByLabelText("Motion reference prompt")).toBeDisabled()
+    const abandon = () => screen.getByRole("button", { name: "Abandon this request and unlock the draft" })
+    expect(abandon()).toBeDisabled()
+    await press("Check progress")
+    await waitFor(() => expect(actions.map((action) => action.action)).toEqual(["start_whitebox", "refresh"]))
+
+    const reason = /Provider confirmation that the request was not accepted/
+    fireEvent.change(screen.getByLabelText(reason), { target: { value: "The request timed out" } })
+    await press("Abandon this request and unlock the draft")
+    expect(await screen.findByRole("alert")).toHaveTextContent("The original job record has changed")
+    expect(screen.getByLabelText("Motion reference prompt")).toBeDisabled()
+    expect(patches).toHaveLength(0)
+
+    fireEvent.change(screen.getByLabelText(reason), {
+      target: { value: "Provider support confirmed there was no accepted job" },
+    })
+    await press("Abandon this request and unlock the draft")
+    await waitFor(() => expect(screen.getByLabelText("Motion reference prompt")).toBeEnabled())
+    fireEvent.change(screen.getByLabelText("Motion reference prompt"), {
+      target: { value: "Revised reference prompt" },
+    })
+    await press("Save source settings")
+    await waitFor(() => expect(patches.at(-1)).toMatchObject({ whitebox_prompt: "Revised reference prompt" }))
+    expect(actions.map((action) => action.action)).toEqual([
+      "start_whitebox",
+      "refresh",
+      "abandon_unknown",
+      "abandon_unknown",
+    ])
+  })
+
   it.each([
     ["listed", "Open a revision draft", "reopen", "Withdraw from review"],
     ["pending", "Withdraw from review", "withdraw", "Open a revision draft"],
@@ -243,6 +475,7 @@ describe("Motion workshop", () => {
     fireEvent.change(screen.getByLabelText("Core story structure"), {
       target: { value: "Save the last treat for a familiar customer." },
     })
+    fireEvent.change(screen.getByLabelText("Applicability"), { target: { value: "food" } })
     await press("Save rules")
 
     await press("Samples")
@@ -297,7 +530,6 @@ describe("Motion workshop", () => {
 
     await press("Classify and submit")
     fireEvent.change(screen.getByLabelText("Second-level category"), { target: { value: "story" } })
-    fireEvent.click(screen.getByRole("checkbox", { name: "Food" }))
     fireEvent.change(screen.getByLabelText(/Topic tags/), { target: { value: "night market, chase" } })
     await press("Save category and tags")
     await press("Submit for review")

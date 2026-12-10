@@ -341,6 +341,10 @@ async def _generate_hero(ctx: ToolContext, key: str, prompt: str) -> str:
         "为下方虚构短片设计一张主角参考照。只画一个虚构主角，清楚显示正脸和服装，全身，自然光，没有文字。\n" + prompt
     )), _private_context(ctx, part_id=key))
     if result.metadata.get("pending") or result.metadata.get("outcome_unknown"):
+        receipt = result.metadata.get("provider_task_id")
+        if receipt:
+            raise LightError("MOTION_WORKSHOP_UNKNOWN_OUTCOME", "主角图作业已受理，请先查询原作业。", 409,
+                             accepted_hero={"task_id": receipt, "asset_ids": result.metadata.get("asset_ids") or []})
         raise LightError("MOTION_WORKSHOP_UNKNOWN_OUTCOME", "主角图作业尚未确认，请先检查原作业。", 409)
     images = result.metadata.get("asset_ids") or [result.metadata.get("asset_id")]
     if images[0] and not result.metadata.get("error"):
@@ -404,23 +408,68 @@ async def status(ctx: ToolContext, job_id: str) -> dict:
 
     await _scope(ctx)
     job = await _job(ctx, job_id)
+    if job.provider_task_id and job.status == "failed" and job_state(job) == "outcome_unknown":
+        async with get_db_session() as db:
+            current = await db.get(VideoJob, job.id, with_for_update=True)
+            if (current and current.provider_task_id == job.provider_task_id and current.status == "failed"
+                    and job_state(current) == "outcome_unknown"):
+                # An accepted task can temporarily return UNKNOWN. Restore the
+                # existing receipt to polling without dispatching another job.
+                current.status, current.error, current.completed_at = "in_progress", None, None
+                current.result_data = {key: value for key, value in current.result_data.items()
+                                       if key not in {"submit_error", "failure_code", "motion_failure"}}
+        job = await _job(ctx, job_id)
     if job.status not in {"failed", "cancelled", "completed"}:
         await execute_generate(VideoGenerateArgs(action="status", job_id=job.id), _private_context(ctx))
         job = await _job(ctx, job_id)
     return await _job_view(ctx, job)
 
 
+def _original_jobs(ctx: ToolContext, request_key: str):
+    return select(VideoJob).where(
+        VideoJob.kind == "segment", VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
+        VideoJob.idempotency_key.in_([_key(ctx, stage, request_key) for stage in ("whitebox", "sample")]),
+    )
+
+
 async def existing(ctx: ToolContext, request_key: str) -> dict | None:
     """Recover the provider job committed just before the draft recorded its ID."""
     await _scope(ctx)
     async with get_db_session() as db:
-        jobs = (await db.scalars(select(VideoJob).where(
-            VideoJob.kind == "segment", VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
-            VideoJob.idempotency_key.in_([_key(ctx, stage, request_key) for stage in ("whitebox", "sample")]),
-        ))).all()
+        jobs = (await db.scalars(_original_jobs(ctx, request_key))).all()
     if len(jobs) > 1:
         raise LightError("MOTION_WORKSHOP_REQUEST", "请求标识对应了多个工坊作业。", 409)
     return await _job_view(ctx, jobs[0]) if jobs else None
+
+
+async def abandon_unknown(db, ctx: ToolContext, operation: dict, resolution: dict) -> None:
+    """Retire the original attempt after the owner verifies non-acceptance.
+
+    The caller holds the draft lock that also protects dispatch. Lock the
+    stored job to ensure an accepted receipt cannot be ignored when unlocking.
+    """
+    if operation.get("accepted_hero"):
+        raise LightError("MOTION_WORKSHOP_RESOLUTION_UNAVAILABLE", "主角图原作业已受理，请先查询原作业。", 409)
+    jobs = (await db.scalars(_original_jobs(ctx, operation["key"]).with_for_update())).all()
+    expected = operation.get("job_id")
+    if len(jobs) > 1 or (expected and (not jobs or jobs[0].id != expected)):
+        raise LightError("MOTION_WORKSHOP_RESOLUTION_UNAVAILABLE", "原任务记录已变化，请先检查进度。", 409)
+    if not jobs:
+        return
+    job = jobs[0]
+    if job.provider_task_id or job_state(job) != "outcome_unknown":
+        raise LightError("MOTION_WORKSHOP_RESOLUTION_UNAVAILABLE", "已找到原任务记录，请继续检查进度。", 409)
+    now = datetime.now(timezone.utc)
+    result = job.result_data or {}
+    job.status, job.updated_at, job.completed_at = "cancelled", now, now
+    job.error = "已确认服务商未受理，工坊已放弃本次。"
+    job.result_data = {
+        **result, "outcome_resolution": resolution,
+        "submit_error": {**(result.get("submit_error") or {}), "submission_outcome": "not_accepted"},
+    }
+    from trajectory.jobs import record_job_in_tx
+
+    await record_job_in_tx(db, job)
 
 
 async def cancel(ctx: ToolContext, job_id: str) -> dict:

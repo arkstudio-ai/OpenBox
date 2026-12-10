@@ -108,6 +108,15 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     draft = await act(client, draft, "start_sample", sample_id="two")
     draft = await act(client, draft, "transcribe_sample", sample_id="two")
     draft = await act(client, draft, "review_sample", sample_id="two", approved=True)
+    # The draft generator stores nullable fields; the form omits empty values.
+    unchanged = await patch(client, draft, rules=RULES)
+    assert unchanged["samples"] == draft["samples"] and unchanged["revision"] == draft["revision"]
+    unchanged = await patch(client, unchanged, source_asset_id=original, whitebox_prompt="私有白模提示词",
+                            start_sec=0, duration_sec=15, aspect_ratio="16:9")
+    assert unchanged["samples"] == draft["samples"] and unchanged["revision"] == draft["revision"]
+    redrafted = await act(client, unchanged, "draft_rules")
+    assert redrafted["samples"] == draft["samples"]
+    draft = redrafted
     retaken = await act(client, draft, "start_sample", sample_id="one")
     retaken = await act(client, retaken, "transcribe_sample", sample_id="one")
     samples = {sample["sample_id"]: sample for sample in retaken["samples"]}
@@ -135,7 +144,9 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
                                  json={"decision": "rejected", "reason": "再检查道具外观"})
     assert rejected.status_code == 200, rejected.text
     current = (await client.get(f"{BASE}/{draft['id']}")).json()
+    assert current["rejection_reason"] == "再检查道具外观"
     reopened = await act(client, current, "reopen")
+    assert reopened["rejection_reason"] == current["rejection_reason"]
     again = await act(client, reopened, "submit")
     assert again["edition_id"] != edition_id and again["status"] == "pending"
 
@@ -219,5 +230,95 @@ async def test_cancel_keeps_an_unknown_dispatch_reserved(client, scenario, monke
     assert pending["active"]["status"] == "outcome_unknown"
     cancelled = await act(client, pending, "cancel")
     assert cancelled["active"] == pending["active"]
+    checked = await act(client, cancelled, "refresh")
+    assert checked["active"] == pending["active"]
     await act(client, cancelled, "start_whitebox", expected=409)
+    await act(client, checked, "abandon_unknown", resolution_reason=" ", expected=422)
+    resolved = await act(client, checked, "abandon_unknown", resolution_reason="服务商客服确认未创建该任务。")
+    assert resolved["active"] is None
+    assert resolved["last_unknown_resolution"]["operator_id"] == scenario.author
+    assert resolved["last_unknown_resolution"]["reason"] == "服务商客服确认未创建该任务。"
+    assert (await patch(client, resolved, whitebox_prompt="调整手势"))["whitebox_prompt"] == "调整手势"
+    start.assert_awaited_once()
+
+
+async def test_partial_dialogue_matches_require_auditable_override_on_submission(client, scenario, monkeypatch):
+    draft, session = await setup(client, scenario, monkeypatch)
+    original, whitebox, spoken, silent = [await asset(scenario, session, "video/mp4") for _ in range(4)]
+    monkeypatch.setattr(media, "start_whitebox", AsyncMock(
+        return_value={"job_id": "wan", "status": "completed", "asset_id": whitebox}))
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
+    monkeypatch.setattr(media, "start_sample", AsyncMock(side_effect=[
+        {"job_id": "h3-one", "status": "completed", "asset_id": spoken},
+        {"job_id": "h3-two", "status": "completed", "asset_id": silent},
+    ]))
+    monkeypatch.setattr(media, "transcribe", AsyncMock(side_effect=[
+        {"status": "completed", "text": "欢迎品偿。"},
+        {"status": "completed", "text": "。"},
+    ]))
+    draft = await patch(client, draft, source_asset_id=original, scene="story")
+    draft = await act(client, draft, "start_whitebox")
+    draft = await act(client, draft, "review_whitebox", approved=True)
+    plans = [
+        {"id": "one", "idea": "新口味", "prompt": "Actor says <d>[Chinese] 欢迎品尝。</d>",
+         "mapping": {"carried": "托盘"}, "spoken_lines": [{"speaker": "hero", "text": "欢迎品尝。"}]},
+        {"id": "two", "idea": "老招牌", "prompt": "Silent take.", "mapping": {"carried": "灯笼"}, "no_speech": True},
+    ]
+    mismatch = await client.patch(f"{BASE}/{draft['id']}", json={
+        "revision": draft["revision"], "sample_plans": [{**plans[0], "prompt": "No tags."}],
+    })
+    assert mismatch.status_code == 422
+    assert mismatch.json()["detail"]["code"] == "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH"
+    draft = await patch(client, draft, rules=RULES, sample_plans=plans)
+
+    for sample_id, reason in (("one", "人工试听确认同音字误识。"), ("two", "确认只有环境声。")):
+        draft = await act(client, draft, "start_sample", sample_id=sample_id)
+        await act(client, draft, "review_sample", sample_id=sample_id, approved=True,
+                  override_reason=reason, expected=409)
+        draft = await act(client, draft, "transcribe_sample", sample_id=sample_id)
+        before = next(sample for sample in draft["samples"] if sample["sample_id"] == sample_id)
+        assert before["dialogue_matches"] is False
+        await act(client, draft, "review_sample", sample_id=sample_id, approved=True,
+                  override_reason="  ", expected=409)
+        draft = await act(client, draft, "review_sample", sample_id=sample_id, approved=True, override_reason=reason)
+        after = next(sample for sample in draft["samples"] if sample["sample_id"] == sample_id)
+        assert after["dialogue_override"]["operator_id"] == scenario.author
+        assert after["dialogue_override"]["reason"] == reason
+        assert datetime.fromisoformat(after["dialogue_override"]["created_at"]).tzinfo
+
+    pending = await act(client, draft, "submit")
+    review = await client.get(f"/api/media-templates/admin/{pending['edition_id']}", headers={"X-Test-User": scenario.admin})
+    assert review.status_code == 200, review.text
+    audits = review.json()["workshop_sample_reviews"]
+    assert [(row["expected_dialogue"], row["transcript"]) for row in audits] == [
+        ("欢迎品尝。", "欢迎品偿。"), ("", "。"),
+    ]
+    assert audits[0]["dialogue_override"]["reason"] == "人工试听确认同音字误识。"
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, pending["edition_id"])
+        pinned = await media_templates.pin(db, edition, "video")
+    assert all("workshop_review" not in sample for sample in pinned["motion_spec"]["samples"])
+
+
+async def test_an_accepted_hero_image_cannot_be_abandoned_as_an_unaccepted_video(client, scenario, monkeypatch):
+    draft, session = await setup(client, scenario, monkeypatch)
+    source = await asset(scenario, session, "video/mp4")
+    whitebox = await asset(scenario, session, "video/mp4")
+    monkeypatch.setattr(media, "start_whitebox", AsyncMock(
+        return_value={"job_id": "wan", "status": "completed", "asset_id": whitebox}))
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
+    start = AsyncMock(side_effect=LightError(
+        "MOTION_WORKSHOP_UNKNOWN_OUTCOME", "主角图已受理。", accepted_hero={"task_id": "original-hero-task"}))
+    monkeypatch.setattr(media, "start_sample", start)
+    draft = await patch(client, draft, source_asset_id=source)
+    draft = await act(client, draft, "start_whitebox")
+    draft = await act(client, draft, "review_whitebox", approved=True)
+    draft = await patch(client, draft, rules=RULES, sample_plans=[
+        {"id": "take", "idea": "夜市灯笼", "prompt": "Silent take.", "mapping": {"carried": "灯笼"}, "no_speech": True},
+    ])
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    assert draft["active"]["accepted_hero"]
+    assert "original-hero-task" not in str(draft)
+    await act(client, draft, "abandon_unknown", resolution_reason="没有视频任务。", expected=409)
+    assert (await act(client, draft, "refresh"))["active"] == draft["active"]
     start.assert_awaited_once()

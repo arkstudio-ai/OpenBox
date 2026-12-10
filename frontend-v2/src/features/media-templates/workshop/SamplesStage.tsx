@@ -3,6 +3,7 @@ import { useState, type FormEvent } from "react"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, primary, useMediaText } from "../shared"
 import {
+  DialogueOverrideDetails,
   FileUploadField,
   JobStatus,
   label,
@@ -175,18 +176,22 @@ function SampleEditor({
 function SampleReview({
   sample,
   enabled,
-  sampleId,
+  plan,
   run,
 }: {
   sample?: Sample
   enabled: boolean
-  sampleId: string
+  plan: SamplePlan
   run: (action: Action) => void
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
   const approveLabel = tx("approve")
   const [watched, setWatched] = useState(false)
+  const [reason, setReason] = useState("")
+  const sampleId = plan.id
+  const mismatch = sample?.dialogue_matches === false
+  const canOverride = mismatch && sample.status === "completed" && !sample.transcription_error
 
   return (
     <div className="grid gap-3">
@@ -202,8 +207,27 @@ function SampleReview({
       {sample?.dialogue_matches != null && (
         <div className="border-hair rounded-lg border p-3 text-sm">
           <p className="font-medium">{t(sample.dialogue_matches ? "dialogueMatches" : "dialogueMismatch")}</p>
-          {sample.transcript && <p className="text-n700 mt-1 whitespace-pre-wrap">{sample.transcript}</p>}
+          {mismatch ? (
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+              <div className="min-w-0">
+                <p className="text-n600">{t("expectedDialogue")}</p>
+                <p className="break-words whitespace-pre-wrap">
+                  {plan.no_speech ? t("sampleSilent") : plan.spoken_lines.map(({ text }) => text).join("\n")}
+                </p>
+              </div>
+              <div className="min-w-0">
+                <p className="text-n600">{t("actualTranscript")}</p>
+                <p className="break-words whitespace-pre-wrap">{sample.transcript || t("emptyTranscript")}</p>
+              </div>
+            </div>
+          ) : (
+            sample.transcript && <p className="text-n700 mt-1 whitespace-pre-wrap">{sample.transcript}</p>
+          )}
         </div>
+      )}
+      {sample?.dialogue_override && <DialogueOverrideDetails override={sample.dialogue_override} />}
+      {canOverride && enabled && !sample.approved && (
+        <TextField name={t("overrideReason")} value={reason} onChange={setReason} rows={2} maxLength={1000} />
       )}
       {sample?.media_url && (
         <label className="flex items-center gap-2 text-sm">
@@ -246,10 +270,22 @@ function SampleReview({
             <button
               type="button"
               className={button}
-              disabled={!enabled || sample.approved || !watched || sample.dialogue_matches !== true}
-              onClick={() => run({ action: "review_sample", sample_id: sampleId, approved: true })}
+              disabled={
+                !enabled ||
+                sample.approved ||
+                !watched ||
+                (sample.dialogue_matches !== true && !(canOverride && reason.trim()))
+              }
+              onClick={() =>
+                run({
+                  action: "review_sample",
+                  sample_id: sampleId,
+                  approved: true,
+                  ...(canOverride ? { override_reason: reason.trim() } : {}),
+                })
+              }
             >
-              {approveLabel}
+              {canOverride ? t("approveOverride") : approveLabel}
             </button>
           </>
         )}
@@ -312,7 +348,7 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
               <SampleReview
                 key={sample?.job_id ?? plan.id}
                 sample={sample}
-                sampleId={plan.id}
+                plan={plan}
                 run={run}
                 enabled={editing && !changed}
               />

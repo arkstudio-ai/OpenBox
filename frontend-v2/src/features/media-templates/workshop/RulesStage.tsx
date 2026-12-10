@@ -2,7 +2,7 @@ import { useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
 import { useCategories } from "../api"
 import { button, field, primary } from "../shared"
-import { label, panel, SectionHeading, TextField, type StageProps } from "./fields"
+import { ConfirmArtifactClear, label, panel, SectionHeading, TextField, type StageProps } from "./fields"
 import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
 
 const emptyRules: Rules = {
@@ -197,47 +197,68 @@ function DirectionEditor({ value, change, industry }: RowsEditorProps<Direction>
 
 const imageRoles = ["hero_image", "product_image"] as const
 
+function normalizedRules(rules: Rules, hints: Direction[]) {
+  return {
+    action: rules.action.trim(),
+    core: rules.core.trim(),
+    scope: rules.scope.trim(),
+    needs: rules.needs,
+    directions: rules.directions.map(({ name, example }) => ({ name: name.trim(), example: example.trim() })),
+    industry_hints: Object.fromEntries(
+      hints
+        .map(({ name, example }) => [name.trim(), example.trim()])
+        .sort(([left], [right]) => left.localeCompare(right)),
+    ),
+    speech: rules.speech.map(({ from_sec, to_sec, speaker, chars }) => ({
+      from_sec,
+      to_sec,
+      speaker: speaker.trim(),
+      ...(chars ? { chars } : {}),
+    })),
+    skeleton: rules.skeleton.map(({ key, fact, physical, max_chars }) => ({
+      key: key.trim(),
+      fact: fact.trim(),
+      ...(physical?.trim() ? { physical: physical.trim() } : {}),
+      ...(key.trim() === "speech" && max_chars ? { max_chars } : {}),
+    })),
+  }
+}
+
+function ruleHints(rules?: Rules | null) {
+  return Object.entries(rules?.industry_hints ?? {}).map(([name, example]) => ({ name, example }))
+}
+
 export function RulesStage({ draft, busy, save, run }: StageProps) {
   const t = useWorkshopText()
   const categories = useCategories()
   const industries = categories.data?.industries ?? []
   const [rules, setRules] = useState(draft.rules ?? emptyRules)
-  const [hints, setHints] = useState(() =>
-    Object.entries(draft.rules?.industry_hints ?? {}).map(([name, example]) => ({ name, example })),
-  )
+  const [hints, setHints] = useState(() => ruleHints(draft.rules))
   const [showDetails, setShowDetails] = useState(false)
+  const [pending, setPending] = useState<{ rules: Rules } | "redraft" | null>(null)
   const editing = draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true
+  const hasSamples = draft.samples.some((sample) => sample.asset_id)
+  const prepared = normalizedRules(rules, hints)
+  const changed =
+    !draft.rules ||
+    JSON.stringify(prepared) !== JSON.stringify(normalizedRules(draft.rules, ruleHints(draft.rules)))
   const change = (patch: Partial<Rules>) => setRules((current) => ({ ...current, ...patch }))
   const updateRules = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!editing) return
-    void save({
-      rules: {
-        ...rules,
-        action: rules.action.trim(),
-        core: rules.core.trim(),
-        scope: rules.scope.trim(),
-        industry_hints: Object.fromEntries(hints.map(({ name, example }) => [name.trim(), example.trim()])),
-        skeleton: rules.skeleton.map(({ key, fact, physical, max_chars }) => ({
-          key: key.trim(),
-          fact: fact.trim(),
-          ...(physical?.trim() ? { physical: physical.trim() } : {}),
-          ...(key === "speech" && max_chars ? { max_chars } : {}),
-        })),
-      },
-    })
+    if (!editing || !changed) return
+    if (hasSamples) setPending({ rules: prepared })
+    else void save({ rules: prepared })
+  }
+  const redraft = () => {
+    if (hasSamples) setPending("redraft")
+    else run({ action: "draft_rules" })
   }
 
   return (
     <section className={panel}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <SectionHeading>{t("steps.rules")}</SectionHeading>
-        <button
-          type="button"
-          className={button}
-          disabled={!editing}
-          onClick={() => run({ action: "draft_rules" })}
-        >
+        <button type="button" className={button} disabled={!editing} onClick={redraft}>
           {t(draft.rules ? "redraftRules" : "draftRules")}
         </button>
       </div>
@@ -318,6 +339,16 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
           {t("saveRules")}
         </button>
       </form>
+      <ConfirmArtifactClear
+        notice={pending ? t("clearRuleArtifacts") : null}
+        cancel={() => setPending(null)}
+        confirm={() => {
+          setPending(null)
+          if (!editing || !pending) return
+          if (pending === "redraft") run({ action: "draft_rules" })
+          else void save(pending)
+        }}
+      />
     </section>
   )
 }

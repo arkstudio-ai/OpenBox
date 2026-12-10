@@ -91,6 +91,8 @@
   "MOTION_WORKSHOP_TRANSCRIPTION": "{{detail}}",
   "MOTION_WORKSHOP_RULE_DRAFT": "{{detail}}",
   "workshopDetails": {
+    "已确认服务商未受理，草稿已解锁。": "The provider confirmed non-acceptance. The draft is unlocked.",
+    "主角图原作业已受理，请先查询原作业。": "The original protagonist image job was accepted. Check it before continuing.",
     "主角图作业已受理，请先查询原作业。": "The provider accepted the character image. Check the original task with the provider.",
     "原任务记录已变化，请先检查进度。": "The original job record has changed. Check its progress first.",
     "已找到原任务记录，请继续检查进度。": "The original job was found. Continue checking its progress.",

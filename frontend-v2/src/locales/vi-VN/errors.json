@@ -91,6 +91,8 @@
   "MOTION_WORKSHOP_TRANSCRIPTION": "{{detail}}",
   "MOTION_WORKSHOP_RULE_DRAFT": "{{detail}}",
   "workshopDetails": {
+    "已确认服务商未受理，草稿已解锁。": "Nhà cung cấp xác nhận chưa tiếp nhận. Bản nháp đã được mở khóa.",
+    "主角图原作业已受理，请先查询原作业。": "Tác vụ ảnh nhân vật chính ban đầu đã được tiếp nhận. Hãy kiểm tra trước khi tiếp tục.",
     "主角图作业已受理，请先查询原作业。": "Nhà cung cấp đã tiếp nhận yêu cầu tạo ảnh nhân vật. Hãy kiểm tra tác vụ ban đầu với nhà cung cấp.",
     "原任务记录已变化，请先检查进度。": "Hồ sơ tác vụ gốc đã thay đổi. Hãy kiểm tra tiến độ trước.",
     "已找到原任务记录，请继续检查进度。": "Đã tìm thấy tác vụ gốc. Hãy tiếp tục kiểm tra tiến độ.",

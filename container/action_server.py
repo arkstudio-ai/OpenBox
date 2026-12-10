@@ -1842,6 +1842,31 @@ _SKILL_CLONE_TIMEOUT = 60
 _SKILL_INSTALL_SCRIPT_TIMEOUT = 120
 _SKILL_UNRAR_TIMEOUT = 30
 
+#: One lock per skill directory name. Both install routes hold it from the
+#: clone or extraction through the swap, install.sh and the read-back, so a
+#: retry or a double click waits for the install already running instead of
+#: replacing the directory it is still writing or setting up.
+_skill_install_locks: dict[str, asyncio.Lock] = {}
+
+
+def _skill_install_lock(skill_name: str) -> asyncio.Lock:
+    return _skill_install_locks.setdefault(skill_name, asyncio.Lock())
+
+
+def _skill_staging(skill_name: str) -> Path:
+    """A new staging directory beside the skill's install directory.
+
+    The caller holds the skill's install lock, so an older staging directory of
+    this name was left by an Action Server that stopped mid-install, and goes.
+    (/skills/create stages under the same names but never awaits while one
+    exists.)
+    """
+    leftover = _re.compile(rf"\.{_re.escape(skill_name)}\.[0-9a-f]{{12}}\.incoming")
+    for entry in SKILLS_DIR.iterdir():
+        if leftover.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+    return SKILLS_DIR / f".{skill_name}.{secrets.token_hex(6)}.incoming"
+
 
 async def _run_skill_install_script(target: Path) -> str:
     """Run a skill's install.sh, returning its combined output.
@@ -2670,12 +2695,51 @@ async def export_skill_archive(name: str):
     }
 
 
+async def _clone_skill(url: str, skill_name: str, target: Path) -> None:
+    """Clone ``url`` and swap it in as ``target``; the caller holds the skill's install lock.
+
+    The clone goes to a staging directory and replaces the installed copy only
+    once it is whole. Removing the old copy up front meant a failed clone left
+    the user with neither the new skill nor the one they already had.
+    """
+    staging = _skill_staging(skill_name)
+    try:
+        returncode, _, stderr = await _run_bounded(
+            [
+                "git",
+                # ext:: hands the URL to a shell; no skill install needs it.
+                "-c", "protocol.ext.allow=never",
+                "-c", "protocol.file.allow=never",
+                "clone", "--depth=1", "--", url, str(staging),
+            ],
+            timeout=_SKILL_CLONE_TIMEOUT,
+        )
+        if returncode != 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"git clone failed: {stderr.strip()}",
+            )
+        # Remove .git directory to save space
+        git_dir = staging / ".git"
+        if git_dir.exists():
+            shutil.rmtree(git_dir)
+        if not _find_skill_mds(staging):
+            raise HTTPException(status_code=400, detail="No SKILL.md found after install")
+        _require_catalogue_names(staging, skill_name)
+        if target.exists():
+            shutil.rmtree(target)
+        staging.replace(target)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="git clone timed out")
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
 @app.post("/skills/install")
 async def install_skill(req: InstallSkillRequest):
     """Install a skill from URL (git clone) or from pasted content."""
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
-
-    install_log = ""
 
     if req.url:
         url = _validate_skill_url(req.url)
@@ -2688,51 +2752,6 @@ async def install_skill(req: InstallSkillRequest):
                 url_path = url_path[:-4]
             skill_name = url_path.split("/")[-1] or "unnamed-skill"
         skill_name = _safe_skill_name(skill_name)
-        target = SKILLS_DIR / skill_name
-        # Clone into a staging directory and swap it in only once it is whole.
-        # Removing the old copy up front meant a failed clone left the user with
-        # neither the new skill nor the one they already had.
-        staging = SKILLS_DIR / f".{skill_name}.incoming"
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        try:
-            returncode, _, stderr = await _run_bounded(
-                [
-                    "git",
-                    # ext:: hands the URL to a shell; no skill install needs it.
-                    "-c", "protocol.ext.allow=never",
-                    "-c", "protocol.file.allow=never",
-                    "clone", "--depth=1", "--", url, str(staging),
-                ],
-                timeout=_SKILL_CLONE_TIMEOUT,
-            )
-            if returncode != 0:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"git clone failed: {stderr.strip()}",
-                )
-            # Remove .git directory to save space
-            git_dir = staging / ".git"
-            if git_dir.exists():
-                shutil.rmtree(git_dir)
-            if not _find_skill_mds(staging):
-                shutil.rmtree(staging, ignore_errors=True)
-                raise HTTPException(status_code=400, detail="No SKILL.md found after install")
-            _require_catalogue_names(staging, skill_name)
-            if target.exists():
-                shutil.rmtree(target)
-            staging.replace(target)
-        except asyncio.TimeoutError:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise HTTPException(status_code=504, detail="git clone timed out")
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
-        # A cloned skill pack gets the same dependency setup an uploaded archive
-        # does; running install.sh on only one of the two install routes made
-        # the same skill work as a zip and fail from git.
-        install_log = await _run_skill_install_script(target)
     elif req.content:
         meta = _parse_skill_frontmatter(req.content)
         skill_name = _safe_skill_name(req.name or meta.get("name") or "unnamed-skill")
@@ -2741,25 +2760,35 @@ async def install_skill(req: InstallSkillRequest):
                 status_code=400,
                 detail="A Skill name must be one line without '/' or '\\'",
             )
-        target = SKILLS_DIR / skill_name
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "SKILL.md").write_text(req.content, encoding="utf-8")
     else:
         raise HTTPException(status_code=400, detail="Provide either 'url' or 'content'")
 
-    # Create name-based symlinks so skill paths work from /workspace/
-    _ensure_skill_symlinks()
+    target = SKILLS_DIR / skill_name
+    install_log = ""
+    async with _skill_install_lock(skill_name):
+        if req.url:
+            await _clone_skill(url, skill_name, target)
+            # A cloned skill pack gets the same dependency setup an uploaded archive
+            # does; running install.sh on only one of the two install routes made
+            # the same skill work as a zip and fail from git.
+            install_log = await _run_skill_install_script(target)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "SKILL.md").write_text(req.content, encoding="utf-8")
 
-    # Read back and return the installed skill(s)
-    skill_mds = _find_skill_mds(target)
-    if not skill_mds:
-        raise HTTPException(status_code=400, detail="No SKILL.md found after install")
-    # Return the first skill found (most repos have one)
-    skill_md = skill_mds[0]
-    content = skill_md.read_text(encoding="utf-8", errors="replace")
-    meta = _parse_skill_frontmatter(content)
-    skill_data_dir = skill_md.parent
-    files = _skill_files(skill_data_dir)
+        # Create name-based symlinks so skill paths work from /workspace/
+        _ensure_skill_symlinks()
+
+        # Read back and return the installed skill(s)
+        skill_mds = _find_skill_mds(target)
+        if not skill_mds:
+            raise HTTPException(status_code=400, detail="No SKILL.md found after install")
+        # Return the first skill found (most repos have one)
+        skill_md = skill_mds[0]
+        content = skill_md.read_text(encoding="utf-8", errors="replace")
+        meta = _parse_skill_frontmatter(content)
+        skill_data_dir = skill_md.parent
+        files = _skill_files(skill_data_dir)
     return {
         "name": meta.get("name") or skill_name,
         "description": meta.get("description", ""),
@@ -2779,9 +2808,6 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
     Extracts the archive, validates it contains SKILL.md in a standard layout,
     and installs to /data/skills/{name}/.
     """
-    import zipfile
-    import tarfile
-
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
 
     filename = file.filename or "archive"
@@ -2813,11 +2839,16 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
     # Both the explicit name and the uploaded filename are caller-controlled and
     # end up joined onto SKILLS_DIR, where the existing copy is rmtree'd.
     skill_name = _safe_skill_name(skill_name)
+    async with _skill_install_lock(skill_name):
+        return await _install_skill_archive(skill_name, archive_type, content_bytes)
 
-    # Extract to temp dir first for validation
-    tmp_dir = Path(f"/tmp/skill_upload_{skill_name}_{os.getpid()}")
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir)
+
+async def _install_skill_archive(skill_name: str, archive_type: str, content_bytes: bytes) -> dict:
+    """Unpack, check and install an uploaded archive; the caller holds the skill's install lock."""
+    import tarfile
+
+    # Extract to a temp dir of this upload first for validation
+    tmp_dir = Path(f"/tmp/skill_upload_{skill_name}_{secrets.token_hex(6)}")
     tmp_dir.mkdir(parents=True)
 
     try:
@@ -2886,9 +2917,7 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
         # beside the target first so a failed move cannot leave the user with
         # the old skill deleted and nothing in its place.
         target = SKILLS_DIR / skill_name
-        staging = SKILLS_DIR / f".{skill_name}.incoming"
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+        staging = _skill_staging(skill_name)
         shutil.move(str(extract_root), str(staging))
         if target.exists():
             shutil.rmtree(target)

@@ -498,6 +498,71 @@ async def test_a_clone_past_its_timeout_is_killed_with_its_children(server, tmp_
     assert not list(server["_test_skills_dir"].iterdir())
 
 
+def _stub_slow_clone(tmp_path, monkeypatch, log: Path, version: str) -> None:
+    """A clone that takes 0.5 s and brings an install.sh taking 0.5 s; both note themselves in ``log``."""
+    _stub_git(tmp_path, monkeypatch, (
+        f"echo clone >> {log}\n"
+        'if [ -e "$dest" ]; then echo "fatal: destination path already exists" >&2; exit 128; fi\n'
+        'mkdir -p "$dest/.git" && sleep 0.5\n'
+        "printf -- '---\\nname: dup\\ndescription: d\\n---\\nbody\\n' > \"$dest/SKILL.md\" || exit 128\n"
+        f"echo {version} > \"$dest/version.txt\" || exit 128\n"
+        f"printf 'echo install >> {log}\\nsleep 0.5\\ncat version.txt\\n' > \"$dest/install.sh\"\n"
+    ))
+
+
+@pytest.mark.asyncio
+async def test_a_second_install_of_a_skill_waits_for_the_first(server, tmp_path, monkeypatch):
+    """Both clones used one staging directory, so a retry or a double click broke an install (review 8, E2)."""
+    import asyncio
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    request = server["InstallSkillRequest"](url="https://example.invalid/dup.git")
+
+    async def again():
+        await asyncio.sleep(0.2)  # while the first clone runs
+        return await server["install_skill"](request)
+
+    first, second = await asyncio.wait_for(asyncio.gather(server["install_skill"](request), again()), timeout=20)
+
+    assert first["name"] == second["name"] == "dup"
+    assert "cloned" in first["install_log"] and "cloned" in second["install_log"]
+    # The second clone started only after the first install.sh had finished.
+    assert log.read_text().split() == ["clone", "install", "clone", "install"]
+    assert [path.name for path in server["_test_skills_dir"].iterdir()] == ["dup"]
+
+
+@pytest.mark.asyncio
+async def test_an_upload_waits_for_a_git_install_of_the_same_skill(server, tmp_path, monkeypatch):
+    """The upload replaced the directory the clone was writing, and the clone failed (review 8, E2)."""
+    import asyncio
+
+    from fastapi import UploadFile
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    blob = _zip({"dup/SKILL.md": "---\nname: dup\ndescription: d\n---\nbody\n",
+                 "dup/version.txt": "uploaded\n",
+                 "dup/install.sh": f"echo install >> {log}\nsleep 0.5\ncat version.txt\n"})
+    skills = server["_test_skills_dir"]
+    stale = skills / ".dup.0123456789ab.incoming"  # left by an Action Server that died mid-install
+    stale.mkdir()
+
+    async def upload():
+        await asyncio.sleep(0.2)  # while the clone runs
+        return await server["upload_skill_archive"](
+            file=UploadFile(io.BytesIO(blob), filename="dup.zip"), name="dup")
+
+    cloned, uploaded = await asyncio.wait_for(asyncio.gather(
+        server["install_skill"](server["InstallSkillRequest"](url="https://example.invalid/dup.git")),
+        upload()), timeout=20)
+
+    assert "cloned" in cloned["install_log"] and "uploaded" in uploaded["install_log"]
+    assert log.read_text().split() == ["clone", "install", "install"]
+    assert (skills / "dup" / "version.txt").read_text() == "uploaded\n"
+    assert [path.name for path in skills.iterdir()] == ["dup"]
+
+
 def _running(pid: int) -> bool:
     try:
         os.kill(pid, 0)

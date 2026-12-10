@@ -593,7 +593,8 @@ async def test_a_tool_call_that_never_answers_ends_at_the_server_deadline(server
     from contextlib import asynccontextmanager
 
     manager = server["ContainerMcpManager"]()
-    manager.add_server("stuck", {"type": "remote", "url": "http://mcp.invalid", "timeout": 0.2})
+    manager.CALL_DEADLINE = 0.4
+    manager.add_server("stuck", {"type": "remote", "url": "http://mcp.invalid"})
     manager._servers["stuck"] = {"status": "connected", "error": None}
     closed = []
 
@@ -619,10 +620,38 @@ async def test_a_tool_call_that_never_answers_ends_at_the_server_deadline(server
     assert closed == ["stuck"]
 
 
+@pytest.mark.asyncio
+async def test_a_slow_tool_call_is_not_cut_off_by_the_servers_initialize_timeout(server):
+    """The call ended at twice the server's timeout, which bounds only initialize() (review 8, E3)."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    manager = server["ContainerMcpManager"]()
+    manager.add_server("slow", {"type": "stdio", "command": "slow-mcp", "timeout": 0.2})
+    manager._servers["slow"] = {"status": "connected", "error": None}
+
+    class Slow:
+        async def call_tool(self, name, arguments):
+            await asyncio.sleep(0.6)
+            return SimpleNamespace(content=[SimpleNamespace(text="done")], isError=False)
+
+    @asynccontextmanager
+    async def session(name):
+        yield Slow()
+
+    manager._session = session
+    server["mcp_manager"] = manager
+    result = await asyncio.wait_for(
+        server["call_mcp_tool"]("slow", "search", server["CallMcpToolRequest"]()), timeout=5)
+
+    assert result == {"content": [{"type": "text", "text": "done"}], "isError": False}
+
+
 def test_the_desktop_call_deadline_ends_before_the_backend_budget(server):
     from sandbox.client import MCP_CALL_TIMEOUT_SECONDS
 
-    assert server["ContainerMcpManager"].CALL_DEADLINE_CEILING < MCP_CALL_TIMEOUT_SECONDS
+    assert server["ContainerMcpManager"].CALL_DEADLINE < MCP_CALL_TIMEOUT_SECONDS
 
 
 # --- MCP SDK field-name compatibility -----------------------------------------

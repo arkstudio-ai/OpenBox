@@ -3295,13 +3295,15 @@ class ContainerMcpManager:
     stateless httpx and has no task-group constraint.
     """
 
-    #: Seconds allowed for initialize() before a server is declared unreachable.
-    #: A stdio server that never speaks used to hang the request forever.
+    #: Seconds allowed for initialize() before a server is declared unreachable,
+    #: unless its config sets ``timeout``. A stdio server that never speaks used
+    #: to hang the request forever.
     DEFAULT_TIMEOUT = 60
-    #: Ceiling for one tool call, session setup included. The backend gives the
-    #: call MCP_CALL_TIMEOUT_SECONDS (180 s, sandbox/client.py); ending first
-    #: here lets the caller read which server was too slow.
-    CALL_DEADLINE_CEILING = 150
+    #: Seconds allowed for one tool call, session setup included, whatever the
+    #: server's ``timeout``. The backend gives the call MCP_CALL_TIMEOUT_SECONDS
+    #: (180 s, sandbox/client.py); ending first here lets the caller read which
+    #: server was too slow.
+    CALL_DEADLINE = 150
 
     def __init__(self):
         self._servers: dict[str, dict] = {}  # name -> {"status", "error"}
@@ -3626,13 +3628,13 @@ class ContainerMcpManager:
     async def call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
         """Call a tool on a connected MCP server.
 
-        Session setup is held to the server's timeout by ``_session``; the call
-        gets what remains of twice that. Without a bound, a server that never
-        answered kept its session (a stdio child) open after the backend gave up.
+        The call, session setup included, ends at CALL_DEADLINE; within it,
+        ``_session`` holds initialize() to the server's timeout. Without a
+        bound, a server that never answered kept its session (a stdio child)
+        open after the backend gave up.
         """
         self._require_connected(server_name)
-        deadline = min(2 * self._timeout(self._server_config(server_name)), self.CALL_DEADLINE_CEILING)
-        return await asyncio.wait_for(self._call_tool(server_name, tool_name, arguments), timeout=deadline)
+        return await asyncio.wait_for(self._call_tool(server_name, tool_name, arguments), timeout=self.CALL_DEADLINE)
 
     async def _call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
         async with self._session(server_name) as session:
@@ -3959,7 +3961,7 @@ async def call_mcp_tool(server_name: str, tool_name: str, req: CallMcpToolReques
         if isinstance(e, (asyncio.TimeoutError, _httpx.TimeoutException)):
             text = (
                 f"MCP tool '{tool_name}' on server '{server_name}' timed out. "
-                f"The server did not answer within its configured timeout. "
+                f"The server did not answer in time. "
                 f"Try a narrower request, or a tool that returns less."
             )
         elif isinstance(e, _httpx.HTTPError):

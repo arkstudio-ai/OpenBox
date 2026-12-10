@@ -49,13 +49,18 @@ async def _plan(statement, parameters) -> str:
 
 
 async def test_the_run_end_video_check_searches_the_session_index():
-    from notifications.events import video_delivery_pending
+    from notifications.events import task_finished
 
+    session = SimpleNamespace(id="session-1", parent_id=None, kind="normal", light_entry=None,
+                              workspace_id="workspace-1", title="session")
+    ticket = SimpleNamespace(run_id="run-1", generation=1, session_id="session-1", user_id="user-1")
     with _sent("SELECT") as sent:
         async with get_db_session() as db:
-            assert await video_delivery_pending(db, SimpleNamespace(id="session-1")) is False
+            await task_finished(db, session, ticket)
+    # One read asks for the watching Task and the video job in flight together.
     [(statement, parameters)] = [item for item in sent if "video_jobs" in item[0]]
-    assert "INDEX ix_video_jobs_session_status (session_id=?)" in await _plan(statement, parameters)
+    assert "SEARCH video_jobs USING INDEX ix_video_jobs_session_status (session_id=?)" in await _plan(
+        statement, parameters)
 
 
 async def test_the_memory_index_lag_searches_the_scope_index():

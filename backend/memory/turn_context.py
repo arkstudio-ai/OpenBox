@@ -13,7 +13,10 @@ itself, in the same order and with the same arguments:
   "unavailable" status the model must tell the user about); the legacy path
   gets a recall block with the same notice and keeps its history
   (``memory.orchestrator.LEGACY_UNAVAILABLE``). The turn's later steps get the
-  same disclosure without running the recall again. A turn with nothing to recall
+  same disclosure without running the recall on every step: it runs again at
+  most ``RECALL_RETRIES`` times, each ``RECALL_RETRY_AFTER`` seconds after the
+  last failure, so a passing failure does not cut the history for the rest of
+  a long tool turn. A turn with nothing to recall
   (``memory.recall_ahead.nothing_to_recall``) is not a failure and says nothing.
 - ``MemoryContribution``: the recall block on the newest user message (never
   saved, never shown to compaction), the account settings in the system
@@ -27,6 +30,7 @@ had there.
 from __future__ import annotations
 
 from dataclasses import replace
+from time import monotonic
 
 from agent.extensions import CONTEXT_FAILURE_STATUS, FULL_HISTORY, ReadScope, TransientText
 from core.log import create_logger
@@ -36,6 +40,13 @@ _loop_log = create_logger("agent.loop")
 
 #: Read policies under which a turn reads nothing before its newest user message.
 HISTORY_CUT_POLICIES = frozenset({"current_only", "no_history", "documents_only", "uncertain"})
+
+#: A turn whose recall failed runs it again at most this many times, each at
+#: least this many seconds after the last failure. One recall (routing
+#: included) can take 3 s, so not on every step; but its fail-closed packet
+#: cuts the history, so not never.
+RECALL_RETRIES = 2
+RECALL_RETRY_AFTER = 15.0
 
 
 def recalled(text: str, references) -> TransientText:
@@ -123,19 +134,25 @@ class MemoryRecallRun:
         # instead of preceding the provider request.
         self.prefetches: dict = {}
         self.turn_contexts: dict = {}
-        #: Turns whose recall failed: their later steps get the same notice
-        #: without running the recall (routing included) again.
-        self.failed_turns: set = set()
+        #: Turns whose recall failed: turn id -> (failures, monotonic time of
+        #: the last). Their steps get the same notice; the recall runs again
+        #: only when ``_recall_due``.
+        self.failed_turns: dict = {}
         #: Earlier turns' memory tool results, re-read once in this run
         #: (memory.tool_projection, for MemoryToolProjection).
         self.earlier_turn_reads: dict = {}
 
+    def _recall_due(self, turn_id) -> bool:
+        """Whether this turn may run its recall now: first, then after each failure until the retries run out."""
+        failed = self.failed_turns.get(turn_id)
+        return failed is None or (failed[0] <= RECALL_RETRIES and monotonic() - failed[1] >= RECALL_RETRY_AFTER)
+
     def prefetch(self, turn) -> None:
-        """Start a turn's recall as soon as its user message is known, once per turn."""
+        """Start a turn's recall as soon as its user message is known: once, and again when a failed one is due."""
         standard, assistant_scope = _flags(turn)
         user_message = turn.user_message
         if (not (standard or assistant_scope) or user_message.id in self.turn_contexts
-                or user_message.id in self.prefetches or user_message.id in self.failed_turns):
+                or user_message.id in self.prefetches or not self._recall_due(user_message.id)):
             return
         from memory import recall_ahead
         # Captured now: the step model is resolved later in the step.
@@ -177,7 +194,7 @@ class MemoryRecallRun:
         if recall_ahead.nothing_to_recall(_visible_text(last_user), turn.user_id, memory_config):
             # The contribution its failed recall gave: no recall, and no legacy user context.
             return contribution
-        if last_user.id in self.failed_turns:
+        if last_user.id not in self.turn_contexts and not self._recall_due(last_user.id):
             self._fail_closed(contribution, step, assistant_memory)
             return contribution
         try:
@@ -248,7 +265,8 @@ class MemoryRecallRun:
             _loop_log.warning("Memory prefetch unavailable (%s: %s)", type(memory_exc).__name__,
                               str(memory_exc)[:200].replace("\n", " "))
             if last_user.id not in self.turn_contexts:
-                self.failed_turns.add(last_user.id)
+                failures = self.failed_turns.get(last_user.id, (0, 0.0))[0]
+                self.failed_turns[last_user.id] = (failures + 1, monotonic())
             self._fail_closed(contribution, step, assistant_memory)
         return contribution
 

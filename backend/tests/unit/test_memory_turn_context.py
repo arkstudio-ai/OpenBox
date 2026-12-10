@@ -267,7 +267,11 @@ def _semantic_bundle(turn, policy):
 
 @pytest.fixture
 def semantic_loop(loop_harness, monkeypatch):
-    """The real loop with semantic recall on and the memory packet replaced; returns (run_turn, policies)."""
+    """The real loop with semantic recall on and the memory packet replaced.
+
+    ``run_turn(text, *policies)`` runs one turn; each recall in it takes the next
+    policy ("fail" raises), and it returns the turn's last request.
+    """
     from core.config import get_config
     from session.session import create_user_message, update_session
     config = get_config()
@@ -294,8 +298,8 @@ def semantic_loop(loop_harness, monkeypatch):
         yield {"type": "finish", "reason": "stop", "usage": {}}
     monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
 
-    async def run_turn(text, policy):
-        policies.append(policy)
+    async def run_turn(text, *step_policies):
+        policies.extend(step_policies)
         await update_session("s1", user_id="u1", title="bench", model="openai/gpt-4o")
         await create_user_message("s1", text, model="openai/gpt-4o", user_id="u1")
         assert await loop_harness.loop.run_loop("s1", user_id="u1") is not None
@@ -332,15 +336,17 @@ async def test_a_failed_read_is_disclosed_and_fails_closed(semantic_loop):
 
 
 @pytest.mark.parametrize("semantic", [False, True])
-async def test_a_failed_recall_is_not_run_again_for_the_rest_of_its_turn(monkeypatch, semantic):
+async def test_a_failed_recall_runs_again_at_most_twice_15_seconds_after_each_failure(monkeypatch, semantic):
+    """Not on every step (each recall can take 3 s), but not never: the fail-closed packet cuts the history."""
     from memory.turn_context import MemoryRecallRun
-    calls = []
+    calls, clock = [], [100.0]
 
     async def failing_recall(inputs, *, session_id, turn_id, config):
-        calls.append(turn_id)
+        calls.append((turn_id, clock[0]))
         # e.g. routing answered (a model call), then a later read failed
         raise RuntimeError("transient failure after routing")
     monkeypatch.setattr("memory.recall_ahead.recall", failing_recall)
+    monkeypatch.setattr("memory.turn_context.monotonic", lambda: clock[0])
     config = SimpleNamespace(memory=MemoryConfig(retrieval_v2=True, route_jev=True, semantic_recall=semantic))
     session = SimpleNamespace(id="s1", kind="normal", memory_policy="standard", workspace_id="ws", project_id="p")
 
@@ -351,7 +357,12 @@ async def test_a_failed_recall_is_not_run_again_for_the_rest_of_its_turn(monkeyp
                                user_id="user", run_id="run", model_id="m", session_id="s1")
     run = MemoryRecallRun("s1")
     notices = []
-    for turn in (turn_of("turn-1"),) * 4 + (turn_of("turn-2"),):
+    # (turn, seconds into the run) of each step
+    steps = [("turn-1", 0), ("turn-1", 14), ("turn-1", 15), ("turn-1", 29), ("turn-1", 30), ("turn-1", 45),
+             ("turn-1", 600), ("turn-2", 601)]
+    for message_id, at in steps:
+        clock[0] = 100.0 + at
+        turn = turn_of(message_id)
         run.prefetch(turn)
         contribution = await run.contribute(SimpleNamespace(turn=turn, ctx=SimpleNamespace(_plugin_state={}), step=1))
         contribution.render()
@@ -359,8 +370,47 @@ async def test_a_failed_recall_is_not_run_again_for_the_rest_of_its_turn(monkeyp
                        and "The memory lookup was unavailable for this reply" in str(contribution.fragment))
     run.close()
     # Every step still tells the model the lookup failed; a new turn tries again.
-    assert calls == ["turn-1", "turn-2"]
-    assert notices == [True] * 5
+    assert calls == [("turn-1", 100.0), ("turn-1", 115.0), ("turn-1", 130.0), ("turn-2", 701.0)]
+    assert notices == [True] * len(steps)
+
+
+@pytest.mark.parametrize(("paused", "restored"), [(14, False), (15, True)])
+async def test_a_tool_turn_gets_its_history_back_once_a_failed_recall_succeeds(
+        semantic_loop, loop_harness, monkeypatch, paused, restored):
+    """Step 1's recall fails and cuts the history; a step 15 s later recalls again and reads it."""
+    from pydantic import BaseModel
+    from tool.framework.tool import ToolResult, define_tool
+    await semantic_loop("CANARY_SIX 记一下", "allowed")
+    clock = [1000.0]
+    monkeypatch.setattr("memory.turn_context.monotonic", lambda: clock[0])
+
+    class PauseArgs(BaseModel):
+        seconds: int
+
+    async def pause(args, ctx):
+        clock[0] += args.seconds
+        return ToolResult(title="pause", output="ok")
+    loop_harness.tools["pause"] = define_tool("pause", description="Wait.", parameters=PauseArgs, execute=pause,
+                                              sandbox_required=False)
+    requests = []
+
+    async def provider(**kwargs):
+        requests.append(kwargs["messages"])
+        if len(requests) == 1:
+            yield {"type": "tool_call", "tool": "pause", "call_id": "pause-call", "invalid": False,
+                   "args": {"seconds": paused}}
+            yield {"type": "finish", "reason": "tool_calls", "usage": {}}
+            return
+        yield {"type": "text_delta", "text": "done"}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(loop_harness.processor, "stream_llm", provider)
+    await semantic_loop("继续", "fail", "allowed")
+    failed, later = requests
+    assert "CANARY_SIX" not in _text(failed)
+    assert "The memory lookup was unavailable for this reply" in _last_user(failed)
+    assert ("CANARY_SIX" in _text(later)) is restored
+    assert ('"read_policy":"allowed"' in _last_user(later)) is restored
+    assert ("The memory lookup was unavailable for this reply" in _last_user(later)) is not restored
 
 
 async def test_recall_rides_on_the_newest_message_and_is_never_replayed(semantic_loop):

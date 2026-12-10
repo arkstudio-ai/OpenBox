@@ -148,14 +148,13 @@ async def upsert_plan_part(
     the session is refreshed instead of duplicated. A card under review through
     a question (``review_via_question``) keeps the reviewed content.
     """
-    from agent.extensions import context_isolated
+    from assistant.plans import task_execution
     from models.message import PlanPart
     from session.session import get_messages, plan_path_for
 
     plan_file = await plan_path_for(session)
-    # A session cut off from the person's context is an assistant Task's
-    # execution: its plan is reviewed through the parent's question.
-    review_via_question = context_isolated(session)
+    # An assistant Task's execution has its plan reviewed through the parent's question.
+    review_via_question = task_execution(session)
     content = None
 
     messages = await get_messages(session_id, user_id=user_id)

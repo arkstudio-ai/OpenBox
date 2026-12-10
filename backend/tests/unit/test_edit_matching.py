@@ -272,7 +272,7 @@ def test_an_ordinary_miss_spends_a_small_part_of_the_budget():
     budget = _Counting(edit.FUZZY_MATCH_BUDGET)
     for strategy in edit.ALL_REPLACERS:
         assert list(strategy(content, old_string, budget)) == []
-    assert budget.spent == 3_654_702  # 2.3 % of FUZZY_MATCH_BUDGET
+    assert budget.spent == 3_651_756  # 2.3 % of FUZZY_MATCH_BUDGET
 
 
 @pytest.mark.parametrize("tool, args", [
@@ -319,3 +319,32 @@ def test_loosened_matches_still_replace(content, old_string):
     result = call(edit_tool, files, {"file_path": "f.py", "old_string": old_string, "new_string": "NEW"})
     assert not result.metadata.get("error"), result.output
     assert files.contents["/workspace/f.py"] == "NEW\n"
+
+
+# ─── Review 8: charge each strategy for the work it does (W1, W2) ───
+
+def _module_with_spaced_block(lines, block_lines):
+    """A module with a blank line every six lines, and a block of it that begins at a blank line in
+    the middle, copied with " = " written "  =  ": only whitespace_normalized matches it."""
+    content_lines = []
+    for i in range(lines // 6):
+        content_lines += ["", f"def function_{i}(arg):",
+                          f"    value = arg * {i}  # scale the argument by this function's factor",
+                          "    if value > 10:",
+                          f"        return compute_{i}(value, options=DEFAULT_OPTIONS, retries=3)",
+                          "    return value"]
+    start = lines // 2 - lines // 2 % 6
+    block = "\n".join(content_lines[start:start + block_lines])
+    return "\n".join(content_lines), block, block.replace(" = ", "  =  ")
+
+
+async def test_a_long_block_that_differs_only_in_spacing_is_still_replaced():
+    """W1: line_trimmed was charged each candidate block's characters, 127 M of the 160 M units in
+    0.01 s on this 1.4 MB file, and whitespace_normalized ran out of budget before the block."""
+    content, block, old_string = _module_with_spaced_block(40_000, 500)
+    files = Files({"/workspace/module.py": content})
+    result, elapsed, longest = await edit_while_ticking(
+        edit_tool, files, {"file_path": "module.py", "old_string": old_string, "new_string": "# replaced"})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/module.py"] == content.replace(block, "# replaced")
+    assert elapsed < 1.5 and longest < 0.25, (elapsed, longest)

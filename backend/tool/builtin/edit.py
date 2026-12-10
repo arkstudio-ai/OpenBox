@@ -199,16 +199,20 @@ def line_trimmed_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 2: trim each line before matching, yield original text."""
     find_lines = find.split("\n")
     content_lines = content.split("\n")
-    trimmed_find = [l.strip() for l in find_lines]
-    trimmed = [l.strip() for l in content_lines]
+    # Each distinct trimmed line as one number: comparing a block costs the same
+    # for each of its lines however long they are, and stops at the first that differs.
+    numbers: dict[str, int] = {}
+    find_numbers = [numbers.setdefault(line, len(numbers)) for line in map(str.strip, find_lines)]
+    line_numbers = [numbers.setdefault(line, len(numbers)) for line in map(str.strip, content_lines)]
     offsets = _line_offsets(content_lines)
     size = len(find_lines)
 
     # Try to find a contiguous block in content where trimmed lines match
     for i in range(len(content_lines) - size + 1):
-        if trimmed[i] == trimmed_find[0]:
-            budget.lines(offsets, i, size, per_line=JOINED_LINE_UNITS)  # A slice and a list comparison.
-            if trimmed[i:i + size] == trimmed_find:
+        if line_numbers[i] == find_numbers[0]:
+            budget.spend(CANDIDATE_UNITS + JOINED_LINE_UNITS * size)  # A slice and a list comparison.
+            if line_numbers[i:i + size] == find_numbers:
+                budget.lines(offsets, i, size, per_line=JOINED_LINE_UNITS)  # The join.
                 yield "\n".join(content_lines[i:i + size])
 
 

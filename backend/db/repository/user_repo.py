@@ -165,7 +165,10 @@ class PgUserRepo:
                 update(User).where(User.id == user_id).values(failed_login_count=0, locked_until=None)
             )
 
-    async def lock_until(self, user_id: str, until: str) -> None:
+    async def lock_until(self, user_id: str, until: datetime | str) -> None:
+        # locked_until is timestamptz on Postgres; asyncpg rejects ISO strings.
+        if isinstance(until, str):
+            until = datetime.fromisoformat(until)
         async with get_db_session() as session:
             await session.execute(
                 update(User).where(User.id == user_id).values(locked_until=until)

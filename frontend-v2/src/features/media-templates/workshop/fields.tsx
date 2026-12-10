@@ -130,6 +130,7 @@ export function FileUploadField({
   onChange,
   upload,
   disabled,
+  onFile,
 }: {
   accept: string
   name: string
@@ -137,12 +138,14 @@ export function FileUploadField({
   onChange: (id: string) => void
   upload: UploadAsset
   disabled: boolean
+  onFile?: (file: File) => void
 }) {
   const t = useWorkshopText()
   const message = useWorkshopErrorMessage()
   const latest = useRef(0)
   const [progress, setProgress] = useState<number>()
   const [failure, setFailure] = useState<unknown>()
+  const [uploaded, setUploaded] = useState<{ id: string; name: string }>()
   const change = async (file: File) => {
     const run = ++latest.current
     setProgress(0)
@@ -151,7 +154,10 @@ export function FileUploadField({
       const id = await upload(file, (value) => {
         if (latest.current === run) setProgress(value)
       })
-      if (latest.current === run) onChange(id)
+      if (latest.current === run) {
+        setUploaded({ id, name: file.name })
+        onChange(id)
+      }
     } catch (error) {
       if (latest.current === run) setFailure(error)
     } finally {
@@ -162,24 +168,42 @@ export function FileUploadField({
     <div className="grid gap-1.5">
       <label className={label}>
         {name}
-        <input
-          type="file"
-          accept={accept}
-          disabled={disabled || progress !== undefined}
-          className={field}
-          onChange={(event) => {
-            const file = event.target.files?.[0]
-            event.currentTarget.value = ""
-            if (file) void change(file)
-          }}
-        />
-      </label>
-      {progress !== undefined && (
-        <span role="status" className="text-n700 text-xs">
-          {t("uploadProgress", { percent: Math.round(progress * 100) })}
+        <span className="flex flex-wrap items-center gap-3">
+          <span
+            className={`${button} focus-within:ring-ink cursor-pointer focus-within:ring-2 ${disabled || progress !== undefined ? "opacity-50" : ""}`}
+          >
+            {t(value ? "replaceFile" : "chooseFile")}
+            <input
+              type="file"
+              aria-label={name}
+              accept={accept}
+              disabled={disabled || progress !== undefined}
+              className="sr-only"
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                event.currentTarget.value = ""
+                if (file) {
+                  onFile?.(file)
+                  void change(file)
+                }
+              }}
+            />
+          </span>
+          {progress !== undefined ? (
+            <span role="status" className="text-n700 text-sm">
+              {t("uploadProgress", { percent: Math.round(progress * 100) })}
+            </span>
+          ) : (
+            <span className={value ? "text-ink text-sm" : "text-n600 text-sm"}>
+              {value
+                ? uploaded?.id === value
+                  ? t("assetUploadedNamed", { name: uploaded.name })
+                  : t("assetSelected")
+                : t("noFileYet")}
+            </span>
+          )}
         </span>
-      )}
-      {value && <p className="text-n600 text-xs">{t("assetSelected")}</p>}
+      </label>
       {!!failure && (
         <p role="alert" className="text-dangerink text-sm">
           {message(failure)}

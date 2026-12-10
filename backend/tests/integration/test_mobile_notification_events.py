@@ -162,14 +162,23 @@ async def create_cron(session, user, *, schedule=None, notify=True, status="ok",
     return job_id, {"status": status, "run_id": run_id, "summary_text": summary}
 
 
+async def claimed(job_id):
+    """The job as a run of the timer holds it (cron.timer._claim_job)."""
+    from cron.timer import JobClaim
+    claim = JobClaim(job_id, now())
+    async with get_db_session() as db:
+        (await db.get(CronJob, job_id)).running_at = claim.running_at
+    return claim
+
+
 @pytest.mark.parametrize("summary,notify,expected", [("新的结果", True, 1), ("NO_REPLY", True, 0),
                                                      ("", True, 0), ("新的结果", False, 0)])
 async def test_cron_result_is_meaningful_enabled_and_deduplicated(task, summary, notify, expected):
     from cron.timer import TimerState, _apply_job_result
     session, user, fake = task
     job_id, result = await create_cron(session, user, notify=notify, summary=summary)
-    await _apply_job_result(TimerState(), job_id, result)
-    await _apply_job_result(TimerState(), job_id, result)
+    await _apply_job_result(TimerState(), await claimed(job_id), result)
+    await _apply_job_result(TimerState(), await claimed(job_id), result)
     await make_due_in_background(user)
     await PushWorker(fake).tick()
     assert len(fake.sent) == expected
@@ -182,12 +191,12 @@ async def test_cron_retry_is_quiet_and_only_final_failure_notifies(task):
     session, user, fake = task
     job_id, result = await create_cron(session, user, status="error", summary="")
     result["error"] = "network timeout"
-    await _apply_job_result(TimerState(), job_id, result)
+    await _apply_job_result(TimerState(), await claimed(job_id), result)
     assert await messages(user) == []
     async with get_db_session() as db:
         job = await db.get(CronJob, job_id)
         job.consecutive_errors = 3
-    await _apply_job_result(TimerState(), job_id, result)
+    await _apply_job_result(TimerState(), await claimed(job_id), result)
     await make_due_in_background(user)
     await PushWorker(fake).tick()
     assert [p[3]["type"] for p in fake.sent] == ["cron_failed"]

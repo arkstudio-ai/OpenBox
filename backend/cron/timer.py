@@ -8,6 +8,7 @@ import asyncio
 import contextvars
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
@@ -21,6 +22,20 @@ from cron import internal_tasks
 log = create_logger("cron.timer")
 # The scheduler whose claimed job the current task executes (see shutting_down).
 _running_for: contextvars.ContextVar["TimerState | None"] = contextvars.ContextVar("cron_running_for", default=None)
+
+
+@dataclass
+class JobClaim:
+    """This process's hold on a legacy job it claimed: the ``running_at`` it last wrote.
+
+    That value is the claim's token. Renewal moves it, and renewal and the
+    write-back both require it unchanged, so a process whose lease lapsed
+    while another process took the job over can neither extend nor clear the
+    new holder's lease, nor apply its result over the new run's.
+    """
+
+    job_id: str
+    running_at: datetime
 
 
 class TimerState:
@@ -97,8 +112,8 @@ async def on_timer(state: TimerState) -> None:
         # applies the shared caps, so claimed jobs can all start now.
         if due:
             for job in await _collect_runnable_jobs(state):
-                if job["id"] not in state.jobs and await _claim_job(job["id"]):
-                    start_job(state, job)
+                if job["id"] not in state.jobs and (claim := await _claim_job(job["id"])):
+                    start_job(state, job, claim)
 
     except Exception as e:
         log.error(f"on_timer error: {e}")
@@ -134,9 +149,9 @@ async def on_timer(state: TimerState) -> None:
             _schedule_tick(state, wake)
 
 
-def start_job(state: TimerState, job: dict, *, manual: bool = False) -> asyncio.Task:
+def start_job(state: TimerState, job: dict, claim: JobClaim, *, manual: bool = False) -> asyncio.Task:
     """Run a job this process has claimed as a tracked background task."""
-    task = asyncio.get_running_loop().create_task(_run_claimed(state, job, manual=manual),
+    task = asyncio.get_running_loop().create_task(_run_claimed(state, job, claim, manual=manual),
                                                   name=f"cron-job:{job['id']}")
     state.jobs[job["id"]] = task
 
@@ -154,10 +169,11 @@ def shutting_down() -> bool:
     return state is not None and state.stopping
 
 
-async def _run_claimed(state: TimerState, job: dict, *, manual: bool) -> None:
+async def _run_claimed(state: TimerState, job: dict, claim: JobClaim, *, manual: bool) -> None:
     job_id = job["id"]
     _running_for.set(state)
-    renewal = asyncio.get_running_loop().create_task(_renew_claim(job_id))
+    ended = asyncio.Event()
+    renewal = asyncio.get_running_loop().create_task(_renew_claim(claim, ended))
     start = time.time()
     try:
         if state.execute_job:
@@ -169,46 +185,65 @@ async def _run_claimed(state: TimerState, job: dict, *, manual: bool) -> None:
     except Exception as e:
         result = {"status": "error", "error": str(e)}
     finally:
-        renewal.cancel()
+        # Not cancelled: a renewal cut off mid-write could leave the claim's
+        # token behind the row, and the write-back would think it lost.
+        ended.set()
+        await renewal
     result["duration_ms"] = int((time.time() - start) * 1000)
     try:
         if result.get("status") == "interrupted" or (state.stopping and result.get("status") == "error"):
             # A shutdown aborted the run: retry the same slot after the
             # restart instead of counting a failure (or ending a one-shot).
-            await _release_interrupted(job_id, result)
+            await _release_interrupted(claim, result)
         else:
-            await _apply_job_result(state, job_id, result, manual=manual)
+            await _apply_job_result(state, claim, result, manual=manual)
     except Exception as e:
         log.error(f"Failed to apply result for job {job_id}: {e}")
 
 
-async def _renew_claim(job_id: str) -> None:
+async def _renew_claim(claim: JobClaim, ended: asyncio.Event) -> None:
+    """Move the claim's lease forward until the run ends, or until another process took the job over."""
     from db.base import get_db_session
     from db.models.cron import CronJob
     from sqlalchemy import update
 
     while True:
-        await asyncio.sleep(RUNNING_RENEW_MS / 1000)
+        try:
+            await asyncio.wait_for(ended.wait(), RUNNING_RENEW_MS / 1000)
+            return
+        except asyncio.TimeoutError:
+            pass
+        renewed = datetime.now(timezone.utc)
         try:
             async with get_db_session() as db:
-                await db.execute(update(CronJob).where(CronJob.id == job_id, CronJob.running_at.isnot(None))
-                                 .values(running_at=datetime.now(timezone.utc)))
+                result = await db.execute(update(CronJob).where(
+                    CronJob.id == claim.job_id, CronJob.running_at == claim.running_at).values(running_at=renewed))
         except Exception as exc:
-            log.warning("Cron claim renewal failed job=%s error=%s", job_id, type(exc).__name__)
+            log.warning("Cron claim renewal failed job=%s error=%s", claim.job_id, type(exc).__name__)
+            continue
+        if result.rowcount != 1:
+            log.warning("Cron claim lost job=%s: its lease lapsed and another process holds the job", claim.job_id)
+            return
+        claim.running_at = renewed
 
 
-async def _release_interrupted(job_id: str, result: dict) -> None:
+async def _release_interrupted(claim: JobClaim, result: dict) -> None:
     from db.base import get_db_session
     from db.models.cron import CronJob, CronRun
     from sqlalchemy import update
 
     now = datetime.now(timezone.utc)
     async with get_db_session() as db:
-        await db.execute(update(CronJob).where(CronJob.id == job_id).values(running_at=None, updated_at=now))
+        released = await db.execute(update(CronJob).where(
+            CronJob.id == claim.job_id, CronJob.running_at == claim.running_at).values(running_at=None, updated_at=now))
+        if released.rowcount != 1:
+            # The claim lapsed: the process that took the job over closed this run's record.
+            log.warning("Cron job %s interrupted by shutdown after its claim was lost", claim.job_id)
+            return
         if result.get("run_id"):
             await db.execute(update(CronRun).where(CronRun.id == result["run_id"]).values(
                 status="skipped", error_message=SERVER_SHUTDOWN, ended_at=now))
-    log.info("Cron job %s interrupted by shutdown; its slot runs again after the restart", job_id)
+    log.info("Cron job %s interrupted by shutdown; its slot runs again after the restart", claim.job_id)
 
 
 def stop_timer(state: TimerState) -> None:
@@ -380,14 +415,15 @@ def _is_in_backoff(job) -> bool:
     return datetime.now(timezone.utc) < backoff_until
 
 
-async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
-    """Atomically claim a job for execution.
+async def _claim_job(job_id: str, *, manual: bool = False) -> JobClaim | None:
+    """Atomically claim a job for execution; the claim, or None when another holds the job or may not run it.
 
     The conditional UPDATE either wins the row (rowcount 1) or loses it to a
     concurrent claimer (rowcount 0) — the single-statement write is what makes
     running two backend replicas safe. A marker whose lease lapsed counts as
     claimable so a crashed run cannot pin its job; that run's open record is
-    closed in the same transaction.
+    closed in the same transaction. The ``running_at`` written is the claim's
+    token (:class:`JobClaim`).
     """
     from db.base import get_db_session
     from db.models.cron import CronJob
@@ -404,16 +440,16 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
         await lock_run_admission(db)
         owner = await legacy_job_owner(db, job_id)
         if owner is None:
-            return False
+            return None
         user_id, workspace_id, member = owner
         if not member:
             # The job would spend the workspace's credits and read its project
             # files for someone who left it; park it with the reason instead.
             await disable_jobs_without_membership(db, user_id, workspace_id, now)
             log.warning("Disabled cron job %s: owner is no longer a member of %s", job_id, workspace_id)
-            return False
+            return None
         if not await has_run_capacity_locked(db, user_id, now):
-            return False
+            return None
         from cron.recovery import close_dead_runs_locked
         await close_dead_runs_locked(db, now, job_id=job_id)
         result = await db.execute(
@@ -430,33 +466,33 @@ async def _claim_job(job_id: str, *, manual: bool = False) -> bool:
             )
             .values(running_at=now)
         )
-    return result.rowcount == 1
+    return JobClaim(job_id, now) if result.rowcount == 1 else None
 
 
-async def _apply_job_result(state: TimerState, job_id: str, result: dict, *, manual: bool = False) -> None:
-    """Apply execution result to job state in DB."""
+async def _apply_job_result(state: TimerState, claim: JobClaim, result: dict, *, manual: bool = False) -> None:
+    """Apply execution result to job state in DB, while the run still holds its claim."""
     from db.base import get_db_session
     from db.models.cron import CronJob
     from sqlalchemy import select, update
 
+    job_id = claim.job_id
     now = datetime.now(timezone.utc)
     status = result.get("status", "error")
     error = result.get("error")
-    duration_ms = result.get("duration_ms", 0)
 
     async with get_db_session() as db:
-        row = await db.execute(
-            select(CronJob).where(CronJob.id == job_id, CronJob.assistant_session_id.is_(None))
-        )
-        job = row.scalar_one_or_none()
-        if not job:
+        held = (CronJob.id == job_id, CronJob.running_at == claim.running_at)
+        job = (await db.execute(
+            select(CronJob).where(*held, CronJob.assistant_session_id.is_(None))
+        )).scalar_one_or_none()
+        if job is not None:
+            values, auto_disabled = job_result_values(job, result, now, manual=manual)
+            # The values were computed from the row read above; a takeover since then matches no row.
+            applied = await db.execute(update(CronJob).where(*held).values(**values)
+                                       .execution_options(synchronize_session=False))
+        if job is None or applied.rowcount != 1:
+            log.warning("Cron result of job %s not applied: its claim was lost", job_id)
             return
-
-        values, auto_disabled = job_result_values(job, result, now, manual=manual)
-
-        await db.execute(
-            update(CronJob).where(CronJob.id == job_id).values(**values)
-        )
 
     # The outcome commits first: a notification that fails must not roll back
     # the counters and leave the job marked running. The notification is

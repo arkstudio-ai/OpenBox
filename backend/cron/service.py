@@ -210,8 +210,8 @@ class CronService:
         """Claim and run one manual execution as a tracked job of this scheduler."""
         from cron.timer import _claim_job, start_job
 
-        if await _claim_job(job_dict["id"], manual=True):
-            await start_job(self._state, job_dict, manual=True)
+        if claim := await _claim_job(job_dict["id"], manual=True):
+            await start_job(self._state, job_dict, claim, manual=True)
 
     async def pause_all(
         self, user_id: str, session_id: str | None = None,

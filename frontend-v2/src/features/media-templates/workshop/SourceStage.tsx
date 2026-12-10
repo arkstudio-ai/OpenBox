@@ -2,6 +2,7 @@ import { useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
 import { button, field, Preview, primary, useMediaText } from "../shared"
 import {
+  ConfirmArtifactClear,
   FileUploadField,
   JobStatus,
   label,
@@ -19,6 +20,16 @@ function sourceFields(draft: Draft) {
     start: String(draft.start_sec ?? 0),
     duration: String(draft.duration_sec ?? 15),
     ratio: draft.aspect_ratio ?? "16:9",
+  }
+}
+
+function sourcePatch(values: ReturnType<typeof sourceFields>) {
+  return {
+    source_asset_id: values.asset || null,
+    whitebox_prompt: values.prompt.trim(),
+    start_sec: Number(values.start),
+    duration_sec: Number(values.duration),
+    aspect_ratio: values.ratio,
   }
 }
 
@@ -117,10 +128,12 @@ function WhiteboxReview({
 export function SourceStage({ draft, busy, save, run, upload }: StageProps & { upload: UploadAsset }) {
   const t = useWorkshopText()
   const [values, setValues] = useState(() => sourceFields(draft))
+  const [pending, setPending] = useState<ReturnType<typeof sourcePatch> | null>(null)
   const { asset, prompt, start, duration, ratio } = values
   const update = (patch: Partial<typeof values>) => setValues((previous) => ({ ...previous, ...patch }))
   const editing = draft.status === "draft" && !draft.active && !busy
-  const changed = JSON.stringify(values) !== JSON.stringify(sourceFields(draft))
+  const patch = sourcePatch(values)
+  const changed = JSON.stringify(patch) !== JSON.stringify(sourcePatch(sourceFields(draft)))
   const valid = validSource(values)
   const whitebox = draft.whitebox
   const canSave = editing && changed && (valid || (!asset && !!draft.source_asset_id))
@@ -128,13 +141,11 @@ export function SourceStage({ draft, busy, save, run, upload }: StageProps & { u
   const saveSource = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!canSave) return
-    void save({
-      source_asset_id: asset || null,
-      whitebox_prompt: prompt.trim(),
-      start_sec: Number(start),
-      duration_sec: Number(duration),
-      aspect_ratio: ratio,
-    })
+    if (whitebox?.asset_id || draft.rules || draft.samples.some((sample) => sample.asset_id)) {
+      setPending(patch)
+      return
+    }
+    void save(patch)
   }
 
   return (
@@ -239,6 +250,14 @@ export function SourceStage({ draft, busy, save, run, upload }: StageProps & { u
       {whitebox && (
         <WhiteboxReview key={whitebox.job_id} whitebox={whitebox} editing={editing && !changed} run={run} />
       )}
+      <ConfirmArtifactClear
+        notice={pending ? t("clearSourceArtifacts") : null}
+        cancel={() => setPending(null)}
+        confirm={() => {
+          setPending(null)
+          if (pending && editing) void save(pending)
+        }}
+      />
     </div>
   )
 }

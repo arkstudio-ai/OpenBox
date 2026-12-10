@@ -1,6 +1,7 @@
 """Platform-owned motion references and the directions shared with merchants."""
 
 import json
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
@@ -71,6 +72,20 @@ class ImageNeeds(_Spec):
     product_image: ImageRequirement = "optional"
 
 
+class DialogueOverride(_Spec):
+    reason: str = Field(min_length=1, max_length=1000)
+    operator_id: str = Field(min_length=1, max_length=64)
+    created_at: datetime
+
+
+class WorkshopSampleReview(_Spec):
+    sample_id: str = Field(min_length=1, max_length=64)
+    idea: str = Field(min_length=1, max_length=120)
+    expected_dialogue: str
+    transcript: str
+    dialogue_override: DialogueOverride
+
+
 class Sample(_Spec):
     output_key: ObjectKey
     prompt: DirectionText
@@ -78,6 +93,7 @@ class Sample(_Spec):
     model: Literal[METASO_MODEL]
     # Older experiments may be useful previews without modeling a complete adaptation.
     preview_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    workshop_review: WorkshopSampleReview | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Source(_Spec):
@@ -127,7 +143,7 @@ class MotionSpec(_Spec):
         public = self.model_dump(mode="json", exclude_none=True, exclude={
             "source": True,
             "segments": {"__all__": {"whitebox_key"}},
-            "samples": {"__all__": {"output_key", "preview_only"}},
+            "samples": {"__all__": {"output_key", "preview_only", "workshop_review"}},
         })
         public["samples"] = [example for sample, example in zip(self.samples, public["samples"], strict=True)
                              if not sample.preview_only]

@@ -1,8 +1,7 @@
-import { useWorkshopText } from "./text"
+import { useWorkshopErrorMessage, useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
 import { useCategories } from "../api"
 import type { Draft } from "./api"
-import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { HANDHELD_SHAPES, type HandheldShape } from "../motion-filters"
 import { button, field, primary, useMediaText } from "../shared"
 import { label, panel, SectionHeading, TextField, type StageProps } from "./fields"
@@ -22,18 +21,18 @@ function eligibleForReview(draft: Draft, approved: number) {
 export function PublishStage({ draft, busy, save, run }: StageProps) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
-  const message = useApiErrorMessage()
+  const message = useWorkshopErrorMessage()
   const categories = useCategories()
   const scenes = categories.data?.entries.find((item) => item.id === "video")?.scenes
-  const industryOptions = categories.data?.industries
+  const scope = draft.rules?.scope ?? "general"
+  const industry = categories.data?.industries?.find(({ id }) => id === scope)
+  const invalidScope = scope !== "general" && categories.isSuccess && !industry
   const [title, setTitle] = useState(draft.title)
   const [scene, setScene] = useState(draft.scene ?? "")
-  const [industries, setIndustries] = useState(draft.industries)
   const [shape, setShape] = useState<HandheldShape | "">(draft.handheld_shape ?? "")
   const [tags, setTags] = useState(draft.tags.join(", "))
   const editing = draft.status === "draft" && !draft.active && !busy
-  const changeIndustry = (id: string, checked: boolean) =>
-    setIndustries((current) => (checked ? [...current, id] : current.filter((value) => value !== id)))
+  const industries = scope === "general" ? [] : [scope]
   const parsedTags = [
     ...new Set(
       tags
@@ -51,10 +50,10 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
   const approved = draft.sample_plans.filter((plan) =>
     draft.samples.some((sample) => sample.sample_id === plan.id && sample.approved),
   ).length
-  const ready = editing && !changed && eligibleForReview(draft, approved)
+  const ready = editing && !changed && !invalidScope && eligibleForReview(draft, approved)
   const persist = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (editing && changed) {
+    if (editing && changed && !invalidScope) {
       void save({ title: title.trim(), scene, industries, tags: parsedTags, handheld_shape: shape || null })
     }
   }
@@ -80,22 +79,15 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
               ))}
             </select>
           </label>
-          {!!industryOptions?.length && (
-            <fieldset className="grid gap-2">
-              <legend className="text-n700 mb-1 text-sm font-medium">{t("industries")}</legend>
-              <div className="flex flex-wrap gap-x-4 gap-y-2">
-                {industryOptions.map(({ id, label }) => (
-                  <label className="flex items-center gap-2 text-sm" key={id}>
-                    <input
-                      type="checkbox"
-                      checked={industries.includes(id)}
-                      onChange={(event) => changeIndustry(id, event.target.checked)}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
+          <p className="text-n700 text-sm">
+            {t("industryFromRules", {
+              industry: scope === "general" ? t("generalScope") : (industry?.label ?? scope),
+            })}
+          </p>
+          {invalidScope && (
+            <p role="alert" className="text-dangerink text-sm">
+              {t("invalidIndustryScope")}
+            </p>
           )}
           <label className={label}>
             {tx("motion.filters.handheld_shape")}
@@ -124,7 +116,11 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
         </p>
         {draft.status === "draft" && (
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={button} disabled={!editing || !changed || !scene}>
+            <button
+              type="submit"
+              className={button}
+              disabled={!editing || !changed || !scene || invalidScope}
+            >
               {t("saveClassification")}
             </button>
             <button

@@ -9,7 +9,7 @@ from core.oss import get_oss
 from db.models.media_template import MediaTemplate, MediaTemplateEdition, MediaTemplateSubmission
 from db.models.user import User
 from light import motion_workshop as workshop, taxonomy
-from light.media_motion_spec import MOTION_OSS_PREFIX
+from light.media_motion_spec import MOTION_OSS_PREFIX, WorkshopSampleReview
 from notifications.inbox import add_inbox
 
 
@@ -37,9 +37,11 @@ async def submit(db, row, data) -> str:
     if not whitebox.get("approved") or not workshop._physical_ok(whitebox.get("facts") or {}):
         raise workshop._error("请先通过白模过检。")
     plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
+    for plan in plans:
+        plan.check_prompt_dialogue()
     samples = data.get("samples", {})
     if not 2 <= len(plans) <= 3 or any(
-        not samples.get(plan.id, {}).get("approved") or samples[plan.id].get("dialogue_matches") is not True
+        not samples.get(plan.id, {}).get("approved") or not workshop.dialogue_passed(plan, samples[plan.id])
         for plan in plans
     ):
         raise workshop._error("提交前需有 2–3 条不同立意的样片通过台词核对和人工检查。")
@@ -83,6 +85,13 @@ async def submit(db, row, data) -> str:
             "samples": {plan_id: f"{prefix}/samples/{asset_id}.mp4" for plan_id, asset_id in sample_ids.items()}}
     # Validate the final public/private projection before writing any OSS bytes.
     spec = workshop.specification(data, plans, keys=keys)
+    for plan, sample in zip(plans, spec.samples, strict=True):
+        record = samples[plan.id]
+        if override := record.get("dialogue_override"):
+            sample.workshop_review = WorkshopSampleReview(
+                sample_id=plan.id, idea=plan.idea, expected_dialogue=" ".join(line.text for line in plan.spoken_lines),
+                transcript=record["transcript"], dialogue_override=override,
+            )
     oss = get_oss()
     await _copy(oss, owned[src_id], source["original_key"])
     await _copy(oss, owned[whitebox_id], keys["whitebox"])

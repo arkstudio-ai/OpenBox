@@ -269,3 +269,36 @@ async def test_ambiguous_workshop_dispatch_recovers_exact_job_without_replay(wor
         await media.start_whitebox(workshop.ctx, workshop.ids["source"], "换个开头", 15, "16:9", "replacement")
     workshop.sent.assert_awaited_once()
     workshop.encoder.assert_awaited_once()
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+async def test_resolving_unknown_video_checks_original_receipt_under_lock(workshop, monkeypatch, accepted):
+    request = httpx.Request("POST", "https://dashscope.aliyuncs.com/videos")
+    workshop.sent.side_effect = httpx.ReadTimeout("unconfirmed provider admission", request=request)
+    submitted = await _start(workshop)
+    job_id = submitted["job_id"]
+    assert submitted["status"] == "outcome_unknown"
+    operation = {"job_id": job_id, "key": "whitebox-1"}
+    resolution = {"reason": "Provider console confirmed no admission.", "operator_id": workshop.ctx.user_id,
+                  "created_at": datetime.now(timezone.utc).isoformat()}
+    if accepted:
+        async with get_db_session() as db:
+            current = await db.get(VideoJob, job_id)
+            current.provider_task_id = "recovered-wan"
+        with pytest.raises(LightError, match="已找到原任务"):
+            async with get_db_session() as db:
+                await media.abandon_unknown(db, workshop.ctx, operation, resolution)
+        provider_status = AsyncMock(return_value={"output": {"task_id": "recovered-wan", "task_status": "RUNNING"}})
+        monkeypatch.setattr(video_providers, "status", provider_status)
+        assert (await media.status(workshop.ctx, job_id))["status"] == "in_progress"
+        provider_status.assert_awaited_once()
+        assert provider_status.await_args.args[1] == "recovered-wan"
+    else:
+        async with get_db_session() as db:
+            await media.abandon_unknown(db, workshop.ctx, operation, resolution)
+        async with get_db_session() as db:
+            current = await db.get(VideoJob, job_id)
+            assert current.provider_task_id is None and current.status == "cancelled"
+            assert current.result_data["outcome_resolution"] == resolution
+        await media._require_no_unresolved_take(workshop.ctx, "future-explicit-user-request")
+    workshop.sent.assert_awaited_once()

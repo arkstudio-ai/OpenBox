@@ -3,6 +3,7 @@ import { useAuthStore } from "@/shared/api/auth-store"
 import { http } from "@/shared/api/http"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
 import type { HandheldShape } from "./motion-filters"
+import type { DialogueOverride } from "./workshop/api"
 
 export const MEDIA = "/api/media-templates"
 export const ENTRIES = ["video", "footage_edit", "menu", "poster"] as const
@@ -56,6 +57,13 @@ export interface Review extends Template {
   owner_id?: string
   original?: Media
   workshop_samples?: Media[]
+  workshop_sample_reviews?: {
+    sample_id: string
+    idea: string
+    expected_dialogue: string
+    transcript: string
+    dialogue_override: DialogueOverride
+  }[]
   input?: Record<string, unknown> | null
   materials?: (Media | null)[]
   trial_result?: Media | null

@@ -63,7 +63,10 @@ export interface Sample extends Job {
   transcript?: string | null
   transcription_error?: string | null
   dialogue_matches?: boolean | null
+  dialogue_override?: DialogueOverride | null
 }
+
+export type DialogueOverride = { reason: string; operator_id: string; created_at: string }
 
 export type ActionName =
   | "start_whitebox"
@@ -74,11 +77,18 @@ export type ActionName =
   | "transcribe_sample"
   | "review_sample"
   | "cancel"
+  | "abandon_unknown"
   | "submit"
   | "withdraw"
   | "reopen"
 
-export type Action = { action: ActionName; sample_id?: string; approved?: boolean }
+export type Action = {
+  action: ActionName
+  sample_id?: string
+  approved?: boolean
+  override_reason?: string
+  resolution_reason?: string
+}
 export type UploadAsset = (file: File, onProgress: (fraction: number) => void) => Promise<string>
 export type UploadWorkshopAsset = (
   sessionId: string,
@@ -114,10 +124,13 @@ export interface Draft extends DraftSummary {
     sample_id?: string | null
     job_id?: string
     status?: string
+    accepted_hero?: boolean
+    hero_task_id?: string | null
   } | null
   edition_id?: string | null
   can_submit?: boolean
   step_error?: string | null
+  rejection_reason?: string | null
 }
 
 export type DraftPatch = Partial<
@@ -163,7 +176,6 @@ export function useWorkshopDraft(id: string | undefined) {
     enabled: !!id && !!scope[2],
     queryKey: [...scope, id],
     queryFn: ({ signal }) => http.get<Draft>(workshopPath(id ?? ""), { signal }),
-    refetchInterval: ({ state }) => (state.data?.active ? 5000 : false),
     retry: false,
   })
 }

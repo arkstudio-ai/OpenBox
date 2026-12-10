@@ -950,6 +950,68 @@ async def test_a_task_report_finished_during_the_call_is_told_unasked(http, prov
         read_until(socket, lambda item: item["type"] == "ended")
 
 
+@pytest.mark.parametrize("entry", ["switch", "tool"])
+async def test_a_room_reply_that_settles_right_after_entering_is_told(http, providers, app, entry):
+    """Review 8 V2: the room's first look takes every settled reply as already there, and nothing made that look
+    on entering; with the 15 s fallback scan, the first look came after a reply settling a moment later."""
+    from agent import inbox
+    from agent.driver import reserve_run
+    from assistant.commands import accept_task_command
+    from db.base import get_db_session
+    from db.models.session import Session
+    from models.message import TextPart
+    from session.session import create_assistant_message, save_part, update_message_info
+    from tests.support.voice_fakes import done, started, tool_call
+    reply = "第二镜已经换成夜景，成片两分钟后出。"
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    async with get_db_session() as db:
+        main = await db.scalar(select(Session).where(Session.workspace_id == workspace_id,
+                                                     Session.kind == "assistant"))
+    task = await accept_task_command(user_id=main.user_id, workspace_id=main.workspace_id, main_id=main.id,
+                                     project_id=main.project_id, idempotency_key=f"room-{entry}",
+                                     prompt="第二镜换成夜景", title="艾薇兰调研")
+    # The helper is at work on it before the call; the call enters its room by the task card's switch or by voice.
+    lease = await reserve_run(task["execution_session_id"], main.user_id)
+    batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        socket.receive_json()
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        heard_greeting()
+        provider = providers.made[-1]
+        if entry == "switch":
+            socket.send_json({"type": "room", "task_id": task["task_id"]})
+        else:
+            for attempt in range(3):
+                # The first reply after the call read the task is superseded and asked again; the model calls again.
+                call = f"enter-room-{attempt}"
+                provider.push(started(call), tool_call(call, name="room_enter", response_id=call,
+                                                       arguments=json.dumps({"task_id": task["task_id"]})), done(call))
+                assert wait_until(lambda: any(output[1] == call for output in provider.commands("output")))
+                if next(output[2] for output in provider.commands("output") if output[1] == call)["status"] == "ok":
+                    break
+                time.sleep(0.5)
+        entered = read_until(socket, lambda item: item["type"] == "focus" and item["bound"])
+        assert entered[-1]["type"] == "focus", provider.commands("output")
+        time.sleep(0.5)
+        # Its reply lands a moment later.
+        fence = (lease.session_id, lease.run_id, lease.generation)
+        message = await create_assistant_message(lease.session_id, batch.messages[0].id, model_id="test/model",
+                                                 agent="build", user_id=main.user_id, run_fence=fence)
+        await save_part(TextPart(session_id=lease.session_id, message_id=message.id, text=reply),
+                        user_id=main.user_id, is_new=True, run_fence=fence)
+        message.finish = "stop"
+        await update_message_info(message, user_id=main.user_id, run_fence=fence)
+        await inbox.settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
+        await lease.release(session_status="idle")
+        # Told as the room's own reply (a note, then a reply). The settled task also reaches the call's shared
+        # context, but that only goes into the instructions and is not read out.
+        told = wait_until(lambda: any(reply in text for _, text in provider.commands("note")), timeout=20)
+        socket.send_json({"type": "stop"})
+        read_until(socket, lambda item: item["type"] == "ended")
+    assert told, provider.commands("note")
+
+
 async def test_user_switches_models_restores_voices_and_keeps_a_live_call_unchanged(http, providers, app, monkeypatch):
     from core.config import VoiceConfig, get_config
     from db.base import get_db_session

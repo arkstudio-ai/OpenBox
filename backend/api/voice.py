@@ -198,6 +198,7 @@ async def _call(websocket, access, config, workspace_id, main_id, lock):
     from voice.shared_context import SharedContextWatcher
     from voice.reply_focus import ReplyFocus
     shared_context = SharedContextWatcher(scope)
+    updates = CallUpdates(scope, rooms=lambda: shared_context.rooms)
     bridge = Bridge(provider, link, lang=lang, late_after=config.late_after_seconds,
                     debug_transcripts=config.debug_transcripts, scope=scope, instructions=instructions,
                     opening_instructions=opening_instructions,
@@ -216,8 +217,8 @@ async def _call(websocket, access, config, workspace_id, main_id, lock):
                     refresh_memory=refresh_memory if native_memory else None,
                     prewarm_memory=prewarm_memory if native_memory else None,
                     focus=ReplyFocus(), focus_task=facts.focus,
-                    room_progress=RoomProgress(user_id=user_id, rooms=lambda: shared_context.rooms, lang=lang))
-    updates = CallUpdates(scope, rooms=lambda: shared_context.rooms)
+                    room_progress=RoomProgress(user_id=user_id, rooms=lambda: shared_context.rooms, lang=lang),
+                    room_changed=updates.rooms.set)
     from voice.memory_capture import OccurrenceClock
     occurrence_clock = OccurrenceClock()
     memory_changed = asyncio.Event()

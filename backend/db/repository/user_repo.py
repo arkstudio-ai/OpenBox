@@ -1,5 +1,5 @@
 """User account rows: sign-up, sign-in lookups and the failed-login lockout."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select, update
 
@@ -139,22 +139,34 @@ class PgUserRepo:
                 User.phone_number.is_distinct_from(phone_number),
             ).values(phone_number=phone_number))
 
-    async def increment_failed_login(self, user_id: str) -> int:
-        # One statement: concurrent wrong passwords each count, where a read
-        # then write let them overwrite one another and delayed the lockout.
+    async def record_password_attempt(
+        self, user_id: str, *, password_matches: bool, max_failures: int, lock_duration: timedelta,
+    ) -> tuple[datetime | None, bool] | None:
+        """Return (lock deadline, newly locked), or None for an unavailable account."""
         async with get_db_session() as session:
-            count = await session.scalar(
-                update(User).where(User.id == user_id)
-                .values(failed_login_count=func.coalesce(User.failed_login_count, 0) + 1)
-                .returning(User.failed_login_count)
-            )
-            return count or 0
+            # Recheck under the row lock because password verification runs outside this transaction.
+            user = await session.get(User, user_id, with_for_update=True)
+            if user is None or user.is_deleted or not user.is_active:
+                return None
 
-    async def reset_failed_login(self, user_id: str) -> None:
-        async with get_db_session() as session:
-            await session.execute(
-                update(User).where(User.id == user_id).values(failed_login_count=0, locked_until=None)
-            )
+            now = datetime.now(timezone.utc)
+            locked_until = _lock_deadline(user.locked_until)
+            if locked_until is not None:
+                if locked_until > now:
+                    return locked_until, False
+                user.locked_until = None
+                user.failed_login_count = 0
+
+            if password_matches:
+                user.failed_login_count = 0
+                return None, False
+
+            user.failed_login_count = (user.failed_login_count or 0) + 1
+            if user.failed_login_count < max_failures:
+                return None, False
+
+            user.locked_until = now + lock_duration
+            return user.locked_until, True
 
     async def lock_until(self, user_id: str, until: datetime | str) -> None:
         # locked_until is timestamptz on Postgres; asyncpg rejects ISO strings.
@@ -166,12 +178,20 @@ class PgUserRepo:
             )
 
 
+def _lock_deadline(value: datetime | None) -> datetime | None:
+    # SQLite stores timestamps without their timezone. Lock deadlines are written in UTC.
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 def _to_dict(user: User) -> dict:
+    locked_until = _lock_deadline(user.locked_until)
     return {
         "id": user.id, "username": user.username, "email": user.email,
         "role": user.role, "is_active": user.is_active, "avatar_url": user.avatar_url,
         "oauth_provider": user.oauth_provider, "failed_login_count": user.failed_login_count,
-        "locked_until": str(user.locked_until) if user.locked_until else None,
+        "locked_until": str(locked_until) if locked_until is not None else None,
         "monthly_cost_limit": float(user.monthly_cost_limit) if user.monthly_cost_limit else None,
         "password_hash": user.password_hash,
         "default_workspace_id": user.default_workspace_id,

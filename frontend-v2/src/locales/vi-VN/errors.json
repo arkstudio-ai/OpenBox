@@ -20,6 +20,7 @@
   "HTTP_500": "Máy chủ gặp lỗi. Bạn thử lại sau chút nhé.",
   "SANDBOX_NOT_READY": "Sandbox chưa sẵn sàng — hãy tạo sandbox trước.",
   "AUTH_INVALID_CREDENTIALS": "Sai tài khoản hoặc mật khẩu.",
+  "AUTH_ACCOUNT_LOCKED": "Tài khoản tạm thời bị khóa do đăng nhập thất bại nhiều lần. Vui lòng thử lại sau.",
   "AUTH_USER_EXISTS": "Tài khoản này đã tồn tại.",
   "AUTH_REGISTRATION_DISABLED": "Trang này hiện không mở đăng ký. Vui lòng đăng nhập bằng tài khoản hiện có.",
   "SESSION_BUSY": "Cuộc trò chuyện vẫn đang chạy — bạn chờ chút nhé.",

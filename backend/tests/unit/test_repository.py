@@ -36,13 +36,17 @@ async def test_get_nonexistent(user_repo):
     assert user is None
 
 
-async def test_increment_failed_login(user_repo):
+async def test_record_password_failures(user_repo):
+    from datetime import timedelta
+
     uid = generate_id()
     await user_repo.create(id=uid, username="locktest", password_hash="hashed")
-    count = await user_repo.increment_failed_login(uid)
-    assert count == 1
-    count = await user_repo.increment_failed_login(uid)
-    assert count == 2
+    for count in (1, 2):
+        result = await user_repo.record_password_attempt(
+            uid, password_matches=False, max_failures=5, lock_duration=timedelta(minutes=15),
+        )
+        assert result == (None, False)
+        assert (await user_repo.get(uid))["failed_login_count"] == count
 
 
 @pytest.mark.asyncio

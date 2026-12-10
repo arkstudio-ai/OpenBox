@@ -20,6 +20,7 @@
   "HTTP_500": "The server hit an error. Please try again shortly.",
   "SANDBOX_NOT_READY": "The sandbox isn't ready yet — create one first.",
   "AUTH_INVALID_CREDENTIALS": "Wrong account or password.",
+  "AUTH_ACCOUNT_LOCKED": "Your account is temporarily locked after too many failed sign-in attempts. Please try again later.",
   "AUTH_USER_EXISTS": "That account already exists.",
   "AUTH_REGISTRATION_DISABLED": "Sign-up is closed on this site. Sign in with an existing account.",
   "SESSION_BUSY": "The session is still running — hold on.",

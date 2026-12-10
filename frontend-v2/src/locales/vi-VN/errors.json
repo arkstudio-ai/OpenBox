@@ -92,6 +92,13 @@
   "MOTION_WORKSHOP_RULE_DRAFT": "{{detail}}",
   "MOTION_WORKSHOP_IMAGE_RESOLUTION_REQUIRED": "Hãy nhập lý do bỏ chờ ảnh mẫu.",
   "workshopDetails": {
+    "image_preflight_failed": "Không thể chuẩn bị yêu cầu tạo ảnh. Hãy kiểm tra video mẫu và thử lại.",
+    "image_provider_response_incomplete": "Nhà cung cấp trả về kết quả tạo ảnh chưa đầy đủ.",
+    "image_receipt_fenced_out": "Lần tạo ảnh này đã kết thúc trước khi có thể lưu kết quả.",
+    "image_workshop_cancelled": "Lần tạo ảnh này đã bị hủy.",
+    "image_outcome_unknown": "Nhà cung cấp chưa xác nhận đã tiếp nhận yêu cầu tạo ảnh hay chưa.",
+    "image_effect_reconciliation_required": "Đang kiểm tra kết quả tạo ảnh ban đầu.",
+    "image_task_pending": "Nhà cung cấp đã tiếp nhận và đang tạo ảnh.",
     "image_task_failed": "Tác vụ tạo ảnh thất bại.",
     "image_task_cancelled": "Nhà cung cấp đã hủy tác vụ tạo ảnh.",
     "image_provider_rejected": "Nhà cung cấp đã từ chối yêu cầu tạo ảnh.",

@@ -92,6 +92,13 @@
   "MOTION_WORKSHOP_RULE_DRAFT": "{{detail}}",
   "MOTION_WORKSHOP_IMAGE_RESOLUTION_REQUIRED": "请填写放弃等待样片图片的理由。",
   "workshopDetails": {
+    "image_preflight_failed": "生图请求准备失败。请检查样片设置后重试。",
+    "image_provider_response_incomplete": "生图服务返回的结果不完整。",
+    "image_receipt_fenced_out": "图片结果尚未保存，本次尝试已结束。",
+    "image_workshop_cancelled": "本次生图尝试已取消。",
+    "image_outcome_unknown": "服务商尚未确认是否受理了生图请求。",
+    "image_effect_reconciliation_required": "正在核对原生图结果。",
+    "image_task_pending": "服务商已受理，正在生成图片。",
     "image_task_failed": "生图任务失败。",
     "image_task_cancelled": "服务商取消了生图任务。",
     "image_provider_rejected": "服务商拒绝了生图请求。",

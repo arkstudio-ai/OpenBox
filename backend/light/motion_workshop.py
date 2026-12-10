@@ -423,7 +423,7 @@ def _result(data, operation, result):
         return
     if name == "start_whitebox":
         if record["status"] == "completed" and previous.get("approved"):
-            if not _physical_ok(record.get("facts") or {}):
+            if not _measured_ok(record.get("facts") or {}):
                 data["step_error"] = "新白模未通过检查，已保留此前确认的白模和样片。"
                 return
             data["whitebox_fallback"] = {key: data[key] for key in ("whitebox", "rules", "samples", "sample_fallbacks")
@@ -749,10 +749,21 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
     _save(row, data)
 
 
-def _physical_ok(facts) -> bool:
+def _measured_ok(facts) -> bool:
+    """Duration, ratio and tracks are measured from the file and cannot be waived."""
     return bool(facts.get("duration_matches") and facts.get("ratio_matches")
-                and facts.get("has_audio") is False and facts.get("has_subtitles") is False
-                and facts.get("has_text") is not True)
+                and facts.get("has_audio") is False and facts.get("has_subtitles") is False)
+
+
+def _text_override(record) -> bool:
+    override = record.get("text_override") or {}
+    return bool(override.get("reason") and override.get("operator_id") and override.get("created_at"))
+
+
+def _physical_ok(record) -> bool:
+    """The frame text check is a model's reading, so an author may waive it with a recorded reason."""
+    facts = record.get("facts") or {}
+    return _measured_ok(facts) and (facts.get("has_text") is not True or _text_override(record))
 
 
 def _prepare(row, data, body):
@@ -841,8 +852,15 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             record = data.get("whitebox") or {}
             if not record.get("asset_id") or body.approved is None:
                 raise _error("请先等待白模并确认人工检查结果。")
-            if body.approved and not _physical_ok(record.get("facts") or {}):
-                raise _error("白模未通过时长、画幅、静音或文字检查，请重做。")
+            facts = record.get("facts") or {}
+            record = {key: value for key, value in record.items() if key != "text_override"}
+            if body.approved and not _measured_ok(facts):
+                raise _error("白模未通过时长、画幅或静音检查，请重做。")
+            if body.approved and facts.get("has_text") is True:
+                if not (body.override_reason or "").strip():
+                    raise LightError("MOTION_WORKSHOP_TEXT_OVERRIDE_REQUIRED", "请填写画面文字人工放行理由。", 409)
+                record["text_override"] = {"reason": body.override_reason.strip(), "operator_id": user_id,
+                                           "created_at": datetime.now(timezone.utc).isoformat()}
             previous = data.pop("whitebox_fallback", None)
             data["whitebox"] = {**record, "approved": body.approved}
             if not body.approved:

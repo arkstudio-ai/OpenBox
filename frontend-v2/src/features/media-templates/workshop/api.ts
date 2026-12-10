@@ -64,7 +64,10 @@ export interface Whitebox extends Job {
     has_audio?: boolean
     has_subtitles?: boolean
     has_text?: boolean | null
+    findings?: string[]
+    text_items?: { text: string; seconds?: number | null }[]
   } | null
+  text_override?: DialogueOverride | null
 }
 
 export interface Sample extends Job {

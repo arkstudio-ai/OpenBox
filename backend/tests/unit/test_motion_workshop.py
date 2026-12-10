@@ -1,3 +1,4 @@
+import json
 """Run the workshop and review APIs against isolated storage and provider stubs."""
 import asyncio
 from datetime import datetime, timezone
@@ -703,4 +704,44 @@ async def test_chat_remembers_the_conversation_and_hands_back_form_content(clien
     unfit = await client.post(url, json={"messages": talk, "step": "samples"})
     assert unfit.json() == {"reply": "写好了。", "dropped": True}
     assert (await client.post(url, json={"messages": talk[:2], "step": "rules"})).status_code == 422
+
+
+async def test_chat_reads_the_whole_page_and_watches_clips_on_request(client, scenario, monkeypatch):
+    from types import SimpleNamespace
+    from light import motion_workshop_assist as assist, motion_workshop_chat as chat
+
+    draft, _session, _video = await _sample_draft(client, scenario, monkeypatch)
+    url = f"{BASE}/{draft['id']}/chat"
+    answers, seen, watched = [], [], []
+
+    async def ask(ctx, instruction, material, model, messages=None):
+        seen.append(material)
+        return model.model_validate(answers.pop(0))
+
+    async def analyze(ctx, asset_id, *, text_only):
+        watched.append(asset_id)
+        return SimpleNamespace(metadata={"status": "completed", "analysis": {
+            "structure": [{"from_sec": 0, "to_sec": 4, "what": "两人从左走到右"}], "visual_style": "固定机位全身"}})
+
+    monkeypatch.setattr(assist, "_ask", ask)
+    monkeypatch.setattr(chat.media, "_analyze", analyze)
+    monkeypatch.setattr(chat.media, "_scope", AsyncMock())
+    monkeypatch.setattr(chat.media, "cuts", AsyncMock(return_value=[4.9, 6.4]))
+    talk = [{"role": "user", "content": "白模里一共切了几次镜头"}]
+    answers += [{"reply": "我先看一下白模。", "look": ["whitebox", "sample"]}, {"reply": "看到一段，没有切镜头。"}]
+    first = await client.post(url, json={"messages": talk, "step": "rules"})
+    assert first.status_code == 200, first.text
+    assert first.json() == {"reply": "看到一段，没有切镜头。", "seen": ["whitebox"]}
+    assert seen[0]["can_watch"] == ["source", "whitebox"] and seen[0]["videos"] == {}
+    assert seen[1]["videos"]["whitebox"]["structure"][0]["what"] == "两人从左走到右"
+    assert seen[1]["videos"]["whitebox"]["hard_cuts_at_sec"] == [4.9, 6.4]
+    page = seen[0]["page"]
+    assert page["title"] == draft["title"] and page["whitebox"]["approved"] is True
+    assert "source_asset_id" not in page and "media_url" not in json.dumps(seen[0])
+    assert seen[0]["saved_samples"][0]["idea"] == draft["sample_plans"][0]["idea"]
+
+    answers.append({"reply": "还是没有切镜头。"})
+    again = await client.post(url, json={"messages": talk, "step": "rules", "seen": ["whitebox"]})
+    assert again.json()["seen"] == ["whitebox"] and seen[-1]["videos"]["whitebox"]["visual_style"] == "固定机位全身"
+    assert len(watched) == 2 and len(set(watched)) == 1
 

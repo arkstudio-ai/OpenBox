@@ -14,11 +14,16 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from core.log import create_logger
 from db.base import get_db_session
-from light import motion_workshop as workshop, motion_workshop_assist as assist, taxonomy
+from light import motion_workshop as workshop, motion_workshop_assist as assist, motion_workshop_media as media, taxonomy
 from light.mode import LightError
 
 log = create_logger("light.motion_workshop_chat")
 Step = Literal["source", "whitebox", "rules", "samples", "submit"]
+Clip = Literal["source", "whitebox", "sample"]
+LOOK_TIMEOUT_SECONDS = 240
+# Bookkeeping the author never sees on the page.
+_HIDDEN = {"active", "last_request", "generated_sample_images", "sample_image_attempts", "sample_fallbacks",
+           "whitebox_fallback", "last_unknown_resolution", "reopened", "rules", "sample_plans", "samples"}
 Words = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 CHAT = (
@@ -32,9 +37,23 @@ CHAT = (
     "and the place in a short phrase. Never restate or describe motion, framing, camera, lighting or sound, never "
     "ask for a shop sign or a view of the whole storefront (it pulls the camera back), and keep as many figures "
     "as the whitebox has. Tell the author so when what they ask for would fight the whitebox. "
-    "You cannot see any video or picture. You know only the text in the template data; when you need to know "
-    "what is on screen, ask the author to describe it. "
-    'Answer with JSON: {"reply":"...","rules":null,"sample":null}. reply is what you say to the author. '
+    "The template data holds everything the author has filled in on every step of the page (page), the form as "
+    "it stands on screen right now (on_screen), and every sample with its status, transcript and review. Read it "
+    "before you answer, and point at what is actually written there when the author asks what is wrong. "
+    "You can also have the clips watched for you: the original (source), the whitebox, and the generated sample "
+    "on screen. videos holds the reports of clips already watched: beats with their seconds, how it is shot, "
+    "who and what is in it, and hard_cuts_at_sec, the seconds where the picture cuts, measured from every "
+    "frame (shots = cuts + 1; trust it for how many cuts there are and when; a very soft cut can be missed). "
+    "The rest of a report comes from about one frame per second, so what happens inside a very short shot can "
+    "be missed; say so when it matters. When a sample's cuts differ from the whitebox's in number or timing, "
+    "say so plainly with the seconds, and never write a number of shots or cuts in a prompt that disagrees with "
+    "the whitebox's hard_cuts_at_sec. When the author asks what a "
+    "clip shows, how clips differ, why a sample came out unlike the whitebox, how many cuts there are, or "
+    "anything else you cannot answer without watching, and the clip is in can_watch but not in videos, set look "
+    'to the clips you need, e.g. "look":["whitebox","sample"], with a one-sentence reply saying you are '
+    "watching; you will be asked again with the reports. Never guess what a clip shows, and never set look for a "
+    "clip that is already in videos. "
+    'Answer with JSON: {"reply":"...","look":[],"rules":null,"sample":null}. reply is what you say to the author. '
     "Give rules or sample ONLY when the author asks you to write or change the form, and only for the step on "
     "screen (rules on the rules step, sample on the samples step); otherwise both are null. When you give one, "
     "it is the COMPLETE content, keeping whatever the author did not ask to change from on_screen (or the saved "
@@ -71,6 +90,8 @@ class Chat(BaseModel):
     sample_id: str | None = Field(default=None, max_length=64)
     # What the form shows right now, saved or not, so the model edits what the author is looking at.
     on_screen: dict | None = None
+    # Clips watched earlier in this conversation; their reports are cached, so reading them again is quick.
+    seen: list[Clip] = Field(default_factory=list, max_length=3)
 
 
 class _Rules(assist._Model):
@@ -82,15 +103,59 @@ class _Rules(assist._Model):
 
 class _Answer(assist._Model):
     reply: Words
+    look: list[Clip] = Field(default_factory=list, max_length=3)
     rules: _Rules | None = None
     sample: assist._SampleFill | None = None
 
 
-def _material(data: dict, body: Chat) -> dict:
+def _plain(value):
+    """The page's own content, without addresses and storage ids the model has no use for."""
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()
+                if not key.endswith(("_url", "_id", "_ids", "_key", "receipt")) and key != "id" or key == "sample_id"}
+    return [_plain(item) for item in value] if isinstance(value, list) else value
+
+
+def _clips(data: dict, body: Chat) -> dict[str, str]:
+    """The clips this draft has, by the asset that holds each."""
+    samples = data.get("samples") or {}
+    shown = samples.get(body.sample_id) or next((take for take in samples.values() if take.get("asset_id")), {})
+    found = {"source": data.get("source_asset_id"), "whitebox": (data.get("whitebox") or {}).get("asset_id"),
+             "sample": shown.get("asset_id")}
+    return {name: asset for name, asset in found.items() if asset}
+
+
+async def _watch(ctx, clips: dict[str, str], names: list[str]) -> dict:
+    """Reports of the named clips. A clip watched before is answered from its saved report."""
+    async def one(name: str):
+        try:
+            await media._scope(ctx)
+            result = await media._analyze(ctx, clips[name], text_only=False)
+        except Exception as error:
+            log.warning("Workshop chat could not watch %s error=%s", name, type(error).__name__)
+            return name, {"unavailable": "这段视频暂时没能看成。"}
+        report = result.metadata.get("analysis")
+        if result.metadata.get("status") != "completed" or not report:
+            return name, {"unavailable": "这段视频暂时没能看成。"}
+        try:
+            cuts = {"hard_cuts_at_sec": await media.cuts(ctx, clips[name])}
+        except Exception as error:
+            log.warning("Workshop chat could not find cuts in %s error=%s", name, type(error).__name__)
+            cuts = {}
+        return name, {**cuts, **{key: report.get(key) for key in ("form", "topic", "hook", "structure", "visual_style",
+                                                                    "on_screen_text", "recreate_elements")
+                                 if report.get(key)}}
+    return dict(await asyncio.gather(*(one(name) for name in dict.fromkeys(names) if name in clips)))
+
+
+def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict) -> dict:
     tax = taxonomy.taxonomy()
     rules = data.get("rules") or {}
+    plans = {plan.get("id"): plan for plan in data.get("sample_plans", [])}
     return {
-        "step_on_screen": body.step, "current_sample_id": body.sample_id, "on_screen": body.on_screen,
+        "step_on_screen": body.step, "current_sample_id": body.sample_id, "on_screen": _plain(body.on_screen),
+        "can_watch": list(clips), "videos": videos,
+        "page": {"title": title, **_plain({key: value for key, value in data.items() if key not in _HIDDEN})},
         "duration_sec": data.get("duration_sec"), "aspect_ratio": data.get("aspect_ratio"),
         "industries": [tax.label(industry) for industry in data.get("industries") or tax.industry_ids()],
         "whitebox_prompt": data.get("whitebox_prompt"), "whitebox_approved": bool((data.get("whitebox") or {}).get("approved")),
@@ -100,8 +165,12 @@ def _material(data: dict, body: Chat) -> dict:
             "directions": rules.get("directions", []), "industry_examples": rules.get("industry_hints", {}),
             "reference_pictures": {key: (rules.get("need_names") or {}).get(key, key) for key in rules.get("needs", {})},
         },
-        "saved_samples": [{key: plan.get(key) for key in ("id", "idea", "prompt", "mapping")}
-                          for plan in data.get("sample_plans", [])],
+        "saved_samples": [{
+            "id": sample_id, **{key: plan.get(key) for key in ("idea", "prompt", "mapping", "spoken_lines", "no_speech")},
+            "result": _plain({key: value for key, value in ((data.get("samples") or {}).get(sample_id) or {}).items()
+                              if key in ("status", "approved", "error", "transcript", "dialogue_matches",
+                                         "transcription_error", "image_sources", "image_error")}) or None,
+        } for sample_id, plan in plans.items()],
     }
 
 
@@ -134,12 +203,19 @@ async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> di
     await taxonomy.refresh()
     async with get_db_session() as db:
         row = await workshop._owned(db, user_id, workspace_id, draft_id)
-        data = dict(row.data)
+        data, title = dict(row.data), row.title
         ctx = await workshop._ctx(db, row)
+    clips = _clips(data, body)
+    messages = [message.model_dump() for message in body.messages]
     try:
-        async with asyncio.timeout(assist.TIMEOUT_SECONDS):
-            answer = await assist._ask(ctx, CHAT, _material(data, body), _Answer,
-                                       [message.model_dump() for message in body.messages])
+        async with asyncio.timeout(LOOK_TIMEOUT_SECONDS):
+            videos = await _watch(ctx, clips, body.seen)
+            answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos), _Answer, messages)
+            wanted = [name for name in answer.look if name in clips and name not in videos]
+            if wanted:
+                videos = {**videos, **await _watch(ctx, clips, wanted)}
+                answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos), _Answer, messages)
     except TimeoutError as error:
         raise LightError("MOTION_WORKSHOP_ASSIST", "模型暂时没有返回结果，请重试。", 504) from error
-    return {"reply": answer.reply, **_suggestion(data, body, answer)}
+    seen = [name for name, report in videos.items() if "unavailable" not in report]
+    return {"reply": answer.reply, **({"seen": seen} if seen else {}), **_suggestion(data, body, answer)}

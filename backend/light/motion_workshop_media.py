@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import tempfile
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -223,6 +224,21 @@ async def _probe(source: str) -> dict:
     return {"duration_sec": seconds, "width": width, "height": height, "aspect_ratio": _aspect_ratio(width, height),
             "has_audio": any(item["codec_type"] == "audio" for item in streams),
             "has_subtitles": any(item["codec_type"] == "subtitle" for item in streams)}
+
+
+async def cuts(ctx: ToolContext, asset_id: str) -> list[float]:
+    """Seconds at which the picture changes abruptly: the clip's hard cuts, found from every frame."""
+    asset = await _asset(ctx, asset_id, "video")
+    output = await _run("ffmpeg", "-nostdin", "-v", "error", "-rw_timeout", "12000000", "-format_whitelist",
+                        _VIDEO_CONTAINERS, "-i", _url(asset), "-an", "-vf",
+                        "scale=320:-2,select='gt(scene,0.15)',metadata=print:file=-", "-f", "null", "-", timeout=90)
+    found: list[float] = []
+    for value in re.findall(r"pts_time:([0-9.]+)", output.decode(errors="replace")):
+        second = round(float(value), 1)
+        # A cut often scores on two neighbouring frames; the very first frame is not a cut.
+        if second >= 0.3 and (not found or second - found[-1] >= 0.3):
+            found.append(second)
+    return found[:60]
 
 
 def _url(asset: FileAsset) -> str:

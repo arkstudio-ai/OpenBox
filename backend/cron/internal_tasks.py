@@ -224,3 +224,7 @@ def register_builtin_tasks() -> None:
     from platforms.tasks import register_platform_tasks
 
     register_platform_tasks()
+
+    from assets.uploads import run_sweep_task as run_upload_sweep_task
+
+    register("asset_upload_sweep", 24 * 60 * 60, run_upload_sweep_task)

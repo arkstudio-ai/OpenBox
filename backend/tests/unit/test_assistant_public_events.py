@@ -86,3 +86,71 @@ async def test_failure_frame_follows_the_current_audience():
     async with get_db_session() as db:
         (await db.get(WorkspaceMember, (workspace, owner))).status = "removed"
     assert await public_event(owner, event) is None
+
+
+async def _pump(access: SocketAccess, events: list[dict], between=None) -> list[str]:
+    """The frame types the real send loop hands one socket; ``between`` runs after the first frame is sent."""
+    queue, sent, drained = asyncio.Queue(), [], asyncio.Event()
+
+    class Socket:
+        async def send_json(self, event):
+            if event["type"] == "server.heartbeat":
+                drained.set()
+            else:
+                sent.append(event["type"])
+
+    async def flush():
+        queue.put_nowait({"type": "server.heartbeat", "data": {}})
+        await asyncio.wait_for(drained.wait(), 5)
+        drained.clear()
+
+    pump = asyncio.create_task(_send_loop(Socket(), queue, access=access))
+    try:
+        for index, event in enumerate(events):
+            queue.put_nowait(event)
+            if index == 0 and between is not None:
+                await flush()
+                await between()
+        await flush()
+    finally:
+        pump.cancel()
+        await asyncio.gather(pump, return_exceptions=True)
+    return sent
+
+
+async def test_session_deleted_reaches_its_prior_readers_whether_or_not_the_socket_saw_the_session():
+    from session.session import delete_session
+
+    owner, peer, workspace = await accounts()
+    access = SocketAccess(owner, workspace, "web", None, True)
+
+    def deleted(session_id):
+        return {"type": "session.deleted", "data": {"userId": owner, "sessionId": session_id,
+                                                    "workspaceId": workspace}}
+
+    # No grant is cached for the session: the notice is authorized afresh.
+    cold = await create_session(user_id=owner, workspace_id=workspace, title="cold")
+    await delete_session(cold.id, user_id=owner, workspace_id=workspace)
+    assert await _pump(access, [deleted(cold.id)]) == ["session.deleted"]
+
+    # A status frame just before the deletion left a five-second grant. The
+    # notice arrives all the same, and a late frame for the session does not.
+    warm = await create_session(user_id=owner, workspace_id=workspace, title="warm")
+    status = {"type": "session.status", "data": {"userId": owner, "sessionId": warm.id, "status": "idle"}}
+    assert await _pump(access, [status, deleted(warm.id), status],
+                       between=lambda: delete_session(warm.id, user_id=owner, workspace_id=workspace)) == [
+        "session.status", "session.deleted"]
+
+    # A peer could read the workspace's shared chat, never the owner's private one.
+    shared = await create_session(user_id=owner, workspace_id=workspace, title="shared")
+    private = await create_session(user_id=owner, workspace_id=workspace, title="private", visibility="private")
+    for session in (shared, private):
+        await delete_session(session.id, user_id=owner, workspace_id=workspace)
+    assert await public_event(peer, deleted(shared.id)) == deleted(shared.id)
+    assert await public_event(peer, deleted(private.id)) is None
+    assert await public_event(owner, deleted(private.id)) == deleted(private.id)
+
+    # Someone who has left the workspace hears of no deletion.
+    async with get_db_session() as db:
+        (await db.get(WorkspaceMember, (workspace, peer))).status = "removed"
+    assert await public_event(peer, deleted(shared.id)) is None

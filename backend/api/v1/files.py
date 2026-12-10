@@ -14,7 +14,7 @@ from api.v1.deps import require_scope
 from api.v1.errors import ApiError
 from api.v1.ids import internal_id, public_id
 from api.v1.public import iso_z
-from assets.service import readable_ready_query
+from assets.service import readable_ready_query, stored_bytes
 from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
@@ -70,6 +70,21 @@ def resolve_type(filename: str, declared: str | None) -> tuple[str, str]:
     return name, mime
 
 
+async def _check_quota(user_id: str, workspace_id: str, size: int) -> None:
+    """413 when ``size`` more bytes would pass the storage quota ``/api/assets`` enforces."""
+    from core.config import get_config
+
+    quota = get_config().oss_user_quota_bytes
+    if not quota:
+        return
+    async with get_db_session(read_only=True) as db:
+        _, used = await stored_bytes(db, user_id, workspace_id)
+    if used + size > quota:
+        raise ApiError(413, "STORAGE_QUOTA_EXCEEDED",
+                       f"Storage quota exceeded: {used}/{quota} bytes in use. Delete files you no longer need.",
+                       details={"used": used, "limit": quota})
+
+
 def file_view(row: FileAsset) -> dict:
     return {
         "id": public_id(row.id),
@@ -87,7 +102,7 @@ async def upload_file(
     file: UploadFile = File(...),
     identity: dict = Depends(require_scope("files:write")),
 ):
-    """Store one material file (≤ 200 MB) and return its id for ``attachments``."""
+    """Store one material file (≤ 200 MB, within the storage quota) and return its id for ``attachments``."""
     oss = _oss_or_503()
     name, mime = resolve_type(file.filename or "file", file.content_type)
     user_id = identity["user_id"]
@@ -108,6 +123,7 @@ async def upload_file(
                 spool.write(chunk)
         if size == 0:
             raise ApiError(400, "INVALID_REQUEST", "File is empty")
+        await _check_quota(user_id, identity["workspace_id"], size)
         await oss.put_object_file(key, path, content_type=mime, timeout=600)
     finally:
         try:

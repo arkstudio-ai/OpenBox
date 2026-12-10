@@ -445,7 +445,8 @@ async def _send_loop(ws: WebSocket, send_queue: asyncio.Queue, *, access: Socket
     Each event is authorized at egress, after any queueing delay: the socket's
     membership and the readability of the session it names. A grant covers
     ``RECHECK_SECONDS`` of later events, like ``SocketAccess.recent``; a session
-    the reader cannot open is read again for its next event.
+    the reader cannot open is read again for its next event. ``session.deleted``
+    is sent under a grant or a fresh check alike, and ends its session's grant.
     """
     from session.public_events import public_event
 
@@ -464,6 +465,10 @@ async def _send_loop(ws: WebSocket, send_queue: asyncio.Queue, *, access: Socket
             if len(readable) >= _READABLE_GRANTS:
                 readable = {key: until for key, until in readable.items() if until > started}
             readable[session_id] = started + socket_access.RECHECK_SECONDS
+        if event.get("type") == "session.deleted":
+            # The deleted session is unreadable: a later frame for it is read
+            # afresh and dropped rather than sent under the old grant.
+            readable.pop(session_id, None)
         await access.recent()
         await ws.send_json(event)
 

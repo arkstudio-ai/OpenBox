@@ -1,7 +1,7 @@
 """Index three reads that scanned their whole table; restart request body retention.
 
 - ``video_jobs (session_id, status)``: the run end asks whether the session
-  still has a video job in flight (``notifications.events.video_delivery_pending``).
+  still has a video job in flight (``notifications.events.task_finished``).
 - ``memory_index_state (user_id, workspace_id, index_generation)``: the index
   lag of one person's memory (``memory.retrieval.index_lag``).
 - ``model_request_contents (created_at)``: the daily retention prune

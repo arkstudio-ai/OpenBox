@@ -54,7 +54,7 @@ class VideoJob(Base):
         Index("ix_video_jobs_prompt_hash", "prompt_hash", "status", "completed_at"),
         Index("ix_video_jobs_production", "production_id", "created_at"),
         Index("ix_video_jobs_segment", "segment_id", "created_at"),
-        # The run end's "film still on its way" check (notifications.events).
+        # The run end's "film still on its way" check (notifications.events.task_finished).
         Index("ix_video_jobs_session_status", "session_id", "status"),
     )
 

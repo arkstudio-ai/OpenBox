@@ -115,6 +115,10 @@ void main() {
                         ],
                       },
                     ],
+                    'industries': [
+                      {'id': 'food', 'label': '餐饮'},
+                      {'id': 'beauty', 'label': '美业'},
+                    ],
                   };
                 case '/api/media-templates/mt_poster/submit':
                   submitted = request.data as Map<String, dynamic>;
@@ -146,6 +150,17 @@ void main() {
       await tester.tap(find.text('开业宣传').last);
       await tester.pumpAndSettle();
       expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      // Unfiled is the universal template; choosing every industry is the same.
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, '通用'))
+            .selected,
+        isTrue,
+      );
+      if (confirmed) {
+        await tester.tap(find.widgetWithText(FilterChip, '餐饮'));
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.byType(CheckboxListTile));
       await tester.pumpAndSettle();
       await tester.tap(submit);
@@ -153,6 +168,7 @@ void main() {
       expect(submitted, {
         if (confirmed) 'session_id': 'poster-trial',
         'scene': 'opening',
+        'industries': confirmed ? ['food'] : <String>[],
         'share_finished_preview': true,
       });
       expect(find.text('待审核'), findsOneWidget);

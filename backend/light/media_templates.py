@@ -4,7 +4,7 @@ import hashlib
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import JSON, and_, func, or_, select, type_coerce, update
+from sqlalchemy import JSON, String, and_, cast, func, or_, select, type_coerce, update
 
 from assets.service import owned_ready_query
 from core.identifier import ascending
@@ -83,6 +83,21 @@ def missing():
 
 def conflict(message: str):
     return LightError("MEDIA_TEMPLATE_STATE", message, 409)
+
+
+def bad_category():
+    return LightError("MEDIA_TEMPLATE_CATEGORY", "请选择该功能下的类型，以及有效的行业。", 422)
+
+
+def _filed(industries):
+    """How a card names its industries; an empty list reads as 通用 on every client."""
+    return {"industries": list(industries), "industry_labels": [taxonomy.taxonomy().label(i) for i in industries]}
+
+
+def _serves(industry):
+    """Editions filed under ``industry``, and the universal ones."""
+    stored = cast(Edition.industries, String)
+    return or_(stored == "[]", stored.contains(f'"{industry}"', autoescape=True))
 
 
 def _edition():
@@ -304,6 +319,7 @@ def item(edition, family, *, private=False):
     result = {"id": edition.id, "example_id": edition.id, "family_id": family.id, "entry_id": family.entry_id,
               "title": edition.title, "version": edition.version, "scene": edition.scene,
               "scene_label": taxonomy.taxonomy().scene_label(family.entry_id, edition.scene),
+              **_filed(edition.industries or []),
               "status": edition.status, "source": "creator", "created_at": edition.created_at.isoformat()}
     if private:
         return {**result, "recipe": edition.recipe, "source_session_id": edition.source_session_id}
@@ -322,16 +338,18 @@ def builtin_card(template_id):
     return {"id": key, "example_id": key, "entry_id": "video", "title": title, "scene": "story",
             "duration_sec": template_duration({"template": template_id}),
             "scene_label": taxonomy.taxonomy().scene_label("video", "story"), "status": "listed", "source": "builtin",
-             "mime": "video/mp4", "media_url": f"/api/media-templates/sample/{template_id}/video" if file else None,
+            **_filed([]), "mime": "video/mp4", "media_url": f"/api/media-templates/sample/{template_id}/video" if file else None,
             "poster_url": f"/api/media-templates/sample/{template_id}/cover"}
 
 
-async def catalog(entry_id, scene=None):
+async def catalog(entry_id, scene=None, industry=None):
     await taxonomy.refresh()
     async with get_db_session() as db:
         query = _public_query().where(Family.entry_id == entry_id)
         if scene:
             query = query.where(Edition.scene == scene)
+        if industry:
+            query = query.where(_serves(industry))
         editions = (await db.execute(query.order_by(Edition.created_at.desc()))).all()
         durations = {}
         if entry_id == "video" and editions:
@@ -347,12 +365,12 @@ async def catalog(entry_id, scene=None):
                                   .order_by(LightExample.rating.desc(), LightExample.created_at.desc()))).all()
         legacy_cards = []
         for row in legacy:
-            if scene and row.scene != scene:
+            if (scene and row.scene != scene) or (industry and row.industry != industry):
                 continue
             if shown := examples.preview(row):
                 legacy_cards.append({**shown, "id": row.id, "entry_id": entry_id, "scene": row.scene,
                                      "scene_label": taxonomy.taxonomy().scene_label(entry_id, row.scene),
-                                     "tags": row.tags or [], "status": "listed", "source": "example"})
+                                     **_filed([row.industry]), "tags": row.tags or [], "status": "listed", "source": "example"})
         video_cards = []
         if entry_id == "video" and scene in {None, "story"}:
             rows = (await db.scalars(video_templates._visible().join(
@@ -360,7 +378,7 @@ async def catalog(entry_id, scene=None):
             ).order_by(VideoTemplateEdition.created_at.desc()))).all()
             video_cards = [{**video_templates.card(row), "id": row.id, "entry_id": entry_id, "scene": "story",
                             "scene_label": taxonomy.taxonomy().scene_label("video", "story"),
-                            "status": "listed", "source": "legacy_video"} for row in rows]
+                            **_filed([]), "status": "listed", "source": "legacy_video"} for row in rows]
     builtin = [builtin_card(key) for key in BUILTIN_VIDEO] if entry_id == "video" and scene in {None, "story"} else []
     return builtin + created + video_cards + legacy_cards
 
@@ -463,7 +481,7 @@ async def _freeze_author_trial(db, family, edition, session_id):
     }}
 
 
-async def submit(user_id, workspace_id, edition_id, session_id, scene):
+async def submit(user_id, workspace_id, edition_id, session_id, scene, industries=()):
     from core.oss import get_oss
     from notifications.inbox import add_inbox
 
@@ -471,11 +489,13 @@ async def submit(user_id, workspace_id, edition_id, session_id, scene):
         edition, family = await owned(db, user_id, workspace_id, edition_id, lock=True)
         if edition.status == "pending":
             saved = await db.get(Submission, edition.id)
-            if saved and saved.trial_session_id == session_id and edition.scene == scene:
+            if (saved and saved.trial_session_id == session_id and edition.scene == scene
+                    and edition.industries == taxonomy.taxonomy().filed_under(list(industries))):
                 return item(edition, family, private=True)
         await _require_current_draft(db, edition)
-        if scene not in (await taxonomy.refresh(force=True)).scene_ids(family.entry_id):
-            raise LightError("MEDIA_TEMPLATE_CATEGORY", "请选择该制作类型下的二级分类。", 422)
+        known = await taxonomy.refresh(force=True)
+        if scene not in known.scene_ids(family.entry_id) or known.filed_under(list(industries)) is None:
+            raise bad_category()
         if session_id is not None:
             await _freeze_author_trial(db, family, edition, session_id)
         source = await db.scalar(owned_ready_query(user_id, workspace_id).where(FileAsset.id == edition.source_asset_id)
@@ -489,10 +509,13 @@ async def submit(user_id, workspace_id, edition_id, session_id, scene):
         if not copied or copied["size"] != source.size:
             raise LightError("MEDIA_TEMPLATE_PREVIEW", "样片保存失败，可以重试提交。", 503)
         await taxonomy.lock_edit(db)
-        if scene not in (await taxonomy.for_write(db)).scene_ids(family.entry_id):
-            raise LightError("MEDIA_TEMPLATE_CATEGORY", "请选择该制作类型下的二级分类。", 422)
+        known = await taxonomy.for_write(db)
+        filed = known.filed_under(list(industries))
+        if scene not in known.scene_ids(family.entry_id) or filed is None:
+            raise bad_category()
         edition.preview_key, edition.preview_mime = key, source.mime
-        edition.scene, edition.status, edition.submitted_at = scene, "pending", now()
+        edition.scene, edition.industries = scene, filed
+        edition.status, edition.submitted_at = "pending", now()
         db.add(Submission(edition_id=edition.id, trial_session_id=session_id))
         reviewers = (await db.execute(select(User.id, User.default_workspace_id).where(
             User.role == "admin", User.is_active.is_(True), User.is_deleted.is_(False),
@@ -696,15 +719,31 @@ async def decide(edition_id, reviewer_id, workspace_id, decision, reason, admin_
         return item(edition, family, private=True)
 
 
-async def admin_list(entry_id, scene, status, query, limit, offset):
+async def classify(edition_id, scene, industries):
+    """A reviewer files a submitted template under another type or other industries."""
+    async with get_db_session() as db:
+        edition, family = await _review_edition(db, edition_id, lock=True)
+        await taxonomy.lock_edit(db)
+        known = await taxonomy.for_write(db)
+        filed = known.filed_under(list(industries))
+        if scene not in known.scene_ids(family.entry_id) or filed is None:
+            raise bad_category()
+        edition.scene, edition.industries = scene, filed
+        await taxonomy.refresh(force=True)
+        return item(edition, family, private=True)
+
+
+async def admin_list(entry_id, scene, status, query, limit, offset, industry=None):
     """Merge the shared index, with filtering and paging before detail loading."""
     await taxonomy.refresh()
     async with get_db_session() as db:
-        def filtered(stmt, entry, category, state, title, timestamp):
+        def filtered(stmt, entry, category, state, title, timestamp, serves=None):
             if entry_id:
                 stmt = stmt.where(entry == entry_id)
             if scene:
                 stmt = stmt.where(category == scene)
+            if industry and serves is not None:
+                stmt = stmt.where(serves)
             if status:
                 stmt = stmt.where(state == status)
             if query:
@@ -713,11 +752,12 @@ async def admin_list(entry_id, scene, status, query, limit, offset):
 
         from sqlalchemy import case, literal
         creator = filtered(_edition().where(Edition.status != "draft"), Family.entry_id, Edition.scene,
-                           Edition.status, Edition.title, Edition.created_at)
+                           Edition.status, Edition.title, Edition.created_at, _serves(industry))
         legacy_status = case((LightExample.status == "active", "listed"), else_="withdrawn")
         historical = filtered(select(LightExample, legacy_status)
                               .join(Import, Import.example_id == LightExample.id), LightExample.entry_id,
-                              LightExample.scene, legacy_status, LightExample.title, LightExample.created_at)
+                              LightExample.scene, legacy_status, LightExample.title, LightExample.created_at,
+                              LightExample.industry == industry)
         video_status = case(
             (or_(UserSkill.status == "withdrawn", UserSkill.listing == "delisted"), "withdrawn"),
             (and_(UserSkill.listing == "listed", VideoTemplateEdition.id.not_in(
@@ -732,11 +772,13 @@ async def admin_list(entry_id, scene, status, query, limit, offset):
                              VideoTemplateEdition.created_at)
         created = [item(edition, family) for edition, family in (await db.execute(creator)).all()]
         history = [{"id": row.id, "entry_id": row.entry_id, "scene": row.scene, "title": row.title,
-                    "scene_label": taxonomy.taxonomy().scene_label(row.entry_id, row.scene), "source": "example",
+                    "scene_label": taxonomy.taxonomy().scene_label(row.entry_id, row.scene),
+                    **_filed([row.industry]), "source": "example",
                     "status": state, "created_at": row.created_at.isoformat()}
                    for row, state in (await db.execute(historical)).all()]
         videos = [{"id": row.id, "entry_id": "video", "scene": "story", "title": row.manifest["title"],
-                   "scene_label": taxonomy.taxonomy().scene_label("video", "story"), "source": "legacy_video",
+                   "scene_label": taxonomy.taxonomy().scene_label("video", "story"), **_filed([]),
+                   "source": "legacy_video",
                    "status": state, "created_at": row.created_at.isoformat(), "version": row.version}
                   for row, _skill, state in (await db.execute(old_video)).all()]
     builtins = []

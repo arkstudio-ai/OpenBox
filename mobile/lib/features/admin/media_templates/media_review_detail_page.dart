@@ -308,7 +308,9 @@ class _ReviewDetailState
           children: [
             AdminCard(
               title: edition.string('title'),
-              subtitle: edition.string('scene_label'),
+              subtitle: edition.classification(
+                i.t('admin:mediaTemplates.universal'),
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [

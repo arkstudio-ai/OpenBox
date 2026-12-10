@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base, JSONType
@@ -38,7 +38,10 @@ class MediaTemplateEdition(Base):
     video_spec: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     source_workflow: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
+    #: The type within the entry (light/taxonomy.json ``entries[].scenes``).
     scene: Mapped[str | None] = mapped_column(String(32))
+    #: The industries it is filed under (``industries[].id``); empty means every industry.
+    industries: Mapped[list] = mapped_column(JSONType, nullable=False, default=list, server_default=text("'[]'"))
     preview_key: Mapped[str | None] = mapped_column(String(512))
     preview_mime: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

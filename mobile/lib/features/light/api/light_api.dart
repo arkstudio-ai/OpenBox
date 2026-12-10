@@ -82,11 +82,10 @@ class LightApi {
     ).whereType<Map<String, dynamic>>().toList();
   }
 
-  Future<List<Map<String, dynamic>>> templateCategories() async {
+  /// 功能 (`entries`, each with its 类型 `scenes`) and 行业 (`industries`).
+  Future<Map<String, dynamic>> templateClassification() async {
     final data = await _dio.get<Map<String, dynamic>>('$_templates/categories');
-    return asList(
-      data.data?['entries'],
-    ).whereType<Map<String, dynamic>>().toList();
+    return data.data ?? const {};
   }
 
   Future<String> startTemplateTrial(String editionId) async {
@@ -113,12 +112,15 @@ class LightApi {
   Future<void> submitTemplate(
     String editionId,
     String scene, {
+    List<String> industries = const [],
     String? sessionId,
   }) => _dio.post<void>(
     '$_templates/$editionId/submit',
     data: {
       'session_id': ?sessionId,
       'scene': scene,
+      // None means every industry.
+      'industries': industries,
       'share_finished_preview': true,
     },
   );

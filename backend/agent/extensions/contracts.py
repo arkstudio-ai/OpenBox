@@ -1156,6 +1156,7 @@ class TurnHook(Protocol):
       hooks after it: what they would have appended waits for the next run.
     - ``observe``: ``observe(fact)`` is told ``RunFinished`` and ``TurnClosed``
       after the change it reports is durable (cron/plugin.py appends, on
+      ``RunFinished``, what was queued while the run was finalizing, and on
       ``TurnClosed``, what waited for the turn as ``stopping`` would have). It opens
       its own transaction; its exception is logged and never raised (a notice
       is not part of the turn). It ignores facts it does not know.

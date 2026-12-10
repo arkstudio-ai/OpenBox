@@ -123,7 +123,8 @@ DUE_RETRY_MS = 15_000
 STUCK_RUN_MS = 2 * 60 * 60 * 1000  # 2 hours = stuck
 # A legacy job's running_at is a lease: the process running it renews it
 # every RUNNING_RENEW_MS, so a marker older than RUNNING_LEASE_MS belongs to
-# a process that is gone and any scheduler may take the job over.
+# a process that is gone or stalled and any scheduler may take the job over.
+# A stalled process then finds its claim lost (cron.timer.JobClaim).
 RUNNING_RENEW_MS = 60_000
 RUNNING_LEASE_MS = 5 * 60_000
 # A run a restart interrupted: recorded as skipped, retried after the restart.

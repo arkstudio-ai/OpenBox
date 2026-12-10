@@ -1,13 +1,15 @@
 """Lease-based push worker. Provider acceptance is not proof of device arrival."""
 import asyncio
+import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import and_, delete, or_, select
 
 from auth.mobile import cancel_deliveries, mobile_transaction, now, utc
 from core.log import create_logger
+from db.base import get_db_session
 from db.models.push import PushDelivery, PushMessage
 from notifications.providers import SendResult
 from notifications.store import can_receive, valid_binding
@@ -18,7 +20,19 @@ log = create_logger("push")
 #: Outbox rows stay this long after their message expired, like expired inbox
 #: rows (inbox.EXPIRED_RETENTION), for delivery diagnostics.
 RETENTION = timedelta(days=30)
+#: Messages one page of the prune walk reads, in primary-key order.
 PRUNE_BATCH = 1000
+#: How long one run of ``push_prune`` walks: the cron tick waits for it.
+PRUNE_BUDGET = timedelta(seconds=3)
+#: How often ``push_prune`` runs (cron/internal_tasks.py): soon enough to finish a long walk.
+PRUNE_INTERVAL = timedelta(minutes=10)
+#: A finished walk starts again this much later.
+PRUNE_EVERY = timedelta(days=1)
+
+# This process's walk: the key its next run continues after (None once the
+# walk read the last page), and when a finished walk starts again.
+_walk_after: str | None = None
+_next_walk_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -154,30 +168,56 @@ class PushWorker:
             await asyncio.sleep(1)
 
 
-async def prune_expired(*, retention: timedelta = RETENTION, batch: int = PRUNE_BATCH) -> int:
-    """Delete messages that expired ``retention`` ago with their deliveries; the number of messages.
+async def prune_expired(*, retention: timedelta = RETENTION, batch: int = PRUNE_BATCH,
+                        budget: timedelta | None = None, after: str | None = None) -> tuple[int, str | None]:
+    """Walk the outbox by primary key after ``after``, deleting messages that expired ``retention`` ago.
 
-    No claim sends an expired message, and no producer repeats an event key
-    that late, so dropping its ``(user_id, event_key)`` dedupe is safe. Each
-    batch is its own binding-guarded transaction, like a claim, so a backlog
-    never holds one long transaction or races a claim's row locks.
+    Returns how many messages it deleted, with their deliveries, and the last
+    key it read once ``budget`` ran out (None: it read the last page, or no
+    budget was given). ``expires_at`` has no index: a page is the next
+    ``batch`` keys, so no read scans the table, and the expired ones among
+    them are deleted. No claim sends an expired message, and no producer
+    repeats an event key that late, so dropping its ``(user_id, event_key)``
+    dedupe is safe. Only the deletes take the binding guard, each page's in
+    a transaction of its own, like a claim, so a backlog never holds the
+    guard long or races a claim's row locks.
     """
     cutoff = now() - retention
+    deadline = None if budget is None else time.monotonic() + budget.total_seconds()
     removed = 0
     while True:
-        async with mobile_transaction() as db:
-            ids = list((await db.scalars(select(PushMessage.id).where(
-                PushMessage.expires_at < cutoff).limit(batch))).all())
-            if ids:
-                await db.execute(delete(PushDelivery).where(PushDelivery.message_id.in_(ids)))
-                await db.execute(delete(PushMessage).where(PushMessage.id.in_(ids)))
-        removed += len(ids)
-        if len(ids) < batch:
-            return removed
+        async with get_db_session(read_only=True) as db:
+            page = (await db.execute(select(PushMessage.id, PushMessage.expires_at)
+                                     .where(*([PushMessage.id > after] if after is not None else []))
+                                     .order_by(PushMessage.id).limit(batch))).all()
+        expired = [message_id for message_id, expires_at in page if utc(expires_at) < cutoff]
+        if expired:
+            async with mobile_transaction() as db:
+                await db.execute(delete(PushDelivery).where(PushDelivery.message_id.in_(expired)))
+                removed += (await db.execute(delete(PushMessage).where(PushMessage.id.in_(expired)))).rowcount
+        if len(page) < batch:
+            return removed, None
+        after = page[-1].id
+        if deadline is not None and time.monotonic() >= deadline:
+            return removed, after
 
 
 async def run_prune_task() -> None:
-    """The daily internal maintenance task ``push_prune`` (cron/internal_tasks.py)."""
-    removed = await prune_expired()
+    """The internal maintenance task ``push_prune`` (cron/internal_tasks.py, every ``PRUNE_INTERVAL``).
+
+    A walk over the whole outbox starts once a day (``PRUNE_EVERY``). Message
+    ids are random (uuid4), so expired messages lie anywhere in key order and
+    only a whole walk finds them all. The cron tick runs the task inline, so
+    a run stops once it walked for ``PRUNE_BUDGET`` and the next run continues
+    the walk where it stopped, until it is done. The walk is this process's: a
+    restart, or another replica that claims a run, walks on its own. A walk
+    deletes only what has expired, so walking twice costs reads, never rows.
+    """
+    global _walk_after, _next_walk_at
+    if _walk_after is None and _next_walk_at is not None and now() < _next_walk_at:
+        return
+    removed, _walk_after = await prune_expired(batch=PRUNE_BATCH, budget=PRUNE_BUDGET, after=_walk_after)
+    if _walk_after is None:
+        _next_walk_at = now() + PRUNE_EVERY
     if removed:
         log.info("Pruned %d expired push messages", removed)

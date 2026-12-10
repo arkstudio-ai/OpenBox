@@ -83,14 +83,14 @@ async def _deliver_webhook(
         # Checked at send time, since creation-time validation cannot stop a
         # name that later resolves inside our network, and connected to only
         # as checked: a second lookup could answer differently (DNS rebinding).
-        # Redirects are not followed.
+        # Redirects are not followed. The status decides; the body is never
+        # read, so a reply of any size or encoding costs nothing to decode.
         transport = PublicTransport()
         async with httpx.AsyncClient(transport=transport, timeout=30.0) as client:
             await transport.vet(url)
-            resp = await client.post(url, json=payload, headers=headers)
-            if resp.is_success:
-                return DeliveryResult(success=True)
-            else:
+            async with client.stream("POST", url, json=payload, headers=headers) as resp:
+                if resp.is_success:
+                    return DeliveryResult(success=True)
                 return DeliveryResult(success=False, error=f"Webhook returned {resp.status_code}")
     except PrivateAddressError as e:
         return DeliveryResult(success=False, error=f"Webhook URL is not allowed: {e}")

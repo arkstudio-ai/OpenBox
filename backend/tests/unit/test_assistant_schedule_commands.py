@@ -351,9 +351,9 @@ async def test_shared_capacity_defers_timer_and_private_and_legacy_claims(monkey
     legacy = await CronService().add(scope["user_id"], CronJobCreate(project_id=args["project_id"],
         name="Legacy", task_prompt="Legacy", schedule=args["schedule"]), workspace_id=scope["workspace_id"])
     monkeypatch.setattr(get_config(), "cron_max_concurrent_per_user", 1)
-    from cron.timer import _claim_job
+    from cron.timer import JobClaim, _claim_job
     values = await asyncio.gather(run_schedule(**run_args(scope, created)), _claim_job(legacy["id"]), return_exceptions=True)
-    assert sum(value is True or isinstance(value, dict) for value in values) == 1
+    assert sum(isinstance(value, (JobClaim, dict)) for value in values) == 1
     async with get_db_session() as db:
         (await db.get(CronJob, other["job_id"])).next_run_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     assert not await _dispatch_one(other["job_id"], now=datetime.now(timezone.utc))

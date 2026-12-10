@@ -49,6 +49,18 @@ def loop_with_question(monkeypatch):
     return harness
 
 
+@pytest.fixture
+def text_loop(monkeypatch):
+    """The real loop; every reply is text."""
+    harness = _harness(monkeypatch, "baseline")
+
+    async def provider(*args, **kwargs):
+        yield {"type": "text_delta", "text": "Done."}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(harness.processor, "stream_llm", provider)
+    return harness
+
+
 async def _cron_result(run_id="cr1"):
     async with database.get_db_session() as db:
         db.add(CronRun(id=run_id, job_id="j1", user_id="u1", session_id="s1", status="ok", task_prompt="report",
@@ -138,6 +150,28 @@ async def test_a_result_waits_while_a_run_holds_the_session_whatever_its_status_
     finally:
         await lease.release(session_status="idle")
     assert await try_inject_result("cr1", JOB) is True
+
+
+async def test_a_result_finishing_while_the_run_finalizes_is_appended_once_it_releases(state, text_loop, monkeypatch):
+    """After ``turn.stopping`` the run holds the Session until its release commits; its ``RunFinished`` appends."""
+    from agent import loop as agent_loop
+    from cron.injector import try_inject_result
+    cleanup = agent_loop._post_loop_cleanup
+    during = {}
+
+    async def cleanup_then_the_cron_job_finishes(r):
+        await cleanup(r)
+        await _cron_result("cr1")
+        during["injected"] = await try_inject_result("cr1", JOB)
+    monkeypatch.setattr(agent_loop, "_post_loop_cleanup", cleanup_then_the_cron_job_finishes)
+
+    await create_user_message("s1", "Work", user_id="u1")
+    assert await text_loop.loop.run_loop("s1", "u1") is not None
+
+    assert during["injected"] is False  # the finalizing run still held the Session
+    assert (await read(Session, "s1")).status == "idle"
+    assert (await read(CronRun, "cr1")).injected
+    assert await _transcript() == ["user", "assistant", "cron user", "cron assistant"]
 
 
 async def test_a_session_broken_before_this_fix_recovers_on_the_next_message(state, loop_with_question, monkeypatch):
@@ -295,3 +329,5 @@ async def test_a_result_queued_behind_a_run_that_died_is_appended_when_recovery_
 
     assert (await read(Session, "s1")).status == "error"
     assert (await read(CronRun, "cr1")).injected
+    # Recovery tells the run's end and then the turn's close; the second finds nothing left.
+    assert (await _transcript()).count("cron user") == 1

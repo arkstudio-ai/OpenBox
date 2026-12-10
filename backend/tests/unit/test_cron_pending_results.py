@@ -2,7 +2,9 @@
 
 The loop used to call cron.injector itself in ``_finalize_run``; the cron plugin's turn
 hook (cron/plugin.py ``PendingResults.stopping``, ``turn.stopping``) does it now, at the
-same point: after the run's last step, before the Session goes idle.
+same point: after the run's last step, before the Session goes idle. The same hook
+flushes again once the run's release committed (``RunFinished``), for a result that
+finished while the run was finalizing.
 """
 from uuid import uuid4
 
@@ -44,13 +46,16 @@ async def test_a_result_queued_during_a_run_is_appended_before_the_session_goes_
 
     async def observed(session_id, user_id):
         session = await get_session(session_id, user_id=user_id)
-        statuses.append(session.status if isinstance(session.status, str) else session.status.value)
-        return await flush(session_id, user_id)
+        status = session.status if isinstance(session.status, str) else session.status.value
+        flushed = await flush(session_id, user_id)
+        statuses.append((status, flushed))
+        return flushed
 
     monkeypatch.setattr(injector, "flush_pending_cron_results", observed)
     await harness.run_case(harness.load_case("text_only"), monkeypatch, tmp_path / "workdir")
 
-    assert statuses == ["busy"]
+    # Appended at turn.stopping; the release's RunFinished finds nothing left.
+    assert statuses == [("busy", 1), ("idle", 0)]
     assert (await read(CronRun, run_id)).injected
     assert await _injected_rows(run_id)
 

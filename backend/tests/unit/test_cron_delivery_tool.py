@@ -52,6 +52,50 @@ async def test_a_webhook_name_that_rebinds_reaches_only_the_checked_address(monk
     assert lookups == {"hooks.example.test": 1}
 
 
+def _zstd_bomb(mib: int) -> bytes:
+    """``mib`` MiB of zeros as one zstd frame of a few KB."""
+    import zstandard
+    compressor = zstandard.ZstdCompressor(level=3).compressobj()
+    block = b"\0" * (1 << 20)
+    return b"".join([compressor.compress(block) for _ in range(mib)] + [compressor.flush()])
+
+
+async def test_a_webhook_response_is_judged_by_its_status_and_never_read(monkeypatch, servers):
+    """A small compressed reply that decodes to many MiB: the body is not even read."""
+    import tracemalloc
+    from tests.unit.test_web_fetch import _public_internet
+    bomb = _zstd_bomb(64)
+    site = servers(lambda path: (200, {"Content-Type": "application/json", "Content-Encoding": "zstd"}, bomb))
+    _public_internet(monkeypatch, site, set())
+
+    tracemalloc.start()
+    try:
+        result = await dispatch_delivery(
+            {"mode": "webhook", "webhook_url": "http://93.184.216.34/hook"},
+            job_name="n", job_id="j", status="ok", summary_text="s", duration_ms=1,
+        )
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert result.success is True, result.error
+    assert site.requests == [("/hook", "93.184.216.34")]
+    assert peak < 8 << 20, peak  # decoding the reply held 64 MiB and more
+
+
+@pytest.mark.parametrize("status", [302, 503])
+async def test_a_webhook_that_does_not_accept_fails_and_is_not_followed(monkeypatch, servers, status):
+    from tests.unit.test_web_fetch import _public_internet
+    site = servers(lambda path: (status, {"Location": "http://93.184.216.34/elsewhere"}, b"no"))
+    _public_internet(monkeypatch, site, set())
+
+    result = await dispatch_delivery(
+        {"mode": "webhook", "webhook_url": "http://93.184.216.34/hook"},
+        job_name="n", job_id="j", status="ok", summary_text="s", duration_ms=1,
+    )
+    assert (result.success, result.error) == (False, f"Webhook returned {status}")
+    assert site.requests == [("/hook", "93.184.216.34")]
+
+
 class FakeCtx:
     def __init__(self, session_id):
         self.session_id = session_id

@@ -98,9 +98,9 @@ async def _fetch(job_id: str):
 
 async def test_claim_is_atomic_and_single_winner():
     job_id = await _insert_job()
-    assert await _claim_job(job_id) is True
+    assert await _claim_job(job_id) is not None
     # Second claim loses: the marker is fresh
-    assert await _claim_job(job_id) is False
+    assert await _claim_job(job_id) is None
 
 
 async def test_claim_reclaims_stuck_markers():
@@ -108,12 +108,12 @@ async def test_claim_reclaims_stuck_markers():
 
     stale = NOW() - timedelta(milliseconds=STUCK_RUN_MS * 2)
     job_id = await _insert_job(running_at=stale)
-    assert await _claim_job(job_id) is True
+    assert await _claim_job(job_id) is not None
 
 
 async def test_claim_refuses_disabled_and_deleted():
-    assert await _claim_job(await _insert_job(enabled=False)) is False
-    assert await _claim_job(await _insert_job(is_deleted=True)) is False
+    assert await _claim_job(await _insert_job(enabled=False)) is None
+    assert await _claim_job(await _insert_job(is_deleted=True)) is None
 
 
 async def test_claim_respects_per_user_concurrency(monkeypatch):
@@ -126,13 +126,13 @@ async def test_claim_respects_per_user_concurrency(monkeypatch):
 
     collected = [j["id"] for j in await _collect_runnable_jobs(TimerState())]
     assert due_id not in collected and other in collected  # the snapshot skips a user at the cap
-    assert await _claim_job(due_id) is False  # and the locked claim refuses it
-    assert await _claim_job(other) is True  # another user's job still runs
+    assert await _claim_job(due_id) is None  # and the locked claim refuses it
+    assert await _claim_job(other) is not None  # another user's job still runs
 
 
 async def test_apply_ok_resets_errors_and_advances_schedule():
     job_id = await _insert_job(consecutive_errors=4)
-    await _apply_job_result(TimerState(), job_id, {"status": "ok", "duration_ms": 5})
+    await _apply_job_result(TimerState(), await _claim_job(job_id), {"status": "ok", "duration_ms": 5})
     row = await _fetch(job_id)
     assert row.consecutive_errors == 0
     assert row.last_status == "ok"
@@ -143,7 +143,7 @@ async def test_apply_ok_resets_errors_and_advances_schedule():
 
 async def test_apply_error_backs_off():
     job_id = await _insert_job()
-    await _apply_job_result(TimerState(), job_id, {"status": "error", "error": "boom", "duration_ms": 5})
+    await _apply_job_result(TimerState(), await _claim_job(job_id), {"status": "error", "error": "boom", "duration_ms": 5})
     row = await _fetch(job_id)
     assert row.consecutive_errors == 1
     assert row.last_error == "boom"
@@ -158,7 +158,7 @@ async def test_auto_disable_after_threshold():
     config.cron_auto_disable_after = 3
     try:
         job_id = await _insert_job(consecutive_errors=2)
-        await _apply_job_result(TimerState(), job_id, {"status": "error", "error": "still broken", "duration_ms": 5})
+        await _apply_job_result(TimerState(), await _claim_job(job_id), {"status": "error", "error": "still broken", "duration_ms": 5})
         row = await _fetch(job_id)
         assert row.enabled is False
         assert row.next_run_at is None
@@ -171,7 +171,7 @@ async def test_auto_disable_after_threshold():
 async def test_one_shot_success_disables_and_deletes_when_asked():
     at = (NOW() - timedelta(minutes=1)).isoformat()
     job_id = await _insert_job(schedule={"kind": "at", "at": at}, delete_after_run=True)
-    await _apply_job_result(TimerState(), job_id, {"status": "ok", "duration_ms": 5})
+    await _apply_job_result(TimerState(), await _claim_job(job_id), {"status": "ok", "duration_ms": 5})
     row = await _fetch(job_id)
     assert row.enabled is False
     assert row.next_run_at is None
@@ -181,13 +181,13 @@ async def test_one_shot_success_disables_and_deletes_when_asked():
 async def test_one_shot_transient_error_retries_then_permanent_disables():
     at = (NOW() - timedelta(minutes=1)).isoformat()
     job_id = await _insert_job(schedule={"kind": "at", "at": at})
-    await _apply_job_result(TimerState(), job_id, {"status": "error", "error": "429 rate limit", "duration_ms": 5})
+    await _apply_job_result(TimerState(), await _claim_job(job_id), {"status": "error", "error": "429 rate limit", "duration_ms": 5})
     row = await _fetch(job_id)
     assert row.enabled is True          # transient: retry scheduled
     assert row.next_run_at is not None
 
     job_id2 = await _insert_job(schedule={"kind": "at", "at": at})
-    await _apply_job_result(TimerState(), job_id2, {"status": "error", "error": "prompt invalid", "duration_ms": 5})
+    await _apply_job_result(TimerState(), await _claim_job(job_id2), {"status": "error", "error": "prompt invalid", "duration_ms": 5})
     row2 = await _fetch(job_id2)
     assert row2.enabled is False        # permanent: disabled for inspection
     assert row2.next_run_at is None
@@ -198,9 +198,17 @@ async def _noop(*_a, **_k):
 
 
 @pytest.fixture
-def quiet_tick(monkeypatch):
-    """Only the legacy job path of a tick runs; maintenance and re-arming are inert."""
+async def quiet_tick(monkeypatch):
+    """Only the legacy job path of a tick runs; maintenance and re-arming are inert.
+
+    Jobs other tests left enabled are parked: a tick would run them next to
+    the one under test, and on this database's one shared connection their
+    transactions interleave with its claim.
+    """
+    from sqlalchemy import update
     from cron import timer
+    from db.base import get_db_session
+    from db.models.cron import CronJob
 
     for name in ("video.job_recovery.sweep_if_due", "cron.reaper.sweep_if_due", "cron.warmup.check_warmup",
                  "assistant.schedule_runs.dispatch_due_schedules", "assistant.briefing.dispatch_due_briefings",
@@ -209,6 +217,8 @@ def quiet_tick(monkeypatch):
     monkeypatch.setattr(timer, "arm_timer", lambda _: None)
     monkeypatch.setattr(timer, "_schedule_tick", lambda *_: None)
     monkeypatch.setattr(timer, "_arm_watchdog", lambda _: None)
+    async with get_db_session() as db:
+        await db.execute(update(CronJob).where(CronJob.enabled.is_(True)).values(enabled=False))
     return timer
 
 
@@ -348,3 +358,47 @@ async def test_a_failing_notification_does_not_undo_the_run_result(quiet_tick, m
 
     row = await _fetch(job_id)
     assert (row.running_at, row.last_status, row.total_runs, row.total_successes) == (None, "ok", 1, 1)
+
+
+@pytest.mark.parametrize("ending", ["result", "shutdown"])
+async def test_a_process_whose_lease_lapsed_leaves_the_new_holders_claim_alone(quiet_tick, monkeypatch, ending):
+    """Process A stalls past its lease and process B's tick claims the job: A's renewals and
+    its write-back (a result, or the release of a shutdown) must leave B's claim alone."""
+    import asyncio
+    from cron import types
+
+    monkeypatch.setattr(quiet_tick, "RUNNING_RENEW_MS", 20)
+    job_id = await _insert_job()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def execute(job):  # process A's run
+        if job["id"] != job_id:  # jobs other tests left due
+            return {"status": "skipped"}
+        started.set()
+        await release.wait()
+        return {"status": "interrupted" if ending == "shutdown" else "ok"}
+
+    a = TimerState()
+    a.execute_job = execute
+    await quiet_tick.on_timer(a)
+    await asyncio.wait_for(started.wait(), 5)
+    lease = types.RUNNING_LEASE_MS
+    for module in (quiet_tick, types):  # A's lease has lapsed when B's tick claims the job
+        monkeypatch.setattr(module, "RUNNING_LEASE_MS", 0)
+    claim = await _claim_job(job_id)
+    for module in (quiet_tick, types):
+        monkeypatch.setattr(module, "RUNNING_LEASE_MS", lease)
+    try:
+        assert claim
+        held = (await _fetch(job_id)).running_at
+        await asyncio.sleep(0.1)  # A's renewals come due
+        assert (await _fetch(job_id)).running_at == held
+    finally:
+        release.set()
+        await asyncio.gather(*a.jobs.values())  # A's run ends and reports
+    row = await _fetch(job_id)
+    assert (row.running_at, row.total_runs, row.last_status) == (held, 0, None)
+
+    await _apply_job_result(TimerState(), claim, {"status": "ok", "duration_ms": 5})  # B's run reports
+    row = await _fetch(job_id)
+    assert (row.running_at, row.total_runs, row.last_status) == (None, 1, "ok")

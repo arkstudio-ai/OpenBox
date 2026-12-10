@@ -191,9 +191,94 @@ async def test_push_outbox_rows_are_pruned_after_their_retention():
                                 mobile_session_id="sid", binding_id=f"binding-{name}-{user}", status="accepted",
                                 attempts=1, available_at=expires))
         await db.commit()
-    assert await runtime.prune_expired(batch=2) == 3  # in two batches
+    assert (await runtime.prune_expired(batch=2))[0] == 3  # in pages of two
     async with get_db_session() as db:
         kept = {f"recent-{user}", f"live-{user}"}
         assert set((await db.scalars(select(PushMessage.id).where(PushMessage.user_id == user))).all()) == kept
         assert set((await db.scalars(select(PushDelivery.message_id).where(PushDelivery.user_id == user))).all()) == kept
-    assert await runtime.prune_expired() == 0
+    assert await runtime.prune_expired() == (0, None)
+
+
+async def _push_outbox(user, workspace, expired_days: dict[str, int]):
+    """An outbox holding only these messages (id: days since it expired), each with its delivery."""
+    from sqlalchemy import delete
+    from db.models.push import PushDelivery, PushMessage
+    async with get_db_session() as db:
+        await db.execute(delete(PushDelivery))
+        await db.execute(delete(PushMessage))
+        for message_id, days in expired_days.items():
+            expires = now() - timedelta(days=days)
+            db.add(PushMessage(id=message_id, user_id=user, event_key=f"probe:{message_id}", workspace_id=workspace,
+                               payload={}, created_at=expires - timedelta(hours=1), expires_at=expires))
+            await db.flush()
+            db.add(PushDelivery(id=f"delivery-{message_id}", message_id=message_id, user_id=user,
+                                mobile_session_id="sid", binding_id="binding", status="accepted",
+                                attempts=1, available_at=expires))
+
+
+async def _outbox_ids():
+    from db.models.push import PushMessage
+    async with get_db_session() as db:
+        return sorted((await db.scalars(select(PushMessage.id))).all())
+
+
+async def test_push_prune_walks_the_outbox_by_key_in_bounded_runs_that_resume(monkeypatch):
+    """The cron tick runs push_prune inline: each run walks for a bounded time, a page of keys at
+    a time (expires_at has no index), and the next run continues the walk until it is done."""
+    import uuid
+    from sqlalchemy import event, update
+    import db.base as database
+    from cron import internal_tasks
+    from db.models.internal_task import InternalTaskState
+    from db.models.push import PushDelivery
+    from notifications import runtime
+
+    user, mine, _ = await _scope()
+    # Message ids are random (uuid4), so expired messages lie anywhere in key order.
+    ids = {f"m{i}-{uuid.uuid4().hex[:6]}": days for i, days in enumerate((40, 31, 2, 60, 45, -1, 33))}
+    await _push_outbox(user, mine, ids)
+    kept = sorted(message_id for message_id, days in ids.items() if days < 30)
+    monkeypatch.setattr(runtime, "_walk_after", None, raising=False)
+    monkeypatch.setattr(runtime, "_next_walk_at", None, raising=False)
+    monkeypatch.setattr(runtime, "PRUNE_BATCH", 2)
+    monkeypatch.setattr(runtime, "PRUNE_BUDGET", timedelta(0), raising=False)  # one page per run
+    internal_tasks.register_builtin_tasks()
+    monkeypatch.setattr(internal_tasks, "_tasks", {"push_prune": internal_tasks._tasks["push_prune"]})
+    monkeypatch.setattr(internal_tasks, "_not_before", {})
+
+    reads = []
+
+    def on_statement(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and "FROM push_messages" in statement:
+            reads.append(" ".join(statement.split()))
+    engine = database._engine.sync_engine
+    event.listen(engine, "before_cursor_execute", on_statement)
+
+    async def run_when_due():
+        """One cron tick once push_prune's interval passed; the outbox reads it made."""
+        async with get_db_session() as db:
+            await db.execute(update(InternalTaskState).where(InternalTaskState.name == "push_prune")
+                             .values(last_run_at=now() - timedelta(days=1)))
+        internal_tasks._not_before.clear()
+        reads.clear()
+        await internal_tasks.tick()
+        return list(reads)
+
+    try:
+        ordered = sorted(ids)
+        for run in range(4):  # seven messages, two per page
+            [page] = await run_when_due()
+            # One page per run: bounded by key and limit, never filtered by expiry.
+            assert "LIMIT" in page and "expires_at <" not in page
+            assert run == 0 or "push_messages.id >" in page
+            # The run deleted the expired messages of its page; the rest wait for the next runs.
+            assert await _outbox_ids() == sorted(set(kept) | set(ordered[2 * (run + 1):]))
+        async with get_db_session() as db:
+            assert sorted(await db.scalars(select(PushDelivery.message_id))) == kept
+
+        # The walk is done: the task comes due again, but walks again only a day later.
+        assert await run_when_due() == []
+        monkeypatch.setattr(runtime, "_next_walk_at", now())
+        assert len(await run_when_due()) == 1
+    finally:
+        event.remove(engine, "before_cursor_execute", on_statement)

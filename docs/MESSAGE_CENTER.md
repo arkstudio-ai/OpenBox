@@ -10,7 +10,7 @@
 
 `notifications` 新列：`category`（`session` / `system` / `notice`）、`link`（JSON）、`source_key`（与 `push_messages.event_key` 同值，`(user_id, source_key)` 唯一）、`announcement_id`、`resolved_at`、`expires_at`；`workspace_id` 改可空。新表 `announcements`、`topics`，字段见 `backend/db/models/notification.py`。
 
-保留策略（`InboxJanitor` 每 24h 跑一次 `inbox.sweep`）：`session` 类 90 天后删除；带 `expires_at` 的记录过期 30 天后删除；`system` 类不清理。推送 outbox 的 `push_messages` 及其 `push_deliveries` 在消息过期 30 天后删除，由内部维护任务 `push_prune`（`notifications.runtime.run_prune_task`，在 `cron/internal_tasks.py` 登记）每天分批执行，每批 1000 条、一个事务。
+保留策略（`InboxJanitor` 每 24h 跑一次 `inbox.sweep`）：`session` 类 90 天后删除；带 `expires_at` 的记录过期 30 天后删除；`system` 类不清理。推送 outbox 的 `push_messages` 及其 `push_deliveries` 在消息过期 30 天后删除，由内部维护任务 `push_prune`（`notifications.runtime.run_prune_task`，在 `cron/internal_tasks.py` 登记，每 10 分钟一次）执行：每天按主键从头走一遍 `push_messages`，每页读 1000 个主键，删掉其中已过保留期的消息，每页的删除一个事务。消息 ID 是随机的 uuid4，过期消息散在整个主键范围里，`expires_at` 也没有索引，所以要走完全表。定时器节拍同步等这个任务，一次运行最多走约 3 秒，没走完的由下一次运行接着走。走到哪里只记在本进程：重启或由另一个副本领到时，各自从头走，多走只多读，不会多删。
 
 ## 记录从哪里来
 

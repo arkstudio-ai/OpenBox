@@ -15,7 +15,7 @@
 - HTTP 请求和新 WebSocket ticket 使用时验证会话；已有 WebSocket 每条客户端命令前验证，并每 5 秒检查是否需要断开。手机在前台每 15 秒及恢复前台时检查登录，即使未开启通知也生效。
 - 新签发的网页令牌为 `client=web`，网页登录不参与手机互踢。升级前没有 `client` 字段的历史令牌无法可靠区分网页/手机：账号首次使用新移动登录后，此类令牌需要重新登录一次，不能静默升级绕过互踢。
 
-并发登录、绑定移动、注销和投递领取通过短 PostgreSQL transaction advisory lock 串行化；不在锁内请求 APNs/极光。数据库保留 `mobile_sessions`、`mobile_presence`、`push_devices`、`push_messages`、`push_deliveries` 五张表；消息过期 30 天后，`push_messages` 连同其 `push_deliveries` 由每日内部任务 `push_prune` 删除（见[消息中心](MESSAGE_CENTER.md#数据)）。手机侧还用登录版本号拦截旧请求，防止旧刷新响应覆盖新登录的 cookie 或重放写请求。
+并发登录、绑定移动、注销和投递领取通过短 PostgreSQL transaction advisory lock 串行化；不在锁内请求 APNs/极光。数据库保留 `mobile_sessions`、`mobile_presence`、`push_devices`、`push_messages`、`push_deliveries` 五张表；消息过期 30 天后，`push_messages` 连同其 `push_deliveries` 由内部任务 `push_prune` 每天按主键走一遍删除（见[消息中心](MESSAGE_CENTER.md#数据)）。手机侧还用登录版本号拦截旧请求，防止旧刷新响应覆盖新登录的 cookie 或重放写请求。
 
 ## App 状态的准确边界
 

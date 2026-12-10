@@ -2,6 +2,7 @@ import { useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent } from "react"
 import { button, field } from "../shared"
 import {
+  Columns,
   Block,
   ConfirmArtifactClear,
   label,
@@ -284,6 +285,7 @@ export function RulesStage({ draft, busy, save, run, commit, current }: StagePro
   )
   const [hints, setHints] = useState(() => ruleHints(draft.rules))
   const [showDetails, setShowDetails] = useState(false)
+  const [fresh, setFresh] = useState(false)
   const [pending, setPending] = useState<{ rules: Rules } | "redraft" | null>(null)
   const editing = draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true
   const hasSamples = draft.samples.some((sample) => sample.asset_id)
@@ -337,87 +339,97 @@ export function RulesStage({ draft, busy, save, run, commit, current }: StagePro
         <AssistPanel
           draftId={draft.id}
           target="rules"
+          fills={[t("blockRulesKeep"), t("blockRulesAdapt")]}
           disabled={!editing}
           fill={(filled) => {
             setRules(filled)
             setHints(ruleHints(filled))
+            setFresh(true)
           }}
         />
       )}
       <form ref={form} onSubmit={updateRules} className="grid gap-4">
-        <fieldset disabled={!editing} className="grid min-w-0 gap-4">
-          <Block title={t("blockRulesKeep")} hint={t("blockRulesKeepHint")}>
-            <TextField
-              name={t("storyCore")}
-              value={rules.core}
-              onChange={(core) => change({ core })}
-              required
-              rows={3}
-            />
-            <RewriteButton
-              draftId={draft.id}
-              part="core"
-              current={rules.core}
-              disabled={!editing}
-              apply={(core) => typeof core === "string" && change({ core })}
-            />
-            <SkeletonEditor
-              value={rules.skeleton}
-              change={(skeleton) => change({ skeleton })}
-              add={addPoint}
-              draftId={draft.id}
-            />
-          </Block>
-          <Block title={t("blockRulesAdapt")} hint={t("blockRulesAdaptHint")}>
-            <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
-            <DirectionEditor value={hints} change={setHints} industry />
-            <div className="grid gap-3 sm:grid-cols-2">
-              {imageRoles.map((role) => (
-                <label key={role} className={label}>
-                  {t(role === "hero_image" ? "heroImage" : "productImage")}
-                  <select
-                    className={field}
-                    value={rules.needs[role]}
-                    onChange={(event) =>
-                      change({ needs: { ...rules.needs, [role]: event.target.value as ImageNeed } })
-                    }
-                  >
-                    <option value="optional">{t("optional")}</option>
-                    <option value="required">{t("required")}</option>
-                  </select>
-                </label>
-              ))}
-            </div>
-          </Block>
-          <Block
-            title={t("blockRulesFixed")}
-            hint={t("blockRulesFixedHint")}
-            aside={
-              <button
-                type="button"
-                aria-expanded={showDetails}
-                className={`${button} min-h-8 px-3 text-xs`}
-                onClick={() => setShowDetails((previous) => !previous)}
-              >
-                {t(showDetails ? "hideRuleDetails" : "showRuleDetails")}
-              </button>
+        <fieldset disabled={!editing} className="min-w-0">
+          <Columns
+            left={
+              <Block assisted fresh={fresh} title={t("blockRulesKeep")} hint={t("blockRulesKeepHint")}>
+                <TextField
+                  name={t("storyCore")}
+                  value={rules.core}
+                  onChange={(core) => change({ core })}
+                  required
+                  rows={3}
+                />
+                <RewriteButton
+                  draftId={draft.id}
+                  part="core"
+                  current={rules.core}
+                  disabled={!editing}
+                  apply={(core) => typeof core === "string" && change({ core })}
+                />
+                <SkeletonEditor
+                  value={rules.skeleton}
+                  change={(skeleton) => change({ skeleton })}
+                  add={addPoint}
+                  draftId={draft.id}
+                />
+              </Block>
             }
-          >
-            <TextField
-              name={t("actionDescription")}
-              value={rules.action}
-              onChange={(action) => change({ action })}
-              required
-              rows={3}
-            />
-            {showDetails && (
-              <SpeechEditor
-                value={rules.speech}
-                duration={draft.duration_sec ?? 15}
-                change={(speech) => change({ speech })}
-              />
-            )}
-          </Block>
+            right={
+              <>
+                <Block assisted fresh={fresh} title={t("blockRulesAdapt")} hint={t("blockRulesAdaptHint")}>
+                  <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
+                  <DirectionEditor value={hints} change={setHints} industry />
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {imageRoles.map((role) => (
+                      <label key={role} className={label}>
+                        {t(role === "hero_image" ? "heroImage" : "productImage")}
+                        <select
+                          className={field}
+                          value={rules.needs[role]}
+                          onChange={(event) =>
+                            change({ needs: { ...rules.needs, [role]: event.target.value as ImageNeed } })
+                          }
+                        >
+                          <option value="optional">{t("optional")}</option>
+                          <option value="required">{t("required")}</option>
+                        </select>
+                      </label>
+                    ))}
+                  </div>
+                </Block>
+                <Block
+                  title={t("blockRulesFixed")}
+                  hint={t("blockRulesFixedHint")}
+                  aside={
+                    <button
+                      type="button"
+                      aria-expanded={showDetails}
+                      className={`${button} min-h-8 px-3 text-xs`}
+                      onClick={() => setShowDetails((previous) => !previous)}
+                    >
+                      {t(showDetails ? "hideRuleDetails" : "showRuleDetails")}
+                    </button>
+                  }
+                >
+                  <TextField
+                    name={t("actionDescription")}
+                    value={rules.action}
+                    onChange={(action) => change({ action })}
+                    required
+                    rows={3}
+                  />
+                  {showDetails && (
+                    <SpeechEditor
+                      value={rules.speech}
+                      duration={draft.duration_sec ?? 15}
+                      change={(speech) => change({ speech })}
+                    />
+                  )}
+                </Block>
+              </>
+            }
+          />
         </fieldset>
         <button type="submit" className={`${button} justify-self-start`} disabled={!editing}>
           {t("saveRules")}

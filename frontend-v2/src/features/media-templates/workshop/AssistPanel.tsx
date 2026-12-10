@@ -23,8 +23,11 @@ export function AssistPanel<T extends "rules" | "sample">({
   target,
   disabled,
   fill,
+  fills,
   many = 1,
 }: {
+  /** The blocks this fills in, by the titles they carry on the page. */
+  fills: string[]
   draftId: string
   target: T
   disabled: boolean
@@ -70,18 +73,29 @@ export function AssistPanel<T extends "rules" | "sample">({
   const error = suggest.error ?? write.error
   return (
     <section className="border-a200 bg-a100 grid gap-3 rounded-xl border p-4">
-      <h3 className="text-a700 flex items-center gap-1.5 text-sm font-semibold">
-        <Sparkles size={16} aria-hidden="true" />
-        {t("assistHeading")}
-      </h3>
-      <TextField
-        name={t(target === "rules" ? "assistRulesBrief" : "assistSampleBrief")}
-        value={brief}
-        onChange={setBrief}
-        rows={2}
-        maxLength={2000}
-      />
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <h3 className="text-a700 flex items-center gap-1.5 text-sm font-semibold">
+          <Sparkles size={16} aria-hidden="true" />
+          {t("assistHeading")}
+        </h3>
+        <p className="text-n700 flex flex-wrap items-center gap-1.5 text-xs">
+          {t("assistFills")}
+          {fills.map((name) => (
+            <span key={name} className="border-a700 text-a700 bg-card rounded-full border px-2 py-0.5">
+              {name}
+            </span>
+          ))}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-60 flex-1">
+          <TextField
+            name={t(target === "rules" ? "assistRulesBrief" : "assistSampleBrief")}
+            value={brief}
+            onChange={setBrief}
+            maxLength={2000}
+          />
+        </div>
         <button
           type="button"
           className={options.length ? button : accent}
@@ -149,7 +163,7 @@ export function AssistPanel<T extends "rules" | "sample">({
           {t("assistWritePicked", { count: picked.length })}
         </button>
       )}
-      <p className="text-n600 text-xs">{t(target === "rules" ? "assistRulesNote" : "assistSampleNote")}</p>
+      <p className="text-n600 text-xs">{t("assistAfter")}</p>
     </section>
   )
 }

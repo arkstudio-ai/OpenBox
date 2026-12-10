@@ -1,6 +1,6 @@
 import { sampleImageRole, useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent, type ReactNode } from "react"
-import { Plus } from "lucide-react"
+import { Plus, Sparkles } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, useMediaText } from "../shared"
@@ -92,8 +92,14 @@ function SampleEditor({
   upload,
   disabled,
   rewrite,
+  aside,
+  side,
+  fresh,
 }: {
-  rewrite?: ReactNode
+  rewrite: ReactNode
+  aside: ReactNode
+  side: ReactNode
+  fresh: boolean
   plan: SamplePlan
   rules?: Rules | null
   images?: SampleImageTask[]
@@ -104,8 +110,14 @@ function SampleEditor({
   const t = useWorkshopText()
   const [lines, setLines] = useState(() => plan.spoken_lines.map((line) => line.text).join("\n"))
   return (
-    <fieldset className="grid min-w-0 gap-4" disabled={disabled}>
-      <Block title={t("blockSampleWrite")} hint={t("blockSampleWriteHint")} aside={rewrite}>
+    <fieldset className="grid min-w-0 items-start gap-4 xl:grid-cols-2" disabled={disabled}>
+      <Block
+        assisted
+        fresh={fresh}
+        title={t("blockSampleWrite")}
+        hint={t("blockSampleWriteHint")}
+        aside={aside}
+      >
         <TextField
           name={t("sampleIdea")}
           value={plan.idea}
@@ -159,43 +171,47 @@ function SampleEditor({
             rows={3}
           />
         )}
+        {rewrite}
       </Block>
-      <Block title={t("blockSampleImages")} hint={t("blockSampleImagesHint")}>
-        <div className="grid gap-3 sm:grid-cols-2">
-          {sampleImageRoles.map((role) => {
-            const field = `${role}_id` as const
-            return (
-              <ImageReference
-                key={role}
-                name={sampleImageRole(t, role)}
-                value={plan[field]}
-                cached={images?.find((image) => image.role === role)}
-                upload={upload}
-                disabled={disabled}
-                update={(assetId) => update({ [field]: assetId })}
-              />
-            )
-          })}
-        </div>
-        {!plan.product_image_id && <p className="text-n600 text-xs">{t("sampleSyntheticProductHint")}</p>}
-        <label className={label}>
-          {t("resolution")}
-          <select
-            className={field}
-            value={plan.resolution ?? ""}
-            onChange={(event) =>
-              update({ resolution: (event.target.value || undefined) as Resolution | undefined })
-            }
-          >
-            <option value="">{t("defaultResolution")}</option>
-            {RESOLUTIONS.map((value) => (
-              <option value={value} key={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </label>
-      </Block>
+      <div className="grid min-w-0 content-start gap-4">
+        <Block title={t("blockSampleImages")} hint={t("blockSampleImagesHint")}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {sampleImageRoles.map((role) => {
+              const field = `${role}_id` as const
+              return (
+                <ImageReference
+                  key={role}
+                  name={sampleImageRole(t, role)}
+                  value={plan[field]}
+                  cached={images?.find((image) => image.role === role)}
+                  upload={upload}
+                  disabled={disabled}
+                  update={(assetId) => update({ [field]: assetId })}
+                />
+              )
+            })}
+          </div>
+          {!plan.product_image_id && <p className="text-n600 text-xs">{t("sampleSyntheticProductHint")}</p>}
+          <label className={label}>
+            {t("resolution")}
+            <select
+              className={field}
+              value={plan.resolution ?? ""}
+              onChange={(event) =>
+                update({ resolution: (event.target.value || undefined) as Resolution | undefined })
+              }
+            >
+              <option value="">{t("defaultResolution")}</option>
+              {RESOLUTIONS.map((value) => (
+                <option value={value} key={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+        </Block>
+        {side}
+      </div>
     </fieldset>
   )
 }
@@ -345,6 +361,7 @@ export function SamplesStage({
   const t = useWorkshopText()
   const [plans, setPlans] = useState(draft.sample_plans)
   const [rewrites, setRewrites] = useState<Record<string, number>>({})
+  const [filled, setFilled] = useState<string[]>([])
   const form = useRef<HTMLFormElement>(null)
   const editing =
     draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true && !!draft.rules
@@ -404,7 +421,13 @@ export function SamplesStage({
           target="sample"
           disabled={!editing}
           many={3 - plans.length}
-          fill={(filled) => setPlans((existing) => [...existing, { ...newPlan(), ...filled }].slice(0, 3))}
+          fills={[t("blockSampleWrite")]}
+          fill={(written) => {
+            const plan = { ...newPlan(), ...written }
+            setPlans((existing) => [...existing, plan].slice(0, 3))
+            setFilled((existing) => [...existing, plan.id])
+            select(plan.id)
+          }}
         />
       )}
       <form ref={form} noValidate className="grid min-w-0 gap-4" onSubmit={persist}>
@@ -421,7 +444,10 @@ export function SamplesStage({
               )}
               onClick={() => select(plan.id)}
             >
-              <span className="font-medium">{t("sampleNumber", { number: index + 1 })}</span>
+              <span className="flex items-center gap-1 font-medium">
+                {filled.includes(plan.id) && <Sparkles size={13} className="text-a700" aria-hidden="true" />}
+                {t("sampleNumber", { number: index + 1 })}
+              </span>
               <span className="text-n600 text-xs">{state(plan)}</span>
             </button>
           ))}
@@ -450,7 +476,8 @@ export function SamplesStage({
                 update={(patch) => update(plan.id, patch)}
                 upload={upload}
                 disabled={!editing}
-                rewrite={
+                fresh={filled.includes(plan.id)}
+                aside={
                   <button
                     type="button"
                     className={`${button} min-h-8 px-3 text-xs`}
@@ -460,32 +487,36 @@ export function SamplesStage({
                     {t("removeSample")}
                   </button>
                 }
+                rewrite={
+                  <RewriteButton
+                    draftId={draft.id}
+                    part="sample"
+                    current={plan satisfies FilledSample}
+                    disabled={!editing}
+                    apply={(written) => {
+                      if (typeof written === "string") return
+                      update(plan.id, written)
+                      // The editor keeps the spoken lines as typed text; remount it on the new content.
+                      setRewrites((existing) => ({ ...existing, [plan.id]: (existing[plan.id] ?? 0) + 1 }))
+                    }}
+                  />
+                }
+                side={
+                  <Block
+                    title={t("blockSampleRun")}
+                    hint={t(changed ? "blockSampleRunUnsaved" : "blockSampleRunHint")}
+                  >
+                    <SampleReview
+                      key={sample?.job_id ?? plan.id}
+                      sample={sample}
+                      plan={plan}
+                      run={run}
+                      enabled={editing && !changed}
+                      showImageError={draft.step_image_error?.sample_id !== plan.id}
+                    />
+                  </Block>
+                }
               />
-              <RewriteButton
-                draftId={draft.id}
-                part="sample"
-                current={plan satisfies FilledSample}
-                disabled={!editing}
-                apply={(filled) => {
-                  if (typeof filled === "string") return
-                  update(plan.id, filled)
-                  // The editor keeps the spoken lines as typed text; remount it on the new content.
-                  setRewrites((existing) => ({ ...existing, [plan.id]: (existing[plan.id] ?? 0) + 1 }))
-                }}
-              />
-              <Block
-                title={t("blockSampleRun")}
-                hint={t(changed ? "blockSampleRunUnsaved" : "blockSampleRunHint")}
-              >
-                <SampleReview
-                  key={sample?.job_id ?? plan.id}
-                  sample={sample}
-                  plan={plan}
-                  run={run}
-                  enabled={editing && !changed}
-                  showImageError={draft.step_image_error?.sample_id !== plan.id}
-                />
-              </Block>
             </article>
           )
         })}

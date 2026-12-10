@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { Sparkles } from "lucide-react"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
 import { button, field } from "../shared"
 import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
@@ -53,24 +54,51 @@ export function Block({
   title,
   hint,
   aside,
+  assisted,
+  fresh,
   children,
 }: {
   title: string
   hint?: string
   aside?: ReactNode
+  /** The model can fill this block; it carries the same mark as the assist band. */
+  assisted?: boolean
+  /** The model has just filled it and the author has not saved yet. */
+  fresh?: boolean
   children: ReactNode
 }) {
+  const t = useWorkshopText()
   return (
-    <section className="border-hair bg-card grid min-w-0 gap-3 rounded-xl border p-4">
+    <section
+      className={`bg-card grid min-w-0 content-start gap-3 rounded-xl border p-4 ${fresh ? "border-a700" : "border-hair"}`}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="grid min-w-0 gap-0.5">
-          <h3 className="text-ink text-sm font-semibold">{title}</h3>
+          <h3 className="text-ink flex flex-wrap items-center gap-1.5 text-sm font-semibold">
+            {assisted && <Sparkles size={14} className="text-a700" aria-label={t("assistCanFill")} />}
+            {title}
+            {fresh && (
+              <span role="status" className="bg-a100 text-a700 rounded-full px-2 py-0.5 text-xs font-medium">
+                {t("assistFilled")}
+              </span>
+            )}
+          </h3>
           {hint && <p className="text-n600 text-xs">{hint}</p>}
         </div>
         {aside}
       </div>
       {children}
     </section>
+  )
+}
+
+/** Two columns of blocks on a wide dialog, one on a narrow one. */
+export function Columns({ left, right }: { left: ReactNode; right: ReactNode }) {
+  return (
+    <div className="grid min-w-0 items-start gap-4 xl:grid-cols-2">
+      <div className="grid min-w-0 content-start gap-4">{left}</div>
+      <div className="grid min-w-0 content-start gap-4">{right}</div>
+    </div>
   )
 }
 

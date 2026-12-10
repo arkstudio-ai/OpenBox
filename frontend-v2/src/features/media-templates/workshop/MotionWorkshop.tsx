@@ -416,7 +416,7 @@ function DraftStages({
         </nav>
       </header>
       <div ref={body} className="scr min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
-        <div className="grid items-start gap-5 lg:grid-cols-[17rem_minmax(0,1fr)]">
+        <div className="grid items-start gap-5 lg:grid-cols-[16rem_minmax(0,1fr)]">
           <ReferencePane draft={draft} step={currentStep} sampleId={sampleId} />
           <div className="grid min-w-0 content-start gap-4">
             {draft.active && (
@@ -638,7 +638,7 @@ export function MotionWorkshop({
               onClose={close}
               label={detail.data?.title ?? t("title")}
               explicitClose
-              panelClassName="h-[92dvh] w-[72rem] overflow-hidden"
+              panelClassName="h-[92dvh] w-[84rem] overflow-hidden"
             >
               {detail.data ? (
                 <DraftStages

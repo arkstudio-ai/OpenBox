@@ -48,7 +48,7 @@ describe("Workshop assist", () => {
     render(
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={new QueryClient()}>
-          <AssistPanel draftId="mw_1" target="sample" disabled={false} fill={fill} />
+          <AssistPanel draftId="mw_1" target="sample" fills={["Sample"]} disabled={false} fill={fill} />
         </QueryClientProvider>
       </I18nextProvider>,
     )
@@ -99,7 +99,14 @@ describe("Workshop assist", () => {
     render(
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={new QueryClient()}>
-          <AssistPanel draftId="mw_1" target="sample" disabled={false} fill={fill} many={2} />
+          <AssistPanel
+            draftId="mw_1"
+            target="sample"
+            fills={["Sample"]}
+            disabled={false}
+            fill={fill}
+            many={2}
+          />
           <RewriteButton draftId="mw_1" part="core" current="old core" disabled={false} apply={apply} />
           <SuggestPublish draftId="mw_1" disabled={false} apply={classify} />
         </QueryClientProvider>

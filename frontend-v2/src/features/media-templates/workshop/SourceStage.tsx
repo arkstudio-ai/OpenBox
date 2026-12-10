@@ -4,6 +4,7 @@ import { button, field, useMediaText } from "../shared"
 import {
   action,
   Block,
+  Columns,
   ConfirmArtifactClear,
   FileUploadField,
   JobStatus,
@@ -155,34 +156,41 @@ function WhiteboxReview({
   return (
     <div className="grid gap-4">
       <StageHead title={t("whiteboxReview")} hint={t("stageWhiteboxHint")} />
-      <Block
-        title={t("blockWhiteboxCheck")}
-        hint={t("blockWhiteboxCheckHint")}
-        aside={<JobStatus job={whitebox} />}
-      >
-        {facts?.duration_sec != null && (
-          <p className="text-n600 text-sm">
-            {t("measuredDuration", { seconds: facts.duration_sec })}
-            {facts.has_audio === false && <> · {t("noAudioTrack")}</>}
-          </p>
-        )}
-        {facts && !physical && (
-          <p role="alert" className="text-dangerink text-sm">
-            {t("whiteboxFailedFacts")}
-          </p>
-        )}
-        {textFound && !approved && <TextFinding items={facts?.text_items ?? []} />}
-        {approved && whitebox.text_override && (
-          <p className="text-n600 text-sm">
-            {t("whiteboxTextWaived", { reason: whitebox.text_override.reason })}
-          </p>
-        )}
-      </Block>
-      {whitebox.media_url && editing && (
-        <Block title={t("blockWhiteboxDecision")} hint={t("blockWhiteboxDecisionHint")}>
-          <WhiteboxDecision approved={approved} physical={physical} textFound={textFound} run={run} />
-        </Block>
-      )}
+      <Columns
+        left={
+          <Block
+            title={t("blockWhiteboxCheck")}
+            hint={t("blockWhiteboxCheckHint")}
+            aside={<JobStatus job={whitebox} />}
+          >
+            {facts?.duration_sec != null && (
+              <p className="text-n600 text-sm">
+                {t("measuredDuration", { seconds: facts.duration_sec })}
+                {facts.has_audio === false && <> · {t("noAudioTrack")}</>}
+              </p>
+            )}
+            {facts && !physical && (
+              <p role="alert" className="text-dangerink text-sm">
+                {t("whiteboxFailedFacts")}
+              </p>
+            )}
+            {textFound && !approved && <TextFinding items={facts?.text_items ?? []} />}
+            {approved && whitebox.text_override && (
+              <p className="text-n600 text-sm">
+                {t("whiteboxTextWaived", { reason: whitebox.text_override.reason })}
+              </p>
+            )}
+          </Block>
+        }
+        right={
+          whitebox.media_url &&
+          editing && (
+            <Block title={t("blockWhiteboxDecision")} hint={t("blockWhiteboxDecisionHint")}>
+              <WhiteboxDecision approved={approved} physical={physical} textFound={textFound} run={run} />
+            </Block>
+          )
+        }
+      />
     </div>
   )
 }
@@ -235,104 +243,113 @@ export function SourceStage({
     <div className="grid gap-4">
       <form ref={form} onSubmit={saveSource} className="grid gap-4" hidden={part !== "source"}>
         <StageHead title={t("steps.source")} hint={t("stageSourceHint")} />
-        <fieldset className="grid min-w-0 gap-4" disabled={!editing}>
-          <Block title={t("blockSourceFile")} hint={t("sourcePrivacy")}>
-            <FileUploadField
-              accept="video/*"
-              name={t("sourceFile")}
-              value={asset}
-              onChange={(asset) => update({ asset })}
-              upload={upload}
-              disabled={!editing}
-              onFile={(file) =>
-                void probeSource(file).then((facts) => {
-                  setDetected(facts)
-                  if (facts) update({ start: "0", duration: String(facts.duration), ratio: facts.ratio })
-                })
-              }
-            />
-            {asset && (
-              <button
-                type="button"
-                className={`${button} justify-self-start`}
-                onClick={() => update({ asset: "" })}
-              >
-                {t("clearSource")}
-              </button>
-            )}
-          </Block>
-          <Block title={t("blockSourceTrim")} hint={t("blockSourceTrimHint")}>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <label className={label}>
-                {t("trimStart")}
-                <input
-                  className={field}
-                  type="number"
-                  min={0}
-                  max={3600}
-                  step={0.01}
-                  value={start}
-                  onChange={(event) => update({ start: event.target.value })}
+        <fieldset className="min-w-0" disabled={!editing}>
+          <Columns
+            left={
+              <>
+                <Block title={t("blockSourceFile")} hint={t("sourcePrivacy")}>
+                  <FileUploadField
+                    accept="video/*"
+                    name={t("sourceFile")}
+                    value={asset}
+                    onChange={(asset) => update({ asset })}
+                    upload={upload}
+                    disabled={!editing}
+                    onFile={(file) =>
+                      void probeSource(file).then((facts) => {
+                        setDetected(facts)
+                        if (facts)
+                          update({ start: "0", duration: String(facts.duration), ratio: facts.ratio })
+                      })
+                    }
+                  />
+                  {asset && (
+                    <button
+                      type="button"
+                      className={`${button} justify-self-start`}
+                      onClick={() => update({ asset: "" })}
+                    >
+                      {t("clearSource")}
+                    </button>
+                  )}
+                </Block>
+                <Block title={t("blockSourceTrim")} hint={t("blockSourceTrimHint")}>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <label className={label}>
+                      {t("trimStart")}
+                      <input
+                        className={field}
+                        type="number"
+                        min={0}
+                        max={3600}
+                        step={0.01}
+                        value={start}
+                        onChange={(event) => update({ start: event.target.value })}
+                        required
+                      />
+                    </label>
+                    <label className={label}>
+                      {t("trimDuration")}
+                      <input
+                        className={field}
+                        type="number"
+                        min={5}
+                        max={15}
+                        step={1}
+                        value={duration}
+                        onChange={(event) => update({ duration: event.target.value })}
+                        required
+                      />
+                    </label>
+                    <label className={label}>
+                      {t("aspectRatio")}
+                      <select
+                        className={field}
+                        value={ratio}
+                        onChange={(event) => update({ ratio: event.target.value })}
+                      >
+                        {RATIOS.map((value) => (
+                          <option key={value} value={value}>
+                            {value}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  {detected && (
+                    <p role="status" className="text-n600 text-xs">
+                      {t("sourceDetected", { seconds: Math.round(detected.seconds), ratio: detected.ratio })}
+                    </p>
+                  )}
+                </Block>
+              </>
+            }
+            right={
+              <Block title={t("blockWhiteboxAsk")} hint={t("blockWhiteboxAskHint")}>
+                <TextField
+                  name={t("whiteboxPrompt")}
+                  value={prompt}
+                  onChange={(prompt) => update({ prompt })}
                   required
+                  rows={9}
+                  maxLength={12000}
                 />
-              </label>
-              <label className={label}>
-                {t("trimDuration")}
-                <input
-                  className={field}
-                  type="number"
-                  min={5}
-                  max={15}
-                  step={1}
-                  value={duration}
-                  onChange={(event) => update({ duration: event.target.value })}
-                  required
-                />
-              </label>
-              <label className={label}>
-                {t("aspectRatio")}
-                <select
-                  className={field}
-                  value={ratio}
-                  onChange={(event) => update({ ratio: event.target.value })}
-                >
-                  {RATIOS.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {detected && (
-              <p role="status" className="text-n600 text-xs">
-                {t("sourceDetected", { seconds: Math.round(detected.seconds), ratio: detected.ratio })}
-              </p>
-            )}
-          </Block>
-          <Block title={t("blockWhiteboxAsk")} hint={t("blockWhiteboxAskHint")}>
-            <TextField
-              name={t("whiteboxPrompt")}
-              value={prompt}
-              onChange={(prompt) => update({ prompt })}
-              required
-              rows={5}
-              maxLength={12000}
-            />
-            <div className="flex flex-wrap gap-2">
-              <button type="submit" className={button} disabled={!canSave}>
-                {t("saveSource")}
-              </button>
-              <button
-                type="button"
-                className={`${button} ${action}`}
-                disabled={!editing || !valid || changed}
-                onClick={() => run({ action: "start_whitebox" })}
-              >
-                {t(whitebox ? "rerunWhitebox" : "generateWhitebox")}
-              </button>
-            </div>
-          </Block>
+                <div className="flex flex-wrap gap-2">
+                  <button type="submit" className={button} disabled={!canSave}>
+                    {t("saveSource")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`${button} ${action}`}
+                    disabled={!editing || !valid || changed}
+                    onClick={() => run({ action: "start_whitebox" })}
+                  >
+                    {t(whitebox ? "rerunWhitebox" : "generateWhitebox")}
+                  </button>
+                </div>
+              </Block>
+            }
+          />
         </fieldset>
       </form>
       <div hidden={part !== "whitebox"}>

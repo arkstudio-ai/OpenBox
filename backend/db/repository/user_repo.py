@@ -1,7 +1,7 @@
 """User account rows: sign-up, sign-in lookups and the failed-login lockout."""
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 
 from db.base import get_db_session
 from db.models.user import User
@@ -144,6 +144,9 @@ class PgUserRepo:
     ) -> tuple[datetime | None, bool] | None:
         """Return (lock deadline, newly locked), or None for an unavailable account."""
         async with get_db_session() as session:
+            if session.bind.dialect.name == "sqlite":
+                # SQLite ignores FOR UPDATE: take its write lock before the read.
+                await session.execute(text("BEGIN IMMEDIATE"))
             # Recheck under the row lock because password verification runs outside this transaction.
             user = await session.get(User, user_id, with_for_update=True)
             if user is None or user.is_deleted or not user.is_active:

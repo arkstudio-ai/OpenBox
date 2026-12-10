@@ -287,6 +287,7 @@
       "saveSamples": "Lưu kế hoạch video mẫu",
       "chooseCategory": "Chọn danh mục",
       "industries": "Ngành áp dụng",
+      "shapeUnspecified": "Chưa xác định",
       "tags": "Thẻ chủ đề (phân cách bằng dấu phẩy)",
       "sampleApprovalCount": "Video mẫu đã duyệt {{approved}} / {{total}}",
       "saveClassification": "Lưu danh mục và thẻ",

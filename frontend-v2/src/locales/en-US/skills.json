@@ -287,6 +287,7 @@
       "saveSamples": "Save sample plans",
       "chooseCategory": "Select a category",
       "industries": "Industries",
+      "shapeUnspecified": "Unspecified",
       "tags": "Topic tags (comma-separated)",
       "sampleApprovalCount": "Samples approved {{approved}} / {{total}}",
       "saveClassification": "Save category and tags",

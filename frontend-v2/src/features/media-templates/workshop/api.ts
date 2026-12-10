@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { http } from "@/shared/api/http"
 import { MEDIA, useMediaScope, type MediaStatus } from "../api"
+import type { HandheldShape } from "../motion-filters"
 
 export const WORKSHOP = `${MEDIA}/workshop`
 export const RESOLUTIONS = ["480p", "768p", "1080p", "2k"] as const
@@ -103,6 +104,7 @@ export interface Draft extends DraftSummary {
   sample_plans: SamplePlan[]
   scene?: string | null
   industries: string[]
+  handheld_shape?: HandheldShape | null
   tags: string[]
   whitebox?: Whitebox | null
   samples: Sample[]
@@ -131,6 +133,7 @@ export type DraftPatch = Partial<
     | "sample_plans"
     | "scene"
     | "industries"
+    | "handheld_shape"
     | "tags"
   >
 >

@@ -16,7 +16,7 @@ from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
 from db.models.session import Session
-from light.media_motion_spec import Direction, ImageNeeds, MotionSpec, SkeletonItem, SpeechWindow
+from light.media_motion_spec import Direction, HandheldShape, ImageNeeds, MotionSpec, SkeletonItem, SpeechWindow
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
@@ -95,6 +95,7 @@ class EditDraft(WorkshopFields):
     sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
     scene: Token | None = None
     industries: list[Token] | None = Field(default=None, max_length=32)
+    handheld_shape: HandheldShape | None = None
     tags: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]] | None = Field(
         default=None, max_length=24,
     )
@@ -269,6 +270,7 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
     values = rules.model_dump(exclude={"action", "speech"}, mode="json")
     return _parse(MotionSpec, {
         **values,
+        "handheld_shape": data.get("handheld_shape"),
         "segments": [{"whitebox_key": keys["whitebox"], "duration_sec": data["duration_sec"],
                       "aspect_ratio": data["aspect_ratio"], "action": rules.action,
                       "speech": [row.model_dump() for row in rules.speech]}],
@@ -285,7 +287,7 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         if await _edition_status(db, row) != "draft" or row.data.get("active"):
             raise _error("请先完成或取消当前步骤，再修改草稿。")
         changes = body.model_dump(mode="json", exclude_unset=True, exclude={"revision", "title"})
-        for key in changes.keys() - {"source_asset_id", "rules", "scene"}:
+        for key in changes.keys() - {"source_asset_id", "rules", "scene", "handheld_shape"}:
             if changes[key] is None:
                 raise _error("请为所选字段提供有效值。", 422)
         if changes.get("source_asset_id"):

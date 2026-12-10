@@ -82,7 +82,7 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     ]))
 
     draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="私有白模提示词",
-                        scene="story", tags=["追逐"])
+                        scene="story", tags=["追逐"], handheld_shape="long")
     identity = uuid4().hex
     queued = await act(client, draft, "start_whitebox", request_id=identity)
     assert (await act(client, draft, "start_whitebox", request_id=identity))["revision"] == queued["revision"]
@@ -123,6 +123,7 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, edition_id)
         assert edition.industries == [] and edition.tags == ["追逐"]
+        assert edition.motion_spec["handheld_shape"] == "long"
         pin = await media_templates.pin(db, edition, "video")
         assert len(pin["motion_spec"]["samples"]) == 2
         assert "私有白模提示词" not in str(pin) and "original_key" not in str(pin)

@@ -3,7 +3,8 @@ import { useState, type FormEvent } from "react"
 import { useCategories } from "../api"
 import type { Draft } from "./api"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
-import { button, field, primary } from "../shared"
+import { HANDHELD_SHAPES, type HandheldShape } from "../motion-filters"
+import { button, field, primary, useMediaText } from "../shared"
 import { label, panel, SectionHeading, TextField, type StageProps } from "./fields"
 
 function eligibleForReview(draft: Draft, approved: number) {
@@ -20,6 +21,7 @@ function eligibleForReview(draft: Draft, approved: number) {
 
 export function PublishStage({ draft, busy, save, run }: StageProps) {
   const t = useWorkshopText()
+  const { tx } = useMediaText()
   const message = useApiErrorMessage()
   const categories = useCategories()
   const scenes = categories.data?.entries.find((item) => item.id === "video")?.scenes
@@ -27,6 +29,7 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
   const [title, setTitle] = useState(draft.title)
   const [scene, setScene] = useState(draft.scene ?? "")
   const [industries, setIndustries] = useState(draft.industries)
+  const [shape, setShape] = useState<HandheldShape | "">(draft.handheld_shape ?? "")
   const [tags, setTags] = useState(draft.tags.join(", "))
   const editing = draft.status === "draft" && !draft.active && !busy
   const changeIndustry = (id: string, checked: boolean) =>
@@ -42,6 +45,7 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
   const changed =
     title.trim() !== draft.title ||
     scene !== (draft.scene ?? "") ||
+    shape !== (draft.handheld_shape ?? "") ||
     JSON.stringify(industries) !== JSON.stringify(draft.industries) ||
     JSON.stringify(parsedTags) !== JSON.stringify(draft.tags)
   const approved = draft.sample_plans.filter((plan) =>
@@ -50,7 +54,9 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
   const ready = editing && !changed && eligibleForReview(draft, approved)
   const persist = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (editing && changed) void save({ title: title.trim(), scene, industries, tags: parsedTags })
+    if (editing && changed) {
+      void save({ title: title.trim(), scene, industries, tags: parsedTags, handheld_shape: shape || null })
+    }
   }
   return (
     <section className={panel}>
@@ -91,6 +97,21 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
               </div>
             </fieldset>
           )}
+          <label className={label}>
+            {tx("motion.filters.handheld_shape")}
+            <select
+              className={field}
+              value={shape}
+              onChange={(event) => setShape(event.target.value as HandheldShape | "")}
+            >
+              <option value="">{t("shapeUnspecified")}</option>
+              {HANDHELD_SHAPES.map((value) => (
+                <option key={value} value={value}>
+                  {tx(`motion.filters.shape.${value}`)}
+                </option>
+              ))}
+            </select>
+          </label>
           <TextField name={t("tags")} value={tags} onChange={setTags} maxLength={1000} />
         </fieldset>
         {categories.error && (

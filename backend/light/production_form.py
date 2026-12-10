@@ -377,6 +377,12 @@ def system_fragment(session, *, app_language: str | None = None) -> str:
                        if entry != "video" or key not in RETIRED_VIDEO_TEMPLATES or key == form["template"])
     template_hint = ("Use the creator template edition pinned in this form." if form.get("template_ref") or form.get("media_template")
                      else f"Valid template keys: {values}.")
+    if entry == "video" and not form.get("media_template_trial"):
+        template_hint += (
+            " Before production starts, if the merchant asks for help choosing an action-reference template, "
+            "call motion_template_pick. Use exact filters only for stated requirements. "
+            "The merchant's choice pins the template without starting generation."
+        )
     if motion_adaptation.pinned(form):
         template_hint += (
             " This is an action-reference template. When the merchant wants to continue its story, use motion_adapt. "

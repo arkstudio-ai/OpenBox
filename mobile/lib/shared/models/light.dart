@@ -95,6 +95,7 @@ class LightExamplePreview {
     this.posterUrl,
     this.scene,
     this.sceneLabel = '',
+    this.motionTemplate = false,
     this.titleTranslations = const {},
     this.tags = const [],
     this.duration,
@@ -114,6 +115,7 @@ class LightExamplePreview {
       posterUrl: poster == null || poster.isEmpty ? null : poster,
       scene: asString(json['scene']),
       sceneLabel: asString(json['scene_label']) ?? '',
+      motionTemplate: json['mode'] == 'motion',
       titleTranslations: lightTitleTranslations(json['title_translations']),
       tags: asList(json['tags']).whereType<String>().toList(),
       duration: asDouble(json['duration_sec']),
@@ -125,6 +127,7 @@ class LightExamplePreview {
   final String mime;
   final String? scene;
   final String sceneLabel;
+  final bool motionTemplate;
   final Map<String, String> titleTranslations;
 
   String titleFor(String language) => titleTranslations[language] ?? title;

@@ -8,16 +8,21 @@ import '../../../shared/widgets/media_viewer.dart';
 import '../api/light_api.dart';
 import 'production_api.dart';
 import 'production_media.dart';
+import 'production_motion_filters.dart';
 import 'production_settings.dart' show productionDurationLabel;
 import 'production_voice.dart' show VoiceFooter;
 import 'production_widgets.dart';
 
+typedef _ExampleQuery = ({String entryId, MotionTemplateFilters filters});
+
 final _examplesProvider = FutureProvider.autoDispose
-    .family<List<LightExamplePreview>, String>((ref, entryId) {
-      return ref.watch(lightApiProvider).productionExamples(entryId);
+    .family<List<LightExamplePreview>, _ExampleQuery>((ref, query) {
+      return ref
+          .watch(lightApiProvider)
+          .productionExamples(query.entryId, filters: query.filters);
     });
 
-class ProductionExamples extends ConsumerWidget {
+class ProductionExamples extends ConsumerStatefulWidget {
   const ProductionExamples({
     super.key,
     required this.task,
@@ -30,27 +35,56 @@ class ProductionExamples extends ConsumerWidget {
   final Future<bool> Function(String) onChoose;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ProductionExamples> createState() => _ProductionExamplesState();
+}
+
+class _ProductionExamplesState extends ConsumerState<ProductionExamples> {
+  MotionTemplateFilters _filters = unfilteredMotionTemplates;
+
+  Future<void> _filter() async {
+    final next = await showMotionTemplateFilters(context, _filters);
+    if (mounted && next != null) setState(() => _filters = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final task = widget.task;
+    final enabled = widget.enabled;
     final i18n = ref.watch(i18nProvider);
-    final request = _examplesProvider(task.kind.id);
+    final video = task.kind == ProductionKind.video;
+    final filters = video ? _filters : unfilteredMotionTemplates;
+    final filtered = filters != unfilteredMotionTemplates;
+    final request = _examplesProvider((
+      entryId: task.kind.id,
+      filters: filters,
+    ));
     final result = ref.watch(request);
     final content = result.when(
       data: (rows) {
         final available = rows
             .where(
               (row) =>
-                  !row.exampleId.startsWith('mtb_') ||
-                  task.availableTemplates.contains(row.exampleId.substring(4)),
+                  (!filtered || row.motionTemplate) &&
+                  (!row.exampleId.startsWith('mtb_') ||
+                      task.availableTemplates.contains(
+                        row.exampleId.substring(4),
+                      )),
             )
             .toList();
         if (available.isEmpty) {
-          return Text(i18n.t('light:production.examples.emptyLibrary'));
+          return Text(
+            i18n.t(
+              filtered
+                  ? 'light:production.examples.motionFilters.empty'
+                  : 'light:production.examples.emptyLibrary',
+            ),
+          );
         }
         return _ExampleCategories(
           rows: available,
           task: task,
           enabled: enabled,
-          onChoose: onChoose,
+          onChoose: widget.onChoose,
         );
       },
       loading: () => const Center(
@@ -76,6 +110,19 @@ class ProductionExamples extends ConsumerWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
+            if (video)
+              TextButton.icon(
+                key: const Key('production-motion-filters'),
+                onPressed: enabled ? _filter : null,
+                icon: const Icon(Icons.filter_alt_outlined, size: 18),
+                label: Text(
+                  i18n.t(
+                    filtered
+                        ? 'light:production.examples.motionFilters.active'
+                        : 'light:production.examples.motionFilters.button',
+                  ),
+                ),
+              ),
             IconButton(
               tooltip: i18n.t('resources:templates.refresh'),
               icon: const Icon(Icons.refresh),
@@ -104,7 +151,14 @@ class ProductionExampleSummary extends ConsumerWidget {
     final i18n = ref.watch(i18nProvider);
     final rows = task.templateTrial
         ? null
-        : ref.watch(_examplesProvider(task.kind.id)).value;
+        : ref
+              .watch(
+                _examplesProvider((
+                  entryId: task.kind.id,
+                  filters: unfilteredMotionTemplates,
+                )),
+              )
+              .value;
     final example = rows
         ?.where((row) => row.exampleId == task.referenceExampleId)
         .firstOrNull;
@@ -454,6 +508,12 @@ class _VideoCategoryPageState extends ConsumerState<_VideoCategoryPage> {
                                     row.duration!.round(),
                                     hasTemplate: true,
                                   ),
+                                ),
+                              if (row.motionTemplate && row.tags.isNotEmpty)
+                                Text(
+                                  row.tags.join(' · '),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                             ],
                           ),

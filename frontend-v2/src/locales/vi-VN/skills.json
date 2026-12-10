@@ -316,6 +316,35 @@
       }
     },
     "motion": {
+      "filters": {
+        "label": "Bộ lọc mẫu chuyển động",
+        "mode": "Chế độ mẫu",
+        "allModes": "Tất cả mẫu video",
+        "any": "Bất kỳ",
+        "aspect_ratio": "Tỷ lệ khung hình",
+        "duration_sec": "Thời lượng (giây)",
+        "durationLabel": "{{seconds}} giây",
+        "has_dialogue": "Lời thoại",
+        "dialogueYes": "Có lời thoại",
+        "dialogueNo": "Không có lời thoại",
+        "hero_image": "Yêu cầu ảnh nhân vật chính",
+        "product_image": "Yêu cầu ảnh sản phẩm",
+        "required": "Bắt buộc",
+        "optional": "Không bắt buộc",
+        "handheld_shape": "Hình dạng vật cầm tay",
+        "shape": {
+          "none": "Không có vật cầm tay",
+          "compact": "Vật nhỏ gọn",
+          "long": "Vật dài",
+          "wide": "Vật bề ngang rộng",
+          "other": "Hình dạng khác"
+        },
+        "tags": "Thẻ chủ đề (phân cách bằng dấu phẩy, khớp tất cả)",
+        "tagLimits": "Nhập tối đa 16 thẻ, mỗi thẻ tối đa 32 ký tự.",
+        "apply": "Áp dụng bộ lọc",
+        "reset": "Xóa bộ lọc",
+        "empty": "Không có mẫu chuyển động phù hợp. Hãy giảm điều kiện lọc."
+      },
       "title": "Mẫu chuyển động tham chiếu",
       "general": "Đa ngành",
       "resolution": "Chất lượng video",

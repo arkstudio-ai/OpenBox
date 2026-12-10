@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from light.media_motion_spec import MotionSpec
 from light.media_templates import Draft
 from light.media_video_spec import retime
+from light.motion_recommend import MotionFilters
 
 
 @pytest.fixture
@@ -65,3 +66,27 @@ def test_motion_cannot_be_authored_as_a_merchant_draft(motion_data):
     with pytest.raises(ValidationError, match="platform-owned reference"):
         Draft(entry_id="video", asset_id="preview", title="动作参考模板", recipe="adapt the action using the approved materials",
               video_spec=spec.video_spec())
+
+
+@pytest.mark.parametrize(("constraints", "matches"), [
+    ({"aspect_ratio": "16:9", "duration_sec": 15, "has_dialogue": True, "handheld_shape": "long",
+      "hero_image": "required", "product_image": "optional", "tags": ["chase", "怪谈"]}, True),
+    ({"aspect_ratio": "9:16"}, False),
+    ({"duration_sec": 14}, False),
+    ({"has_dialogue": False}, False),
+    ({"hero_image": "optional"}, False),
+    ({"product_image": "required"}, False),
+    ({"handheld_shape": "compact"}, False),
+    ({"tags": ["chase", "missing"]}, False),
+])
+def test_motion_filters_apply_all_constraints(motion_data, constraints, matches):
+    motion = MotionSpec.model_validate({**motion_data, "handheld_shape": "long", "needs": {"hero_image": "required"}})
+    assert MotionFilters(**constraints).matches(motion, ["ＣＨＡＳＥ", "怪谈"]) is matches
+
+
+def test_old_motion_shapes_remain_unknown(motion_data):
+    motion = MotionSpec.model_validate(motion_data)
+    assert "handheld_shape" not in motion.model_dump(exclude_none=False)
+    assert MotionFilters().matches(motion, [])
+    assert not MotionFilters(handheld_shape="none").matches(motion, [])
+    assert not MotionFilters(handheld_shape="long").matches(motion, [])

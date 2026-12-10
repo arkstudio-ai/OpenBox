@@ -229,6 +229,13 @@ async def test_motion_catalog_and_guided_render_keep_source_private(scenario, mo
     assert card["mode"] == "motion" and card["scope"] == "general" and card["duration_sec"] == 15
     assert card["needs"] == {"hero_image": "required", "product_image": "optional"}
     assert card["media_url"] == f"https://media.invalid/{preview_key}"
+    assert (card["aspect_ratio"], card["has_dialogue"], card["handheld_shape"], card["tags"]) == ("16:9", False, None, ["追逐"])
+    catalog_url = "/api/media-templates?entry_id=video"
+    filtered = await client.get(catalog_url + "&mode=motion&has_dialogue=false&hero_image=required&tags=追逐", headers=headers)
+    assert filtered.status_code == 200 and filtered.json()["items"] == [card]
+    mismatch = await client.get(catalog_url + "&has_dialogue=true", headers=headers)
+    assert mismatch.status_code == 200 and mismatch.json()["items"] == []
+    assert (await client.get(catalog_url + "&aspect_ratio=8:1", headers=headers)).status_code == 422
     response = await client.post("/api/light/productions", headers=headers, json={"entry_id": "video"})
     form = response.json()
     url = f"/api/light/productions/{form['session_id']}"
@@ -273,7 +280,7 @@ async def test_motion_catalog_and_guided_render_keep_source_private(scenario, mo
         assert execution["target_duration"] == 15 and row.light_production["video_duration"] == 0
         assert row.light_production["media_template"] == pin
         assert "source.mp4" not in queued.prompt and "仅供内部的转白模提示词" not in queued.prompt
-    for result in (catalog.text, detail.text, selected.text, restored.text, started.text, repeated.text, str(pin)):
+    for result in (catalog.text, detail.text, filtered.text, selected.text, restored.text, started.text, repeated.text, str(pin)):
         assert "source.mp4" not in result and "whitebox.mp4" not in result and "仅供内部的转白模提示词" not in result
         assert "private-adaptation-check" not in result
     # Apply the persisted state of this edition after a downgrade and re-upgrade.

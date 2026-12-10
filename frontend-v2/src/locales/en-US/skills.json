@@ -316,6 +316,35 @@
       }
     },
     "motion": {
+      "filters": {
+        "label": "Motion template filters",
+        "mode": "Template mode",
+        "allModes": "All video templates",
+        "any": "Any",
+        "aspect_ratio": "Aspect ratio",
+        "duration_sec": "Duration (sec)",
+        "durationLabel": "{{seconds}} sec",
+        "has_dialogue": "Dialogue",
+        "dialogueYes": "Has dialogue",
+        "dialogueNo": "No dialogue",
+        "hero_image": "Main character image requirement",
+        "product_image": "Product image requirement",
+        "required": "Required",
+        "optional": "Optional",
+        "handheld_shape": "Handheld prop shape",
+        "shape": {
+          "none": "No handheld prop",
+          "compact": "Compact prop",
+          "long": "Long prop",
+          "wide": "Wide prop",
+          "other": "Other prop shape"
+        },
+        "tags": "Topic tags (comma-separated, match all)",
+        "tagLimits": "Use at most 16 tags of up to 32 characters each.",
+        "apply": "Apply filters",
+        "reset": "Clear filters",
+        "empty": "No motion templates match. Try fewer filters."
+      },
       "title": "Motion reference template",
       "general": "General",
       "resolution": "Video quality",

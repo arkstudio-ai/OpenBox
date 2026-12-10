@@ -330,6 +330,134 @@ void main() {
     expect(find.text('使用这个模板'), findsNothing);
   });
 
+  testWidgets('video motion filters send catalog criteria and reset the list', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 1000);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final requests = <Map<String, List<String>>>[];
+    final draft = {
+      'session_id': 'motion-filter-draft',
+      'entry_id': 'video',
+      'page': 'style',
+      'revision': 1,
+      'template': '',
+      'template_first': true,
+    };
+    final dio = Dio(BaseOptions(baseUrl: 'https://test.invalid'))
+      ..interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            if (request.path != '/api/media-templates') {
+              handler.resolve(Response(requestOptions: request, data: draft));
+              return;
+            }
+            final query = request.uri.queryParametersAll;
+            requests.add(query);
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                data: {
+                  'items': [
+                    if (!query.containsKey('mode'))
+                      {
+                        'example_id': 'mt_regular',
+                        'title': '餐品模板',
+                        'scene': 'dish',
+                        'scene_label': '餐品展示',
+                        'mime': 'video/mp4',
+                      },
+                    {
+                      'example_id': 'mt_motion_chase',
+                      'title': '追逐模板',
+                      'mode': 'motion',
+                      'scene': 'story',
+                      'scene_label': '剧情广告',
+                      'mime': 'video/mp4',
+                    },
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+    await tester.pumpWidget(
+      host(
+        ProductionPage(
+          sessionId: 'motion-filter-draft',
+          initial: LightProduction.fromJson(draft),
+        ),
+        overrides: [
+          lightProductionApiProvider.overrideWithValue(LightProductionApi(dio)),
+          lightApiProvider.overrideWithValue(LightApi(dio)),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests.single, {
+      'entry_id': ['video'],
+    });
+    const filterKey = Key('production-motion-filters');
+    final filter = find.byKey(filterKey);
+    final regular = find.byKey(const Key('production-video-category-dish'));
+    final motion = find.byKey(const Key('production-video-category-story'));
+    expect(regular, findsOneWidget);
+    expect(motion, findsOneWidget);
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+
+    Future<void> choose(String name, String label) async {
+      final field = find.byKey(Key('motion-filter-$name'));
+      await tester.ensureVisible(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await choose('aspectRatio', '9:16');
+    await choose('duration', '15 秒');
+    await choose('dialogue', '无对白');
+    await choose('heroImage', '可选');
+    await choose('productImage', '必需');
+    await choose('handheldShape', '长条');
+    final tags = find.byKey(const Key('motion-filter-tags'));
+    await tester.ensureVisible(tags);
+    await tester.enterText(tags, List.filled(33, '字').join());
+    final apply = find.byKey(const Key('motion-filter-apply'));
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(find.text('最多 16 个标签，每个最多 32 字。'), findsOneWidget);
+    expect(requests, hasLength(1));
+    await tester.enterText(tags, '追逐，搞笑,追逐');
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(requests.last, {
+      'entry_id': ['video'],
+      'mode': ['motion'],
+      'aspect_ratio': ['9:16'],
+      'duration_sec': ['15'],
+      'has_dialogue': ['false'],
+      'hero_image': ['optional'],
+      'product_image': ['required'],
+      'handheld_shape': ['long'],
+      'tags': ['追逐', '搞笑'],
+    });
+    expect(regular, findsNothing);
+    expect(motion, findsOneWidget);
+    await tester.tap(filter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('motion-filter-clear')));
+    await tester.pumpAndSettle();
+    expect(requests.last, {
+      'entry_id': ['video'],
+    });
+    expect(regular, findsOneWidget);
+  });
+
   testWidgets(
     'a private poster trial keeps its approved draft template pinned',
     (tester) async {

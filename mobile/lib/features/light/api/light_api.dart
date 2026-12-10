@@ -7,6 +7,28 @@ import '../../../shared/models/light.dart';
 import '../../../shared/models/light_autopilot.dart';
 import '../../../shared/models/session.dart';
 
+typedef MotionTemplateFilters = ({
+  bool onlyMotion,
+  String? aspectRatio,
+  int? durationSec,
+  bool? hasDialogue,
+  String? heroImage,
+  String? productImage,
+  String? handheldShape,
+  String? tags,
+});
+
+const MotionTemplateFilters unfilteredMotionTemplates = (
+  onlyMotion: false,
+  aspectRatio: null,
+  durationSec: null,
+  hasDialogue: null,
+  heroImage: null,
+  productImage: null,
+  handheldShape: null,
+  tags: null,
+);
+
 /// Transport for Light 模式 (backend `api/light.py`, docs
 /// `LIGHT_MODE_BACKEND.md`). Every call carries the usual bearer and
 /// `X-Workspace-Id`; availability and the recent results are computed for
@@ -56,10 +78,26 @@ class LightApi {
     return preview;
   }
 
-  Future<List<LightExamplePreview>> productionExamples(String entryId) async {
+  Future<List<LightExamplePreview>> productionExamples(
+    String entryId, {
+    MotionTemplateFilters filters = unfilteredMotionTemplates,
+  }) async {
     final resp = await _dio.get<Map<String, dynamic>>(
       '/api/media-templates',
-      queryParameters: {'entry_id': entryId},
+      queryParameters: {
+        'entry_id': entryId,
+        if (entryId == 'video' && filters != unfilteredMotionTemplates) ...{
+          'mode': 'motion',
+          'aspect_ratio': ?filters.aspectRatio,
+          'duration_sec': ?filters.durationSec,
+          'has_dialogue': ?filters.hasDialogue,
+          'hero_image': ?filters.heroImage,
+          'product_image': ?filters.productImage,
+          'handheld_shape': ?filters.handheldShape,
+          'tags': ?filters.tags?.split(','),
+        },
+      },
+      options: Options(listFormat: ListFormat.multi),
     );
     return [
       for (final item in asList(resp.data?['items']))

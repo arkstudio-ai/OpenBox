@@ -19,6 +19,7 @@
   "HTTP_500": "服务器出错了，请稍后重试。",
   "SANDBOX_NOT_READY": "沙箱环境尚未就绪，请先创建沙箱。",
   "AUTH_INVALID_CREDENTIALS": "账号或密码不正确。",
+  "AUTH_ACCOUNT_LOCKED": "账号因多次登录失败已暂时锁定，请稍后重试。",
   "AUTH_USER_EXISTS": "该账号已存在。",
   "SESSION_BUSY": "会话正在运行中，请稍候。",
   "HTTP_429": "请求过于频繁，请稍后再试。",

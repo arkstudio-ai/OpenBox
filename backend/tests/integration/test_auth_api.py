@@ -1,5 +1,7 @@
 """Integration test for auth API — register, login, refresh, token validation."""
+import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -8,8 +10,12 @@ from httpx import AsyncClient, ASGITransport
 
 # Set env vars before any imports
 os.environ["JWT_SECRET"] = "test-integration-secret-32bytes!!"
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
+DATABASE_URL = os.environ.get("AUTH_TEST_DATABASE_URL") or "sqlite+aiosqlite:///:memory:"
+os.environ["DATABASE_URL"] = DATABASE_URL
 os.environ["REDIS_URL"] = "redis://localhost:6379/0"
+
+# The module-scoped app shares asyncpg connections with its tests.
+pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
 @pytest.fixture(scope="module")
@@ -22,7 +28,7 @@ _test_cache = None
 
 @pytest.fixture(scope="module")
 async def app():
-    """Create app with auth enabled, using in-memory SQLite + MemoryCache."""
+    """Use in-memory SQLite by default or a disposable PostgreSQL test database."""
     global _test_cache
     from cache.memory_cache import MemoryCache
     _test_cache = MemoryCache()
@@ -32,7 +38,7 @@ async def app():
     config = reload_config()
 
     from db.base import init_engine, Base, close_engine
-    engine = init_engine("sqlite+aiosqlite:///:memory:")
+    engine = init_engine(DATABASE_URL)
     import db.models  # noqa
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -139,6 +145,70 @@ async def test_login_wrong_password(client):
         "password": "wrong123",
     })
     assert resp.status_code == 401
+
+
+async def test_password_lockout_and_expiry(app, client):
+    from db.repository.user_repo import PgUserRepo
+
+    username, password = "lockout_user", "correct123"
+    registered = await client.post("/api/auth/register", json={"username": username, "password": password})
+    assert registered.status_code == 200, registered.text
+    user_id = registered.json()["user"]["id"]
+
+    wrong_credentials = {"username": username, "password": "wrong123"}
+    for _ in range(4):
+        response = await client.post("/api/auth/login", json=wrong_credentials)
+        assert (response.status_code, response.headers["X-Error-Code"]) == (401, "AUTH_INVALID_CREDENTIALS")
+    response = await client.post("/api/auth/login", json=wrong_credentials)
+    assert (response.status_code, response.json()["detail"]["code"]) == (423, "AUTH_ACCOUNT_LOCKED")
+
+    repo = PgUserRepo()
+    locked_user = await repo.get(user_id)
+    assert locked_user["failed_login_count"] == 5
+    deadline = datetime.fromisoformat(locked_user["locked_until"])
+    now = datetime.now(timezone.utc)
+    assert now + timedelta(minutes=14) < deadline <= now + timedelta(minutes=15)
+
+    # A different client IP isolates account lockout from the five-request IP rate limit.
+    transport = ASGITransport(app=app, client=("192.0.2.1", 1234))
+    async with AsyncClient(transport=transport, base_url="http://test") as another_client:
+        correct_credentials = {"username": username, "password": password}
+        response = await another_client.post("/api/auth/login", json=correct_credentials)
+        assert (response.status_code, response.headers["X-Error-Code"]) == (423, "AUTH_ACCOUNT_LOCKED")
+        assert (await repo.get(user_id))["locked_until"] == locked_user["locked_until"]
+
+        await repo.lock_until(user_id, now - timedelta(seconds=1))
+        response = await another_client.post("/api/auth/login", json=wrong_credentials)
+        assert response.status_code == 401, response.text
+        assert (await repo.get(user_id))["failed_login_count"] == 1
+        response = await another_client.post("/api/auth/login", json=correct_credentials)
+        assert response.status_code == 200, response.text
+
+    user = await repo.get(user_id)
+    assert (user["failed_login_count"], user["locked_until"]) == (0, None)
+
+
+async def test_concurrent_password_failures_lock_once(app):
+    from db.base import get_db_session
+    from db.repository.user_repo import PgUserRepo
+
+    async with get_db_session() as db:
+        if db.get_bind().dialect.name != "postgresql":
+            pytest.skip("Concurrent row locking is tested on PostgreSQL")
+
+    repo = PgUserRepo()
+    user_id = "concurrent_password_lockout"
+    await repo.create(id=user_id, username=user_id, password_hash=None)
+    policy = {"max_failures": 5, "lock_duration": timedelta(minutes=15)}
+    attempts = await asyncio.gather(*(repo.record_password_attempt(
+        user_id, password_matches=False, **policy,
+    ) for _ in range(8)))
+
+    deadlines = [deadline for deadline, _ in attempts if deadline is not None]
+    assert len(deadlines) == 4 and len(set(deadlines)) == 1
+    assert sum(newly_locked for _, newly_locked in attempts) == 1
+    assert (await repo.get(user_id))["failed_login_count"] == 5
+    assert await repo.record_password_attempt(user_id, password_matches=True, **policy) == (deadlines[0], False)
 
 
 async def test_me_with_token(client):

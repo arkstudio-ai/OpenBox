@@ -168,6 +168,13 @@ def _coded_error(status: int, code: str, message: str) -> HTTPException:
 
 
 
+def _account_locked_error() -> HTTPException:
+    return _coded_error(
+        423, "AUTH_ACCOUNT_LOCKED",
+        "Account temporarily locked after too many failed sign-in attempts. Please try again later.",
+    )
+
+
 @router.post("/register", response_model=TokenResponse)
 async def register(body: RegisterRequest, request: Request, response: Response):
     from core.config import get_config
@@ -256,19 +263,20 @@ async def login(body: LoginRequest, request: Request, response: Response):
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account is disabled")
 
-    # Check lockout
-    if user.get("locked_until"):
-        locked = datetime.fromisoformat(user["locked_until"])
-        if locked > datetime.now(timezone.utc):
-            raise HTTPException(status_code=423, detail="Account locked. Try again later.")
-        else:
-            await _user_repo.reset_failed_login(user["id"])
+    locked_until = user.get("locked_until")
+    if locked_until and datetime.fromisoformat(locked_until) > datetime.now(timezone.utc):
+        raise _account_locked_error()
 
-    if not verify_password(body.password, user.get("password_hash", "")):
-        count = await _user_repo.increment_failed_login(user["id"])
-        if count >= 5:
-            lock_until = datetime.now(timezone.utc) + timedelta(minutes=15)
-            await _user_repo.lock_until(user["id"], lock_until)
+    password_matches = verify_password(body.password, user.get("password_hash", ""))
+    attempt = await _user_repo.record_password_attempt(
+        user["id"], password_matches=password_matches, max_failures=5, lock_duration=timedelta(minutes=15),
+    )
+    if attempt is None:
+        raise _coded_error(401, "AUTH_INVALID_CREDENTIALS", "Invalid credentials")
+
+    lock_deadline, newly_locked = attempt
+    if lock_deadline is not None:
+        if newly_locked:
             from audit import record
             await record(
                 user["id"],
@@ -276,15 +284,12 @@ async def login(body: LoginRequest, request: Request, response: Response):
                 "auth.lockout",
                 "user",
                 user["id"],
-                {"locked_until": lock_until.isoformat()},
+                {"locked_until": lock_deadline.isoformat()},
                 request,
             )
-            raise HTTPException(status_code=423, detail="Account locked for 15 minutes")
+        raise _account_locked_error()
+    if not password_matches:
         raise _coded_error(401, "AUTH_INVALID_CREDENTIALS", "Invalid credentials")
-
-    # Reset failed count on success
-    if user.get("failed_login_count", 0) > 0:
-        await _user_repo.reset_failed_login(user["id"])
 
     from auth.mobile import login_claims
     claims = await login_claims(request, user["id"])

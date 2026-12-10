@@ -34,7 +34,7 @@ async def withdraw_pending(db, row) -> None:
 
 async def submit(db, row, data) -> str:
     whitebox = data.get("whitebox") or {}
-    if not whitebox.get("approved") or not workshop._physical_ok(whitebox.get("facts") or {}):
+    if not whitebox.get("approved") or not workshop._physical_ok(whitebox):
         raise workshop._error("请先通过白模过检。")
     plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
     for plan in plans:

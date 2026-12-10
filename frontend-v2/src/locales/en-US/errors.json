@@ -141,6 +141,8 @@
     "请先完成或取消当前步骤。": "Finish or cancel the current step first.",
     "请先等待白模并确认人工检查结果。": "Wait for the motion reference and confirm your review.",
     "白模未通过时长、画幅、静音或文字检查，请重做。": "The motion reference failed a duration, aspect ratio, audio, or text check. Generate a new one.",
+    "请填写画面文字人工放行理由。": "Give a reason for waiving the on-screen text check.",
+    "白模未通过时长、画幅或静音检查，请重做。": "The reference failed the length, aspect ratio or silence check. Generate it again.",
     "请先等待样片并确认人工检查结果。": "Wait for the sample and confirm your review.",
     "样片转写和已给台词需一致，才可标记合格。": "The sample transcript must match the script before approval.",
     "工坊素材归档失败，现有版本不受影响，可以重试。": "Workshop assets could not be archived. The current version is intact. You can retry.",

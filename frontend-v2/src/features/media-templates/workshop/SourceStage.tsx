@@ -48,6 +48,87 @@ function validSource(values: ReturnType<typeof sourceFields>) {
   )
 }
 
+function TextFinding({ items }: { items: { text: string; seconds?: number | null }[] }) {
+  const t = useWorkshopText()
+  const found = items
+    .map(({ text, seconds }) =>
+      seconds == null ? t("textFound", { text }) : t("textFoundAt", { text, seconds }),
+    )
+    .join(t("listSeparator"))
+  return (
+    <div role="alert" className="border-hair grid gap-1 rounded-lg border p-3 text-sm">
+      <p className="font-medium">{t("whiteboxTextFound")}</p>
+      {found && <p className="text-n700">{t("whiteboxTextItems", { items: found })}</p>}
+      <p className="text-n600">{t("whiteboxTextHint")}</p>
+    </div>
+  )
+}
+
+function WhiteboxDecision({
+  approved,
+  physical,
+  textFound,
+  run,
+}: {
+  approved: boolean
+  physical: boolean
+  textFound: boolean
+  run: StageProps["run"]
+}) {
+  const t = useWorkshopText()
+  const { tx } = useMediaText()
+  const approveLabel = tx("approve")
+  const [watched, setWatched] = useState(false)
+  const [reason, setReason] = useState("")
+  const review = (approve: boolean) =>
+    run({
+      action: "review_whitebox",
+      approved: approve,
+      ...(approve && textFound ? { override_reason: reason.trim() } : {}),
+    })
+  if (approved)
+    return (
+      <button type="button" className={`${button} justify-self-start`} onClick={() => review(false)}>
+        {t("revokeApproval")}
+      </button>
+    )
+  return (
+    <>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={watched}
+          disabled={!physical}
+          onChange={(event) => setWatched(event.target.checked)}
+        />
+        {t(textFound ? "whiteboxWatchedMotion" : "whiteboxWatched")}
+      </label>
+      {textFound && (
+        <TextField
+          name={t("whiteboxTextReason")}
+          value={reason}
+          onChange={setReason}
+          rows={2}
+          maxLength={1000}
+        />
+      )}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={button} onClick={() => review(false)}>
+          {t("markRejected")}
+        </button>
+        <button
+          type="button"
+          className={primary}
+          disabled={!watched || !physical || (textFound && !reason.trim())}
+          onClick={() => review(true)}
+        >
+          {approveLabel}
+        </button>
+      </div>
+    </>
+  )
+}
+
 function WhiteboxReview({
   whitebox,
   editing,
@@ -58,18 +139,16 @@ function WhiteboxReview({
   run: StageProps["run"]
 }) {
   const t = useWorkshopText()
-  const { tx } = useMediaText()
-  const approveLabel = tx("approve")
-  const [watched, setWatched] = useState(false)
   const facts = whitebox.facts
+  // Measured from the file; these cannot be waived.
   const physical =
     facts?.duration_matches === true &&
     facts.ratio_matches === true &&
     facts.has_audio === false &&
-    facts.has_subtitles === false &&
-    facts.has_text !== true
+    facts.has_subtitles === false
+  // The frame text check is a model's reading, so the author may waive it with a reason.
+  const textFound = physical && facts?.has_text === true
   const approved = whitebox.approved === true
-  const review = (approved: boolean) => run({ action: "review_whitebox", approved })
   return (
     <section className={panel}>
       <div className="mb-3 grid gap-2">
@@ -86,39 +165,18 @@ function WhiteboxReview({
             {t("whiteboxFailedFacts")}
           </p>
         )}
+        {textFound && !approved && <TextFinding items={facts?.text_items ?? []} />}
+        {approved && whitebox.text_override && (
+          <p className="text-n600 text-sm">
+            {t("whiteboxTextWaived", { reason: whitebox.text_override.reason })}
+          </p>
+        )}
       </div>
       {whitebox.media_url && (
         <div className="grid gap-3">
           <Preview media={{ mime: "video/mp4", media_url: whitebox.media_url, name: t("whiteboxReview") }} />
           {editing && (
-            <>
-              {!approved && (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={watched}
-                    disabled={!physical}
-                    onChange={(event) => setWatched(event.target.checked)}
-                  />
-                  {t("whiteboxWatched")}
-                </label>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className={button} onClick={() => review(false)}>
-                  {t(approved ? "revokeApproval" : "markRejected")}
-                </button>
-                {!approved && (
-                  <button
-                    type="button"
-                    className={primary}
-                    disabled={!watched || !physical}
-                    onClick={() => review(true)}
-                  >
-                    {approveLabel}
-                  </button>
-                )}
-              </div>
-            </>
+            <WhiteboxDecision approved={approved} physical={physical} textFound={textFound} run={run} />
           )}
         </div>
       )}

@@ -514,17 +514,20 @@ async def inspect_whitebox(ctx: ToolContext, asset_id: str, duration_sec: int, r
         (duration_matches, "时长与所选原片片段不一致"), (ratio_matches, "画幅不一致"),
         (not facts["has_audio"], "白模含音轨"), (not facts["has_subtitles"], "白模含字幕轨"),
     ) if not matches]
-    has_text, vision_job_id = None, None
+    has_text, vision_job_id, text_items = None, None, []
     if not findings:
         result = await _analyze(ctx, asset.id, text_only=True)
         vision_job_id = result.metadata.get("job_id")
         report = result.metadata.get("screen_text") or {}
         if result.metadata.get("status") == "completed" and isinstance(report.get("has_text"), bool):
             has_text = report["has_text"] or bool(report.get("items"))
+            text_items = [{"text": str(item.get("text") or "")[:80], "seconds": (item.get("seconds") or [None])[0]}
+                          for item in (report.get("items") or [])[:8] if isinstance(item, dict)]
         if has_text is not False:
             findings.append("抽帧发现文字" if has_text else "抽帧文字检查未完成")
     return {**facts, "passed": not findings and has_text is False, "duration_matches": duration_matches,
-            "ratio_matches": ratio_matches, "has_text": has_text, "vision_job_id": vision_job_id, "findings": findings}
+            "ratio_matches": ratio_matches, "has_text": has_text, "vision_job_id": vision_job_id, "findings": findings,
+            "text_items": text_items}
 
 
 async def transcribe(ctx: ToolContext, asset_id: str) -> dict:

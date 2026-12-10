@@ -212,7 +212,15 @@ async def test_rejected_whitebox_cancel_and_changed_source(client, scenario, mon
     monkeypatch.setattr(media, "cancel", cancel)
     draft = await patch(client, draft, source_asset_id=source, whitebox_prompt="只保留动作")
     text_found = await act(client, draft, "start_whitebox")
-    await act(client, text_found, "review_whitebox", approved=True, expected=409)
+    refused = await client.post(f"{BASE}/{text_found['id']}/actions", json={
+        "revision": text_found["revision"], "request_id": uuid4().hex, "action": "review_whitebox", "approved": True})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "MOTION_WORKSHOP_TEXT_OVERRIDE_REQUIRED"
+    waived = await act(client, text_found, "review_whitebox", approved=True, override_reason=" 靴子上的装饰，不是文字 ")
+    assert waived["whitebox"]["approved"]
+    assert waived["whitebox"]["text_override"]["reason"] == "靴子上的装饰，不是文字"
+    assert waived["whitebox"]["text_override"]["operator_id"] == scenario.author
+    text_found = await act(client, waived, "review_whitebox", approved=False)
+    assert not text_found["whitebox"]["approved"] and "text_override" not in text_found["whitebox"]
     valid = await act(client, text_found, "start_whitebox")
     accepted = await act(client, valid, "review_whitebox", approved=True)
     accepted = await act(client, accepted, "draft_rules")
@@ -222,6 +230,8 @@ async def test_rejected_whitebox_cancel_and_changed_source(client, scenario, mon
     assert stopped["active"] is None and stopped["whitebox"]["approved"]
     cancel.assert_awaited_once()
     text_retake = await act(client, stopped, "start_whitebox")
+    assert text_retake["whitebox"]["asset_id"] == candidate and not text_retake["whitebox"]["approved"]
+    text_retake = await act(client, text_retake, "review_whitebox", approved=False)
     assert text_retake["whitebox"]["asset_id"] == whitebox and text_retake["rules"] == accepted["rules"]
     assert text_retake["step_error"]
     review_retake = await act(client, text_retake, "start_whitebox")

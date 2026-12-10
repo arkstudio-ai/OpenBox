@@ -88,7 +88,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
     if (not row or row.user_id != ctx.user_id or row.workspace_id != ctx.workspace_id or row.is_deleted
             or unattended(row, ctx.session_id)):
         return _manual()
-    cards = await recommend(ctx.user_id, args.filters, scene=args.scene, industry=args.industry,
+    cards = await recommend(ctx.user_id, args.filters, scene=args.scene, workspace_id=row.workspace_id, industry=args.industry,
                             topic_tags=args.topic_tags, exclude_ids=args.exclude_ids)
     if not cards:
         return _manual()

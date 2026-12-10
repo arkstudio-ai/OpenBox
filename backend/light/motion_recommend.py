@@ -48,14 +48,16 @@ class MotionFilters(BaseModel):
 
 
 async def recommend(user_id: str, filters: MotionFilters | None = None, *, scene: str | None = None,
-                    industry: str | None = None, topic_tags: Collection[str] = (),
+                    workspace_id: str | None = None, industry: str | None = None, topic_tags: Collection[str] = (),
                     exclude_ids: Collection[str] = (), limit: int = 3) -> list[dict]:
     """Rank relevant industry editions first, filling the remainder from universal editions."""
     from light import media_templates
+    from store.service import get_store
 
     known = await taxonomy.refresh()
     if industry is None:
-        industry = (await examples.shop_context(user_id))["industry"]
+        store = await get_store(workspace_id) if workspace_id else None
+        industry = store["category"] if store else (await examples.shop_context(user_id))["industry"]
     if not known.industry(industry):
         industry = None
 

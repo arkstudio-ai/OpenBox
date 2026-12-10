@@ -203,6 +203,8 @@ async def test_industry_motion_template_uses_versioned_catalog_classification(im
 
 
 async def test_motion_recommendation_filters_then_ranks_industry_and_topic(import_db, seed, monkeypatch):
+    from store.service import create_store
+
     manifest, root = seed
     store = FixtureOSS()
     monkeypatch.setattr(oss, "get_oss", lambda: store)
@@ -234,6 +236,16 @@ async def test_motion_recommendation_filters_then_ranks_industry_and_topic(impor
     no_industry = await motion_recommend.recommend("merchant", criteria, industry="unknown", topic_tags=["chase"])
     assert [item["id"] for item in no_industry] == [ids["universal"], ids["universal-last"]]
     assert await motion_recommend.recommend("merchant", motion_recommend.MotionFilters(duration_sec=11)) == []
+    stamp = datetime.now(timezone.utc)
+    async with base.get_db_session() as db:
+        db.add(User(id="merchant", username="Merchant", created_at=stamp, updated_at=stamp))
+        await db.flush()
+        db.add(Workspace(id="merchant-shop", name="Shop", owner_user_id="merchant",
+                         created_at=stamp, updated_at=stamp))
+    await create_store(workspace_id="merchant-shop", user_id="merchant", name="Salon", category="beauty")
+    current_shop = await motion_recommend.recommend("merchant", criteria, workspace_id="merchant-shop",
+                                                   topic_tags=["chase"])
+    assert [item["id"] for item in current_shop] == [ids[key] for key in ("unrelated", "universal", "universal-last")]
 
 
 async def test_explicit_next_version_replaces_listing_without_invalidating_pins(import_db, seed):

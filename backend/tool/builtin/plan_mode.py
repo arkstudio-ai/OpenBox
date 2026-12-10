@@ -15,7 +15,7 @@ The prompts were ported from opencode's experimental plan agent.
 """
 from __future__ import annotations
 
-from agent.extensions import CONTEXT_FAILURE_RAISE, FULL_HISTORY, context_isolated
+from agent.extensions import CONTEXT_FAILURE_RAISE, FULL_HISTORY
 
 #: Where a plan is written when the session names no plan file.
 DEFAULT_PLAN_PATH = "/workspace/.openbox/plans/plan.md"
@@ -154,12 +154,13 @@ async def switch_text(agent_name, previous_agent, *, session, sandbox, user_id="
     """A plan turn's reminder, or the first build turn's switch back; None for any other turn.
 
     Prepares the plan file on the way (sandbox.plan_preparation): a plan turn
-    makes the plan directory, the switch back only probes the file. A session
-    cut off from the person's context (an assistant Task's execution) leaves
-    plan mode through its parent's review, so it gets no switch text.
+    makes the plan directory, the switch back only probes the file. An
+    assistant Task's execution leaves plan mode through its parent's review,
+    so it gets no switch text.
     """
+    from assistant.plans import task_execution
     entering = agent_name == "plan"
-    leaving = agent_name == "build" and previous_agent == "plan" and not context_isolated(session)
+    leaving = agent_name == "build" and previous_agent == "plan" and not task_execution(session)
     if not (entering or leaving):
         return None
     from sandbox.plan_preparation import prepare_plan_file

@@ -12,6 +12,15 @@ from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 
 
+def task_execution(session) -> bool:
+    """Whether ``session`` is an assistant Task's execution: its plan is reviewed through the parent's question.
+
+    Not every memory-isolated session (``memory.session_policy.memory_isolated``):
+    a ``/v1`` session is isolated too, and its plan is reviewed on its card.
+    """
+    return session.kind != "assistant" and getattr(session, "memory_policy", None) == "assistant_isolated"
+
+
 class PlanReviewChanged(AssistantError):
     def __init__(self):
         super().__init__(409, "ASSISTANT_PLAN_CHANGED",
@@ -155,7 +164,7 @@ async def _applied_decision(db, row):
 
 async def agent_for_turn(session, user_message_id):
     """An applied decision changes mode without inventing a new human turn."""
-    if session.memory_policy != "assistant_isolated" or session.kind == "assistant":
+    if not task_execution(session):
         return None
     async with get_db_session() as db:
         rows = (await db.scalars(select(QuestionCheckpoint).join(Message,

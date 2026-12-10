@@ -60,9 +60,11 @@ def _step(history, *, agent, session, sandbox, step=1):
     return ContextStep(turn=turn, ctx=SimpleNamespace(agent_id=agent, sandbox=sandbox, run_fence=None), step=step)
 
 
-@pytest.mark.parametrize("policy, switched", [("standard", True), ("assistant_isolated", False)])
+# A /v1 session (api_key_id) is memory-isolated but not an assistant Task's execution.
+@pytest.mark.parametrize("policy, api_key_id, switched", [
+    ("standard", None, True), ("standard", "key-1", True), ("assistant_isolated", None, False)])
 async def test_the_first_build_turn_after_plan_mode_carries_the_switch_for_all_its_steps(
-        monkeypatch, policy, switched):
+        monkeypatch, policy, api_key_id, switched):
     path = "/workspace/.openbox/plans/weekend.md"
     async def plan_path(_):
         return path
@@ -71,7 +73,7 @@ async def test_the_first_build_turn_after_plan_mode_carries_the_switch_for_all_i
         commands.append(command)
         return SimpleNamespace(stdout="exists", exit_code=0)
     monkeypatch.setattr("session.session.plan_path_for", plan_path)
-    session = SimpleNamespace(id="s1", kind="normal", memory_policy=policy)
+    session = SimpleNamespace(id="s1", kind="normal", memory_policy=policy, api_key_id=api_key_id)
     sandbox = SimpleNamespace(execute=execute)
     history = [_message("u1", "user", "plan"), _message("a1", "assistant", "plan"), _message("u2", "user", "build")]
     run = PlanModeRun()
@@ -87,3 +89,19 @@ async def test_the_first_build_turn_after_plan_mode_carries_the_switch_for_all_i
     assert later.fragment == first.fragment
     # Only probed, once for the turn: leaving plan mode never makes a directory.
     assert len(commands) == 1 and commands[0].startswith("test -f")
+
+
+
+async def test_a_v1_plan_is_reviewed_on_its_card(state, monkeypatch, tmp_path):
+    """A /v1 session is memory-isolated, but no parent question reviews its plan: its card does."""
+    import db.base as database
+    from sqlalchemy import update
+    from db.models.session import Session
+    async with database.get_db_session() as db:
+        await db.execute(update(Session).where(Session.id == harness.SESSION).values(api_key_id="key-1"))
+    case = harness.load_case("multi_turn")
+    case["turns"][1]["agent"] = "plan"
+    observed = await harness.run_case(case, monkeypatch, tmp_path / "workdir")
+    cards = [part for message in observed["messages"] for part in message.get("parts", [])
+             if part.get("type") == "plan"]
+    assert [(card["status"], card["review_via_question"]) for card in cards] == [("writing", False)]

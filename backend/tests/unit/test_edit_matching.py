@@ -348,3 +348,34 @@ async def test_a_long_block_that_differs_only_in_spacing_is_still_replaced():
     assert not result.metadata.get("error"), result.output
     assert files.contents["/workspace/module.py"] == content.replace(block, "# replaced")
     assert elapsed < 1.5 and longest < 0.25, (elapsed, longest)
+
+
+async def test_locating_a_one_line_match_in_long_lines_takes_time_in_proportion_to_them():
+    """W2: a regex search for old_string's words, retried from each word of the line, cost the
+    line's length times their number while charged the line's length: 5 s of CPU here, holding
+    the GIL. old_string's words are one space apart, the file's two."""
+    words = 2_000
+    line = "  ".join(["ab"] * 2 * words) + "  end"
+    content = "\n".join(line if i % 2 == 0 else f"x{i}" for i in range(120))
+    files = Files({"/workspace/wide.txt": content})
+    result, elapsed, longest = await edit_while_ticking(
+        edit_tool, files, {"file_path": "wide.txt", "old_string": " ".join(["ab"] * words) + " end",
+                           "new_string": "NEW"})
+    assert result.metadata.get("error") and "multiple matches" in result.output  # Every other line has it.
+    assert elapsed < 1.0 and longest < 0.25, (elapsed, longest)
+    assert files.contents["/workspace/wide.txt"] == content
+
+
+@pytest.mark.parametrize("content, old_string, expected", [
+    # The words of old_string with the line's own spacing.
+    ("    if  x  and  y:\n", "x and y", "    if  NEW:\n"),
+    # From inside the line's first word of the match to inside its last, any whitespace between.
+    ("total=\t\u3000sum(values)  # all\n", "l= sum(", "totaNEWvalues)  # all\n"),
+    # The match's first word also comes before it.
+    ("ab ab  cd\n", "ab cd", "ab NEW\n"),
+])
+def test_a_one_line_old_string_with_other_spacing_replaces_those_words_of_the_line(content, old_string, expected):
+    files = Files({"/workspace/f.py": content})
+    result = call(edit_tool, files, {"file_path": "f.py", "old_string": old_string, "new_string": "NEW"})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/f.py"] == expected

@@ -270,19 +270,26 @@ def whitespace_normalized_replacer(content: str, find: str, budget: _Budget) -> 
     lines = content.split("\n")
     normalized_lines = [normalize_ws(line) for line in lines]
     words = find.split()
-    pattern = None
 
     # Single line matches
     for line, normalized_line in zip(lines, normalized_lines):
         if normalized_line == normalized_find:
             yield line
-        elif words and normalized_find in normalized_line:
-            budget.spend(CANDIDATE_UNITS + len(line))
-            # Find the actual substring via regex
-            pattern = pattern or re.compile(r"\s+".join(re.escape(w) for w in words))
-            m = pattern.search(line)
-            if m:
-                yield m.group(0)
+        elif words and (start := normalized_line.find(normalized_find)) >= 0:
+            if len(words) == 1:
+                yield words[0]  # It lies within one word of the line.
+                continue
+            # The normalized line is the line's words one space apart, so the
+            # match covers the same words of the line with the line's whitespace
+            # between them. Locating them passes over the line twice; a regex
+            # search for the words would restart at each word of the line.
+            first = normalized_line.count(" ", 0, start)  # The line's words before the match.
+            offset = start - (normalized_line.rfind(" ", 0, start) + 1)  # Where in its first word it begins.
+            # Two passes over the line, and a string for each word they split off.
+            budget.spend(CANDIDATE_UNITS + 2 * len(line) + JOINED_LINE_UNITS * (first + len(words)))
+            rest = line.split(None, first)[-1]  # From the match's first word on.
+            tail = rest.split(None, len(words) - 1)[-1]  # From its last word on.
+            yield line[len(line) - len(rest) + offset:len(line) - len(tail) + len(words[-1])]
 
     # Multi-line matches
     find_lines = find.split("\n")

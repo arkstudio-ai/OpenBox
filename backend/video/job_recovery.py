@@ -304,7 +304,7 @@ async def _recover_job(job, *, wake_inbox: bool = True) -> bool:
         return done
 
     if state in ("failed", "cancelled"):
-        values = vp._provider_failure(target, data, state, job.result_data)
+        values = vp._provider_failure(target, data, state, job)
         if state == "failed" and video_ready.managed(job):
             values["result_data"] = {**(values.get("result_data") or job.result_data or {}),
                                      "completion_delivery_pending": True}
@@ -338,6 +338,10 @@ RESUME_PROMPT = (
 MOTION_RESUME_PROMPT = (
     '系统提示：动作模板成片 {job_id} 已完成。调用 video_generate(action="status", job_id="{job_id}")，'
     '取回成片并自动挂到对话里，然后简短交付。'
+)
+MOTION_FAILED_PROMPT = (
+    '系统提示：动作模板任务 {job_id} 失败。用 video_generate(action="status", job_id="{job_id}") 取回并告知失败原因。'
+    '请保留旧回执。若受理状态不明，先核对旧任务。若已明确失败，新的付费生成须先换立意并重新确认改编。'
 )
 
 
@@ -387,8 +391,11 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
             # An active agent consumes this receipt in await_ready. The durable
             # pending flag is swept again if that turn exits before delivery.
             return False
-        if prompt is RESUME_PROMPT and (getattr(job, "request_data", None) or {}).get("motion_approval_hash"):
-            prompt = MOTION_RESUME_PROMPT
+        if (getattr(job, "request_data", None) or {}).get("motion_approval_hash"):
+            if prompt is RESUME_PROMPT:
+                prompt = MOTION_RESUME_PROMPT
+            elif prompt is SEGMENT_FAILED_PROMPT:
+                prompt = MOTION_FAILED_PROMPT
         if prompt is RESUME_PROMPT and (getattr(job, "request_data", None) or {}).get("background_review"):
             from video.shot_review import group_complete
             if not await group_complete(job):

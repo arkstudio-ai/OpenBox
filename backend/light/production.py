@@ -1253,6 +1253,8 @@ def _review_old_script(form):
 
 
 async def _retry_failed_motion(db, row: Session, form: dict) -> dict:
+    from light import motion_render
+
     run = form.get("run") or {}
     if not motion_adaptation.pinned(form) or run.get("revision") != form["revision"] or not run.get("job_prefix"):
         return form
@@ -1262,11 +1264,20 @@ async def _retry_failed_motion(db, row: Session, form: dict) -> dict:
     ))
     if job is None or job.status not in {"failed", "cancelled"}:
         return form
+    reason = motion_render.failure_reason(job)
+    if reason == "submission_unknown":
+        return form
     # A failed take keeps its receipt and billing history. An explicit retry
     # gets a new key and needs approval at the current quote.
     new_revision = form["revision"] + 1
     previous = motion_adaptation.state(form)
-    idea = {key: previous[key] for key in ("edition_id", "idea") if key in previous}
+    idea = {key: previous[key] for key in ("edition_id", "idea", "idea_id") if key in previous}
+    if idea and (feedback := motion_render.failure_feedback(job)):
+        idea["failure_feedback"] = feedback
+    if idea and reason in {"moderation", "parameters"}:
+        fingerprint = (job.request_data or {}).get("motion_approval_hash")
+        if fingerprint:
+            idea["rejected_request_hash"] = fingerprint
     return {**form, "revision": new_revision, "run": None,
             "motion_adaptation": {**idea, "revision": new_revision} if idea else None}
 

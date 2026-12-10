@@ -336,7 +336,9 @@ def item(edition, family, *, private=False):
     if private:
         return {**result, "recipe": edition.recipe, "source_session_id": edition.source_session_id}
     preview_key, preview_mime = edition.preview_key, edition.preview_mime
-    if motion := _motion_spec(edition):
+    # A downgrade withdraws M1 editions before discarding the motion spec.
+    motion = None if edition.status == "withdrawn" and edition.motion_spec is None else _motion_spec(edition)
+    if motion:
         result.update(mode="motion", scope=motion.scope, scope_label=tax.label(motion.scope),
                       needs=motion.needs.model_dump(), duration_sec=motion.segments[0].duration_sec)
         preview_key, preview_mime = motion.samples[0].output_key, "video/mp4"

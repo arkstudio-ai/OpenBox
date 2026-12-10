@@ -26,6 +26,7 @@ from db.models.billing import (
     PaymentOrder,
     UsageEvent,
 )
+from db.models.media_template import MOTION_WORKSPACE_ID
 from db.models.user import User
 from db.models.audit_log import AuditLog
 from db.models.workspace import Workspace, WorkspaceMember
@@ -192,7 +193,7 @@ async def list_subscriptions(
     stmt = (
         select(Workspace, User)
         .join(User, User.id == Workspace.owner_user_id)
-        .where(Workspace.is_deleted.is_(False))
+        .where(Workspace.is_deleted.is_(False), Workspace.id != MOTION_WORKSPACE_ID)
     )
     needle = q.strip()
     if needle:

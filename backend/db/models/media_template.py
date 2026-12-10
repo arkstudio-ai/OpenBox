@@ -8,6 +8,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from db.base import Base, JSONType
 
 ENTRY_CHECK = "entry_id in ('video', 'footage_edit', 'menu', 'poster')"
+MOTION_OWNER_ID = "platform_motion_templates"
+MOTION_WORKSPACE_ID = "platform_motion_templates_ws"
 
 
 class MediaTemplate(Base):

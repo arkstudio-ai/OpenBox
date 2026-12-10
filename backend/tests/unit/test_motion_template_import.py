@@ -1,19 +1,23 @@
 """Exercise the platform seed with a disposable database and object store."""
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import func, select
 
+from api import admin, admin_billing
 from core import oss
 from db import base
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplate, MediaTemplateEdition
 from db.models.session import Session
 from db.models.user import User
-from db.models.workspace import WorkspaceMember
+from db.models.workspace import Workspace, WorkspaceMember
 from light import media_templates
+from light.mode import LightError
 from scripts import import_motion_template as importer
 
 SEED = Path(__file__).resolve().parents[2] / "scripts/motion_template_seeds/selfie_chase.json"
@@ -87,6 +91,10 @@ def test_seed_validates_and_keeps_provenance_separate(seed):
     assert len(assets) == 5 and any("/source/" in asset.key for asset in assets)
     assert "/samples/" in motion.samples[0].output_key
     assert all(asset.key.startswith(importer.MOTION_OSS_PREFIX) for asset in assets)
+    assert len(motion.samples) == 3 and motion.samples[-1].preview_only
+    assert any(asset.path.name == "G1-barber.mp4" for asset in assets)
+    assert len(motion.public_spec()["samples"]) == 2
+    assert "样片保留了白模中的长矛状物" not in json.dumps(motion.public_spec(), ensure_ascii=False)
 
 
 def test_whitebox_with_audio_is_rejected(seed, monkeypatch):
@@ -168,8 +176,68 @@ async def test_repeat_import_preserves_edition_and_public_projection(import_db, 
 
     changed = manifest.model_copy(update={"title": "Different title"})
     async with base.get_db_session() as db:
-        with pytest.raises(ValueError, match="slug already identifies a different edition"):
+        with pytest.raises(ValueError, match="slug and version already identify a different edition"):
             await importer.import_template(db, store, changed, motion, assets)
+
+
+async def test_explicit_next_version_replaces_listing_without_invalidating_pins(import_db, seed):
+    manifest, root = seed
+    motion, assets = importer._bind_media(*seed)
+    store = FixtureOSS()
+    async with base.get_db_session() as db:
+        with pytest.raises(ValueError, match="--version 1 first"):
+            await importer.import_template(db, store, manifest, motion, assets, version=2)
+        initial, created = await importer.import_template(db, store, manifest, motion, assets)
+        assert created and initial.version == 1
+        original_pin = await media_templates.pin(db, initial, "video")
+        original_family_id = initial.template_id
+    changed = manifest.model_copy(update={"title": "新的追逐故事"})
+    sample = root / manifest.motion_spec["samples"][0]["output_key"]
+    sample.write_bytes(b"Updated sample content")
+    new_motion, new_assets = importer._bind_media(changed, root)
+    async with base.get_db_session() as db:
+        with pytest.raises(ValueError, match="Use --version 2"):
+            await importer.import_template(db, store, changed, new_motion, new_assets, version=3)
+        revised, created = await importer.import_template(db, store, changed, new_motion, new_assets, version=2)
+        assert created and revised.version == 2 and revised.template_id == original_family_id
+        revised_id = revised.id
+    async with base.get_db_session() as db:
+        historical, created = await importer.import_template(db, store, manifest, motion, assets)
+        assert not created and historical.status == "superseded"
+        repeated, created = await importer.import_template(db, store, changed, new_motion, new_assets, version=2)
+        assert not created and repeated.id == revised_id
+        unchanged, created = await importer.import_template(db, store, changed, new_motion, new_assets, version=3)
+        assert not created and unchanged.id == revised_id
+        assert await db.scalar(select(func.count()).select_from(MediaTemplateEdition)) == 2
+        with pytest.raises(LightError):
+            await media_templates.public_edition(db, "video", historical.id)
+        listed, _ = await media_templates.public_edition(db, "video", revised_id)
+        assert listed.preview_key == new_motion.samples[0].output_key
+        old_form = await media_templates.restore_pin(db, {"media_template": original_pin})
+        assert old_form["media_template"] == original_pin
+        assert historical.preview_key in store.data and listed.preview_key in store.data
+        assert len(store.data) == len(assets) + 1
+
+
+async def test_platform_provenance_leaves_account_and_subscription_counts_unchanged(import_db, seed, monkeypatch):
+    manifest, _ = seed
+    motion, assets = importer._bind_media(*seed)
+    stamp = datetime.now(timezone.utc)
+    async with base.get_db_session() as db:
+        db.add(User(id="buyer", username="Buyer", is_active=False, created_at=stamp, updated_at=stamp))
+        await db.flush()
+        db.add(Workspace(id="buyer_ws", owner_user_id="buyer", name="Shop", created_at=stamp, updated_at=stamp))
+        await importer.import_template(db, FixtureOSS(), manifest, motion, assets)
+    monkeypatch.setattr(admin, "record", AsyncMock())
+    monkeypatch.setattr(admin_billing, "record", AsyncMock())
+    requester = {"user_id": "operator"}
+    accounts = await admin.list_users(None, offset=0, limit=1, admin=requester)
+    assert accounts["total"] == 1 and [user["id"] for user in accounts["items"]] == ["buyer"]
+    filtered = await admin.list_users(None, q=importer.MOTION_OWNER_ID, offset=0, limit=1, admin=requester)
+    assert filtered["total"] == 0
+    subscriptions = await admin_billing.list_subscriptions(None, state="free", offset=0, limit=1, admin=requester)
+    assert subscriptions["total"] == 1
+    assert subscriptions["items"][0]["workspace"]["id"] == "buyer_ws"
 
 
 async def test_partial_object_upload_can_retry(import_db, seed):

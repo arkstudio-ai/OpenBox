@@ -1,4 +1,5 @@
 """Durable merchant choices for the motion-template production flow."""
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -6,6 +7,8 @@ import pytest
 
 from agent.agent import AGENTS, BUILD_ONLY_WORKFLOW_TOOLS
 from agent.tool_exposure import INTENT_PACKS
+from db.base import get_db_session
+from db.models.file_asset import FileAsset
 from light import motion_adaptation, motion_render, production, production_form
 from question import cards, question
 from question.continuation import apply_answers
@@ -51,6 +54,11 @@ async def test_merchant_idea_and_confirmation_use_plain_questions_with_quoted_re
     monkeypatch.setattr("core.ui_language.ui_language_for", AsyncMock(return_value="zh-CN"))
     form = _form()
     owner, session = await _guided("video", light_production=form)
+    async with get_db_session() as db:
+        for image_id, name in (("motion-test-product", "桂花乌龙.png"), ("motion-test-hero", "店员照.png")):
+            db.add(FileAsset(id=image_id, user_id=owner, workspace_id=session.workspace_id,
+                             session_id=session.id, name=name, oss_key=f"assets/{owner}/{image_id}",
+                             mime="image/png", status="ready", size=32, created_at=datetime.now(timezone.utc)))
     select = motion_adapt.Args(action="ideas", ideas=["只剩一杯桂花乌龙", "新品预售反转"])
     _, ideas_id = await _call(session, owner, _tool="motion_adapt", _run=lambda ctx: motion_adapt.execute(select, ctx))
     assert ideas_id
@@ -65,10 +73,11 @@ async def test_merchant_idea_and_confirmation_use_plain_questions_with_quoted_re
     monkeypatch.setattr(motion_adaptation, "settings", lambda *_: ("Metaso-MiniMax-H3", "768p", ["768p"]))
     monkeypatch.setattr(motion_render, "ensure_whitebox", AsyncMock(return_value="whitebox-session-asset"))
     validate = AsyncMock(return_value=ToolResult(
-        title="Valid request", output="ok", metadata={"valid": True, "quote": {"credits": "810.00"}}))
-    monkeypatch.setattr(video_production, "execute_generate", validate)
+        title="Valid request", output="ok", metadata={"valid": True, "quote": {"credits": "1350.000000000000"}}))
+    monkeypatch.setattr(video_production, "validate_motion", validate)
     adapt = motion_adapt.Args(action="confirm", mapping={"gate": "商场连廊"},
                               prompt="(S1) says <d>[Chinese] 这是最后一杯！</d>",
+                              hero_image_id="motion-test-hero", product_image_id="motion-test-product",
                               spoken_lines=[{"speaker": "hero", "text": "这是最后一杯！"}])
     _, confirm_id = await _call(session, owner, _tool="motion_adapt", _run=lambda ctx: motion_adapt.execute(adapt, ctx))
     assert confirm_id
@@ -76,16 +85,21 @@ async def test_merchant_idea_and_confirmation_use_plain_questions_with_quoted_re
     request = validate.await_args.args[0]
     assert request.action == "validate" and request.input_assets[0].asset_id == "whitebox-session-asset"
     assert confirm["requires_confirmation"]
-    for text in ("只剩一杯桂花乌龙", "街道尽头的门楼 → 商场连廊", "这是最后一杯！", "预估积分 810.00"):
+    for text in ("只剩一杯桂花乌龙", "街道尽头的门楼 → 商场连廊", "这是最后一杯！", "**预估积分 1350**"):
         assert text in confirm["question"]
+    assert "主角图 · 店员照.png" in confirm["question"]
+    assert "商品图 · 桂花乌龙.png" in confirm["question"]
     assert "approved_request" not in motion_adaptation.state((await _row(session.id)).light_production)
     await question.reply(confirm_id, [[confirm["options"][0]["label"]]], owner)
     assert await apply_answers(session.id, owner) is not None
     stored = (await _row(session.id)).light_production
     passed = motion_adaptation.state(stored)
     assert passed["approved_request"] == motion_render.request_payload(request)
-    assert passed["approved_credits"] == "810.00"
-    assert '"idempotency_key": "light:demo:1:shot1"' in motion_adaptation.instruction(stored)
+    assert passed["approved_credits"] == "1350.000000000000"
+    instruction = motion_adaptation.instruction(stored)
+    assert 'video_generate(action="submit_motion")' in instruction
+    assert adapt.prompt not in instruction
+    assert "light:demo:1:shot1" not in instruction
     assert validate.await_count == 1
 
     validate.return_value = ToolResult(title="Valid request", output="ok",
@@ -94,12 +108,60 @@ async def test_merchant_idea_and_confirmation_use_plain_questions_with_quoted_re
     _, reprice_id = await _call(session, owner, _tool="motion_adapt", _run=lambda ctx: motion_adapt.execute(reprice, ctx))
     assert reprice_id
     repriced = (await card(reprice_id)).questions[0]
-    assert "预估积分 820.00" in repriced["question"]
-    assert motion_adaptation.state((await _row(session.id)).light_production)["approved_credits"] == "810.00"
+    assert "**预估积分 820**" in repriced["question"]
+    assert motion_adaptation.state((await _row(session.id)).light_production)["approved_credits"] == "1350.000000000000"
     await question.reply(reprice_id, [[repriced["options"][0]["label"]]], owner)
     assert await apply_answers(session.id, owner) is not None
     after = motion_adaptation.state((await _row(session.id)).light_production)
     assert after["approved_credits"] == "820.00" and after["approved_request"] == passed["approved_request"]
+
+
+async def test_new_story_after_cancelled_confirmation_replaces_choice(monkeypatch):
+    monkeypatch.setattr("agent.inbox.schedule_inbox_wake", lambda *_: None)
+    monkeypatch.setattr("core.ui_language.ui_language_for", AsyncMock(return_value="zh-CN"))
+    form = _form()
+    form["motion_adaptation"] = {"revision": 1, "edition_id": "edition-1", "idea_id": "first-choice", "idea": "昨日的故事"}
+    owner, session = await _guided("video", light_production=form)
+    monkeypatch.setattr(motion_adaptation, "settings", lambda *_: ("Metaso-MiniMax-H3", "768p", ["768p"]))
+    monkeypatch.setattr(motion_render, "ensure_whitebox", AsyncMock(return_value="whitebox-session-asset"))
+    monkeypatch.setattr(video_production, "validate_motion", AsyncMock(return_value=ToolResult(
+        metadata={"valid": True, "quote": {"credits": "1350.000000000000"}})))
+    confirm = motion_adapt.Args(action="confirm", mapping={"gate": "商场连廊"}, prompt="No speech.", no_speech=True)
+    _, previous_id = await _call(session, owner, _tool="motion_adapt",
+                                 _run=lambda ctx: motion_adapt.execute(confirm, ctx))
+    previous = await card(previous_id)
+    await question.reply(previous_id, [["先不生成"]], owner)
+    assert await apply_answers(session.id, owner) is not None
+    assert not motion_adaptation.state((await _row(session.id)).light_production).get("approved_request")
+
+    change = motion_adapt.Args(action="ideas", ideas=["门店最后一杯", "追着转灯跑"])
+    _, new_id = await _call(session, owner, _tool="motion_adapt", _run=lambda ctx: motion_adapt.execute(change, ctx))
+    assert new_id
+    await question.reply(new_id, [["2. 追着转灯跑"]], owner)
+    assert await apply_answers(session.id, owner) is not None
+    current = await _row(session.id)
+    assert motion_adaptation.state(current.light_production)["idea"] == "追着转灯跑"
+    assert motion_adaptation.choice(motion_adaptation.state(current.light_production)) == new_id
+    payload = previous.continuation["card"]["payload"]
+    await cards.get(motion_adapt.CONFIRM_KIND).apply(None, current, previous, payload, {"id": "generate"})
+    assert not motion_adaptation.state(current.light_production).get("approved_request")
+
+
+async def test_image_labels_follow_visible_pixels_after_failed_image_fetch(monkeypatch):
+    from agent import loop
+
+    hero = "data:image/png;base64,YQ=="
+    product = "data:image/png;base64,Yg=="
+    monkeypatch.setattr(loop, "_IMAGE_CACHE", {"hero": hero, "product": product})
+    def offline_oss():
+        raise RuntimeError("unavailable")
+    monkeypatch.setattr("core.oss.get_oss", offline_oss)
+    messages = [{"role": "user", "content": "根据这两张图改编",
+                 "_images": [{"asset_id": name} for name in ("hero", "unavailable", "product")]}]
+    result = await loop.resolve_images(messages, identify_user_images=True)
+    assert result[0]["_images"] == [hero, product]
+    assert '(asset IDs): ["hero", "product"]' in result[0]["content"]
+    assert "1 image could not be loaded" in result[0]["content"]
 
 
 async def test_cancelled_or_stale_confirmation_cannot_approve():
@@ -134,7 +196,9 @@ async def test_retry_definitive_failure_requires_new_confirmation(status):
     form["motion_adaptation"] = {"revision": form["revision"], "edition_id": "edition-1", "idea": "先选的立意",
                                  "approved_request": {"prompt": "已确认的提示词"}, "approved_credits": "810.00"}
     row = SimpleNamespace(id="motion-session", user_id="owner")
-    db = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(status=status)))
+    db = SimpleNamespace(scalar=AsyncMock(return_value=SimpleNamespace(
+        status=status, error=None, request_data={}, result_data={},
+    )))
     retry = await production._retry_failed_motion(db, row, form)
     if status in {"failed", "cancelled"}:
         assert retry["revision"] == form["revision"] + 1
@@ -143,3 +207,25 @@ async def test_retry_definitive_failure_requires_new_confirmation(status):
         assert "approved_request" not in motion_adaptation.state(retry)
     else:
         assert retry is form
+
+
+async def test_rejected_motion_retry_carries_safe_feedback_and_requires_changed_content():
+    form = _form()
+    form["run"]["revision"] = 1
+    form["motion_adaptation"] = {"revision": 1, "edition_id": "edition-1", "idea_id": "current", "idea": "先选的立意",
+                                 "approved_request": {"prompt": "已确认的提示词"}, "approved_credits": "810.00"}
+    row = SimpleNamespace(id="motion-session", user_id="owner")
+    job = SimpleNamespace(status="failed", error="raw upstream data must stay private",
+                          request_data={"motion_approval_hash": "rejected-hash"},
+                          result_data={"motion_failure": "parameters"})
+    db = SimpleNamespace(scalar=AsyncMock(return_value=job))
+    retry = await production._retry_failed_motion(db, row, form)
+    state = motion_adaptation.state(retry)
+    assert state["rejected_request_hash"] == "rejected-hash"
+    assert state["failure_feedback"] == motion_render.FAILURE_MESSAGES["parameters"]
+    assert "approved_request" not in state
+    instruction = motion_adaptation.instruction(retry)
+    assert state["failure_feedback"] in instruction and job.error not in instruction
+
+    job.result_data = {"motion_failure": "submission_unknown"}
+    assert await production._retry_failed_motion(db, row, form) is form

@@ -378,8 +378,12 @@ def system_fragment(session, *, app_language: str | None = None) -> str:
     template_hint = ("Use the creator template edition pinned in this form." if form.get("template_ref") or form.get("media_template")
                      else f"Valid template keys: {values}.")
     if motion_adaptation.pinned(form):
-        template_hint += (" This is an action-reference template. The additional motion_adapt workflow applies. "
-                          "If the merchant sends a requested reference image in chat, resume the selected story using it.")
+        template_hint += (
+            " This is an action-reference template. When the merchant wants to continue its story, use motion_adapt. "
+            "If the merchant asks for another idea before submission, show new options using motion_adapt(action=ideas). "
+            "When the merchant supplies a requested reference image in chat, resume the story using it. "
+            "For a separate video requested in ordinary chat, use the ordinary video workflow."
+        )
     return (
         f"This is a guided production ({entry}) in the same persistent Agent conversation. "
         "The app already collected the owner's choices. Do not start the legacy guided question or example-pick flow. "

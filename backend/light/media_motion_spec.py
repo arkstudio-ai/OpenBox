@@ -5,12 +5,11 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
+from db.models.media_template import MOTION_OWNER_ID as MOTION_OWNER_ID, MOTION_WORKSPACE_ID as MOTION_WORKSPACE_ID
 from light.media_video_spec import VideoSpec
 from light.video_templates import _portable
 from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
 
-MOTION_OWNER_ID = "platform_motion_templates"
-MOTION_WORKSPACE_ID = "platform_motion_templates_ws"
 MOTION_OSS_PREFIX = "media-templates/motion/"
 
 ObjectKey = Annotated[str, Field(
@@ -75,6 +74,8 @@ class Sample(_Spec):
     prompt: DirectionText
     mapping: dict[SkeletonKey, DirectionText] = Field(min_length=1, max_length=64)
     model: Literal[METASO_MODEL]
+    # Older experiments may be useful previews without modeling a complete adaptation.
+    preview_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Source(_Spec):
@@ -101,6 +102,8 @@ class MotionSpec(_Spec):
             raise ValueError("skeleton keys must be unique")
         if any(sample.mapping.keys() != keys for sample in self.samples):
             raise ValueError("each sample mapping must cover every skeleton key")
+        if all(sample.preview_only for sample in self.samples):
+            raise ValueError("at least one sample must be usable as an adaptation example")
         private_keys = {self.segments[0].whitebox_key}
         if self.source and self.source.original_key:
             private_keys.add(self.source.original_key)
@@ -118,8 +121,11 @@ class MotionSpec(_Spec):
                          shot_spans=[(0, segment.duration_sec)]).model_dump(mode="json")
 
     def public_spec(self) -> dict:
-        return self.model_dump(mode="json", exclude_none=True, exclude={
+        public = self.model_dump(mode="json", exclude_none=True, exclude={
             "source": True,
             "segments": {"__all__": {"whitebox_key"}},
-            "samples": {"__all__": {"output_key"}},
+            "samples": {"__all__": {"output_key", "preview_only"}},
         })
+        public["samples"] = [example for sample, example in zip(self.samples, public["samples"], strict=True)
+                             if not sample.preview_only]
+        return public

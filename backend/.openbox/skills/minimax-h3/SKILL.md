@@ -40,7 +40,9 @@ description: 在 OpenBox 通过已选的云端 MiniMax H3 或已部署的 ComfyU
 `<d>[Chinese] 这是今天最后一杯！</d>`，标签内使用实际对白语言。
 `motion_adapt` 的 `spoken_lines` 逐句填写 `speaker=hero` 和原文，
 无对白则传 `no_speech=true`。遵守模板的字数上限和说话时段。
-确认卡展示对应表、对白和含白模秒数的预估积分。商家确认后，用工具返回的完整参数提交。
+确认卡展示对应表、对白、参考图角色和含白模秒数的预估积分。商家确认后，调用
+`video_generate(action="submit_motion")`。服务端使用已确认的记录。
+如果上游明确拒绝，说明原因并等待商家决定。重新制作时根据失败原因修改改编，再确认。
 
 ## 提交和恢复
 

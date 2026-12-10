@@ -3,6 +3,7 @@
 Run from backend with python -m scripts.import_motion_template. The manifest
 uses local MP4 paths relative to --media-root in place of OSS keys. Validation
 uses ffprobe. Pass --apply to write to the configured database and OSS bucket.
+Use the next explicit --version to publish a changed edition of the same slug.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from subprocess import DEVNULL, CalledProcessError, TimeoutExpired, check_output
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from core.config import get_config
 from core.oss import get_oss
@@ -35,6 +36,7 @@ from light.video_templates import _portable
 
 MIME = "video/mp4"
 MAX_WHITEBOX_BYTES = 50 * 1024 * 1024
+MAX_VERSION = 2**31 - 1
 PLATFORM_PROJECT_ID = "platform_motion_templates_project"
 
 
@@ -200,36 +202,58 @@ async def _platform_project(db, stamp: datetime) -> None:
         raise ValueError("Reserved platform template project is already in use")
 
 
-async def import_template(db, oss, manifest: Manifest, motion: MotionSpec,
-                          assets: list[MediaFile]) -> tuple[MediaTemplateEdition, bool]:
-    """List the immutable initial edition. Retrying fills any missing platform objects."""
+async def import_template(db, oss, manifest: Manifest, motion: MotionSpec, assets: list[MediaFile], *,
+                          version: int = 1) -> tuple[MediaTemplateEdition, bool]:
+    """List an immutable edition. Retrying fills any missing platform objects."""
+    if not 1 <= version <= MAX_VERSION:
+        raise ValueError(f"--version must be between 1 and {MAX_VERSION}")
     # Imports share a provenance scope. Serialize its creation and concurrent
     # retries, even when the family and the edition do not exist yet.
     if db.bind.dialect.name == "postgresql":
         await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 0x4D4F54494F4E})
 
-    edition_id = f"mt_motion_{manifest.slug}"
     family_id = f"mf_motion_{manifest.slug}"
-    session_id = f"ses_motion_{manifest.slug}"
-    asset_id = f"asset_motion_{manifest.slug}"
+    identity = manifest.slug
+    if version > 1:
+        # Leave room for every provenance ID to fit its 64-character column.
+        digest = hashlib.sha256(f"{manifest.slug}:{version}".encode()).hexdigest()[:16]
+        identity = f"{manifest.slug[:22]}_v{version}_{digest}"
+    edition_id = f"mt_motion_{identity}"
+    session_id = f"ses_motion_{identity}"
+    asset_id = f"asset_motion_{identity}"
     preview_key = motion.samples[0].output_key
-    fields = {
-        "template_id": family_id, "version": 1, "title": manifest.title, "scene": manifest.scene,
+    content = {
+        "title": manifest.title, "scene": manifest.scene,
         "recipe": motion.core, "motion_spec": motion.model_dump(mode="json"), "tags": manifest.tags,
         "video_spec": motion.video_spec(), "preview_key": preview_key, "preview_mime": MIME,
-        "source_session_id": session_id, "source_asset_id": asset_id,
     }
 
+    family = await db.get(MediaTemplate, family_id, with_for_update=True)
+    if family and (family.entry_id, family.owner_id, family.workspace_id) != (
+        "video", MOTION_OWNER_ID, MOTION_WORKSPACE_ID
+    ):
+        raise ValueError("This import slug already identifies a different template family")
     existing = await db.get(MediaTemplateEdition, edition_id)
-    family = await db.get(MediaTemplate, family_id)
     if existing is not None:
-        if (family is None or (family.entry_id, family.owner_id, family.workspace_id) != (
-            "video", MOTION_OWNER_ID, MOTION_WORKSPACE_ID
-        ) or any(getattr(existing, name) != value for name, value in fields.items())):
-            raise ValueError("This import slug already identifies a different edition")
-    else:
-        if family or await db.get(Session, session_id) or await db.get(FileAsset, asset_id):
-            raise ValueError("This import slug collides with existing records")
+        if (family is None or (existing.template_id, existing.version, existing.source_session_id,
+                               existing.source_asset_id) != (family_id, version, session_id, asset_id)
+                or any(getattr(existing, name) != value for name, value in content.items())):
+            raise ValueError("This import slug and version already identify a different edition. Use the next --version.")
+    elif family:
+        latest = await db.scalar(select(MediaTemplateEdition).where(MediaTemplateEdition.template_id == family_id)
+                                 .order_by(MediaTemplateEdition.version.desc()).limit(1))
+        if latest is None or latest.status not in {"listed", "withdrawn"}:
+            raise ValueError("This platform template family has an unexpected latest edition state")
+        if version != latest.version + 1:
+            raise ValueError(f"Use --version {latest.version + 1} to publish the next edition")
+        if all(getattr(latest, name) == value for name, value in content.items()):
+            existing = latest
+    elif version != 1:
+        raise ValueError("Import this template slug with --version 1 first")
+
+    if existing is None:
+        if await db.get(Session, session_id) or await db.get(FileAsset, asset_id):
+            raise ValueError("This import edition collides with existing provenance records")
         if manifest.scene not in (await taxonomy.for_write(db)).scene_ids("video"):
             raise ValueError(f"Unknown video scene: {manifest.scene}")
 
@@ -248,24 +272,31 @@ async def import_template(db, oss, manifest: Manifest, motion: MotionSpec,
     db.add(Session(id=session_id, user_id=MOTION_OWNER_ID, workspace_id=MOTION_WORKSPACE_ID,
                    project_id=PLATFORM_PROJECT_ID, title=manifest.title, visibility="private",
                    created_at=stamp, updated_at=stamp))
-    db.add(MediaTemplate(id=family_id, owner_id=MOTION_OWNER_ID, workspace_id=MOTION_WORKSPACE_ID, entry_id="video"))
+    if family is None:
+        db.add(MediaTemplate(id=family_id, owner_id=MOTION_OWNER_ID, workspace_id=MOTION_WORKSPACE_ID, entry_id="video"))
+    else:
+        await db.execute(update(MediaTemplateEdition).where(MediaTemplateEdition.template_id == family_id,
+                                                            MediaTemplateEdition.status == "listed")
+                         .values(status="superseded"))
     db.add(FileAsset(id=asset_id, user_id=MOTION_OWNER_ID, workspace_id=MOTION_WORKSPACE_ID,
                      project_id=PLATFORM_PROJECT_ID, session_id=session_id, name=f"{manifest.title}.mp4",
                      oss_key=preview_key, mime=MIME, size=preview.size, status="ready", source="agent",
                      transient=True, created_at=stamp))
     await db.flush()
-    edition = MediaTemplateEdition(id=edition_id, status="listed", created_at=stamp, submitted_at=stamp, **fields)
+    edition = MediaTemplateEdition(id=edition_id, template_id=family_id, version=version, status="listed",
+                                   source_session_id=session_id, source_asset_id=asset_id, created_at=stamp,
+                                   submitted_at=stamp, **content)
     db.add(edition)
     await db.flush()
     return edition, True
 
 
-async def _apply(manifest: Manifest, motion: MotionSpec, assets: list[MediaFile]) -> dict:
+async def _apply(manifest: Manifest, motion: MotionSpec, assets: list[MediaFile], version: int) -> dict:
     init_engine(get_config().database_url)
     try:
         async with get_db_session() as db:
-            edition, created = await import_template(db, get_oss(), manifest, motion, assets)
-            return {"edition_id": edition.id, "status": edition.status, "created": created}
+            edition, created = await import_template(db, get_oss(), manifest, motion, assets, version=version)
+            return {"edition_id": edition.id, "version": edition.version, "status": edition.status, "created": created}
     finally:
         await close_engine()
 
@@ -274,16 +305,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--media-root", type=Path, help="Default: the manifest directory.")
+    parser.add_argument("--version", type=int, default=1, help="Explicit next version of the same slug. Default: 1.")
     parser.add_argument("--apply", action="store_true", help="Write to the configured DB and OSS.")
     args = parser.parse_args()
     try:
+        if not 1 <= args.version <= MAX_VERSION:
+            raise ValueError(f"--version must be between 1 and {MAX_VERSION}")
         manifest = Manifest.model_validate_json(args.manifest.read_bytes())
         motion, assets = _bind_media(manifest, args.media_root or args.manifest.parent)
         if args.apply:
-            result = asyncio.run(_apply(manifest, motion, assets))
+            result = asyncio.run(_apply(manifest, motion, assets, args.version))
         else:
-            result = {"slug": manifest.slug, "scene": manifest.scene, "duration_sec": motion.segments[0].duration_sec,
-                      "samples": len(motion.samples), "validated": True}
+            result = {"slug": manifest.slug, "version": args.version, "scene": manifest.scene,
+                      "duration_sec": motion.segments[0].duration_sec, "samples": len(motion.samples), "validated": True}
     except (OSError, ValueError) as exc:
         parser.exit(2, f"{exc}\n")
     print(json.dumps(result, ensure_ascii=False))

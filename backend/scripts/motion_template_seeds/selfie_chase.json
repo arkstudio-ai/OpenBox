@@ -121,12 +121,13 @@
           "right_hand": "右手持自拍杆始终在画面左下，一镜到底",
           "carried": "理发师左肩扛约一米长的红白蓝转灯",
           "pursuers": "做头发到一半的顾客披着理发围布追来，路人回头看",
-          "pursuer_prop": "原样片遗漏单独替换，成片仍有长矛状物",
-          "street_gate": "原样片换成社区商业街但遗漏门楼替换，成片街尾仍出现古城门",
+          "pursuer_prop": "样片保留了白模中的长矛状物",
+          "street_gate": "社区商业街的街尾仍保留古城门",
           "speech": "理发师独自喊四句，解释去修转灯并安抚两类顾客",
           "ending": "最后三秒单膝跪地，镜头下摇，转灯在地面立住"
         },
-        "model": "Metaso-MiniMax-H3"
+        "model": "Metaso-MiniMax-H3",
+        "preview_only": true
       }
     ],
     "source": {

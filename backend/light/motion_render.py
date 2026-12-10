@@ -5,6 +5,7 @@ import hashlib
 import re
 import unicodedata
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
@@ -24,6 +25,104 @@ from video.minimax_h3 import dialogue
 class MotionSpokenLine(BaseModel):
     speaker: Literal["hero"]
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+
+
+class ApprovalRequired(VideoRequestError):
+    """The current guided turn has no matching motion take approval."""
+
+
+class QuoteChanged(VideoRequestError):
+    """An unsubmitted take's accepted price differs from the current quote."""
+
+
+FAILURE_MESSAGES = {
+    "moderation": "视频服务未通过内容检查。请换一个立意后重新确认改编。",
+    "parameters": "视频服务拒绝了本次素材或生成参数。请调整改编后重新确认。",
+    "rate_limit": "视频服务当前请求过多，本次没有生成视频。",
+    "workspace": "视频服务的账户权限、额度或余额暂时无法支持这次生成。",
+    "safety_service": "视频服务的内容检查暂时不可用，本次没有生成视频。",
+    "provider": "视频服务报告本次生成失败，未给出可显示的具体原因。",
+    "cancelled": "本次动作模板生成已取消。",
+    "submission_unknown": "暂未确认视频服务是否已受理本次生成。请先核对旧任务，避免重复提交。",
+}
+_PROVIDER_REASON = {
+    "2013": "parameters",
+    "1026": "moderation",
+    "content_safety_blocked": "moderation",
+    "content_safety_rejected": "moderation",
+    "content_policy_violation": "moderation",
+    "moderation_blocked": "moderation",
+    "moderation_failed": "moderation",
+    "invalid_parameter": "parameters",
+    "invalid_parameters": "parameters",
+    "invalid_request": "parameters",
+    "invalid_input": "parameters",
+    "video_provider_request_rejected": "parameters",
+    "video_provider_invalid_ratio": "parameters",
+    "rate_limit_exceeded": "rate_limit",
+    "video_provider_rate_limited": "rate_limit",
+    "permission_denied": "workspace",
+    "insufficient_balance": "workspace",
+    "insufficient_quota": "workspace",
+    "video_provider_permission_denied": "workspace",
+    "video_provider_auth_rejected": "workspace",
+    "video_provider_insufficient_balance": "workspace",
+    "content_safety_unavailable": "safety_service",
+    "jusuanhub_content_safety_unavailable": "safety_service",
+}
+
+
+def provider_failure_reason(data: dict | None = None, *, rejection: dict | None = None) -> str:
+    """Classify structured codes without exposing anything the provider supplied."""
+    rejection = rejection or {}
+    if rejection.get("submission_outcome") == "ambiguous":
+        return "submission_unknown"
+    data = data if isinstance(data, dict) else {}
+    error = data.get("error")
+    code = error.get("code") if isinstance(error, dict) else data.get("error_code")
+    if isinstance(code, (str, int)) and (reason := _PROVIDER_REASON.get(str(code).casefold())):
+        return reason
+    # H3 V2 also returns its numeric code as a suffix of error.message.
+    message = error.get("message") if isinstance(error, dict) else None
+    if isinstance(message, str) and (number := re.search(r"\((2013|1026)\)\s*$", message[-32:])):
+        return _PROVIDER_REASON[number[1]]
+    return _PROVIDER_REASON.get(rejection.get("code"), "provider")
+
+
+def failure_reason(job) -> str | None:
+    if (not (getattr(job, "request_data", None) or {}).get("motion_approval_hash")
+            or job.status not in {"failed", "cancelled"}):
+        return None
+    if job.status == "cancelled":
+        return "cancelled"
+    data = getattr(job, "result_data", None) or {}
+    if reason := data.get("motion_failure"):
+        return reason if isinstance(reason, str) and reason in FAILURE_MESSAGES else "provider"
+    if rejection := data.get("submit_error"):
+        return provider_failure_reason(rejection=rejection)
+    return "provider" if job.provider_task_id else "submission_unknown"
+
+
+def failure_feedback(job) -> str | None:
+    return FAILURE_MESSAGES.get(failure_reason(job))
+
+
+def current_pin(form: dict) -> dict | None:
+    run = form.get("run") or {}
+    if run.get("action") == "render" and run.get("job_prefix") and run.get("revision") == form.get("revision"):
+        return pin(form)
+    return None
+
+
+def guided_motion(ctx, form: dict) -> bool:
+    return bool(getattr(ctx, "guided_video_render", False) and (
+        pin(form) or (getattr(ctx, "production_video_spec", None) or {}).get("mode") == "motion"
+    ))
+
+
+def reserved_key(form: dict, key: str | None) -> bool:
+    prefix = (form.get("run") or {}).get("job_prefix")
+    return bool(pin(form) and prefix and key == prefix + SUFFIX)
 
 
 def model(pinned: dict) -> str:
@@ -53,6 +152,13 @@ async def quote(session_id: str, pinned: dict, resolution: str, image_count: int
     seconds = segment(pinned)["duration_sec"]
     price = await quote_generation_for_session(session_id, model(pinned), resolution, seconds)
     return with_input_fees(price, images=image_count, video_seconds=seconds)
+
+
+def prices_equal(left: Decimal | str | None, right: Decimal | str | None) -> bool:
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except InvalidOperation:
+        return False
 
 
 def whitebox_id(ctx, edition_id: str, key: str) -> str:
@@ -161,17 +267,12 @@ def approval(form: dict, args) -> dict:
     run = form.get("run") or {}
     approved = state(form)
     prefix = run.get("job_prefix")
-    if (run.get("action") != "render" or not prefix or args.idempotency_key != prefix + SUFFIX
+    if (not current_pin(form) or args.idempotency_key != prefix + SUFFIX
             or args.allow_duplicate or not approved.get("approved_credits")):
-        raise VideoRequestError("请使用已确认的动作模板镜头和本次制作的提交键。")
+        raise ApprovalRequired("请使用已确认的动作模板镜头和本次制作的提交键。")
     if approved.get("approved_request") != request_payload(args):
-        raise VideoRequestError("本次请求和已确认的动作改编不一致，请重新展示确认卡。")
+        raise ApprovalRequired("本次请求和已确认的动作改编不一致，请重新展示确认卡。")
     return approved
-
-
-def reject_unpinned(args) -> None:
-    if args.motion_mapping or args.motion_image_roles or args.spoken_lines:
-        raise VideoRequestError("当前会话没有选用动作模板，请先选择模板。")
 
 
 _PRIVATE_FIELDS = re.compile(r"\b(?:original_key|whitebox_key|whitebox_prompt|whitebox_model)\b|转白模提示词|原片位置", re.I)

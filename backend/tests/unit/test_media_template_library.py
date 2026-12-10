@@ -276,6 +276,16 @@ async def test_motion_catalog_and_guided_render_keep_source_private(scenario, mo
     for result in (catalog.text, detail.text, selected.text, restored.text, started.text, repeated.text, str(pin)):
         assert "source.mp4" not in result and "whitebox.mp4" not in result and "仅供内部的转白模提示词" not in result
         assert "private-adaptation-check" not in result
+    # Apply the persisted state of this edition after a downgrade and re-upgrade.
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, edition_id)
+        edition.status = "withdrawn"
+        edition.motion_spec = None
+        edition.tags = None
+    archived = await client.get("/api/media-templates/admin?status=withdrawn", headers={"x-test-user": scenario.admin})
+    assert archived.status_code == 200, archived.text
+    assert any(row["id"] == edition_id and row["status"] == "withdrawn" for row in archived.json()["items"])
+    assert (await client.get(f"/api/media-templates/catalog/{edition_id}?entry_id=video", headers=headers)).status_code == 404
 
 
 @pytest.mark.parametrize(("answer", "source_available", "expected_title", "entry"), (

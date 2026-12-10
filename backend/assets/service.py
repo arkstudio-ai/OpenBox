@@ -1,8 +1,23 @@
 """SQL asset selection; listing never signs URLs or moves file bytes."""
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from db.models.file_asset import FileAsset
 from session.policy import asset_audience
+
+
+async def stored_bytes(db, user_id: str, workspace_id: str, *, excluding: str | None = None) -> tuple[int, int]:
+    """(files, bytes) of the person's own resources in this workspace, as the storage quota counts them.
+
+    Desktop screenshots (transient) are left out: the person can neither see
+    nor delete them.
+    """
+    conditions = [FileAsset.user_id == user_id, FileAsset.workspace_id == workspace_id,
+                  FileAsset.is_deleted.is_(False), FileAsset.status == "ready", FileAsset.transient.is_(False)]
+    if excluding:
+        conditions.append(FileAsset.id != excluding)
+    count, used = (await db.execute(
+        select(func.count(), func.coalesce(func.sum(FileAsset.size), 0)).where(*conditions))).one()
+    return int(count), int(used)
 
 
 def owned_ready_query(user_id, workspace_id=None):

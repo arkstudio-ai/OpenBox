@@ -641,6 +641,30 @@ async def test_file_upload_and_content_redirect(default_config, monkeypatch):
         assert (await http.get(f"/files/{body['id']}/content")).status_code == 404
 
 
+async def test_file_upload_counts_against_the_storage_quota(default_config, monkeypatch):
+    uid, wid = await seed_scope()
+    oss = FakeOss()
+    monkeypatch.setattr(files_api, "_oss_or_503", lambda: oss)
+    monkeypatch.setattr(default_config, "oss_user_quota_bytes", 1000)
+    async with get_db_session() as db:
+        db.add(FileAsset(id=ascending("asset"), user_id=uid, workspace_id=wid, name="old.mp4",
+                         oss_key=f"assets/{uid}/old/old.mp4", mime="video/mp4", size=600, status="ready",
+                         source="user", created_at=datetime.now(timezone.utc)))
+    async with client(key_identity(uid, wid)) as http:
+        over = await http.post("/files", files={"file": ("a.png", b"x" * 500, "image/png")})
+        assert over.status_code == 413
+        error = over.json()["error"]
+        assert error["code"] == "STORAGE_QUOTA_EXCEEDED" and error["details"] == {"used": 600, "limit": 1000}
+        assert error["request_id"] and oss.objects == {}
+        fits = await http.post("/files", files={"file": ("b.png", b"x" * 400, "image/png")})
+        assert fits.status_code == 201, fits.text
+        full = await http.post("/files", files={"file": ("c.png", b"x", "image/png")})
+        assert full.status_code == 413 and full.json()["error"]["details"] == {"used": 1000, "limit": 1000}
+    async with get_db_session() as db:
+        names = set(await db.scalars(select(FileAsset.name).where(FileAsset.user_id == uid)))
+    assert names == {"old.mp4", "b.png"} and len(oss.objects) == 1
+
+
 async def test_file_content_keeps_files_of_private_conversations_from_workspace_peers(default_config, monkeypatch):
     from api.v1.ids import public_id
     from session.session import create_session

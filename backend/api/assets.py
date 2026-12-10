@@ -18,9 +18,10 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 
 from api.asset_kinds import KINDS, kind_of
+from assets.service import stored_bytes
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from bus import bus
@@ -92,21 +93,6 @@ def _upload_key(oss_key: str) -> str:
     return f"{folder}/upload/{name}"
 
 
-async def _stored_bytes(db, user_id: str, workspace_id: str, *, excluding: str | None = None) -> tuple[int, int]:
-    """(files, bytes) of the person's own resources in this workspace, as the quota counts them.
-
-    Desktop screenshots (transient) are left out: the person can neither see
-    nor delete them.
-    """
-    conditions = [FileAsset.user_id == user_id, FileAsset.workspace_id == workspace_id,
-                  FileAsset.is_deleted.is_(False), FileAsset.status == "ready", FileAsset.transient.is_(False)]
-    if excluding:
-        conditions.append(FileAsset.id != excluding)
-    count, used = (await db.execute(
-        select(func.count(), func.coalesce(func.sum(FileAsset.size), 0)).where(*conditions))).one()
-    return int(count), int(used)
-
-
 def _quota_exceeded(used: int, quota: int) -> HTTPException:
     return HTTPException(413, detail={
         "code": "STORAGE_QUOTA_EXCEEDED", "used": used, "limit": quota,
@@ -170,7 +156,7 @@ async def create_asset(
         # /complete enforces the quota against the stored object.
         quota = get_config().oss_user_quota_bytes
         if quota:
-            _, used = await _stored_bytes(db, user_id, current_user["workspace_id"])
+            _, used = await stored_bytes(db, user_id, current_user["workspace_id"])
             if used + body.size > quota:
                 raise _quota_exceeded(used, quota)
         db.add(
@@ -387,7 +373,7 @@ async def asset_usage(
 ):
     """Bytes this account holds in the workspace's asset bucket, against its ceiling."""
     async with get_db_session() as db:
-        count, used = await _stored_bytes(db, current_user["user_id"], current_user["workspace_id"])
+        count, used = await stored_bytes(db, current_user["user_id"], current_user["workspace_id"])
     return {
         "used": used,
         "count": count,
@@ -436,7 +422,7 @@ async def complete_asset(
         if row.watermark:
             raise HTTPException(409, detail="This delivery is finalized by the server")
         quota = get_config().oss_user_quota_bytes
-        _, used = await _stored_bytes(db, row.user_id, row.workspace_id, excluding=row.id) if quota else (0, 0)
+        _, used = await stored_bytes(db, row.user_id, row.workspace_id, excluding=row.id) if quota else (0, 0)
         # Never trust the size declared when the ticket was opened. Enforce
         # the ceiling and the quota against the object OSS actually holds.
         if actual_size > _MAX_SIZE or (quota and used + actual_size > quota):

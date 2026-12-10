@@ -831,8 +831,9 @@ describe("Motion workshop", () => {
     await screen.findByText("Generating motion reference")
     await press("Cancel current job")
     await waitFor(() => expect(actions[0]?.action).toBe("cancel"))
-    await press("Source and motion reference")
+    await press("Reference check")
     expect(await screen.findByText("Approved")).toBeVisible()
+    await press("Choose source")
     const replacement = new File(["new"], "different.mp4", { type: "video/mp4" })
     fireEvent.change(screen.getByLabelText("Source video"), { target: { files: [replacement] } })
     await waitFor(() =>

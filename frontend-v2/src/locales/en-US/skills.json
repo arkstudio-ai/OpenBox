@@ -208,7 +208,8 @@
       "chooseDraft": "No drafts yet. Enter a name above to create your first motion template.",
       "steps": {
         "label": "Workshop steps",
-        "source": "Source and motion reference",
+        "source": "Choose source",
+        "whitebox": "Reference check",
         "rules": "Adaptation rules",
         "samples": "Samples",
         "submit": "Classify and submit"
@@ -230,6 +231,7 @@
       "markRejected": "Mark as failed",
       "revokeApproval": "Revoke approval",
       "assetSelected": "Uploaded",
+      "needWhitebox": "There is no reference yet. Go back one step, save the source settings and generate it.",
       "prevStep": "Back",
       "nextStep": "Next",
       "closeWorkshop": "Close",

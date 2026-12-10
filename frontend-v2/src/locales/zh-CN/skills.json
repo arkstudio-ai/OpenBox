@@ -208,7 +208,8 @@
       "chooseDraft": "还没有草稿。在上面填个名称，新建第一个动作模板。",
       "steps": {
         "label": "工坊步骤",
-        "source": "原片与白模",
+        "source": "选原片",
+        "whitebox": "白模检查",
         "rules": "改编规则",
         "samples": "样片",
         "submit": "分类与送审"
@@ -230,6 +231,7 @@
       "markRejected": "标记未通过",
       "revokeApproval": "撤销通过",
       "assetSelected": "已上传",
+      "needWhitebox": "还没有白模。请回到上一步，保存原片设置后生成白模。",
       "prevStep": "上一步",
       "nextStep": "下一步",
       "closeWorkshop": "关闭",

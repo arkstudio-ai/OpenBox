@@ -27,7 +27,7 @@ import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
 import { PublishStage } from "./PublishStage"
 
-const steps = ["source", "rules", "samples", "submit"] as const
+const steps = ["source", "whitebox", "rules", "samples", "submit"] as const
 const PROGRESS_INTERVAL_MS = 5000
 type Step = (typeof steps)[number]
 
@@ -204,7 +204,8 @@ function initialStep(draft: Draft): Step {
     )
   if (draft.status !== "draft" || ready) return "submit"
   if (draft.active?.sample_id || draft.rules) return "samples"
-  return draft.whitebox?.approved ? "rules" : "source"
+  if (draft.whitebox?.approved) return "rules"
+  return draft.whitebox ? "whitebox" : "source"
 }
 
 function AbandonRequest({
@@ -235,6 +236,17 @@ function AbandonRequest({
       </button>
     </div>
   )
+}
+
+function useWorkshopStep(draft: Draft) {
+  const [step, setStep] = useState<Step>(() => initialStep(draft))
+  // A finished reference moves the author on to its check.
+  const [seenWhitebox, setSeenWhitebox] = useState(draft.whitebox?.job_id)
+  if (seenWhitebox !== draft.whitebox?.job_id) {
+    setSeenWhitebox(draft.whitebox?.job_id)
+    if (step === "source" && draft.whitebox) setStep("whitebox")
+  }
+  return [step, setStep] as const
 }
 
 function StepFooter({
@@ -288,7 +300,7 @@ function DraftStages({
   const t = useWorkshopText()
   const { tx } = useMediaText()
   const message = useWorkshopErrorMessage()
-  const [step, setStep] = useState<Step>(() => initialStep(draft))
+  const [step, setStep] = useWorkshopStep(draft)
   const [uploadCount, setUploadCount] = useState(0)
   const edits = useWorkshopEdits(draft, select)
   const props: StageProps = { draft, ...edits, busy: edits.busy || uploadCount > 0 }
@@ -431,8 +443,9 @@ function DraftStages({
             {message(edits.error || draft.step_error)}
           </p>
         )}
-        <div hidden={currentStep !== "source"}>
+        <div hidden={currentStep !== "source" && currentStep !== "whitebox"}>
           <SourceStage
+            part={currentStep === "whitebox" ? "whitebox" : "source"}
             key={JSON.stringify([
               draft.source_asset_id,
               draft.whitebox_prompt,

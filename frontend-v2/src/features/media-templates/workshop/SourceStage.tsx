@@ -126,7 +126,14 @@ function WhiteboxReview({
   )
 }
 
-export function SourceStage({ draft, busy, save, run, upload }: StageProps & { upload: UploadAsset }) {
+export function SourceStage({
+  draft,
+  busy,
+  save,
+  run,
+  upload,
+  part,
+}: StageProps & { upload: UploadAsset; part: "source" | "whitebox" }) {
   const t = useWorkshopText()
   const [values, setValues] = useState(() => sourceFields(draft))
   const [pending, setPending] = useState<ReturnType<typeof sourcePatch> | null>(null)
@@ -152,7 +159,7 @@ export function SourceStage({ draft, busy, save, run, upload }: StageProps & { u
 
   return (
     <div className="grid gap-4">
-      <section className={panel}>
+      <section className={panel} hidden={part !== "source"}>
         <SectionHeading>{t("steps.source")}</SectionHeading>
         <form onSubmit={saveSource} className="mt-4 grid gap-4">
           <fieldset className="grid min-w-0 gap-4" disabled={!editing}>
@@ -260,9 +267,13 @@ export function SourceStage({ draft, busy, save, run, upload }: StageProps & { u
           </div>
         </form>
       </section>
-      {whitebox && (
-        <WhiteboxReview key={whitebox.job_id} whitebox={whitebox} editing={editing && !changed} run={run} />
-      )}
+      <div hidden={part !== "whitebox"}>
+        {whitebox ? (
+          <WhiteboxReview key={whitebox.job_id} whitebox={whitebox} editing={editing && !changed} run={run} />
+        ) : (
+          <p className={`${panel} text-n600 text-sm`}>{t("needWhitebox")}</p>
+        )}
+      </div>
       <ConfirmArtifactClear
         notice={pending ? t("clearSourceArtifacts") : null}
         cancel={() => setPending(null)}

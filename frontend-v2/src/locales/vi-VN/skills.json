@@ -208,7 +208,8 @@
       "chooseDraft": "Chưa có bản nháp. Nhập tên ở trên để tạo mẫu chuyển động đầu tiên.",
       "steps": {
         "label": "Các bước trong xưởng",
-        "source": "Video gốc và mẫu chuyển động",
+        "source": "Chọn video gốc",
+        "whitebox": "Kiểm tra video tham chiếu",
         "rules": "Quy tắc chuyển thể",
         "samples": "Video mẫu",
         "submit": "Phân loại và gửi duyệt"
@@ -230,6 +231,7 @@
       "markRejected": "Đánh dấu không đạt",
       "revokeApproval": "Thu hồi phê duyệt",
       "assetSelected": "Đã tải lên",
+      "needWhitebox": "Chưa có video tham chiếu. Hãy quay lại bước trước, lưu thiết lập video gốc rồi tạo.",
       "prevStep": "Quay lại",
       "nextStep": "Tiếp theo",
       "closeWorkshop": "Đóng",

@@ -48,7 +48,12 @@ CHAT = (
     'sample: {"idea":"...","mapping":{"<key>":"..."},"prompt":"..."}. mapping has every key under points. '
     "prompt is short: one sentence that the video follows <Video 1> exactly for motion, blocking, framing, camera "
     "and cuts at the template's duration and aspect ratio, then who each figure is (a few words of look and "
-    "wardrobe), what each object is, and the place in a phrase. A spoken line is written once as "
+    "wardrobe), what each object is, and the place in a phrase. When the look changes from shot to shot (an "
+    "outfit change at every cut), that is identity, not motion, and only the text can carry it: say that every "
+    "hard cut lands exactly where <Video 1> cuts and the place never changes, then list the shots in order, "
+    "one short line each (Shot 1: what each figure wears; Shot 2: ...), with clearly different outfits so the "
+    "cut reads as a change; ask the author how many cuts the whitebox has if you do not know. "
+    "A spoken line is written once as "
     "<d>[Chinese] 台词</d> with the real language name; with nothing spoken, say nobody speaks and write no <d> tag."
 )
 

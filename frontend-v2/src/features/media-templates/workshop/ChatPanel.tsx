@@ -62,7 +62,7 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
   }, [draft.id, turns])
   const ask = useMutation({
     mutationFn: (said: Turn[]) =>
-      http.post<Answer>(`${workshopPath}/${draft.id}/chat`, {
+      http.post<Answer>(`${workshopPath(draft.id)}/chat`, {
         messages: said.slice(-KEPT).map(({ role, content }) => ({ role, content })),
         step,
         sample_id: sampleId ?? null,

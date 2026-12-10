@@ -50,7 +50,9 @@ describe("Workshop chat", () => {
     const answers = [{ reply: "Clothes or bags?" }, { reply: "Written for the bags.", rules }]
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (_url: string, init: RequestInit) => {
+      vi.fn(async (url: string, init: RequestInit) => {
+        expect(url).toMatch(/\/media-templates\/workshop\/mw_chat\/chat$|\/mw_chat\/chat$/)
+        expect(url).not.toContain("function")
         sent.push(JSON.parse(String(init.body)))
         return Response.json(answers.shift())
       }),

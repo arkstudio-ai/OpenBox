@@ -127,6 +127,7 @@ export interface Draft extends DraftSummary {
   rules?: Rules | null
   sample_plans: SamplePlan[]
   scene?: string | null
+  scenes?: string[]
   industries: string[]
   handheld_shape?: HandheldShape | null
   tags: string[]
@@ -161,6 +162,7 @@ export type DraftPatch = Partial<
     | "rules"
     | "sample_plans"
     | "scene"
+    | "scenes"
     | "industries"
     | "handheld_shape"
     | "tags"

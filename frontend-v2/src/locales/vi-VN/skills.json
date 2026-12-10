@@ -434,6 +434,7 @@
     "allIndustries": "Tất cả ngành",
     "universal": "Mọi ngành",
     "industryHint": "Có thể chọn nhiều. Không chọn hoặc chọn tất cả nghĩa là mẫu dùng cho mọi ngành.",
+    "categoryHint": "Chọn một hoặc nhiều.",
     "saveClassification": "Lưu phân loại",
     "allTypes": "Tất cả chức năng",
     "allStates": "Tất cả trạng thái",

@@ -54,7 +54,8 @@ async def submit(db, row, data) -> str:
     # Drafts saved before that carried a single industry in the rules' scope.
     chosen = data.get("industries") or ([] if draft_spec.scope == "general" else [draft_spec.scope])
     filed = known.filed_under(list(chosen))
-    if scene not in known.scene_ids("video") or filed is None:
+    typed = known.typed_under("video", list(data.get("scenes") or ([scene] if scene else [])))
+    if typed is None or filed is None:
         raise workshop._error("请选择有效的视频类型和适用行业。", 422)
     data = {**data, "rules": {**data["rules"], "scope": filed[0] if len(filed) == 1 else "general"}}
 
@@ -107,7 +108,7 @@ async def submit(db, row, data) -> str:
         id=edition_id, template_id=family_id, version=version, source_session_id=row.session_id,
         source_asset_id=sample_ids[first.id], title=row.title, recipe=spec.core, video_spec=spec.video_spec(),
         motion_spec=spec.model_dump(mode="json"), tags=data.get("tags", []),
-        industries=filed, status="pending", scene=scene,
+        industries=filed, status="pending", scene=typed[0], scenes=typed,
         preview_key=keys["samples"][first.id], preview_mime="video/mp4", created_at=stamp, submitted_at=stamp,
     )
     db.add(edition)

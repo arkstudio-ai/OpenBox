@@ -434,6 +434,7 @@
     "allIndustries": "All industries",
     "universal": "All industries",
     "industryHint": "Choose any number. None or all of them means the template suits every industry.",
+    "categoryHint": "Choose one or more.",
     "saveClassification": "Save classification",
     "allTypes": "All features",
     "allStates": "All statuses",

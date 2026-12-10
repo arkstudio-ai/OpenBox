@@ -213,13 +213,14 @@ async def _in_use(db, current, edited) -> list[str]:
         select(LightExample.industry, LightExample.shop_type, func.count())
         .group_by(LightExample.industry, LightExample.shop_type))).all()}
     from db.models.media_template import MediaTemplate, MediaTemplateEdition
-    for entry_id, scene, count in (await db.execute(
-        select(MediaTemplate.entry_id, MediaTemplateEdition.scene, func.count())
+    for entry_id, scene, filed in (await db.execute(
+        select(MediaTemplate.entry_id, MediaTemplateEdition.scene, MediaTemplateEdition.scenes)
         .join(MediaTemplate, MediaTemplate.id == MediaTemplateEdition.template_id)
         .where(MediaTemplateEdition.scene.is_not(None))
-        .group_by(MediaTemplate.entry_id, MediaTemplateEdition.scene)
     )).all():
-        scenes[(entry_id, scene)] = scenes.get((entry_id, scene), 0) + count
+        # A template holds every type it is filed under, not only the first.
+        for held_scene in {scene, *(filed or [])}:
+            scenes[(entry_id, held_scene)] = scenes.get((entry_id, held_scene), 0) + 1
     held: list[str] = []
     for entry in current.entries:
         kept = set(edited.scene_ids(entry.id))

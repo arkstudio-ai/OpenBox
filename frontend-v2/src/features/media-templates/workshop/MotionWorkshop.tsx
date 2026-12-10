@@ -469,7 +469,7 @@ function DraftStages({
         </div>
         <div hidden={currentStep !== "submit"}>
           <PublishStage
-            key={JSON.stringify([draft.title, draft.scene, draft.industries, draft.tags])}
+            key={JSON.stringify([draft.title, draft.scene, draft.scenes, draft.industries, draft.tags])}
             {...props}
           />
         </div>

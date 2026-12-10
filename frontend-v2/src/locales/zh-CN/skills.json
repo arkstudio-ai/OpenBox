@@ -434,6 +434,7 @@
     "allIndustries": "全部行业",
     "universal": "通用",
     "industryHint": "可多选；不选或全选即通用，适用所有行业。",
+    "categoryHint": "可多选，至少选一个。",
     "saveClassification": "保存分类",
     "allTypes": "全部功能",
     "allStates": "全部状态",

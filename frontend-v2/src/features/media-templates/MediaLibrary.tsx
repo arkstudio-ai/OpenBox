@@ -20,7 +20,16 @@ import {
 import { GuidedProduction } from "./GuidedProduction"
 import { MotionFilterControls, MotionModeSelect } from "./MotionFilterControls"
 import { addMotionCriteria, type MotionCriteria } from "./motion-filters"
-import { button, field, IndustryPicker, Preview, primary, useClassification, useMediaText } from "./shared"
+import {
+  button,
+  field,
+  IndustryPicker,
+  Preview,
+  primary,
+  ScenePicker,
+  useClassification,
+  useMediaText,
+} from "./shared"
 
 const icons = { video: Clapperboard, footage_edit: Film, menu: Utensils, poster: Image }
 
@@ -85,14 +94,15 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial?: Trial;
   const cache = useQueryClient()
   const categories = useCategories()
   const errorMessage = useApiErrorMessage()
-  const [scene, setScene] = useState("")
+  const [scenes, setScenes] = useState<string[]>([])
   const [industries, setIndustries] = useState<string[]>([])
   const [allow, setAllow] = useState(false)
   const submit = useMutation({
     mutationFn: () =>
       http.post(`${MEDIA}/${row.id}/submit`, {
         ...(trial ? { session_id: trial.session_id } : {}),
-        scene,
+        scene: scenes[0],
+        scenes,
         industries,
         share_finished_preview: true,
       }),
@@ -105,19 +115,13 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial?: Trial;
     <Dialog open label={t("submit")} onClose={submit.isPending ? () => {} : close}>
       <DialogTitle>{t("submit")}</DialogTitle>
       <DialogBody>{t(trial ? "submitDescription" : "submitWithoutTrial")}</DialogBody>
-      <label className="mt-2 grid gap-1 text-sm">
-        {t("category")}
-        <select className={field} value={scene} onChange={(event) => setScene(event.target.value)}>
-          <option value="">{t("selectCategory")}</option>
-          {categories.data?.entries
-            .find((entry) => entry.id === row.entry_id)
-            ?.scenes.map((child) => (
-              <option key={child.id} value={child.id}>
-                {child.label}
-              </option>
-            ))}
-        </select>
-      </label>
+      <div className="mt-2">
+        <ScenePicker
+          options={categories.data?.entries.find((entry) => entry.id === row.entry_id)?.scenes ?? []}
+          value={scenes}
+          onChange={setScenes}
+        />
+      </div>
       <IndustryPicker
         options={categories.data?.industries ?? []}
         value={industries}
@@ -145,7 +149,7 @@ function SubmissionDialog({ row, trial, close }: { row: Template; trial?: Trial;
         <button
           type="button"
           className={primary}
-          disabled={!allow || !scene || submit.isPending}
+          disabled={!allow || !scenes.length || submit.isPending}
           onClick={() => submit.mutate()}
         >
           {t("submit")}

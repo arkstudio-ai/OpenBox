@@ -18,7 +18,17 @@ import {
   type Template,
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
-import { button, field, IndustryPicker, Preview, primary, useClassification, useMediaText } from "./shared"
+import {
+  button,
+  field,
+  IndustryPicker,
+  Preview,
+  primary,
+  ScenePicker,
+  scenesOf,
+  useClassification,
+  useMediaText,
+} from "./shared"
 import { DialogueOverrideDetails } from "./workshop/fields"
 
 const states: MediaStatus[] = ["pending", "listed", "rejected", "superseded", "withdrawn"]
@@ -286,10 +296,11 @@ function Classification({ item, reviewKey }: { item: Review; reviewKey: readonly
   const scope = useMediaScope()
   const cache = useQueryClient()
   const categories = useCategories()
-  const [scene, setScene] = useState(item.scene ?? "")
+  const [scenes, setScenes] = useState<string[]>(scenesOf(item))
   const [industries, setIndustries] = useState<string[]>(item.industries ?? [])
   const save = useMutation({
-    mutationFn: () => http.put<Review>(`${MEDIA}/admin/${item.id}/classification`, { scene, industries }),
+    mutationFn: () =>
+      http.put<Review>(`${MEDIA}/admin/${item.id}/classification`, { scene: scenes[0], scenes, industries }),
     onSuccess: () =>
       Promise.all([
         cache.invalidateQueries({ queryKey: [...scope, "admin"] }),
@@ -298,26 +309,18 @@ function Classification({ item, reviewKey }: { item: Review; reviewKey: readonly
       ]),
   })
   const changed =
-    scene !== (item.scene ?? "") ||
+    scenes.join() !== scenesOf(item).join() ||
     [...industries].sort().join() !== [...(item.industries ?? [])].sort().join()
   return (
     <section className="border-hair grid gap-3 rounded-xl border p-3">
       <p className="text-n700 text-sm">
         {t("type")}：{t(`entries.${item.entry_id}`)}
       </p>
-      <label className="grid max-w-60 gap-1 text-sm">
-        {t("category")}
-        <select className={field} value={scene} onChange={(event) => setScene(event.target.value)}>
-          <option value="">{t("selectCategory")}</option>
-          {categories.data?.entries
-            .find((entry) => entry.id === item.entry_id)
-            ?.scenes.map((child) => (
-              <option key={child.id} value={child.id}>
-                {child.label}
-              </option>
-            ))}
-        </select>
-      </label>
+      <ScenePicker
+        options={categories.data?.entries.find((entry) => entry.id === item.entry_id)?.scenes ?? []}
+        value={scenes}
+        onChange={setScenes}
+      />
       <IndustryPicker
         options={categories.data?.industries ?? []}
         value={industries}
@@ -333,7 +336,7 @@ function Classification({ item, reviewKey }: { item: Review; reviewKey: readonly
         <button
           type="button"
           className={button}
-          disabled={!scene || !changed || save.isPending}
+          disabled={!scenes.length || !changed || save.isPending}
           onClick={() => save.mutate()}
         >
           {t("saveClassification")}
@@ -429,7 +432,7 @@ function Comparison({ row, close }: { row: Template; close: () => void }) {
           <ReviewEvidence item={item} />
           {item.source === "creator" && item.mode !== "motion" && (
             <Classification
-              key={`${item.scene}:${item.industries?.join()}`}
+              key={`${scenesOf(item).join()}:${item.industries?.join()}`}
               item={item}
               reviewKey={reviewKey}
             />

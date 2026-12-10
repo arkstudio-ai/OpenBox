@@ -28,6 +28,52 @@ export function useClassification() {
   }
 }
 
+/** One or more types; the order shown is the taxonomy's, whatever order they were picked in. */
+export function ScenePicker({
+  options,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  options: { id: string; label: string }[]
+  value: string[]
+  onChange: (value: string[]) => void
+  disabled?: boolean
+}) {
+  const { tx } = useMediaText()
+  const chip = (on: boolean) => cn(button, "min-h-8 px-3", on && "border-a700 bg-hairsoft text-a700")
+  return (
+    <fieldset className="grid gap-1.5 text-sm" disabled={disabled}>
+      <legend className="mb-1.5">{tx("category")}</legend>
+      <div className="flex flex-wrap gap-2">
+        {options.map((option) => {
+          const on = value.includes(option.id)
+          return (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={on}
+              className={chip(on)}
+              onClick={() =>
+                onChange(
+                  options.map(({ id }) => id).filter((id) => (id === option.id ? !on : value.includes(id))),
+                )
+              }
+            >
+              {option.label}
+            </button>
+          )
+        })}
+      </div>
+      <p className="text-n600 text-xs">{tx("categoryHint")}</p>
+    </fieldset>
+  )
+}
+
+/** The types a card is filed under; cards from before multiple types carry only ``scene``. */
+export const scenesOf = (row: { scene?: string | null; scenes?: string[] }) =>
+  row.scenes?.length ? row.scenes : row.scene ? [row.scene] : []
+
 /** Any number of industries; none, or all of them, is the universal template. */
 export function IndustryPicker({
   options,

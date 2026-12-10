@@ -113,6 +113,13 @@ class Taxonomy(BaseModel):
         scene = next((item for item in (entry.scenes if entry else []) if item.id == scene_id), None)
         return scene.label if scene else (scene_id or "")
 
+    def typed_under(self, entry_id: str | None, chosen: list[str]) -> list[str] | None:
+        """The types a template is filed under, in the taxonomy's order; None when empty or unknown."""
+        known = self.scene_ids(entry_id)
+        if not chosen or set(chosen) - set(known):
+            return None
+        return [scene for scene in known if scene in chosen]
+
     def industry(self, industry_id: str | None) -> Industry | None:
         return next((item for item in self.industries if item.id == industry_id), None)
 

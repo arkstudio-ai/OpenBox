@@ -1,4 +1,5 @@
 import { useWorkshopErrorMessage, useWorkshopText } from "./text"
+import { SuggestPublish } from "./AssistPanel"
 import { useState, type FormEvent } from "react"
 import { useCategories } from "../api"
 import type { Draft } from "./api"
@@ -71,6 +72,18 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
       <SectionHeading>{t("steps.submit")}</SectionHeading>
       <form onSubmit={persist} className="mt-4 grid gap-4">
         <fieldset disabled={!editing} className="grid gap-4">
+          <SuggestPublish
+            draftId={draft.id}
+            disabled={!editing || !draft.rules}
+            apply={(value) => {
+              setTitle(value.title)
+              if (value.scenes.length) setChosen(value.scenes)
+              setIndustries(value.industries)
+              if (HANDHELD_SHAPES.includes(value.handheld_shape as HandheldShape))
+                setShape(value.handheld_shape as HandheldShape)
+              if (value.tags.length) setTags(value.tags.join(", "))
+            }}
+          />
           <TextField name={t("draftTitle")} value={title} onChange={setTitle} required maxLength={120} />
           <ScenePicker options={scenes ?? []} value={chosen} onChange={setChosen} />
           <IndustryPicker options={options} value={industries} onChange={setIndustries} />

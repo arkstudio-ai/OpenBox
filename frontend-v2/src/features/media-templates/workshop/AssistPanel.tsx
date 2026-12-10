@@ -19,32 +19,49 @@ export function AssistPanel<T extends "rules" | "sample">({
   target,
   disabled,
   fill,
+  many = 1,
 }: {
   draftId: string
   target: T
   disabled: boolean
   fill: (value: Filled<T>) => void
+  /** How many options may be written out in one go. */
+  many?: number
 }) {
   const t = useWorkshopText()
   const message = useWorkshopErrorMessage()
   const [brief, setBrief] = useState("")
   const [options, setOptions] = useState<Option[]>([])
-  const [picked, setPicked] = useState("")
+  const [picked, setPicked] = useState<string[]>([])
   const url = `${workshopPath(draftId)}/assist`
   const suggest = useMutation({
     mutationFn: () => http.post<{ options: Option[] }>(url, { target, brief: brief.trim() }),
-    onSuccess: (result) => setOptions(result.options),
-  })
-  const write = useMutation({
-    mutationFn: (choice: Option) =>
-      http.post<{ rules?: Rules; sample?: FilledSample }>(url, { target, brief: brief.trim(), choice }),
     onSuccess: (result) => {
-      const value = target === "rules" ? result.rules : result.sample
-      if (!value) return
-      fill(value as Filled<T>)
-      setOptions([])
+      setOptions(result.options)
+      setPicked([])
     },
   })
+  const write = useMutation({
+    mutationFn: (choices: Option[]) =>
+      Promise.all(
+        choices.map((choice) =>
+          http.post<{ rules?: Rules; sample?: FilledSample }>(url, { target, brief: brief.trim(), choice }),
+        ),
+      ),
+    onSuccess: (results) => {
+      for (const result of results) {
+        const value = target === "rules" ? result.rules : result.sample
+        if (value) fill(value as Filled<T>)
+      }
+      setOptions([])
+      setPicked([])
+    },
+  })
+  const several = many > 1
+  const toggle = (title: string) =>
+    setPicked((current) =>
+      current.includes(title) ? current.filter((item) => item !== title) : [...current, title].slice(-many),
+    )
   const working = suggest.isPending || write.isPending
   const error = suggest.error ?? write.error
   return (
@@ -87,22 +104,167 @@ export function AssistPanel<T extends "rules" | "sample">({
                 <p className="text-ink font-medium">{option.title}</p>
                 <p className="text-n700">{option.summary}</p>
               </div>
-              <button
-                type="button"
-                className={`${button} justify-self-start`}
-                disabled={disabled || working}
-                onClick={() => {
-                  setPicked(option.title)
-                  write.mutate(option)
-                }}
-              >
-                {t(write.isPending && picked === option.title ? "assistWriting" : "assistUse")}
-              </button>
+              {several ? (
+                <button
+                  type="button"
+                  aria-pressed={picked.includes(option.title)}
+                  className={`${button} justify-self-start ${picked.includes(option.title) ? "border-a700 bg-hairsoft text-a700" : ""}`}
+                  disabled={disabled || working}
+                  onClick={() => toggle(option.title)}
+                >
+                  {t(picked.includes(option.title) ? "assistPicked" : "assistPick")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`${button} justify-self-start`}
+                  disabled={disabled || working}
+                  onClick={() => {
+                    setPicked([option.title])
+                    write.mutate([option])
+                  }}
+                >
+                  {t(write.isPending && picked.includes(option.title) ? "assistWriting" : "assistUse")}
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
+      {several && options.length > 0 && (
+        <button
+          type="button"
+          className={`${primary} justify-self-start`}
+          disabled={disabled || working || !picked.length}
+          onClick={() => write.mutate(options.filter((option) => picked.includes(option.title)))}
+        >
+          {t("assistWritePicked", { count: picked.length })}
+        </button>
+      )}
       <p className="text-n600 text-xs">{t(target === "rules" ? "assistRulesNote" : "assistSampleNote")}</p>
+    </section>
+  )
+}
+
+/** Ask for one part to be written again, optionally saying what to change. */
+export function RewriteButton({
+  draftId,
+  part,
+  current,
+  disabled,
+  apply,
+}: {
+  draftId: string
+  part: "core" | "point" | "sample"
+  current: string | FilledSample
+  disabled: boolean
+  apply: (value: string | FilledSample) => void
+}) {
+  const t = useWorkshopText()
+  const message = useWorkshopErrorMessage()
+  const [open, setOpen] = useState(false)
+  const [brief, setBrief] = useState("")
+  const rewrite = useMutation({
+    mutationFn: () =>
+      http.post<{ text?: string; sample?: FilledSample }>(`${workshopPath(draftId)}/assist`, {
+        target: "rewrite",
+        part,
+        brief: brief.trim(),
+        ...(typeof current === "string" ? { text: current } : { sample: current }),
+      }),
+    onSuccess: (result) => {
+      const value = result.text ?? result.sample
+      if (value === undefined) return
+      apply(value)
+      setOpen(false)
+      setBrief("")
+    },
+  })
+  const empty = typeof current === "string" ? !current.trim() : !current.prompt.trim()
+  if (!open)
+    return (
+      <button
+        type="button"
+        className={`${button} min-h-8 justify-self-start px-3 text-xs`}
+        disabled={disabled || empty}
+        onClick={() => setOpen(true)}
+      >
+        {t("assistRewrite")}
+      </button>
+    )
+  return (
+    <div className="border-hair bg-hairsoft/40 grid gap-2 rounded-lg border p-2">
+      <TextField name={t("assistRewriteBrief")} value={brief} onChange={setBrief} maxLength={2000} />
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={`${primary} min-h-8 px-3 text-xs`}
+          disabled={disabled || rewrite.isPending}
+          onClick={() => rewrite.mutate()}
+        >
+          {t(rewrite.isPending ? "assistWriting" : "assistRewriteGo")}
+        </button>
+        <button
+          type="button"
+          className={`${button} min-h-8 px-3 text-xs`}
+          disabled={rewrite.isPending}
+          onClick={() => setOpen(false)}
+        >
+          {t("assistCancel")}
+        </button>
+      </div>
+      {rewrite.error && (
+        <p role="alert" className="text-dangerink text-sm">
+          {message(rewrite.error)}
+        </p>
+      )}
+    </div>
+  )
+}
+
+export interface PublishSuggestion {
+  title: string
+  scenes: string[]
+  industries: string[]
+  handheld_shape: string | null
+  tags: string[]
+}
+
+/** One click suggests the name, types, industries, handheld shape and tags. */
+export function SuggestPublish({
+  draftId,
+  disabled,
+  apply,
+}: {
+  draftId: string
+  disabled: boolean
+  apply: (value: PublishSuggestion) => void
+}) {
+  const t = useWorkshopText()
+  const message = useWorkshopErrorMessage()
+  const suggest = useMutation({
+    mutationFn: () =>
+      http.post<{ publish: PublishSuggestion }>(`${workshopPath(draftId)}/assist`, { target: "publish" }),
+    onSuccess: (result) => apply(result.publish),
+  })
+  return (
+    <section className="border-hair bg-hairsoft/40 grid gap-2 rounded-xl border p-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          className={primary}
+          disabled={disabled || suggest.isPending}
+          onClick={() => suggest.mutate()}
+        >
+          {t(suggest.isPending ? "assistWriting" : "assistPublish")}
+        </button>
+        <p className="text-n600 text-xs">{t("assistPublishNote")}</p>
+      </div>
+      {suggest.error && (
+        <p role="alert" className="text-dangerink text-sm">
+          {message(suggest.error)}
+        </p>
+      )}
     </section>
   )
 }

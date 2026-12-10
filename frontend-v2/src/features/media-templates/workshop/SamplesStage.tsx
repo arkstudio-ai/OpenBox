@@ -2,7 +2,7 @@ import { sampleImageRole, useWorkshopText } from "./text"
 import { useState, type FormEvent } from "react"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, primary, useMediaText } from "../shared"
-import { AssistPanel } from "./AssistPanel"
+import { AssistPanel, RewriteButton, type FilledSample } from "./AssistPanel"
 import {
   DialogueOverrideDetails,
   FileUploadField,
@@ -327,6 +327,7 @@ function SampleReview({
 export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { upload: UploadAsset }) {
   const t = useWorkshopText()
   const [plans, setPlans] = useState(draft.sample_plans)
+  const [rewrites, setRewrites] = useState<Record<string, number>>({})
   const editing =
     draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true && !!draft.rules
   const changed = JSON.stringify(plans) !== JSON.stringify(draft.sample_plans)
@@ -358,6 +359,7 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
             draftId={draft.id}
             target="sample"
             disabled={!editing}
+            many={3 - plans.length}
             fill={(filled) => setPlans((current) => [...current, { ...newPlan(), ...filled }].slice(0, 3))}
           />
         </div>
@@ -378,7 +380,20 @@ export function SamplesStage({ draft, busy, save, run, upload }: StageProps & { 
                   {t("removeSample")}
                 </button>
               </div>
+              <RewriteButton
+                draftId={draft.id}
+                part="sample"
+                current={plan satisfies FilledSample}
+                disabled={!editing}
+                apply={(filled) => {
+                  if (typeof filled === "string") return
+                  update(plan.id, filled)
+                  // The editor keeps the spoken lines as typed text; remount it on the new content.
+                  setRewrites((current) => ({ ...current, [plan.id]: (current[plan.id] ?? 0) + 1 }))
+                }}
+              />
               <SampleEditor
+                key={rewrites[plan.id] ?? 0}
                 plan={plan}
                 rules={draft.rules}
                 images={draft.sample_images?.[plan.id]}

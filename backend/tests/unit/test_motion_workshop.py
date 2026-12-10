@@ -587,6 +587,26 @@ async def test_assist_lists_options_then_fills_the_picked_one(client, scenario, 
     assert plan["spoken_lines"] == [{"speaker": "hero", "text": "这是最后一份！"}]
     motion_workshop.SamplePlan(id="one", **plan).check_prompt_dialogue()
 
+    # One step fills the classification; unknown ids are dropped and types follow the taxonomy's order.
+    answers.append({"title": "扛着就跑", "scenes": ["visit", "story", "nope"], "industries": ["food", "nope"],
+                    "handheld_shape": "huge", "tags": ["追逐", "追逐", "搞笑"]})
+    suggested = await client.post(url, json={"target": "publish"})
+    assert suggested.status_code == 200, suggested.text
+    assert suggested.json()["publish"] == {
+        "title": "扛着就跑", "scenes": taxonomy.taxonomy().typed_under("video", ["story", "visit"]),
+        "industries": ["food"], "handheld_shape": None, "tags": ["追逐", "搞笑"]}
+    assert {option["id"] for option in seen[-1]["type_options"]} >= {"story", "visit"}
+
+    answers.append({"text": "主角死守最后一份。"})
+    rewritten = await client.post(url, json={"target": "rewrite", "part": "core", "text": "旧戏核", "brief": "更短"})
+    assert rewritten.json() == {"text": "主角死守最后一份。"}
+    assert seen[-1]["current_text"] == "旧戏核" and seen[-1]["instruction"] == "更短"
+    assert (await client.post(url, json={"target": "rewrite", "part": "point"})).status_code == 422
+    answers.append({"idea": "托盘追逐", "mapping": {"k1": "扛托盘", "k2": "食客追"}, "prompt": "<Video 1> 提供动作。主角扛着托盘一路奔跑，全程无对白。"})
+    revised = await client.post(url, json={"target": "rewrite", "part": "sample", "sample": plan, "brief": "去掉台词"})
+    assert revised.status_code == 200, revised.text
+    assert revised.json()["sample"]["no_speech"] and seen[-1]["current_sample"] == plan
+
     async def broken(*_):
         raise ValueError("bad answer")
 

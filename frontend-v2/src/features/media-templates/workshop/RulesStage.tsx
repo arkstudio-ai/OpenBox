@@ -3,7 +3,7 @@ import { useState, type FormEvent } from "react"
 import { button, field, primary } from "../shared"
 import { ConfirmArtifactClear, label, panel, SectionHeading, TextField, type StageProps } from "./fields"
 import { useCategories } from "../api"
-import { AssistPanel } from "./AssistPanel"
+import { AssistPanel, RewriteButton } from "./AssistPanel"
 import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
 
 const emptyRules: Rules = {
@@ -26,7 +26,12 @@ function nextPointKey(occupied: Iterable<string>) {
   return `k${index}`
 }
 
-function SkeletonEditor({ value, change, add }: RowsEditorProps<SkeletonItem> & { add: () => void }) {
+function SkeletonEditor({
+  value,
+  change,
+  add,
+  draftId,
+}: RowsEditorProps<SkeletonItem> & { add: () => void; draftId: string }) {
   const t = useWorkshopText()
   const edit = (index: number, patch: Partial<SkeletonItem>) =>
     change(value.map((row, offset) => (offset === index ? { ...row, ...patch } : row)))
@@ -60,6 +65,13 @@ function SkeletonEditor({ value, change, add }: RowsEditorProps<SkeletonItem> & 
               />
             </label>
           )}
+          <RewriteButton
+            draftId={draftId}
+            part="point"
+            current={row.fact}
+            disabled={false}
+            apply={(fact) => typeof fact === "string" && edit(index, { fact })}
+          />
           <button
             type="button"
             className={`${button} justify-self-start`}
@@ -329,7 +341,19 @@ export function RulesStage({ draft, busy, save, run }: StageProps) {
             required
             rows={3}
           />
-          <SkeletonEditor value={rules.skeleton} change={(skeleton) => change({ skeleton })} add={addPoint} />
+          <RewriteButton
+            draftId={draft.id}
+            part="core"
+            current={rules.core}
+            disabled={!editing}
+            apply={(core) => typeof core === "string" && change({ core })}
+          />
+          <SkeletonEditor
+            value={rules.skeleton}
+            change={(skeleton) => change({ skeleton })}
+            add={addPoint}
+            draftId={draft.id}
+          />
           <div className="grid gap-3 sm:grid-cols-2">
             {imageRoles.map((role) => (
               <label key={role} className={label}>

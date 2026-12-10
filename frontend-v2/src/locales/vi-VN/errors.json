@@ -144,6 +144,7 @@
     "请填写画面文字人工放行理由。": "Hãy ghi lý do bỏ qua kiểm tra chữ trên hình.",
     "模型暂时没有返回结果，请重试或手动填写。": "Mô hình chưa trả kết quả. Hãy thử lại hoặc tự điền.",
     "请先保存改编规则。": "Hãy lưu quy tắc cải biên trước.",
+    "请提供要重写的内容。": "Chưa có nội dung để viết lại.",
     "请先通过白模检查。": "Hãy duyệt video tham chiếu trước.",
     "白模未通过时长、画幅或静音检查，请重做。": "Video tham chiếu không đạt kiểm tra thời lượng, khung hình hoặc âm thanh. Hãy tạo lại.",
     "请先等待样片并确认人工检查结果。": "Hãy chờ mẫu hoàn tất rồi xác nhận kết quả kiểm tra.",

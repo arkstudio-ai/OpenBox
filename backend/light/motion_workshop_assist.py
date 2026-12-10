@@ -38,10 +38,15 @@ class Option(_Model):
 
 class Assist(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    target: Literal["rules", "sample"]
+    target: Literal["rules", "sample", "publish", "rewrite"]
+    #: The author's description; for a rewrite, what to change.
     brief: str = Field(default="", max_length=2000)
     #: The option the author picked; absent on the first call, which only lists options.
     choice: Option | None = None
+    #: A rewrite names the part and carries what the form shows now, saved or not.
+    part: Literal["core", "point", "sample"] | None = None
+    text: str | None = Field(default=None, max_length=7000)
+    sample: dict | None = None
 
 
 class _Options(_Model):
@@ -64,6 +69,19 @@ class _SampleFill(_Model):
     idea: Short
     mapping: dict[str, Line]
     prompt: str = Field(min_length=20, max_length=7000)
+
+
+class _Text(_Model):
+    text: Line
+
+
+class _PublishFill(_Model):
+    title: Short
+    scenes: list[str] = Field(min_length=1, max_length=4)
+    industries: list[str] = Field(default_factory=list, max_length=32)
+    handheld_shape: str | None = None
+    tags: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12)]] = Field(
+        default_factory=list, max_length=6)
 
 
 COMMON = (
@@ -111,6 +129,23 @@ FILL = {
         "them. With no speaking windows, write no <d> tag at all."
     ),
 }
+
+
+PUBLISH = (
+    'Suggest how to file this template. JSON: {"title":"...","scenes":["<type id>"],"industries":["<industry id>"],'
+    '"handheld_shape":"...","tags":["..."]}. title: at most 12 characters, names the motion and the gag, no brand. '
+    "scenes: one or two ids from type_options that truly fit. industries: ids from industry_options the motion "
+    "plausibly serves; an empty list means every industry. handheld_shape: one of handheld_options describing "
+    "what the protagonist carries in the motion (none when empty-handed). tags: three to five short topic tags."
+)
+REWRITE = {
+    "core": 'Rewrite the core (the relationship and payoff every adaptation keeps) as the author asks. JSON: {"text":"..."}. '
+            "One or two sentences.",
+    "point": 'Rewrite this one must-keep point as the author asks. JSON: {"text":"..."}. One short sentence about what '
+             "is seen; keep the observed motion.",
+    "sample": FILL["sample"] + " This is a revision of current_sample: keep what the author did not ask to change.",
+}
+HANDHELD = ("none", "compact", "long", "wide", "other")
 
 
 def _json(text: str, model: type[T]) -> T:
@@ -172,6 +207,18 @@ def _material(data: dict, body: Assist, base: dict | None) -> dict:
     return material
 
 
+def _publish(fill: _PublishFill) -> dict:
+    tax = taxonomy.taxonomy()
+    known = set(tax.industry_ids())
+    return {
+        "title": fill.title,
+        "scenes": tax.typed_under("video", [scene for scene in fill.scenes if scene in tax.scene_ids("video")]) or [],
+        "industries": tax.filed_under([industry for industry in fill.industries if industry in known]) or [],
+        "handheld_shape": fill.handheld_shape if fill.handheld_shape in HANDHELD else None,
+        "tags": list(dict.fromkeys(fill.tags)),
+    }
+
+
 def _rules(base: dict, fill: _RulesFill) -> dict:
     known = {industry.label for industry in taxonomy.taxonomy().industries}
     return {
@@ -200,12 +247,17 @@ async def assist(user_id: str, workspace_id: str, draft_id: str, body: Assist) -
         data = dict(row.data)
         if not (data.get("whitebox") or {}).get("approved"):
             raise workshop._error("请先通过白模检查。")
-        if body.target == "sample" and not data.get("rules"):
+        needs_rules = body.target in {"sample", "publish"} or body.part == "sample"
+        if needs_rules and not data.get("rules"):
             raise workshop._error("请先保存改编规则。")
+        if body.target == "rewrite" and (body.part is None or not (body.sample if body.part == "sample" else body.text)):
+            raise workshop._error("请提供要重写的内容。", 422)
         ctx = await workshop._ctx(db, row)
     base = data.get("rules")
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
+            if base is None and body.target == "rewrite":
+                base = {}
             if base is None:
                 # What the whitebox shows is the ground the rules stand on; read it once.
                 base = await media.draft_rules(ctx, data["source_asset_id"], data["whitebox"]["asset_id"],
@@ -213,6 +265,29 @@ async def assist(user_id: str, workspace_id: str, draft_id: str, body: Assist) -
                 if base.get("status") in {"queued", "in_progress"}:
                     raise workshop._error("白模画面分析尚未完成，请稍后重试。")
             material = _material(data, body, base)
+            if body.target == "publish":
+                tax = taxonomy.taxonomy()
+                material.update(
+                    core=base.get("core"), sample_ideas=[plan.get("idea") for plan in data.get("sample_plans", [])],
+                    type_options=[{"id": scene, "label": tax.scene_label("video", scene)}
+                                  for scene in tax.scene_ids("video")],
+                    industry_options=[{"id": item.id, "label": item.label} for item in tax.industries],
+                    handheld_options=list(HANDHELD))
+                return {"publish": _publish(await _ask(ctx, PUBLISH, material, _PublishFill))}
+            if body.target == "rewrite" and body.part != "sample":
+                material.update(current_text=body.text, core=base.get("core"), instruction=body.brief)
+                return {"text": (await _ask(ctx, REWRITE[body.part], material, _Text)).text}
+            if body.target == "rewrite":
+                material = {**_material(data, body.model_copy(update={"target": "sample"}), base),
+                            "current_sample": body.sample, "instruction": body.brief}
+                for attempt in range(2):
+                    try:
+                        return {"sample": _sample(base, await _ask(ctx, REWRITE["sample"], material, _SampleFill))}
+                    except LightError:
+                        raise
+                    except Exception as error:
+                        log.warning("Workshop assist rewrite rejected attempt=%s error=%s", attempt, type(error).__name__)
+                raise LightError("MOTION_WORKSHOP_ASSIST", "模型暂时没有返回结果，请重试或手动填写。", 502)
             if body.choice is None:
                 return {"options": (await _ask(ctx, OPTIONS[body.target], material, _Options)).model_dump()["options"]}
             for attempt in range(2):

@@ -16,7 +16,8 @@ from db.models.media_template import MediaTemplate, MediaTemplateEdition
 from db.models.session import Session
 from db.models.user import User
 from db.models.workspace import Workspace, WorkspaceMember
-from light import media_templates
+from light import media_templates, motion_recommend
+from light.media_motion_spec import ImageNeeds
 from light.mode import LightError
 from scripts import import_motion_template as importer
 
@@ -199,6 +200,52 @@ async def test_industry_motion_template_uses_versioned_catalog_classification(im
     assert edition_id not in {row["id"] for row in await media_templates.catalog("video", manifest.scene, "beauty")}
     with pytest.raises(LightError, match="请发布新版本"):
         await media_templates.classify(edition_id, manifest.scene, ["beauty"])
+
+
+async def test_motion_recommendation_filters_then_ranks_industry_and_topic(import_db, seed, monkeypatch):
+    from store.service import create_store
+
+    manifest, root = seed
+    store = FixtureOSS()
+    monkeypatch.setattr(oss, "get_oss", lambda: store)
+    monkeypatch.setattr(motion_recommend.examples, "shop_context", AsyncMock(return_value={"industry": "food"}))
+
+    experiments = [
+        ("food-tagged", "food", ["Ｃｈａｓｅ"], "optional"),
+        ("food-untagged", "food", [], "optional"),
+        ("universal", "general", ["chase", "launch"], "optional"),
+        ("universal-last", "general", [], "optional"),
+        ("hard-mismatch", "food", ["chase", "launch"], "required"),
+        ("unrelated", "beauty", ["chase", "launch"], "optional"),
+    ]
+    ids = {}
+    async with base.get_db_session() as db:
+        for slug, scope, tags, requirement in experiments:
+            entry = manifest.model_copy(update={"slug": slug, "tags": tags})
+            motion, media = importer._bind_media(entry, root)
+            motion = motion.model_copy(update={"scope": scope, "needs": ImageNeeds(hero_image=requirement)})
+            edition, _ = await importer.import_template(db, store, entry, motion, media)
+            ids[slug] = edition.id
+
+    criteria = motion_recommend.MotionFilters(hero_image="optional")
+    ranked = await motion_recommend.recommend("merchant", criteria, topic_tags=["Chase", "launch"])
+    assert [item["id"] for item in ranked] == [ids[key] for key in ("food-tagged", "food-untagged", "universal")]
+    assert all("original_key" not in item and "whitebox_key" not in item for item in ranked)
+    filtered = await motion_recommend.recommend("merchant", criteria, topic_tags=["launch"], exclude_ids=[ids["food-tagged"]])
+    assert [item["id"] for item in filtered] == [ids[key] for key in ("food-untagged", "universal", "universal-last")]
+    no_industry = await motion_recommend.recommend("merchant", criteria, industry="unknown", topic_tags=["chase"])
+    assert [item["id"] for item in no_industry] == [ids["universal"], ids["universal-last"]]
+    assert await motion_recommend.recommend("merchant", motion_recommend.MotionFilters(duration_sec=11)) == []
+    stamp = datetime.now(timezone.utc)
+    async with base.get_db_session() as db:
+        db.add(User(id="merchant", username="Merchant", created_at=stamp, updated_at=stamp))
+        await db.flush()
+        db.add(Workspace(id="merchant-shop", name="Shop", owner_user_id="merchant",
+                         created_at=stamp, updated_at=stamp))
+    await create_store(workspace_id="merchant-shop", user_id="merchant", name="Salon", category="beauty")
+    current_shop = await motion_recommend.recommend("merchant", criteria, workspace_id="merchant-shop",
+                                                   topic_tags=["chase"])
+    assert [item["id"] for item in current_shop] == [ids[key] for key in ("unrelated", "universal", "universal-last")]
 
 
 async def test_explicit_next_version_replaces_listing_without_invalidating_pins(import_db, seed):

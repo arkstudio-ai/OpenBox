@@ -3458,7 +3458,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 "generate_audio": generate_audio,
                 "watermark": watermark,
                 **h3_options,
-                **({"motion_approval_hash": motion_hash} if motion_hash else {}),
+                **({"motion_approval_hash": motion_hash, "motion_dialogue_check": True} if motion_hash else {}),
                 **({"motion_workshop": True} if workshop_take else {}),
             }
             if approved.get("spoken_line"):

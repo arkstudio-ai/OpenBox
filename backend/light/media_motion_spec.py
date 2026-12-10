@@ -18,6 +18,8 @@ ObjectKey = Annotated[str, Field(
 )]
 DirectionText = Annotated[str, Field(min_length=1, max_length=7000), AfterValidator(_portable)]
 SkeletonKey = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z][a-zA-Z0-9_]*$")]
+ImageRequirement = Literal["optional", "required"]
+HandheldShape = Literal["none", "compact", "long", "wide", "other"]
 SampleImageRole = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")]
 
 
@@ -67,8 +69,8 @@ class Direction(_Spec):
 
 
 class ImageNeeds(_Spec):
-    hero_image: Literal["optional", "required"] = "optional"
-    product_image: Literal["optional", "required"] = "optional"
+    hero_image: ImageRequirement = "optional"
+    product_image: ImageRequirement = "optional"
 
 
 class DialogueOverride(_Spec):
@@ -112,6 +114,7 @@ class MotionSpec(_Spec):
     scope: str = Field(default="general", min_length=1, max_length=32, pattern=r"^[a-z][a-z0-9_]*$")
     industry_hints: dict[DirectionText, DirectionText] = Field(default_factory=dict, max_length=32)
     needs: ImageNeeds = Field(default_factory=ImageNeeds)
+    handheld_shape: HandheldShape | None = Field(default=None, exclude_if=lambda value: value is None)
     samples: list[Sample] = Field(min_length=1, max_length=16)
     source: Source | None = None
 

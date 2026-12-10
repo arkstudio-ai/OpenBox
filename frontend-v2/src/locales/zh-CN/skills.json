@@ -287,6 +287,7 @@
       "saveSamples": "保存样片计划",
       "chooseCategory": "请选择二级分类",
       "industries": "适用行业",
+      "shapeUnspecified": "未标注",
       "tags": "题材标签（逗号分隔）",
       "reviewerImageAuto": "{{role}} · 自动生成",
       "reviewerImageUpload": "{{role}} · 作者上传",
@@ -359,6 +360,35 @@
       }
     },
     "motion": {
+      "filters": {
+        "label": "动作模板筛选",
+        "mode": "模板模式",
+        "allModes": "全部视频模板",
+        "any": "不限",
+        "aspect_ratio": "画幅",
+        "duration_sec": "时长（秒）",
+        "durationLabel": "{{seconds}} 秒",
+        "has_dialogue": "对白",
+        "dialogueYes": "有对白",
+        "dialogueNo": "无对白",
+        "hero_image": "主角图要求",
+        "product_image": "商品图要求",
+        "required": "必需",
+        "optional": "可选",
+        "handheld_shape": "手持物形态",
+        "shape": {
+          "none": "无手持物",
+          "compact": "小巧物件",
+          "long": "长条物件",
+          "wide": "宽幅物件",
+          "other": "其他形态"
+        },
+        "tags": "题材标签（逗号分隔，匹配全部）",
+        "tagLimits": "最多输入 16 个标签，每个不超过 32 字。",
+        "apply": "应用筛选",
+        "reset": "清除筛选",
+        "empty": "没有符合条件的动作模板。试试放宽筛选。"
+      },
       "title": "动作参考模板",
       "general": "通用",
       "resolution": "视频画质",

@@ -24,7 +24,7 @@ from db.models.user_skill import UserSkill
 from db.models.video_job import VideoJob
 from db.models.video_template import VideoTemplateEdition
 from db.models.workspace import Workspace
-from light import examples, media_video_spec, media_workflow, taxonomy, video_templates
+from light import examples, media_video_spec, media_workflow, motion_recommend, taxonomy, video_templates
 from light.media_motion_spec import MOTION_OWNER_ID, MOTION_WORKSPACE_ID, MotionSpec
 from light.mode import LightError
 from light.production_form import EntryId, RETIRED_VIDEO_TEMPLATES
@@ -342,7 +342,7 @@ def _attachment(asset, *, public_key=None, mime=None, name=None):
     return payload
 
 
-def item(edition, family, *, private=False):
+def item(edition, family, *, private=False, motion=None):
     tax = taxonomy.taxonomy()
     result = {"id": edition.id, "example_id": edition.id, "family_id": family.id, "entry_id": family.entry_id,
               "title": edition.title, "version": edition.version, "scene": edition.scene,
@@ -354,10 +354,13 @@ def item(edition, family, *, private=False):
         result["mode"] = "motion"
     # After a downgrade archived rows retain their preview and lineage.
     archived = edition.status in {"withdrawn", "superseded"} and edition.motion_spec is None
-    motion = None if archived else _motion_spec(edition)
+    motion = None if archived else motion or _motion_spec(edition)
     if motion:
+        segment = motion.segments[0]
         result.update(scope=motion.scope, scope_label=tax.label(motion.scope),
-                      needs=motion.needs.model_dump(), duration_sec=motion.segments[0].duration_sec)
+                      needs=motion.needs.model_dump(), duration_sec=segment.duration_sec,
+                      aspect_ratio=segment.aspect_ratio, has_dialogue=bool(segment.speech),
+                      handheld_shape=motion.handheld_shape, tags=edition.tags or [])
         preview_key, preview_mime = motion.samples[0].output_key, "video/mp4"
     if private:
         return {**result, "recipe": edition.recipe, "source_session_id": edition.source_session_id}
@@ -380,9 +383,33 @@ def builtin_card(template_id):
             "poster_url": f"/api/media-templates/sample/{template_id}/cover"}
 
 
-async def catalog(entry_id, scene=None, industry=None):
+async def motion_candidates(db, filters, *, scene=None, industry=None):
+    query = _public_query().where(Family.entry_id == "video", Edition.motion_spec.is_not(None))
+    if scene:
+        query = query.where(Edition.scene == scene)
+    if industry:
+        query = query.where(_serves(industry))
+    candidates = []
+    for edition, family in (await db.execute(query.order_by(Edition.created_at.desc(), Edition.id))).all():
+        try:
+            motion = _motion_spec(edition)
+        except LightError as exc:
+            if exc.code != "MEDIA_MOTION_SPEC_INVALID":
+                raise
+            continue
+        if motion and filters.matches(motion, edition.tags or []):
+            candidates.append((edition, family, motion))
+    return candidates
+
+
+async def catalog(entry_id, scene=None, industry=None, *, motion_filters: motion_recommend.MotionFilters | None = None):
     await taxonomy.refresh()
     async with get_db_session() as db:
+        if motion_filters is not None:
+            if entry_id != "video":
+                return []
+            rows = await motion_candidates(db, motion_filters, scene=scene, industry=industry)
+            return [item(edition, family, motion=motion) for edition, family, motion in rows]
         query = _public_query().where(Family.entry_id == entry_id)
         if scene:
             query = query.where(Edition.scene == scene)

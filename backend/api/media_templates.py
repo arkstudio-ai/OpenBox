@@ -11,6 +11,7 @@ from auth.middleware import get_current_user
 from auth.workspace import get_workspace
 from light import media_templates as library, taxonomy
 from light.mode import LightError
+from light.motion_recommend import MotionFilters
 from light.production_form import EntryId
 from notifications.testing import live_admin
 
@@ -29,6 +30,19 @@ class Confirmation(BaseModel):
 IndustryId = Annotated[str, Field(min_length=1, max_length=32, pattern=taxonomy.ID)]
 #: The industries a template is filed under; none, or all of them, is the universal template.
 Industries = Annotated[list[IndustryId], Field(default_factory=list, max_length=taxonomy.MAX_INDUSTRIES)]
+
+
+class CatalogQuery(MotionFilters):
+    model_config = ConfigDict(extra="ignore")
+
+    entry_id: EntryId
+    scene: str | None = Field(default=None, max_length=32)
+    industry: IndustryId | None = None
+    mode: Literal["motion"] | None = None
+
+    def motion_filters(self) -> MotionFilters | None:
+        selected = self.model_dump(include=set(MotionFilters.model_fields), exclude_defaults=True)
+        return MotionFilters(**selected) if self.mode == "motion" or selected else None
 
 
 class Submission(BaseModel):
@@ -92,11 +106,10 @@ async def categories(user=Depends(get_current_user)):
 
 
 @author.get("")
-async def catalog(entry_id: EntryId, scene: str | None = Query(None, max_length=32),
-                  industry: str | None = Query(None, max_length=32, pattern=taxonomy.ID),
+async def catalog(query: Annotated[CatalogQuery, Query()],
                   user=Depends(get_current_user)):
     _scope(user)
-    return {"items": await library.catalog(entry_id, scene, industry)}
+    return {"items": await library.catalog(query.entry_id, query.scene, query.industry, motion_filters=query.motion_filters())}
 
 
 @author.get("/mine")

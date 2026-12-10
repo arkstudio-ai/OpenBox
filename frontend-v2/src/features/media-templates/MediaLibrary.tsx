@@ -18,6 +18,8 @@ import {
   type Trial,
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
+import { MotionFilterControls, MotionModeSelect } from "./MotionFilterControls"
+import { addMotionCriteria, type MotionCriteria } from "./motion-filters"
 import { button, field, IndustryPicker, Preview, primary, useClassification, useMediaText } from "./shared"
 
 const icons = { video: Clapperboard, footage_edit: Film, menu: Utensils, poster: Image }
@@ -25,14 +27,30 @@ const icons = { video: Clapperboard, footage_edit: Film, menu: Utensils, poster:
 function MotionDetails({ row }: { row: Template }) {
   const { tx } = useMediaText()
   if (row.mode !== "motion") return null
-  const label = tx("motion.title")
+  const timing = [
+    row.aspect_ratio,
+    row.duration_sec && tx("motion.filters.durationLabel", { seconds: row.duration_sec }),
+    row.has_dialogue != null &&
+      tx(row.has_dialogue ? "motion.filters.dialogueYes" : "motion.filters.dialogueNo"),
+    row.handheld_shape && tx(`motion.filters.shape.${row.handheld_shape}`),
+  ].filter(Boolean)
+  const caption = [tx("motion.title"), ...timing].join(" · ")
   return (
     <div className="text-n600 space-y-1 text-xs">
-      <p>{label}</p>
+      <p>{caption}</p>
       {row.needs && (
         <p>
           {tx(`motion.hero_${row.needs.hero_image}`)} · {tx(`motion.product_${row.needs.product_image}`)}
         </p>
+      )}
+      {!!row.tags?.length && (
+        <ul className="flex flex-wrap gap-1">
+          {row.tags.map((tag) => (
+            <li key={tag} className="bg-hairsoft rounded-full px-2 py-0.5">
+              {tag}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )
@@ -147,20 +165,23 @@ export function MediaLibrary() {
   const [entry, setEntry] = useState<Entry>("video")
   const [scene, setScene] = useState("")
   const [industry, setIndustry] = useState("")
+  const [motionOnly, setMotionOnly] = useState(false)
+  const [motionCriteria, setMotionCriteria] = useState<MotionCriteria>({})
+  const showMotion = entry === "video" && motionOnly
   const classification = useClassification()
   const [preview, setPreview] = useState<Template | null>(null)
   const [active, setActive] = useState<{ sessionId: string; editionId?: string } | null>(null)
   const [submit, setSubmit] = useState<{ row: Template; trial?: Trial } | null>(null)
   const categories = useCategories()
   const children = categories.data?.entries.find((category) => category.id === entry)?.scenes ?? []
+  const params = new URLSearchParams({ entry_id: entry })
+  if (scene) params.set("scene", scene)
+  if (industry) params.set("industry", industry)
+  if (showMotion) addMotionCriteria(params, motionCriteria)
+  const catalogPath = mine ? `${MEDIA}/mine` : `${MEDIA}?${params}`
   const list = useQuery({
-    queryKey: [...scope, mine ? "mine" : "catalog", ...(mine ? [] : [entry, scene, industry])],
-    queryFn: ({ signal }) => {
-      const params = new URLSearchParams({ entry_id: entry })
-      if (scene) params.set("scene", scene)
-      if (industry) params.set("industry", industry)
-      return http.get<{ items: Template[] }>(mine ? `${MEDIA}/mine` : `${MEDIA}?${params}`, { signal })
-    },
+    queryKey: [...scope, mine ? "mine" : "catalog", catalogPath],
+    queryFn: ({ signal }) => http.get<{ items: Template[] }>(catalogPath, { signal }),
   })
   const start = useMutation({
     mutationFn: async ({ row, trial }: { row: Template; trial: boolean }) => {
@@ -193,6 +214,7 @@ export function MediaLibrary() {
     },
   })
   const activeEdition = list.data?.items.find((row) => row.id === active?.editionId) ?? start.variables?.row
+  const emptyLabel = tx(mine ? "emptyMine" : showMotion ? "motion.filters.empty" : "empty")
   const selectedDraft = search.get("template")
   const switchTab = (owned: boolean) => {
     setSearch(
@@ -263,7 +285,9 @@ export function MediaLibrary() {
                 ))}
               </select>
             </label>
+            {entry === "video" && <MotionModeSelect motion={motionOnly} change={setMotionOnly} />}
           </div>
+          {showMotion && <MotionFilterControls applied={motionCriteria} apply={setMotionCriteria} />}
         </>
       )}
       {mine && (
@@ -283,7 +307,7 @@ export function MediaLibrary() {
       {list.isPending ? (
         <p role="status">{tx("loading")}</p>
       ) : list.data?.items.length === 0 ? (
-        <p className="text-n600 text-sm">{tx(mine ? "emptyMine" : "empty")}</p>
+        <p className="text-n600 text-sm">{emptyLabel}</p>
       ) : null}
       {list.data && (
         <div className={cn("grid gap-3", !mine && "sm:grid-cols-2 lg:grid-cols-3")}>

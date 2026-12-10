@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { http } from "@/shared/api/http"
 import { useWorkspaceStore } from "@/shared/api/workspace-store"
+import type { HandheldShape } from "./motion-filters"
 import type { DialogueOverride } from "./workshop/api"
 
 export const MEDIA = "/api/media-templates"
@@ -32,6 +33,11 @@ export interface Template extends Media {
   mode?: "motion"
   scope?: string
   scope_label?: string
+  aspect_ratio?: string
+  duration_sec?: number
+  has_dialogue?: boolean
+  handheld_shape?: HandheldShape | null
+  tags?: string[]
   needs?: { hero_image: "required" | "optional"; product_image: "required" | "optional" }
   /** Industries the template is filed under; empty means every industry. */
   industries?: string[]

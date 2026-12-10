@@ -87,6 +87,7 @@ def _load() -> None:
     import tool.example_pick  # noqa: F401
     import tool.media_template  # noqa: F401
     import tool.motion_adapt  # noqa: F401
+    import tool.motion_template_pick  # noqa: F401
 
 
 def card_of(continuation: dict | None) -> dict | None:

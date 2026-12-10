@@ -171,7 +171,7 @@
     "转写服务未完成，请检查原作业。": "Transcription did not finish. Check the original job.",
     "白模画面分析尚未完成，请稍后重试。": "The motion reference analysis is still running. Try again shortly.",
     "原片转写尚未完成，请检查原作业。": "Transcription of the original video is not complete. Check the original job.",
-    "画面分析没有返回可供核对的骨架和戏核。": "The video analysis did not return a motion outline and story structure to review.",
+    "画面分析没有返回可供核对的要点和戏核。": "The video analysis did not return details to preserve or a core story to review.",
     "本次尝试未完成，已保留此前结果。": "This attempt did not finish. The previous result is still available.",
     "新白模未通过检查，已保留此前确认的白模和样片。": "The new motion reference failed its checks. The approved reference and samples are still available.",
     "已恢复此前确认的白模、规则和样片。": "The previous motion reference, rules, and samples were restored.",

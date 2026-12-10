@@ -108,6 +108,20 @@ def _line_offsets(lines: list[str]) -> list[int]:
     return list(itertools.accumulate((len(line) + 1 for line in lines), initial=0))
 
 
+def _first_from(flags: list) -> list[int]:
+    """For each index, the first index from it on whose flag is true, or len(flags) when none is.
+
+    Prefilters find with it the first line of a candidate that can tell it
+    apart, past blank lines or lines without a backslash: an old_string that
+    begins with a blank line would otherwise make each blank line of the file
+    a candidate, and spend the budget the later strategies need.
+    """
+    found = [len(flags)] * (len(flags) + 1)
+    for i in range(len(flags) - 1, -1, -1):
+        found[i] = i if flags[i] else found[i + 1]
+    return found
+
+
 # ─── Levenshtein distance for BlockAnchorReplacer ───
 
 def _levenshtein(s1: str, s2: str) -> int:
@@ -199,16 +213,20 @@ def line_trimmed_replacer(content: str, find: str, budget: _Budget) -> Replacer:
     """Strategy 2: trim each line before matching, yield original text."""
     find_lines = find.split("\n")
     content_lines = content.split("\n")
-    trimmed_find = [l.strip() for l in find_lines]
-    trimmed = [l.strip() for l in content_lines]
+    # Each distinct trimmed line as one number: comparing a block costs the same
+    # for each of its lines however long they are, and stops at the first that differs.
+    numbers: dict[str, int] = {}
+    find_numbers = [numbers.setdefault(line, len(numbers)) for line in map(str.strip, find_lines)]
+    line_numbers = [numbers.setdefault(line, len(numbers)) for line in map(str.strip, content_lines)]
     offsets = _line_offsets(content_lines)
     size = len(find_lines)
 
     # Try to find a contiguous block in content where trimmed lines match
     for i in range(len(content_lines) - size + 1):
-        if trimmed[i] == trimmed_find[0]:
-            budget.lines(offsets, i, size, per_line=JOINED_LINE_UNITS)  # A slice and a list comparison.
-            if trimmed[i:i + size] == trimmed_find:
+        if line_numbers[i] == find_numbers[0]:
+            budget.spend(CANDIDATE_UNITS + JOINED_LINE_UNITS * size)  # A slice and a list comparison.
+            if line_numbers[i:i + size] == find_numbers:
+                budget.lines(offsets, i, size, per_line=JOINED_LINE_UNITS)  # The join.
                 yield "\n".join(content_lines[i:i + size])
 
 
@@ -266,27 +284,36 @@ def whitespace_normalized_replacer(content: str, find: str, budget: _Budget) -> 
     lines = content.split("\n")
     normalized_lines = [normalize_ws(line) for line in lines]
     words = find.split()
-    pattern = None
 
     # Single line matches
     for line, normalized_line in zip(lines, normalized_lines):
         if normalized_line == normalized_find:
             yield line
-        elif words and normalized_find in normalized_line:
-            budget.spend(CANDIDATE_UNITS + len(line))
-            # Find the actual substring via regex
-            pattern = pattern or re.compile(r"\s+".join(re.escape(w) for w in words))
-            m = pattern.search(line)
-            if m:
-                yield m.group(0)
+        elif words and (start := normalized_line.find(normalized_find)) >= 0:
+            if len(words) == 1:
+                yield words[0]  # It lies within one word of the line.
+                continue
+            # The normalized line is the line's words one space apart, so the
+            # match covers the same words of the line with the line's whitespace
+            # between them. Locating them passes over the line twice; a regex
+            # search for the words would restart at each word of the line.
+            first = normalized_line.count(" ", 0, start)  # The line's words before the match.
+            offset = start - (normalized_line.rfind(" ", 0, start) + 1)  # Where in its first word it begins.
+            # Two passes over the line, and a string for each word they split off.
+            budget.spend(CANDIDATE_UNITS + 2 * len(line) + JOINED_LINE_UNITS * (first + len(words)))
+            rest = line.split(None, first)[-1]  # From the match's first word on.
+            tail = rest.split(None, len(words) - 1)[-1]  # From its last word on.
+            yield line[len(line) - len(rest) + offset:len(line) - len(tail) + len(words[-1])]
 
     # Multi-line matches
     find_lines = find.split("\n")
     if len(find_lines) > 1:
         offsets = _line_offsets(lines)
+        text_from = _first_from(normalized_lines)
         for i in range(len(lines) - len(find_lines) + 1):
-            # A block that matches begins with its first line's text, when it has any.
-            if normalized_lines[i] and not normalized_find.startswith(normalized_lines[i]):
+            # A block that matches begins with the text of its first line that has any.
+            j = text_from[i]
+            if j < i + len(find_lines) and not normalized_find.startswith(normalized_lines[j]):
                 continue
             budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
             block = lines[i:i + len(find_lines)]
@@ -311,11 +338,14 @@ def indentation_flexible_replacer(content: str, find: str, budget: _Budget) -> R
     content_lines = content.split("\n")
     offsets = _line_offsets(content_lines)
     find_lines = find.split("\n")
-    first = find_lines[0].strip()
+    # Removing indentation never changes a line's text, so each line of a match
+    # has the text of old_string's line: check the first of them that has any.
+    at = next((k for k, line in enumerate(find_lines) if line.strip()), 0)
+    text = find_lines[at].strip()
 
     for i in range(len(content_lines) - len(find_lines) + 1):
-        if content_lines[i].strip() != first:
-            continue  # Removing indentation never changes a line's text.
+        if content_lines[i + at].strip() != text:
+            continue
         budget.lines(offsets, i, len(find_lines))
         block = "\n".join(content_lines[i:i + len(find_lines)])
         if remove_indent(block) == normalized_find:
@@ -346,11 +376,16 @@ def escape_normalized_replacer(content: str, find: str, budget: _Budget) -> Repl
     lines = content.split("\n")
     offsets = _line_offsets(lines)
     find_lines = unescaped_find.split("\n")
+    at = next((k for k, line in enumerate(find_lines) if line.strip()), 0)  # Its first line with text.
+    escape_from = _first_from(["\\" in line for line in lines])
 
     for i in range(len(lines) - len(find_lines) + 1):
-        # Unescaping leaves a line without a backslash as it is, so such a
-        # line starts a match only as old_string's first unescaped line.
-        if lines[i] != find_lines[0] and "\\" not in lines[i]:
+        # Unescaping leaves lines without a backslash as they are, so a match's
+        # lines before its first backslash are old_string's unescaped lines: its
+        # first line, and its first line with text unless a backslash comes first.
+        if lines[i] != find_lines[0] and escape_from[i] != i:
+            continue
+        if lines[i + at] != find_lines[at] and escape_from[i] > i + at:
             continue
         # A join and a substitution in C, which calls repl in Python for each escape.
         budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
@@ -373,11 +408,13 @@ def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Repla
     lines = content.split("\n")
     offsets = _line_offsets(lines)
     find_lines = find.split("\n")
+    texts = [line.strip() for line in lines]
+    text_from = _first_from(texts)
 
     for i in range(len(lines) - len(find_lines) + 1):
-        # A block that matches begins with its first line's text, when it has any.
-        text = lines[i].strip()
-        if text and not trimmed.startswith(text):
+        # A block that matches begins with the text of its first line that has any.
+        j = text_from[i]
+        if j < i + len(find_lines) and not trimmed.startswith(texts[j]):
             continue
         budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
         block = "\n".join(lines[i:i + len(find_lines)])

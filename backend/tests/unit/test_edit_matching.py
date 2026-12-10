@@ -223,6 +223,13 @@ def _many_small_blocks():
     return "x\nabc\n" * 170_000 + "x\n", "x\nfoo\nx"
 
 
+def _many_candidates(blocks=170_000):
+    """Each "x" line starts a block that every approximate strategy examines (old_string ends with
+    a newline, so trimmed_boundary runs too). Their prefilters look past blank lines, so
+    _blank_first_line no longer gives them any."""
+    return "x\nabc\n" * blocks + "x\n", "x\nfoo\nx\n"
+
+
 @pytest.mark.parametrize("case", [_blank_first_line, _untrimmed, _many_small_blocks])
 async def test_a_miss_on_a_large_file_fails_fast_through_every_strategy(case):
     content, old_string = case()
@@ -247,13 +254,12 @@ class _Counting(edit._Budget):
 @pytest.mark.parametrize("strategy", [s for s in edit.ALL_REPLACERS
                                       if s not in (edit.simple_replacer, edit.block_anchor_replacer)])
 def test_every_approximate_strategy_stops_inside_its_loop_when_the_budget_runs_out(strategy):
-    case = _many_small_blocks if strategy is edit.context_aware_replacer else _blank_first_line
-    content, old_string = case()
+    content, old_string = _many_candidates()
     budget = _Counting(1_000_000)
     with pytest.raises(edit._Exhausted):
         list(strategy(content, old_string, budget))
-    # It stopped at the candidate that crossed the budget (one is at most about 280,000 units here).
-    assert budget.spent < 1_300_000
+    # It stopped at the candidate that crossed the budget (one is under 1,000 units here).
+    assert budget.spent < 1_001_000
 
 
 def test_block_anchor_declines_blocks_it_cannot_afford_without_comparing_any():
@@ -272,14 +278,15 @@ def test_an_ordinary_miss_spends_a_small_part_of_the_budget():
     budget = _Counting(edit.FUZZY_MATCH_BUDGET)
     for strategy in edit.ALL_REPLACERS:
         assert list(strategy(content, old_string, budget)) == []
-    assert budget.spent == 3_654_702  # 2.3 % of FUZZY_MATCH_BUDGET
+    assert budget.spent == 26_540  # 0.02 % of FUZZY_MATCH_BUDGET
 
 
 @pytest.mark.parametrize("tool, args", [
-    (edit_tool, {"file_path": "big.txt", "old_string": _blank_first_line()[1], "new_string": "NEW"}),
-    (multiedit_tool, {"file_path": "big.txt", "edits": [{"old_string": _blank_first_line()[1], "new_string": "NEW"}]}),
+    (edit_tool, {"file_path": "big.txt", "old_string": _many_candidates()[1], "new_string": "NEW"}),
+    (multiedit_tool, {"file_path": "big.txt", "edits": [{"old_string": _many_candidates()[1], "new_string": "NEW"}]}),
 ])
 async def test_cancelling_the_call_stops_the_matching_thread(monkeypatch, tool, args):
+    """Without a budget, matching this file takes about 1.5 s."""
     monkeypatch.setattr(edit, "FUZZY_MATCH_BUDGET", 10**15, raising=False)  # Only the cancellation can stop it.
     finished = threading.Event()
     real = edit.replace
@@ -290,7 +297,7 @@ async def test_cancelling_the_call_stops_the_matching_thread(monkeypatch, tool, 
         finally:
             finished.set()
     monkeypatch.setattr(edit, "replace", tracked)
-    files = Files({"/workspace/big.txt": _blank_first_line()[0]})
+    files = Files({"/workspace/big.txt": _many_candidates(300_000)[0]})
     ctx = ToolContext(session_id="edit-matching", workdir="/workspace")
     with using_execution_space(ctx, BoundExecutionSpace(files, None)):
         call = asyncio.create_task(tool.execute(args, ctx))
@@ -319,3 +326,79 @@ def test_loosened_matches_still_replace(content, old_string):
     result = call(edit_tool, files, {"file_path": "f.py", "old_string": old_string, "new_string": "NEW"})
     assert not result.metadata.get("error"), result.output
     assert files.contents["/workspace/f.py"] == "NEW\n"
+
+
+# ─── Review 8: charge each strategy for the work it does (W1, W2) ───
+
+def _module_with_block(lines):
+    """A module with a blank line every six lines, and its 500 lines from a blank line in the middle
+    to a def line: old_string begins with a blank line, as models often copy a block."""
+    content_lines = []
+    for i in range(lines // 6):
+        content_lines += ["", f"def function_{i}(arg):",
+                          f"    value = arg * {i}  # scale the argument by this function's factor",
+                          "    if value > 10:",
+                          f"        return compute_{i}(value, options=DEFAULT_OPTIONS, retries=3)",
+                          "    return value"]
+    start = lines // 2 - lines // 2 % 6
+    return "\n".join(content_lines), "\n".join(content_lines[start:start + 500])
+
+
+async def replaced_in_module(content, old_string, block):
+    files = Files({"/workspace/module.py": content})
+    result, elapsed, longest = await edit_while_ticking(
+        edit_tool, files, {"file_path": "module.py", "old_string": old_string, "new_string": "# replaced"})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/module.py"] == content.replace(block, "# replaced")
+    assert elapsed < 1.5 and longest < 0.25, (elapsed, longest)
+
+
+@pytest.mark.parametrize("lines", [40_000, 80_000])
+async def test_a_long_block_that_differs_only_in_spacing_is_still_replaced(lines):
+    """W1: line_trimmed was charged each candidate block's characters, 127 M of the 160 M units in
+    0.01 s on the 1.3 MB file, and whitespace_normalized ran out of budget before the block. On the
+    2.7 MB file whitespace_normalized alone did: it compared a window at every blank line.
+    old_string writes " = " as "  =  ": only whitespace_normalized matches it."""
+    content, block = _module_with_block(lines)
+    await replaced_in_module(content, block.replace(" = ", "  =  "), block)
+
+
+async def test_a_long_block_with_a_few_stale_lines_is_still_replaced_between_its_anchors():
+    """Only context_aware matches: 17 of the block's lines call a renamed function. The strategies
+    before it compared a window at every blank line of the 1.3 MB file and spent its budget
+    (indentation_flexible 325 M units, escape_normalized and trimmed_boundary 127 M each)."""
+    content, block = _module_with_block(40_000)
+    old_string = "\n".join(line.replace("compute_", "calculate_") if k % 30 == 4 else line
+                           for k, line in enumerate(block.split("\n")))
+    await replaced_in_module(content, old_string, block)
+
+
+async def test_locating_a_one_line_match_in_long_lines_takes_time_in_proportion_to_them():
+    """W2: a regex search for old_string's words, retried from each word of the line, cost the
+    line's length times their number while charged the line's length: 5 s of CPU here, holding
+    the GIL. old_string's words are one space apart, the file's two."""
+    words = 2_000
+    line = "  ".join(["ab"] * 2 * words) + "  end"
+    content = "\n".join(line if i % 2 == 0 else f"x{i}" for i in range(120))
+    files = Files({"/workspace/wide.txt": content})
+    result, elapsed, longest = await edit_while_ticking(
+        edit_tool, files, {"file_path": "wide.txt", "old_string": " ".join(["ab"] * words) + " end",
+                           "new_string": "NEW"})
+    assert result.metadata.get("error") and "multiple matches" in result.output  # Every other line has it.
+    assert elapsed < 1.0 and longest < 0.25, (elapsed, longest)
+    assert files.contents["/workspace/wide.txt"] == content
+
+
+@pytest.mark.parametrize("content, old_string, expected", [
+    # The words of old_string with the line's own spacing.
+    ("    if  x  and  y:\n", "x and y", "    if  NEW:\n"),
+    # From inside the line's first word of the match to inside its last, any whitespace between.
+    ("total=\t\u3000sum(values)  # all\n", "l= sum(", "totaNEWvalues)  # all\n"),
+    # The match's first word also comes before it.
+    ("ab ab  cd\n", "ab cd", "ab NEW\n"),
+])
+def test_a_one_line_old_string_with_other_spacing_replaces_those_words_of_the_line(content, old_string, expected):
+    files = Files({"/workspace/f.py": content})
+    result = call(edit_tool, files, {"file_path": "f.py", "old_string": old_string, "new_string": "NEW"})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/f.py"] == expected

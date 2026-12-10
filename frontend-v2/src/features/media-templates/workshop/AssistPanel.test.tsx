@@ -132,4 +132,26 @@ describe("Workshop assist", () => {
     fireEvent.click(screen.getByRole("button", { name: "Suggest a name and classification" }))
     await waitFor(() => expect(classify).toHaveBeenCalledWith(publish))
   })
+
+  it("says what it is waiting for while the model works", async () => {
+    let answer: (value: Response) => void = () => {}
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    )
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <AssistPanel draftId="mw_1" target="rules" fills={["Must keep"]} disabled={false} fill={vi.fn()} />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Suggest 3 options" }))
+    expect(await screen.findByText(/working out 3 options.*10–20 seconds/)).toBeVisible()
+    expect(screen.getByText(/s so far/)).toBeVisible()
+    expect(screen.getByRole("button", { name: /Thinking/ })).toBeDisabled()
+    answer(Response.json({ options: [{ title: "A", summary: "A summary" }] }))
+    await screen.findByText("A summary")
+    expect(screen.queryByText(/working out 3 options/)).toBeNull()
+  })
 })

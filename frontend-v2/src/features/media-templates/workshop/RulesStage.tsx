@@ -2,6 +2,8 @@ import { sampleImageRole, useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent } from "react"
 import { button, field } from "../shared"
 import {
+  Busy,
+  doing,
   Columns,
   Block,
   ConfirmArtifactClear,
@@ -353,7 +355,7 @@ function ruleHints(rules?: Rules | null) {
   return Object.entries(rules?.industry_hints ?? {}).map(([name, example]) => ({ name, example }))
 }
 
-export function RulesStage({ draft, busy, save, run, commit, current }: StageProps) {
+export function RulesStage({ draft, busy, save, run, commit, current, saving, running }: StageProps) {
   const t = useWorkshopText()
   const reservedKeys = [
     ...(draft.rules?.skeleton.map(({ key }) => key) ?? []),
@@ -409,7 +411,9 @@ export function RulesStage({ draft, busy, save, run, commit, current }: StagePro
         hint={t("stageRulesHint")}
         aside={
           <button type="button" className={button} disabled={!editing} onClick={redraft}>
-            {t(draft.rules ? "redraftRules" : "draftRules")}
+            <Busy on={doing(running, "draft_rules")} text={t("waitSubmitting")}>
+              {t(draft.rules ? "redraftRules" : "draftRules")}
+            </Busy>
           </button>
         }
       />
@@ -499,7 +503,9 @@ export function RulesStage({ draft, busy, save, run, commit, current }: StagePro
           />
         </fieldset>
         <button type="submit" className={`${button} justify-self-start`} disabled={!editing}>
-          {t("saveRules")}
+          <Busy on={saving} text={t("waitSaving")}>
+            {t("saveRules")}
+          </Busy>
         </button>
       </form>
       <ConfirmArtifactClear

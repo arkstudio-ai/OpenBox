@@ -6,6 +6,8 @@ import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, useMediaText } from "../shared"
 import { AssistPanel, RewriteButton, type FilledSample } from "./AssistPanel"
 import {
+  Busy,
+  doing,
   action,
   Block,
   DialogueOverrideDetails,
@@ -247,12 +249,14 @@ function SampleReview({
   showImageError,
   plan,
   run,
+  running,
 }: {
   sample?: Sample
   enabled: boolean
   showImageError: boolean
   plan: SamplePlan
   run: (action: Action) => void
+  running: StageProps["running"]
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
@@ -325,7 +329,9 @@ function SampleReview({
           disabled={!enabled}
           onClick={() => run({ action: "start_sample", sample_id: sampleId })}
         >
-          {t(sample ? "rerunSample" : "generateSample")}
+          <Busy on={doing(running, "start_sample")} text={t("waitSubmitting")}>
+            {t(sample ? "rerunSample" : "generateSample")}
+          </Busy>
         </button>
         {sample?.media_url && (
           <>
@@ -335,7 +341,9 @@ function SampleReview({
               disabled={!enabled || sample.approved}
               onClick={() => run({ action: "transcribe_sample", sample_id: sampleId })}
             >
-              {t("transcribeSample")}
+              <Busy on={doing(running, "transcribe_sample")} text={t("waitSubmitting")}>
+                {t("transcribeSample")}
+              </Busy>
             </button>
             <button
               type="button"
@@ -343,7 +351,9 @@ function SampleReview({
               disabled={!enabled}
               onClick={() => run({ action: "review_sample", sample_id: sampleId, approved: false })}
             >
-              {t(sample.approved ? "revokeApproval" : "markRejected")}
+              <Busy on={doing(running, "review_sample", { approved: false })} text={t("waitSubmitting")}>
+                {t(sample.approved ? "revokeApproval" : "markRejected")}
+              </Busy>
             </button>
             <button
               type="button"
@@ -363,7 +373,9 @@ function SampleReview({
                 })
               }
             >
-              {canOverride ? t("approveOverride") : approveLabel}
+              <Busy on={doing(running, "review_sample", { approved: true })} text={t("waitSubmitting")}>
+                {canOverride ? t("approveOverride") : approveLabel}
+              </Busy>
             </button>
           </>
         )}
@@ -380,6 +392,8 @@ export function SamplesStage({
   upload,
   commit,
   current,
+  saving,
+  running,
   selected,
   select,
 }: StageProps & { upload: UploadAsset; selected?: string; select: (id: string) => void }) {
@@ -542,6 +556,9 @@ export function SamplesStage({
                       sample={sample}
                       plan={plan}
                       run={run}
+                      running={
+                        doing(running, running?.action ?? "refresh", { sample_id: plan.id }) ? running : null
+                      }
                       enabled={editing && !changed}
                       showImageError={draft.step_image_error?.sample_id !== plan.id}
                     />
@@ -553,7 +570,9 @@ export function SamplesStage({
         })}
         {(plans.length > 0 || changed) && (
           <button type="submit" className={`${button} justify-self-start`} disabled={!editing || !changed}>
-            {t("saveSamples")}
+            <Busy on={saving} text={t("waitSaving")}>
+              {t("saveSamples")}
+            </Busy>
           </button>
         )}
       </form>

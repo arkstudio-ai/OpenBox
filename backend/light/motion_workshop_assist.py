@@ -119,14 +119,21 @@ FILL = {
     "sample": (
         'Write one sample for the chosen idea. JSON: {"idea":"...","mapping":{"<key>":"..."},"prompt":"..."}. '
         "idea: one sentence. mapping: for EVERY key listed under points, what that point becomes in this "
-        "sample, one short sentence each; use exactly those keys. prompt: the full generation prompt for one "
-        "continuous shot of the template's duration and aspect ratio. <Video 1> supplies body motion, "
-        "blocking and camera only; describe the new protagonist, wardrobe, props, setting, light and sound. "
-        "Follow the beats and timing of the motion description. Signs carry no readable text. Only the "
-        "protagonist (S1) speaks; pursuers may shout wordlessly and bystanders stay silent. Write every spoken "
-        "line exactly once as <d>[Chinese] 台词</d> with the real language name in the brackets, tone and "
-        "speaker outside the tag, and keep lines inside the speaking windows and short enough to say in "
-        "them. With no speaking windows, write no <d> tag at all."
+        "sample, one short sentence each; use exactly those keys. "
+        "prompt: SHORT. It only re-dresses <Video 1>. <Video 1> already fixes every body motion, position, "
+        "shot size, camera move, cut and their timing, and the video model follows it best when the text does "
+        "not compete with it. Open with one sentence saying the video follows <Video 1> exactly for motion, "
+        "blocking, camera and cuts, for the template's duration and aspect ratio. Then say only what "
+        "<Video 1> cannot show: who each figure becomes (a few words of look and wardrobe each; keep as many "
+        "figures as the motion description and points imply, never reduce several figures to one), what each "
+        "held or central object becomes, and the place in one short phrase. Do NOT describe or restate "
+        "actions, beats, timing, framing, camera, lighting, mood, colour or sound design, and add no plot. "
+        "Signs carry no readable text. Apart from spoken lines keep it under about 150 Chinese characters "
+        "(100 English words). Only the protagonist (S1) speaks; pursuers may shout wordlessly and bystanders "
+        "stay silent. Write every spoken line exactly once as <d>[Chinese] 台词</d> with the real language "
+        "name in the brackets, tone and speaker outside the tag, and keep lines inside the speaking windows "
+        "and short enough to say in them. With no speaking windows, write no <d> tag at all and say in a few "
+        "words that nobody speaks."
     ),
 }
 

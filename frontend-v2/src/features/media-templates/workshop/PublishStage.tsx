@@ -6,7 +6,7 @@ import type { Draft } from "./api"
 import { HANDHELD_SHAPES, type HandheldShape } from "../motion-filters"
 import { button, field, IndustryPicker, primary, ScenePicker, scenesOf, useMediaText } from "../shared"
 import { Check, Circle } from "lucide-react"
-import { Columns, Block, label, StageHead, TextField, type StageProps } from "./fields"
+import { Busy, doing, Columns, Block, label, StageHead, TextField, type StageProps } from "./fields"
 
 function eligibleForReview(draft: Draft, approved: number) {
   const count = draft.sample_plans.length
@@ -20,7 +20,7 @@ function eligibleForReview(draft: Draft, approved: number) {
   )
 }
 
-export function PublishStage({ draft, busy, save, run }: StageProps) {
+export function PublishStage({ draft, busy, save, run, saving, running }: StageProps) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
   const message = useWorkshopErrorMessage()
@@ -160,7 +160,9 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
                     className={button}
                     disabled={!editing || !changed || !chosen.length || invalidScope}
                   >
-                    {t("saveClassification")}
+                    <Busy on={saving} text={t("waitSaving")}>
+                      {t("saveClassification")}
+                    </Busy>
                   </button>
                   <button
                     type="button"
@@ -168,7 +170,9 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
                     disabled={!ready}
                     onClick={() => run({ action: "submit" })}
                   >
-                    {t("submitReview")}
+                    <Busy on={doing(running, "submit")} text={t("waitSubmitting")}>
+                      {t("submitReview")}
+                    </Busy>
                   </button>
                 </div>
               )}
@@ -179,7 +183,9 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
                   disabled={busy}
                   onClick={() => run({ action: "withdraw" })}
                 >
-                  {t("withdraw")}
+                  <Busy on={doing(running, "withdraw")} text={t("waitSubmitting")}>
+                    {t("withdraw")}
+                  </Busy>
                 </button>
               )}
               {(draft.status === "listed" || draft.status === "rejected" || draft.status === "withdrawn") && (
@@ -189,7 +195,9 @@ export function PublishStage({ draft, busy, save, run }: StageProps) {
                   disabled={busy}
                   onClick={() => run({ action: "reopen" })}
                 >
-                  {t("reopen")}
+                  <Busy on={doing(running, "reopen")} text={t("waitSubmitting")}>
+                    {t("reopen")}
+                  </Busy>
                 </button>
               )}
             </Block>

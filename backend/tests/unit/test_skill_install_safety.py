@@ -698,6 +698,41 @@ async def test_a_slow_tool_call_is_not_cut_off_by_the_servers_initialize_timeout
     assert result == {"content": [{"type": "text", "text": "done"}], "isError": False}
 
 
+@pytest.mark.asyncio
+async def test_an_initialize_timeout_reads_as_a_timeout(server):
+    """The SDK's task group wrapped it: "unhandled errors in a TaskGroup (1 sub-exception)"."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    import anyio
+
+    manager = server["ContainerMcpManager"]()
+    manager.add_server("mute", {"type": "stdio", "command": "mute-mcp", "timeout": 0.2})
+    manager._servers["mute"] = {"status": "connected", "error": None}
+
+    @asynccontextmanager
+    async def stdio_session(cfg):
+        # What the SDK's stdio session does: a reader task in a task group, and
+        # initialize() under the server's timeout. This server never answers it.
+        async with anyio.create_task_group() as group:
+            group.start_soon(anyio.sleep_forever)
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=manager._timeout(cfg))
+            yield None
+
+    manager._stdio_session = stdio_session
+    server["mcp_manager"] = manager
+    result = await asyncio.wait_for(
+        server["call_mcp_tool"]("mute", "search", server["CallMcpToolRequest"]()), timeout=5)
+
+    assert result["isError"]
+    assert result["content"][0]["text"].startswith("MCP tool 'search' on server 'mute' timed out.")
+
+    with pytest.raises(HTTPException):
+        await asyncio.wait_for(server["connect_mcp_server"]("mute"), timeout=5)
+    [listed] = manager.list_servers()
+    assert listed["error"] == "Timed out waiting for the MCP server to initialize"
+
+
 def test_the_desktop_call_deadline_ends_before_the_backend_budget(server):
     from sandbox.client import MCP_CALL_TIMEOUT_SECONDS
 

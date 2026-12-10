@@ -3280,6 +3280,22 @@ def _mcp_attr(obj, *names, default=None):
     return default
 
 
+def _sole_exception(error: BaseException) -> BaseException:
+    """The exception an exception group holds when it holds just one, else ``error``.
+
+    The MCP SDK runs stdio and SSE sessions in anyio task groups, which raise
+    whatever ends a session inside an exception group; read as it was, a
+    timed-out initialize() said "unhandled errors in a TaskGroup (1
+    sub-exception)". A group is known by its ``exceptions``: the desktops run
+    Python 3.10, which has no built-in ExceptionGroup (anyio uses a backport).
+    """
+    while True:
+        inner = getattr(error, "exceptions", None)
+        if not (isinstance(inner, tuple) and len(inner) == 1 and isinstance(inner[0], BaseException)):
+            return error
+        error = inner[0]
+
+
 class ContainerMcpManager:
     """Manages MCP servers reachable from the container.
 
@@ -3474,6 +3490,23 @@ class ContainerMcpManager:
 
     @asynccontextmanager
     async def _session(self, name: str):
+        """Open a session to ``name`` for the duration of the block.
+
+        What ends the session reaches the caller as itself, not inside the
+        exception group the SDK's task groups put it in, so a timed-out
+        initialize() still reads as a timeout.
+        """
+        try:
+            async with self._open_session(name) as session:
+                yield session
+        except BaseException as error:
+            sole = _sole_exception(error)
+            if sole is error:
+                raise
+            raise sole from None
+
+    @asynccontextmanager
+    async def _open_session(self, name: str):
         """Open a session to ``name`` using whichever transport it needs.
 
         Remote servers try raw streamable HTTP first and fall back to SSE. The

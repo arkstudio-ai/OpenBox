@@ -43,3 +43,17 @@ async def test_increment_failed_login(user_repo):
     assert count == 1
     count = await user_repo.increment_failed_login(uid)
     assert count == 2
+
+
+@pytest.mark.asyncio
+async def test_lock_until_accepts_datetime_and_iso_string(user_repo):
+    from datetime import datetime, timedelta, timezone
+
+    uid = generate_id()
+    await user_repo.create(id=uid, username=f"lock_{uid[-6:]}", password_hash=None)
+    until = datetime.now(timezone.utc) + timedelta(minutes=15)
+    await user_repo.lock_until(uid, until)
+    got = datetime.fromisoformat((await user_repo.get(uid))["locked_until"])
+    assert abs((got.replace(tzinfo=got.tzinfo or timezone.utc) - until).total_seconds()) < 1
+    await user_repo.lock_until(uid, until.isoformat())
+    assert (await user_repo.get(uid))["locked_until"]

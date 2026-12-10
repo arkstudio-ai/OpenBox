@@ -21,7 +21,16 @@ import {
   type UploadAsset,
   type UploadWorkshopAsset,
 } from "./api"
-import { panel, SampleImageFailure, TextField, useSaveAndContinue, type StageProps } from "./fields"
+import {
+  Busy,
+  doing,
+  Waiting,
+  panel,
+  SampleImageFailure,
+  TextField,
+  useSaveAndContinue,
+  type StageProps,
+} from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
@@ -173,6 +182,8 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
   }, [busy, command.submittedAt, draft.active, draft.revision, run])
   return {
     busy,
+    saving: save.isPending,
+    running: command.isPending ? (command.variables?.action ?? null) : null,
     imageExitBusy: imageExit.isPending,
     error: save.error || imageExit.error || command.error,
     save: async (patch: DraftPatch) => {
@@ -280,7 +291,9 @@ function StepFooter({
         )}
         {!locked && position < steps.length - 1 ? (
           <button type="button" className={primary} disabled={moving} onClick={next}>
-            {t(savedSteps.includes(step) ? "saveAndContinue" : "nextStep")}
+            <Busy on={moving} text={t("waitSaving")}>
+              {t(savedSteps.includes(step) ? "saveAndContinue" : "nextStep")}
+            </Busy>
             <ArrowRight size={16} aria-hidden="true" />
           </button>
         ) : (
@@ -325,6 +338,71 @@ function ReferencePane({ draft, step, sampleId }: { draft: Draft; step: Step; sa
   )
 }
 
+/** The job in flight: what is being waited for, how long so far, and the ways out. */
+function RunningJob({ draft, edits }: { draft: Draft; edits: ReturnType<typeof useWorkshopEdits> }) {
+  const t = useWorkshopText()
+  const message = useWorkshopErrorMessage()
+  const preparingImages = draft.active?.status === "preparing_images"
+  if (!draft.active) return null
+  return (
+    <div className="border-hair bg-hairsoft flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+      <div className="grid gap-1 text-sm">
+        <Waiting
+          key={draft.active.request_id}
+          text={preparingImages ? t("preparingSampleImages") : t(`actions.${draft.active.action}`)}
+        />
+        <span className="text-n700">
+          {t(preparingImages ? "waitJob.images" : `waitJob.${draft.active.action}`)}
+        </span>
+        <span className="text-n600">{t("runningHint")}</span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={button}
+          disabled={edits.busy}
+          onClick={() => edits.run({ action: "refresh" })}
+        >
+          <Busy on={doing(edits.running, "refresh")}>{t("checkProgress")}</Busy>
+        </button>
+        {draft.active.status !== "outcome_unknown" && (
+          <button
+            type="button"
+            className={button}
+            disabled={preparingImages ? edits.imageExitBusy : edits.busy}
+            onClick={() => (preparingImages ? edits.exitImages : edits.run)({ action: "cancel" })}
+          >
+            <Busy on={doing(edits.running, "cancel") || edits.imageExitBusy}>{t("cancelJob")}</Busy>
+          </button>
+        )}
+      </div>
+      {preparingImages && !!draft.active.image_tasks?.length && (
+        <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
+          {draft.active.image_tasks.map((image) => (
+            <li key={image.role} className="text-n700 flex flex-wrap gap-2">
+              <span className="font-medium">{sampleImageRole(t, image.role)}</span>
+              <span>{t(`sampleImageStatus.${image.status}`)}</span>
+              {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
+              {image.source === "generated" && image.status === "ready" && (
+                <span>{t("sampleImageSource.generated")}</span>
+              )}
+              {image.error && <span className="text-dangerink break-words">{message(image.error)}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {(draft.active.status === "outcome_unknown" || (preparingImages && draft.active.can_abandon)) && (
+        <AbandonRequest
+          key={draft.active.request_id}
+          busy={preparingImages ? edits.imageExitBusy : edits.busy}
+          run={preparingImages ? edits.exitImages : edits.run}
+          stalledImages={preparingImages}
+        />
+      )}
+    </div>
+  )
+}
+
 function DraftStages({
   draft,
   select,
@@ -354,7 +432,6 @@ function DraftStages({
     }
   }
   const currentStep = draft.status === "draft" ? step : "submit"
-  const preparingImages = draft.active?.status === "preparing_images"
 
   const position = steps.indexOf(currentStep)
   const locked = draft.status !== "draft"
@@ -419,62 +496,7 @@ function DraftStages({
         <div className="grid items-start gap-5 lg:grid-cols-[16rem_minmax(0,1fr)]">
           <ReferencePane draft={draft} step={currentStep} sampleId={sampleId} />
           <div className="grid min-w-0 content-start gap-4">
-            {draft.active && (
-              <div className="border-hair bg-hairsoft flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-                <div role="status" className="grid gap-1 text-sm">
-                  <span className="font-medium">
-                    {preparingImages ? t("preparingSampleImages") : t(`actions.${draft.active.action}`)}
-                  </span>
-                  <span className="text-n600">{t("runningHint")}</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className={button}
-                    disabled={edits.busy}
-                    onClick={() => edits.run({ action: "refresh" })}
-                  >
-                    {t("checkProgress")}
-                  </button>
-                  {draft.active.status !== "outcome_unknown" && (
-                    <button
-                      type="button"
-                      className={button}
-                      disabled={preparingImages ? edits.imageExitBusy : edits.busy}
-                      onClick={() => (preparingImages ? edits.exitImages : edits.run)({ action: "cancel" })}
-                    >
-                      {t("cancelJob")}
-                    </button>
-                  )}
-                </div>
-                {preparingImages && !!draft.active.image_tasks?.length && (
-                  <ul aria-label={t("sampleImageProgress")} className="grid w-full gap-2 text-sm">
-                    {draft.active.image_tasks.map((image) => (
-                      <li key={image.role} className="text-n700 flex flex-wrap gap-2">
-                        <span className="font-medium">{sampleImageRole(t, image.role)}</span>
-                        <span>{t(`sampleImageStatus.${image.status}`)}</span>
-                        {image.source === "uploaded" && <span>{t("sampleImageSource.uploaded")}</span>}
-                        {image.source === "generated" && image.status === "ready" && (
-                          <span>{t("sampleImageSource.generated")}</span>
-                        )}
-                        {image.error && (
-                          <span className="text-dangerink break-words">{message(image.error)}</span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {(draft.active.status === "outcome_unknown" ||
-                  (preparingImages && draft.active.can_abandon)) && (
-                  <AbandonRequest
-                    key={draft.active.request_id}
-                    busy={preparingImages ? edits.imageExitBusy : edits.busy}
-                    run={preparingImages ? edits.exitImages : edits.run}
-                    stalledImages={preparingImages}
-                  />
-                )}
-              </div>
-            )}
+            <RunningJob draft={draft} edits={edits} />
             {draft.rejection_reason && (
               <div className="border-hair rounded-lg border p-3 text-sm">
                 <p className="font-medium">{t("rejectionReason")}</p>
@@ -606,7 +628,7 @@ export function MotionWorkshop({
                 {message(error)}
               </p>
             )}
-            {list.isPending && <p role="status">{loading}</p>}
+            {list.isPending && <Waiting text={loading} />}
             {list.isSuccess && (
               <div className="grid gap-5">
                 <div className={panel}>
@@ -650,7 +672,7 @@ export function MotionWorkshop({
                 />
               ) : (
                 <div className="grid flex-1 place-items-center gap-3 p-8">
-                  {detail.isPending && <p role="status">{loading}</p>}
+                  {detail.isPending && <Waiting text={t("waitOpening")} />}
                   <button type="button" className={button} onClick={close}>
                     {t("closeWorkshop")}
                   </button>

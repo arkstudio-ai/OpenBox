@@ -4,7 +4,7 @@ import { Sparkles } from "lucide-react"
 import { http } from "@/shared/api/http"
 import { button, primary } from "../shared"
 import { workshopPath, type Rules, type SamplePlan } from "./api"
-import { TextField } from "./fields"
+import { Busy, TextField, Waiting } from "./fields"
 import { useWorkshopErrorMessage, useWorkshopText } from "./text"
 
 /** The assist band's own call to action; the dialog's primary button stays in the footer. */
@@ -102,14 +102,17 @@ export function AssistPanel<T extends "rules" | "sample">({
           disabled={disabled || working}
           onClick={() => suggest.mutate()}
         >
-          {t(options.length ? "assistAgain" : "assistSuggest")}
+          <Busy on={suggest.isPending} text={t("assistThinking")}>
+            {t(options.length ? "assistAgain" : "assistSuggest")}
+          </Busy>
         </button>
-        {working && (
-          <span role="status" className="text-n600 text-sm">
-            {t(write.isPending ? "assistWriting" : "assistThinking")}
-          </span>
-        )}
       </div>
+      {suggest.isPending && <Waiting text={t("assistWaitOptions")} />}
+      {write.isPending && (
+        <Waiting
+          text={picked.length > 1 ? t("assistWaitFillMany", { count: picked.length }) : t("assistWaitFill")}
+        />
+      )}
       {error && (
         <p role="alert" className="text-dangerink text-sm">
           {message(error)}
@@ -146,7 +149,9 @@ export function AssistPanel<T extends "rules" | "sample">({
                     write.mutate([option])
                   }}
                 >
-                  {t(write.isPending && picked.includes(option.title) ? "assistWriting" : "assistUse")}
+                  <Busy on={write.isPending && picked.includes(option.title)} text={t("assistWriting")}>
+                    {t("assistUse")}
+                  </Busy>
                 </button>
               )}
             </li>
@@ -160,7 +165,9 @@ export function AssistPanel<T extends "rules" | "sample">({
           disabled={disabled || working || !picked.length}
           onClick={() => write.mutate(options.filter((option) => picked.includes(option.title)))}
         >
-          {t("assistWritePicked", { count: picked.length })}
+          <Busy on={write.isPending} text={t("assistWriting")}>
+            {t("assistWritePicked", { count: picked.length })}
+          </Busy>
         </button>
       )}
       <p className="text-n600 text-xs">{t("assistAfter")}</p>
@@ -224,7 +231,9 @@ export function RewriteButton({
           disabled={disabled || rewrite.isPending}
           onClick={() => rewrite.mutate()}
         >
-          {t(rewrite.isPending ? "assistWriting" : "assistRewriteGo")}
+          <Busy on={rewrite.isPending} text={t("assistRewriting")}>
+            {t("assistRewriteGo")}
+          </Busy>
         </button>
         <button
           type="button"
@@ -235,6 +244,7 @@ export function RewriteButton({
           {t("assistCancel")}
         </button>
       </div>
+      {rewrite.isPending && <Waiting text={t("assistWaitRewrite")} />}
       {rewrite.error && (
         <p role="alert" className="text-dangerink text-sm">
           {message(rewrite.error)}
@@ -278,10 +288,13 @@ export function SuggestPublish({
           disabled={disabled || suggest.isPending}
           onClick={() => suggest.mutate()}
         >
-          {t(suggest.isPending ? "assistWriting" : "assistPublish")}
+          <Busy on={suggest.isPending} text={t("assistThinking")}>
+            {t("assistPublish")}
+          </Busy>
         </button>
         <p className="text-n600 text-xs">{t("assistPublishNote")}</p>
       </div>
+      {suggest.isPending && <Waiting text={t("assistWaitPublish")} />}
       {suggest.error && (
         <p role="alert" className="text-dangerink text-sm">
           {message(suggest.error)}

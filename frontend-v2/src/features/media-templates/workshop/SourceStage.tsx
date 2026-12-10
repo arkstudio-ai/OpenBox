@@ -2,6 +2,8 @@ import { useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent } from "react"
 import { button, field, useMediaText } from "../shared"
 import {
+  Busy,
+  doing,
   action,
   Block,
   Columns,
@@ -73,11 +75,13 @@ function WhiteboxDecision({
   physical,
   textFound,
   run,
+  running,
 }: {
   approved: boolean
   physical: boolean
   textFound: boolean
   run: StageProps["run"]
+  running: StageProps["running"]
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
@@ -93,7 +97,9 @@ function WhiteboxDecision({
   if (approved)
     return (
       <button type="button" className={`${button} justify-self-start`} onClick={() => review(false)}>
-        {t("revokeApproval")}
+        <Busy on={doing(running, "review_whitebox")} text={t("waitSubmitting")}>
+          {t("revokeApproval")}
+        </Busy>
       </button>
     )
   return (
@@ -118,7 +124,9 @@ function WhiteboxDecision({
       )}
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} onClick={() => review(false)}>
-          {t("markRejected")}
+          <Busy on={doing(running, "review_whitebox", { approved: false })} text={t("waitSubmitting")}>
+            {t("markRejected")}
+          </Busy>
         </button>
         <button
           type="button"
@@ -126,7 +134,9 @@ function WhiteboxDecision({
           disabled={!watched || !physical || (textFound && !reason.trim())}
           onClick={() => review(true)}
         >
-          {approveLabel}
+          <Busy on={doing(running, "review_whitebox", { approved: true })} text={t("waitSubmitting")}>
+            {approveLabel}
+          </Busy>
         </button>
       </div>
     </>
@@ -137,10 +147,12 @@ function WhiteboxReview({
   whitebox,
   editing,
   run,
+  running,
 }: {
   whitebox: Whitebox
   editing: boolean
   run: StageProps["run"]
+  running: StageProps["running"]
 }) {
   const t = useWorkshopText()
   const facts = whitebox.facts
@@ -186,7 +198,13 @@ function WhiteboxReview({
           whitebox.media_url &&
           editing && (
             <Block title={t("blockWhiteboxDecision")} hint={t("blockWhiteboxDecisionHint")}>
-              <WhiteboxDecision approved={approved} physical={physical} textFound={textFound} run={run} />
+              <WhiteboxDecision
+                approved={approved}
+                physical={physical}
+                textFound={textFound}
+                run={run}
+                running={running}
+              />
             </Block>
           )
         }
@@ -204,6 +222,8 @@ export function SourceStage({
   part,
   commit,
   current,
+  saving,
+  running,
 }: StageProps & { upload: UploadAsset; part: "source" | "whitebox" }) {
   const t = useWorkshopText()
   const [values, setValues] = useState(() => sourceFields(draft))
@@ -336,7 +356,9 @@ export function SourceStage({
                 />
                 <div className="flex flex-wrap gap-2">
                   <button type="submit" className={button} disabled={!canSave}>
-                    {t("saveSource")}
+                    <Busy on={saving} text={t("waitSaving")}>
+                      {t("saveSource")}
+                    </Busy>
                   </button>
                   <button
                     type="button"
@@ -344,7 +366,9 @@ export function SourceStage({
                     disabled={!editing || !valid || changed}
                     onClick={() => run({ action: "start_whitebox" })}
                   >
-                    {t(whitebox ? "rerunWhitebox" : "generateWhitebox")}
+                    <Busy on={doing(running, "start_whitebox")} text={t("waitSubmitting")}>
+                      {t(whitebox ? "rerunWhitebox" : "generateWhitebox")}
+                    </Busy>
                   </button>
                 </div>
               </Block>
@@ -354,7 +378,13 @@ export function SourceStage({
       </form>
       <div hidden={part !== "whitebox"}>
         {whitebox ? (
-          <WhiteboxReview key={whitebox.job_id} whitebox={whitebox} editing={editing && !changed} run={run} />
+          <WhiteboxReview
+            key={whitebox.job_id}
+            whitebox={whitebox}
+            editing={editing && !changed}
+            run={run}
+            running={running}
+          />
         ) : (
           <p className={`${panel} text-n600 text-sm`}>{t("needWhitebox")}</p>
         )}

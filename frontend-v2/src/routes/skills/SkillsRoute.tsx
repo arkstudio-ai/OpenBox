@@ -1,7 +1,7 @@
 import { useSearchParams } from "react-router"
 import { useTranslation } from "react-i18next"
 import { SkillCenter } from "@/features/skills-center"
-import { MediaLibrary } from "@/features/media-templates"
+import { MediaLibrary, WorkshopEntry } from "@/features/media-templates"
 import { cn } from "@/shared/lib/cn"
 
 export default function SkillsRoute() {
@@ -24,6 +24,7 @@ export default function SkillsRoute() {
               {t(`mediaTemplates.${label}`)}
             </button>
           })}
+          {media && <WorkshopEntry className="ms-auto self-center" />}
         </nav>
         {media ? <MediaLibrary /> : <SkillCenter />}
       </div>

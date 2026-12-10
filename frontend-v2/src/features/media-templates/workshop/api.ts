@@ -1,0 +1,165 @@
+import { useQuery } from "@tanstack/react-query"
+import { http } from "@/shared/api/http"
+import { MEDIA, useMediaScope, type MediaStatus } from "../api"
+
+export const WORKSHOP = `${MEDIA}/workshop`
+export const RESOLUTIONS = ["480p", "768p", "1080p", "2k"] as const
+export const RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const
+
+export type Resolution = (typeof RESOLUTIONS)[number]
+export type ImageNeed = "optional" | "required"
+export type SpeechLine = { speaker: "hero"; text: string }
+export type SkeletonItem = { key: string; fact: string; physical?: string; max_chars?: number }
+export type SpeechWindow = { from_sec: number; to_sec: number; speaker: string; chars?: number }
+export type Direction = { name: string; example: string }
+export interface Rules {
+  action: string
+  speech: SpeechWindow[]
+  skeleton: SkeletonItem[]
+  core: string
+  directions: Direction[]
+  scope: string
+  industry_hints: Record<string, string>
+  needs: { hero_image: ImageNeed; product_image: ImageNeed }
+}
+
+export interface SamplePlan {
+  id: string
+  idea: string
+  prompt: string
+  mapping: Record<string, string>
+  spoken_lines: SpeechLine[]
+  no_speech?: boolean
+  hero_image_id?: string | null
+  product_image_id?: string | null
+  resolution?: Resolution
+}
+
+export interface Job {
+  job_id?: string | null
+  status: string
+  asset_id?: string | null
+  media_url?: string | null
+  approved?: boolean
+  error?: string | null
+}
+
+export interface Whitebox extends Job {
+  facts?: {
+    duration_sec?: number
+    duration_matches?: boolean
+    ratio_matches?: boolean
+    width?: number
+    height?: number
+    has_audio?: boolean
+    has_subtitles?: boolean
+    has_text?: boolean | null
+  } | null
+}
+
+export interface Sample extends Job {
+  sample_id: string
+  transcript?: string | null
+  transcription_error?: string | null
+  dialogue_matches?: boolean | null
+}
+
+export type ActionName =
+  | "start_whitebox"
+  | "refresh"
+  | "review_whitebox"
+  | "draft_rules"
+  | "start_sample"
+  | "transcribe_sample"
+  | "review_sample"
+  | "cancel"
+  | "submit"
+  | "reopen"
+
+export type Action = { action: ActionName; sample_id?: string; approved?: boolean }
+export type UploadAsset = (file: File, onProgress: (fraction: number) => void) => Promise<string>
+export type UploadWorkshopAsset = (
+  sessionId: string,
+  ...parameters: Parameters<UploadAsset>
+) => Promise<string>
+
+export interface DraftSummary {
+  id: string
+  session_id: string
+  revision: number
+  title: string
+  status: MediaStatus
+}
+
+export interface Draft extends DraftSummary {
+  source_asset_id?: string | null
+  source_media_url?: string | null
+  whitebox_prompt?: string | null
+  start_sec?: number | null
+  duration_sec?: number | null
+  aspect_ratio?: string | null
+  rules?: Rules | null
+  sample_plans: SamplePlan[]
+  scene?: string | null
+  industries: string[]
+  tags: string[]
+  whitebox?: Whitebox | null
+  samples: Sample[]
+  active?: {
+    action: ActionName
+    request_id: string
+    sample_id?: string | null
+    job_id?: string
+    status?: string
+  } | null
+  edition_id?: string | null
+  can_submit?: boolean
+  step_error?: string | null
+}
+
+export type DraftPatch = Partial<
+  Pick<
+    Draft,
+    | "title"
+    | "source_asset_id"
+    | "whitebox_prompt"
+    | "start_sec"
+    | "duration_sec"
+    | "aspect_ratio"
+    | "rules"
+    | "sample_plans"
+    | "scene"
+    | "industries"
+    | "tags"
+  >
+>
+
+export function workshopPath(id: string) {
+  return `${WORKSHOP}/${encodeURIComponent(id)}`
+}
+
+export function useWorkshopScope() {
+  return [...useMediaScope(), "workshop"] as const
+}
+
+export function useWorkshopList() {
+  const scope = useWorkshopScope()
+  return useQuery({
+    enabled: !!scope[2],
+    queryKey: scope,
+    queryFn: ({ signal }) => http.get<{ items: DraftSummary[] }>(WORKSHOP, { signal }),
+    staleTime: 15_000,
+    retry: false,
+  })
+}
+
+export function useWorkshopDraft(id: string | undefined) {
+  const scope = useWorkshopScope()
+  return useQuery({
+    enabled: !!id && !!scope[2],
+    queryKey: [...scope, id],
+    queryFn: ({ signal }) => http.get<Draft>(workshopPath(id ?? ""), { signal }),
+    refetchInterval: ({ state }) => (state.data?.active ? 5000 : false),
+    retry: false,
+  })
+}

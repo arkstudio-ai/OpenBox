@@ -237,6 +237,13 @@ class MotionTake(VideoGenerateArgs):
     motion_image_roles: dict[Literal["hero_image", "product_image"], str] = Field(default_factory=dict)
 
 
+class WorkshopTake(VideoGenerateArgs):
+    """Server-created take for a private creative-team workshop."""
+
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["submit"] = "submit"
+
+
 class VideoTranscribeArgs(BaseModel):
     action: Literal["submit", "status", "wait", "cancel", "retry"]
     job_id: str | None = Field(default=None, max_length=96)
@@ -729,9 +736,15 @@ async def _create_pending_job(
     async with get_db_session() as db:
         if kind == "segment" and ctx.session_id:
             from db.models.session import Session
+            from light.motion_workshop_media import KEY_PREFIX, SESSION_ENTRY, owns_key, require_scope
 
             motion_hash = request_data.get("motion_approval_hash")
-            session = await db.get(Session, ctx.session_id, with_for_update=bool(motion_hash))
+            workshop = request_data.get("motion_workshop") is True
+            session = await db.get(Session, ctx.session_id, with_for_update=bool(motion_hash or workshop))
+            if workshop or idempotency_key.startswith(KEY_PREFIX) or getattr(session, "light_entry", None) == SESSION_ENTRY:
+                if not workshop or not owns_key(ctx.session_id, idempotency_key):
+                    raise _RequestError("工坊生成必须由草稿操作提交。")
+                await require_scope(db, ctx, session)
             form = getattr(session, "light_production", None) or {}
             scoped_motion = motion_render.guided_motion(ctx, form) or motion_render.reserved_key(form, idempotency_key)
             if motion_hash or scoped_motion:
@@ -953,7 +966,17 @@ def _provider_failure(target, data: dict, state: str, job) -> dict:
     from tool.video_runninghub import INPUT_DOWNLOAD_FAILED, terminal_input_download_failure
 
     result_data = getattr(job, "result_data", None) or {}
-    if (getattr(job, "request_data", None) or {}).get("motion_approval_hash"):
+    request = getattr(job, "request_data", None) or {}
+    workshop = request.get("motion_workshop") is True
+    channel = getattr(target, "channel", "ark")
+    if workshop and channel == "dashscope" and (data.get("output") or {}).get("task_status") == "UNKNOWN":
+        message = motion_render.FAILURE_MESSAGES["submission_unknown"]
+        return {"error": message, "completed_at": datetime.now(timezone.utc), "result_data": {
+            **result_data, "motion_failure": "submission_unknown",
+            "failure_code": "MOTION_WORKSHOP_UNKNOWN_OUTCOME",
+            "submit_error": {"submission_outcome": "ambiguous", "retryable": False, "message": message},
+        }}
+    if request.get("motion_approval_hash") or (workshop and channel == "jusuanhub"):
         reason = "cancelled" if state == "cancelled" else motion_render.provider_failure_reason(data)
         return {"error": motion_render.FAILURE_MESSAGES[reason], "completed_at": datetime.now(timezone.utc),
                 "result_data": {**result_data, "motion_failure": reason, "failure_code": "motion_generation_failed"}}
@@ -2098,6 +2121,7 @@ async def _resolve_open_submission(
     hard-coded house style: a caller who says 16:9 gets 16:9.
     """
     from core.config import get_config
+    from light.motion_workshop_media import KEY_PREFIX, SESSION_ENTRY, check_submission, require_scope
     from tool import video_providers
     from tool import video_model_card
 
@@ -2109,7 +2133,15 @@ async def _resolve_open_submission(
     form = getattr(session_row, "light_production", None) or {}
     pinned_motion = motion_render.current_pin(form) if isinstance(args, MotionTake) else None
     motion_approval = None
-    if isinstance(args, MotionTake):
+    if isinstance(args, WorkshopTake):
+        from db.base import get_db_session
+
+        async with get_db_session() as db:
+            await require_scope(db, ctx, session_row)
+        model, resolution = check_submission(ctx, args, config)
+    elif (args.idempotency_key or "").startswith(KEY_PREFIX) or getattr(session_row, "light_entry", None) == SESSION_ENTRY:
+        raise _RequestError("工坊生成必须由草稿操作提交。")
+    elif isinstance(args, MotionTake):
         if (not pinned_motion or session_row.workspace_id != ctx.workspace_id or session_row.is_deleted
                 or session_row.light_entry != "video"):
             raise motion_render.ApprovalRequired("请从当前动作模板制作流程确认并提交改编。")
@@ -2380,6 +2412,7 @@ async def _daily_submit_count(ctx: ToolContext) -> int:
 
     from db.base import get_db_session
     from db.models.video_job import VideoJob
+    from light.motion_workshop_media import KEY_PREFIX
 
     since = datetime.now(timezone.utc) - timedelta(days=1)
     async with get_db_session() as db:
@@ -2392,6 +2425,7 @@ async def _daily_submit_count(ctx: ToolContext) -> int:
                         VideoJob.user_id == ctx.user_id,
                         VideoJob.kind == "segment",
                         VideoJob.created_at >= since,
+                        ~VideoJob.idempotency_key.startswith(KEY_PREFIX, autoescape=True),
                     )
                 )
             ).scalar_one()
@@ -3303,6 +3337,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         rate_limit_retried = False
         try:
             approved = await _resolve_open_submission(args, ctx)
+            workshop_take = isinstance(args, WorkshopTake)
             motion_hash = None
             if pinned_motion := approved.get("motion_pin"):
                 motion_hash = content_hash(motion_render.request_payload(args))
@@ -3325,7 +3360,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 else:
                     approved.update(spoken_line=saved.get("spoken_line"),
                                     output_language=saved.get("output_language"), model=retry_source.model)
-            await _check_submit_budget(ctx)
+            if not workshop_take:
+                await _check_submit_budget(ctx)
             prompt = approved["prompt"]
             resolution = approved["resolution"]
             ratio = approved["ratio"]
@@ -3423,6 +3459,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 "watermark": watermark,
                 **h3_options,
                 **({"motion_approval_hash": motion_hash} if motion_hash else {}),
+                **({"motion_workshop": True} if workshop_take else {}),
             }
             if approved.get("spoken_line"):
                 # What the take must say, for the transcript comparison later.
@@ -3642,7 +3679,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     try:
                         submitted = await send_once()
                     except Exception as first_error:
-                        if pinned_motion:
+                        if pinned_motion or workshop_take:
                             raise
                         # Ordinary generation may retry one known refusal with the same provider key.
                         delay = video_providers.submission_retry_delay(first_error, channel=channel)
@@ -3788,7 +3825,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             },
                         )
                 rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
-                if pinned_motion and "critical_submit" in locals():
+                if (pinned_motion or workshop_take) and "critical_submit" in locals():
                     response = getattr(exc, "response", None)
                     reason = (motion_render.provider_failure_reason(video_providers._bounded_json(response), rejection=rejection)
                               if rejection and response is not None else "submission_unknown")
@@ -3864,6 +3901,13 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     job = await _owned_job(args.job_id or "", ctx, "segment")
     if not job:
         return ToolResult.failure("Video job not found", "No owned segment job has that job_id.", "video_job_not_found")
+    if (job.request_data or {}).get("motion_workshop"):
+        from light.motion_workshop_media import job_state
+
+        if job.session_id != ctx.session_id:
+            return ToolResult.failure("工坊作业不可用", "请在原工作草稿中获取作业状态。", "MOTION_WORKSHOP_JOB")
+        if args.action == "cancel" and job_state(job) == "outcome_unknown":
+            return ToolResult.failure("工坊作业受理未确认", "请先核对原任务。", "MOTION_WORKSHOP_UNKNOWN_OUTCOME")
     if args.action == "cancel" and job.status in _SEGMENT_TERMINAL:
         asset = await _job_asset(job)
         return ToolResult(

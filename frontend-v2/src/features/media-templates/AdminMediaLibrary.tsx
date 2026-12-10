@@ -132,6 +132,19 @@ function ReviewEvidence({ item }: { item: Review }) {
           )}
         </section>
       </div>
+      {!!item.workshop_samples?.length && (
+        <section className="border-hair grid gap-2 rounded-xl border p-3">
+          <h3 className="font-medium">{t("workshop.steps.samples")}</h3>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {item.workshop_samples.map((sample, index) => (
+              <div className="min-w-0" key={index}>
+                <Preview media={sample} />
+                {sample.name && <p className="text-n600 mt-1 break-words text-xs">{sample.name}</p>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {item.recipe && (
         <details className="mt-2 text-sm">
           <summary className="cursor-pointer">{t("recipe")}</summary>

@@ -1,0 +1,508 @@
+"""Creative-team drafting, verified media stages and submission for motion templates."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Annotated, Literal, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
+from sqlalchemy import select
+
+from assets.service import owned_ready_query
+from billing.creative_team import is_creative_team
+from core.identifier import ascending
+from core.oss import OssNotConfigured, get_oss
+from db.base import get_db_session
+from db.models.file_asset import FileAsset
+from db.models.media_template import MediaTemplateEdition
+from db.models.motion_workshop import MotionWorkshop
+from db.models.session import Session
+from light.media_motion_spec import Direction, ImageNeeds, MotionSpec, SkeletonItem, SpeechWindow
+from light.mode import LightError
+from tool.tool import ToolContext
+from tool.video_jusuanhub import METASO_MODEL
+from video.minimax_h3 import _words, dialogue
+
+ENTRY = "motion_workshop"
+AssetId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
+Token = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+Title = Annotated[str, StringConstraints(min_length=1, max_length=120)]
+Ratio = Literal["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
+Stage = Literal["start_whitebox", "refresh", "review_whitebox", "draft_rules", "start_sample",
+                "transcribe_sample", "review_sample", "cancel", "submit", "reopen"]
+TERMINAL = {"completed", "failed", "cancelled"}
+SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
+WHITEBOX_PROMPT = (
+    "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
+    "保留道具形状和街道结构。把人物全部换成无五官、无服装细节的纯白关节人偶，"
+    "道具和环境采用无纹理灰白材质。画面不出现任何文字、标题、标牌文字或字幕。"
+    "\n\n请补充原片的关键动作和时间点："
+)
+
+
+class WorkshopFields(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
+
+
+class CreateDraft(WorkshopFields):
+    title: Title
+
+
+class Rules(WorkshopFields):
+    action: str = Field(min_length=1, max_length=7000)
+    speech: list[SpeechWindow] = Field(default_factory=list, max_length=32)
+    skeleton: list[SkeletonItem] = Field(min_length=1, max_length=64)
+    core: str = Field(min_length=1, max_length=7000)
+    directions: list[Direction] = Field(default_factory=list, max_length=32)
+    scope: str = Field(default="general", max_length=32, pattern=r"^[a-z][a-z0-9_]*$")
+    industry_hints: dict[str, str] = Field(default_factory=dict, max_length=32)
+    needs: ImageNeeds = Field(default_factory=ImageNeeds)
+
+
+class Spoken(WorkshopFields):
+    speaker: Literal["hero"]
+    text: str = Field(min_length=1, max_length=500)
+
+
+class SamplePlan(WorkshopFields):
+    id: Token
+    idea: Title
+    prompt: str = Field(min_length=1, max_length=7000)
+    mapping: dict[str, str] = Field(min_length=1, max_length=64)
+    spoken_lines: list[Spoken] = Field(default_factory=list, max_length=32)
+    no_speech: bool = False
+    hero_image_id: AssetId | None = None
+    product_image_id: AssetId | None = None
+    resolution: Literal["480p", "768p", "1080p", "2k"] = "768p"
+
+    @model_validator(mode="after")
+    def valid_dialogue(self):
+        if bool(self.spoken_lines) == self.no_speech:
+            raise ValueError("填写逐句台词或声明无对白。")
+        if dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
+            raise ValueError("提示词的对白标签须与逐句台词相同。")
+        return self
+
+
+class EditDraft(WorkshopFields):
+    revision: int = Field(ge=1)
+    title: Title | None = None
+    source_asset_id: AssetId | None = None
+    whitebox_prompt: str | None = Field(default=None, max_length=12000)
+    start_sec: float | None = Field(default=None, ge=0, le=3600)
+    duration_sec: int | None = Field(default=None, ge=5, le=15)
+    aspect_ratio: Ratio | None = None
+    rules: Rules | None = None
+    sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
+    scene: Token | None = None
+    industries: list[Token] | None = Field(default=None, max_length=32)
+    tags: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]] | None = Field(
+        default=None, max_length=24,
+    )
+
+    @field_validator("sample_plans")
+    @classmethod
+    def distinct_samples(cls, plans):
+        if plans and (len({plan.id for plan in plans}) != len(plans)
+                      or len({plan.idea.casefold() for plan in plans}) != len(plans)):
+            raise ValueError("每条样片需要不同的标识和立意。")
+        return plans
+
+    @field_validator("tags")
+    @classmethod
+    def distinct_tags(cls, tags):
+        return list(dict.fromkeys(tags)) if tags is not None else None
+
+
+class DraftAction(WorkshopFields):
+    revision: int = Field(ge=1)
+    request_id: Token
+    action: Stage
+    sample_id: Token | None = None
+    approved: bool | None = None
+
+
+T = TypeVar("T", bound=BaseModel)
+
+
+def _parse(model: type[T], value) -> T:
+    try:
+        return model.model_validate(value)
+    except (ValidationError, ValueError) as exc:
+        # Pydantic renders rejected input by default; never echo private prompts.
+        errors = exc.errors(include_input=False, include_url=False) if isinstance(exc, ValidationError) else []
+        detail = errors[0]["msg"] if errors else "请检查输入。"
+        raise LightError("MOTION_WORKSHOP_INVALID", detail, 422) from None
+
+
+def _error(message: str, status=409) -> LightError:
+    return LightError("MOTION_WORKSHOP_STATE", message, status)
+
+
+async def _permit(db, workspace_id: str) -> None:
+    if not await is_creative_team(db, workspace_id):
+        raise LightError("MOTION_WORKSHOP_FORBIDDEN", "模板工坊仅供创意团队工作区使用。", 403)
+
+
+async def _owned(db, user_id: str, workspace_id: str, draft_id: str, *, lock=False) -> MotionWorkshop:
+    await _permit(db, workspace_id)
+    stmt = select(MotionWorkshop).where(MotionWorkshop.id == draft_id, MotionWorkshop.owner_id == user_id,
+                                       MotionWorkshop.workspace_id == workspace_id)
+    row = await db.scalar(stmt.with_for_update() if lock else stmt)
+    if row is None:
+        raise _error("找不到这个工坊草稿。", 404)
+    return row
+
+
+async def _edition_status(db, row) -> str:
+    if not row.edition_id or row.data.get("reopened"):
+        return "draft"
+    edition = await db.get(MediaTemplateEdition, row.edition_id)
+    return edition.status if edition else "draft"
+
+
+async def _assets(db, row, requested: dict[str, str], *, lock=False) -> dict:
+    if not requested:
+        return {}
+    statement = owned_ready_query(row.owner_id, row.workspace_id).where(FileAsset.id.in_(requested))
+    assets = await db.scalars(statement.with_for_update() if lock else statement)
+    found = {asset.id: asset for asset in assets}
+    if any(key not in found or not found[key].mime.startswith(kind + "/") for key, kind in requested.items()):
+        raise _error("资料缺失或类型不符，请重新选择当前工作区的素材。", 422)
+    return found
+
+
+async def _show(db, row) -> dict:
+    data = row.data
+    whitebox = data.get("whitebox")
+    samples = data.get("samples", {})
+    source_id = data.get("source_asset_id")
+    ids = {record["asset_id"] for record in [whitebox or {}, *samples.values()] if record.get("asset_id")}
+    if source_id:
+        ids.add(source_id)
+    signed = {}
+    if ids:
+        try:
+            oss = get_oss()
+        except OssNotConfigured:
+            oss = None
+        if oss:
+            assets = await db.scalars(owned_ready_query(row.owner_id, row.workspace_id).where(FileAsset.id.in_(ids)))
+            signed = {asset.id: oss.presign_get(asset.oss_key) for asset in assets}
+
+    def preview(record):
+        return {**record, "media_url": signed.get(record.get("asset_id"))}
+
+    return {
+        **{key: value for key, value in data.items() if key not in {"active", "last_request", "reopened", "samples", "whitebox"}},
+        "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
+        "status": await _edition_status(db, row), "edition_id": row.edition_id,
+        "source_media_url": signed.get(source_id), "updated_at": row.updated_at.isoformat(),
+        "whitebox": preview(whitebox) if whitebox else None,
+        "samples": [{"sample_id": key, **preview(record)} for key, record in samples.items()],
+        "active": ({key: data["active"][key] for key in ("action", "request_id", "sample_id", "job_id", "status")
+                    if key in data["active"]}
+                   if data.get("active") else None),
+    }
+
+
+async def list_drafts(user_id: str, workspace_id: str) -> list[dict]:
+    async with get_db_session() as db:
+        await _permit(db, workspace_id)
+        rows = await db.scalars(select(MotionWorkshop).where(
+            MotionWorkshop.owner_id == user_id, MotionWorkshop.workspace_id == workspace_id,
+        ).order_by(MotionWorkshop.updated_at.desc()).limit(50))
+        return [{"id": row.id, "title": row.title, "revision": row.revision, "session_id": row.session_id,
+                 "status": await _edition_status(db, row), "updated_at": row.updated_at.isoformat()} for row in rows]
+
+
+async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
+    from session.session import create_session
+
+    async with get_db_session() as db:
+        await _permit(db, workspace_id)
+    draft_id = ascending("motion-ws")
+
+    async def bind(db, session):
+        await _permit(db, workspace_id)
+        stamp = datetime.now(timezone.utc)
+        db.add(MotionWorkshop(id=draft_id, workspace_id=workspace_id, owner_id=user_id, session_id=session.id,
+                              title=body.title, revision=1, created_at=stamp, updated_at=stamp,
+                              data={"start_sec": 0, "duration_sec": 15, "aspect_ratio": "16:9", "whitebox_prompt": WHITEBOX_PROMPT,
+                                    "sample_plans": [], "samples": {}, "tags": [], "industries": []}))
+
+    await create_session(user_id=user_id, workspace_id=workspace_id, title=body.title,
+                         visibility="private", light_entry=ENTRY, on_created=bind)
+    return await get(user_id, workspace_id, draft_id)
+
+
+async def get(user_id, workspace_id, draft_id) -> dict:
+    async with get_db_session() as db:
+        return await _show(db, await _owned(db, user_id, workspace_id, draft_id))
+
+
+def _save(row, data):
+    if row.data != data:
+        row.data = data
+        row.revision += 1
+        row.updated_at = datetime.now(timezone.utc)
+
+
+def _check_revision(row, revision):
+    if row.revision != revision:
+        raise LightError("MOTION_WORKSHOP_CHANGED", "草稿已更新，请刷新后继续。", 409)
+
+
+def _plan(data, sample_id) -> SamplePlan:
+    match = next((record for record in data.get("sample_plans", []) if record["id"] == sample_id), None)
+    if match is None:
+        raise _error("请选择本草稿的一条样片。", 422)
+    return _parse(SamplePlan, match)
+
+
+def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) -> MotionSpec:
+    rules = _parse(Rules, data.get("rules"))
+    keys = keys or {"whitebox": "media-templates/motion/workshop/whitebox.mp4",
+                    "samples": {plan.id: f"media-templates/motion/workshop/sample-{plan.id}.mp4"
+                                for plan in plans}}
+    values = rules.model_dump(exclude={"action", "speech"}, mode="json")
+    return _parse(MotionSpec, {
+        **values,
+        "segments": [{"whitebox_key": keys["whitebox"], "duration_sec": data["duration_sec"],
+                      "aspect_ratio": data["aspect_ratio"], "action": rules.action,
+                      "speech": [row.model_dump() for row in rules.speech]}],
+        "samples": [{"output_key": keys["samples"][plan.id], "prompt": plan.prompt, "mapping": plan.mapping,
+                     "model": METASO_MODEL} for plan in plans],
+        **({"source": keys["source"]} if "source" in keys else {}),
+    })
+
+
+async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
+    async with get_db_session() as db:
+        row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
+        _check_revision(row, body.revision)
+        if await _edition_status(db, row) != "draft" or row.data.get("active"):
+            raise _error("请先完成或取消当前步骤，再修改草稿。")
+        changes = body.model_dump(mode="json", exclude_unset=True, exclude={"revision", "title"})
+        for key in changes.keys() - {"source_asset_id", "rules", "scene"}:
+            if changes[key] is None:
+                raise _error("请为所选字段提供有效值。", 422)
+        if changes.get("source_asset_id"):
+            await _assets(db, row, {changes["source_asset_id"]: "video"})
+        data = {**row.data, **changes}
+        changed = {key for key, value in changes.items() if value != row.data.get(key)}
+        if changed & SOURCE_FIELDS:
+            data.update(whitebox=None, rules=None, samples={})
+        elif "rules" in changed:
+            data["samples"] = {}
+        elif "sample_plans" in changed:
+            previous = {plan["id"]: plan for plan in row.data.get("sample_plans", [])}
+            keep = {plan["id"] for plan in data["sample_plans"] if plan == previous.get(plan["id"])}
+            data["samples"] = {key: value for key, value in data.get("samples", {}).items() if key in keep}
+        if body.title and row.title != body.title:
+            row.title = body.title
+            # A title participates in the edition snapshot too.
+            data.pop("last_request", None)
+            if row.data == data:
+                row.revision += 1
+                row.updated_at = datetime.now(timezone.utc)
+        _save(row, data)
+        return await _show(db, row)
+
+
+async def _ctx(db, row) -> ToolContext:
+    session = await db.get(Session, row.session_id)
+    if (session is None or session.is_deleted or session.user_id != row.owner_id
+            or session.workspace_id != row.workspace_id or session.light_entry != ENTRY):
+        raise _error("工坊工作会话已不可用。")
+    return ToolContext(session_id=session.id, user_id=session.user_id,
+                       workspace_id=session.workspace_id, project_id=session.project_id)
+
+
+def _selected(data, name, sample_id=None):
+    return (data.get("samples", {}).get(sample_id) if name == "start_sample" else data.get("whitebox")) or {}
+
+
+def _result(data, operation, result):
+    name, sample_id = operation["action"], operation.get("sample_id")
+    record = {**result, "approved": False}
+    previous = _selected(data, name, sample_id)
+    if record["status"] not in TERMINAL:
+        data["active"] = {**operation, "job_id": record.get("job_id"), "status": record["status"]}
+        if previous.get("asset_id"):
+            return
+    if record["status"] in {"failed", "cancelled"} and previous.get("asset_id"):
+        data["step_error"] = record.get("error") or "本次尝试未完成，已保留此前结果。"
+        return
+    if name == "start_whitebox":
+        data["whitebox"] = record
+        if record["status"] == "completed":
+            data.update(rules=None, samples={})
+    else:
+        data["samples"] = {**data.get("samples", {}), sample_id: record}
+
+
+def _finish(data, request_id):
+    data["active"] = None
+    data["last_request"] = request_id
+
+
+async def _run(db, row, operation, *, cancel=False) -> None:
+    from light import motion_workshop_media as media
+    from light.motion_render import MotionSpokenLine
+
+    data = dict(row.data)
+    ctx = await _ctx(db, row)
+    name, sample_id, key = operation["action"], operation.get("sample_id"), operation["key"]
+    if name in {"start_whitebox", "start_sample"}:
+        known = {"job_id": operation["job_id"]} if operation.get("job_id") else await media.existing(ctx, key)
+        if known:
+            result = await (media.cancel(ctx, known["job_id"]) if cancel else media.status(ctx, known["job_id"]))
+        elif cancel and operation.get("status") == "outcome_unknown":
+            return
+        elif cancel:
+            result = {"status": "cancelled"}
+        elif name == "start_whitebox":
+            result = await media.start_whitebox(ctx, data["source_asset_id"], data["whitebox_prompt"],
+                                                data["duration_sec"], data["aspect_ratio"], key,
+                                                start_sec=data["start_sec"])
+        else:
+            plan = _plan(data, sample_id)
+            result = await media.start_sample(ctx, data["whitebox"]["asset_id"], specification(data, [plan]),
+                                              plan.prompt, plan.mapping,
+                                              [MotionSpokenLine.model_validate(line.model_dump()) for line in plan.spoken_lines],
+                                              plan.hero_image_id, plan.product_image_id, key,
+                                              no_speech=plan.no_speech, resolution=plan.resolution)
+        if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
+            result = {**result, "facts": await media.inspect_whitebox(ctx, result["asset_id"],
+                                                                      data["duration_sec"], data["aspect_ratio"])}
+        _result(data, operation, result)
+        if result["status"] in TERMINAL:
+            _finish(data, operation["request_id"])
+    elif name == "draft_rules":
+        if not cancel:
+            suggested = await media.draft_rules(ctx, data["source_asset_id"], data["whitebox"]["asset_id"],
+                                               duration_sec=data["duration_sec"], source_start_sec=data["start_sec"])
+            if suggested.get("status") in {"queued", "in_progress"}:
+                return
+            data["rules"] = _parse(Rules, suggested).model_dump(mode="json")
+            data["samples"] = {}
+        _finish(data, operation["request_id"])
+    elif name == "transcribe_sample":
+        record = data["samples"][sample_id]
+        if not cancel:
+            transcript = await media.transcribe(ctx, record["asset_id"])
+            if transcript.get("status") in {"queued", "submitting", "in_progress"}:
+                return
+            expected = " ".join(line.text for line in _plan(data, sample_id).spoken_lines)
+            text = transcript.get("text") or ""
+            data["samples"] = {**data["samples"], sample_id: {
+                **record, "transcript": text, "dialogue_matches": transcript.get("status") == "completed"
+                and _words(expected) == _words(text), "approved": False,
+                **({"transcription_error": "样片转写未完成。"} if transcript.get("status") != "completed" else {}),
+            }}
+        _finish(data, operation["request_id"])
+    _save(row, data)
+
+
+def _physical_ok(facts) -> bool:
+    return bool(facts.get("duration_matches") and facts.get("ratio_matches")
+                and facts.get("has_audio") is False and facts.get("has_subtitles") is False
+                and facts.get("has_text") is not True)
+
+
+def _prepare(row, data, body):
+    name, sample_id = body.action, body.sample_id
+    if name == "start_whitebox":
+        if not data.get("source_asset_id") or not data.get("whitebox_prompt"):
+            raise _error("先选择原片并填写转白模提示词。")
+    elif name == "draft_rules":
+        if not (data.get("whitebox") or {}).get("approved"):
+            raise _error("请先检查并确认白模。")
+    elif name == "start_sample":
+        if not (data.get("whitebox") or {}).get("approved") or not data.get("rules"):
+            raise _error("先确认白模并保存改编规则。")
+        plan = _plan(data, sample_id)
+        spec = specification(data, [plan])
+        if spec.needs.product_image == "required" and not plan.product_image_id:
+            raise _error("这条样片缺少模板要求的商品图。")
+    elif name == "transcribe_sample":
+        _plan(data, sample_id)
+        if not data.get("samples", {}).get(sample_id, {}).get("asset_id"):
+            raise _error("样片生成完成后才能转写。")
+    return {"action": name, "request_id": body.request_id, "sample_id": sample_id,
+            "key": f"motion-workshop:{row.id}:{row.revision}:{body.request_id}"}
+
+
+async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
+    # Reserve an operation before contacting a provider. A crash between its
+    # receipt and the draft write can resume the same persisted idempotency key.
+    async with get_db_session() as db:
+        row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
+        data = dict(row.data)
+        current = data.get("active") or {}
+        if body.request_id in {data.get("last_request"), current.get("request_id")}:
+            return await _show(db, row)
+        _check_revision(row, body.revision)
+        name = body.action
+        status = await _edition_status(db, row)
+        if name == "reopen":
+            if status not in {"rejected", "withdrawn"}:
+                raise _error("驳回或下架后才可继续修改。")
+            data["reopened"] = True
+            _finish(data, body.request_id)
+        elif status != "draft":
+            raise _error("当前版本已经提交审核。")
+        elif name in {"refresh", "cancel"}:
+            if not current:
+                return await _show(db, row)
+        elif current:
+            raise _error("请先完成或取消当前步骤。")
+        elif name == "review_whitebox":
+            record = data.get("whitebox") or {}
+            if not record.get("asset_id") or body.approved is None:
+                raise _error("请先等待白模并确认人工检查结果。")
+            if body.approved and not _physical_ok(record.get("facts") or {}):
+                raise _error("白模未通过时长、画幅、静音或文字检查，请重做。")
+            data["whitebox"] = {**record, "approved": body.approved}
+            if not body.approved:
+                data.update(rules=None, samples={})
+            _finish(data, body.request_id)
+        elif name == "review_sample":
+            record = data.get("samples", {}).get(body.sample_id) or {}
+            if not record.get("asset_id") or body.approved is None:
+                raise _error("请先等待样片并确认人工检查结果。")
+            if body.approved and record.get("dialogue_matches") is not True:
+                raise _error("样片转写和已给台词需一致，才可标记合格。")
+            data["samples"] = {**data["samples"], body.sample_id: {**record, "approved": body.approved}}
+            _finish(data, body.request_id)
+        elif name == "submit":
+            from light.motion_workshop_publish import submit
+
+            row.edition_id = await submit(db, row, data)
+            data.pop("reopened", None)
+            _finish(data, body.request_id)
+        else:
+            data.pop("step_error", None)
+            data["active"] = current = _prepare(row, data, body)
+        _save(row, data)
+        if not current:
+            return await _show(db, row)
+
+    async with get_db_session() as db:
+        row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
+        if row.data.get("active") == current:
+            try:
+                await _run(db, row, current, cancel=body.action == "cancel")
+            except LightError as exc:
+                data = dict(row.data)
+                if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME":
+                    _result(data, current, {"status": "outcome_unknown", "error": str(exc)})
+                    _save(row, data)
+                elif (current["action"] in {"start_whitebox", "start_sample"} and not current.get("job_id")
+                      and current.get("status") != "outcome_unknown"):
+                    _result(data, current, {"status": "failed", "error": str(exc)})
+                    _finish(data, current["request_id"])
+                    _save(row, data)
+                else:
+                    raise
+        return await _show(db, row)

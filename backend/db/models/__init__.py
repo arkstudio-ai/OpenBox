@@ -99,3 +99,4 @@ from db.models.media_template import (
     MediaTemplate, MediaTemplateAdminTrial, MediaTemplateEdition, MediaTemplateImport, MediaTemplateReview,
     MediaTemplateSubmission, MediaTemplateTrial,
 )
+from db.models.motion_workshop import MotionWorkshop

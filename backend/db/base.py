@@ -733,6 +733,7 @@ _READINESS_SCHEMA: dict[str, frozenset[str]] = {
         "created_at", "updated_at", "expires_at", "detached",
     }),
     "media_templates": frozenset({"id", "owner_id", "workspace_id", "entry_id"}),
+    "motion_workshops": frozenset({"id", "owner_id", "workspace_id", "session_id", "revision", "data", "edition_id"}),
     "media_template_editions": frozenset({
         "id", "template_id", "source_asset_id", "status", "scene", "industries", "motion_spec", "tags",
     }),

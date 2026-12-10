@@ -380,7 +380,8 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
         return False
     from light.remake_case import owns_job
     from light.shot_editor import is_edit_job
-    if owns_job(job) or is_edit_job(job):
+    from light.motion_workshop_media import owns_key as workshop_key
+    if owns_job(job) or is_edit_job(job) or workshop_key(session_id, getattr(job, "idempotency_key", None)):
         # The production page owns these receipts and waits for explicit assembly.
         return False
     try:

@@ -49,6 +49,7 @@ export interface Template extends Media {
 export interface Review extends Template {
   owner_id?: string
   original?: Media
+  workshop_samples?: Media[]
   input?: Record<string, unknown> | null
   materials?: (Media | null)[]
   trial_result?: Media | null

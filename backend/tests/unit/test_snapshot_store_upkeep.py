@@ -148,3 +148,45 @@ async def test_pruning_runs_at_most_once_a_day_and_spares_recent_snapshots(proje
         _age(path, (snapshot.REVERT_WINDOW_DAYS - 1) * DAY if recent[2:] in str(path) else 10 * DAY)
     assert await snapshot.track("s1", project.sandbox)
     assert not _has_object(project.gitdir, old) and _has_object(project.gitdir, recent)
+
+
+@pytest.mark.parametrize("packed", [False, True], ids=["loose", "packed"])
+async def test_a_snapshot_of_an_idle_project_survives_the_next_days_prune(project, packed):
+    """An unchanged project reuses its tree without rewriting the object file (review 8, E1).
+
+    After an idle week the reused tree still carried its old time, so the prune
+    the day after removed the snapshot taken when the user came back: its revert
+    failed and its diff came back empty. A packed tree (a gc run in the store)
+    has no loose file to refresh, and the prune leaves packs alone.
+    """
+    app = project.dir / "src" / "app.py"
+    app.parent.mkdir()
+    app.write_text("print('v1')\n")
+    (project.dir / "README").write_text("hello\n")
+    # Last edited eleven days ago, and snapshotted then: no file is newer than the index.
+    for path in project.dir.rglob("*"):
+        _age(path, 11 * DAY)
+    first = await snapshot.track("s1", project.sandbox)
+    if packed:
+        subprocess.run(["git", f"--git-dir={project.gitdir}", "repack", "-a", "-d", "-q"], check=True)
+        assert not (project.gitdir / "objects" / first[:2] / first[2:]).exists()
+    # Idle for ten days: the store, its objects and its prune marker age with it.
+    for path in project.gitdir.rglob("*"):
+        _age(path, 10 * DAY)
+
+    # Back again: the step starts with a snapshot (it prunes, then reuses the tree) and ends with one.
+    before = await snapshot.track("s1", project.sandbox)
+    assert before == first
+    app.write_text("print('v2')\n")
+    after = await snapshot.track("s1", project.sandbox)
+
+    # The next day's first snapshot prunes again.
+    marker = project.gitdir / "openbox-pruned"
+    _age(marker, DAY + 3600)
+    assert await snapshot.track("s1", project.sandbox) == after
+    assert marker.stat().st_mtime > time.time() - 60
+
+    assert _has_object(project.gitdir, before)
+    assert [change.path for change in await snapshot.diff(before, after, project.sandbox)] == ["src/app.py"]
+    assert await snapshot.restore(before, "s1", project.sandbox)
+    assert app.read_text() == "print('v1')\n"

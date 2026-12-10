@@ -82,7 +82,7 @@ _cache_store = configured_store(executor_identity(execution_user()) if execution
 
 # --- 启动时间记录 ---
 START_TIME = time.time()
-ACTION_SERVER_VERSION = "2026.12.10-bounded-installs-mcp-deadline"
+ACTION_SERVER_VERSION = "2026.12.10-serial-skill-installs-fixed-mcp-deadline"
 CATALOGUE_PROTOCOL_VERSION = 1
 _ACTION_SERVER_BOOT_ID = hashlib.sha256(
     f"{platform.node()}:{START_TIME:.9f}".encode("utf-8")
@@ -1842,6 +1842,31 @@ _SKILL_CLONE_TIMEOUT = 60
 _SKILL_INSTALL_SCRIPT_TIMEOUT = 120
 _SKILL_UNRAR_TIMEOUT = 30
 
+#: One lock per skill directory name. Both install routes hold it from the
+#: clone or extraction through the swap, install.sh and the read-back, so a
+#: retry or a double click waits for the install already running instead of
+#: replacing the directory it is still writing or setting up. /skills/create
+#: and uninstall hold it too: neither publishes under, nor deletes, a name an
+#: install is still working on.
+_skill_install_locks: dict[str, asyncio.Lock] = {}
+
+
+def _skill_install_lock(skill_name: str) -> asyncio.Lock:
+    return _skill_install_locks.setdefault(skill_name, asyncio.Lock())
+
+
+def _skill_staging(skill_name: str) -> Path:
+    """A new staging directory beside the skill's install directory.
+
+    The caller holds the skill's install lock, so an older staging directory of
+    this name was left by an Action Server that stopped mid-install, and goes.
+    """
+    leftover = _re.compile(rf"\.{_re.escape(skill_name)}\.[0-9a-f]{{12}}\.incoming")
+    for entry in SKILLS_DIR.iterdir():
+        if leftover.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+    return SKILLS_DIR / f".{skill_name}.{secrets.token_hex(6)}.incoming"
+
 
 async def _run_skill_install_script(target: Path) -> str:
     """Run a skill's install.sh, returning its combined output.
@@ -2580,15 +2605,21 @@ async def create_skill(req: CreateSkillRequest):
         raise HTTPException(status_code=400, detail="Skill package is too large")
 
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    async with _skill_install_lock(skill_name):
+        return _publish_created_skill(skill_name, req.skill_md, validated_files)
+
+
+def _publish_created_skill(skill_name: str, skill_md: str, files: list[tuple[PurePosixPath, str]]) -> dict:
+    """Publish a validated package as a new skill; the caller holds the skill's install lock."""
     target = SKILLS_DIR / skill_name
     if target.exists() or target.is_symlink():
         raise HTTPException(status_code=409, detail=f"Skill '{skill_name}' already exists")
 
-    staging = SKILLS_DIR / f".{skill_name}.{secrets.token_hex(6)}.incoming"
+    staging = _skill_staging(skill_name)
     try:
         staging.mkdir(mode=0o700)
-        (staging / "SKILL.md").write_text(req.skill_md, encoding="utf-8")
-        for relative, content in validated_files:
+        (staging / "SKILL.md").write_text(skill_md, encoding="utf-8")
+        for relative, content in files:
             destination = staging.joinpath(*relative.parts)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(content, encoding="utf-8")
@@ -2670,12 +2701,51 @@ async def export_skill_archive(name: str):
     }
 
 
+async def _clone_skill(url: str, skill_name: str, target: Path) -> None:
+    """Clone ``url`` and swap it in as ``target``; the caller holds the skill's install lock.
+
+    The clone goes to a staging directory and replaces the installed copy only
+    once it is whole. Removing the old copy up front meant a failed clone left
+    the user with neither the new skill nor the one they already had.
+    """
+    staging = _skill_staging(skill_name)
+    try:
+        returncode, _, stderr = await _run_bounded(
+            [
+                "git",
+                # ext:: hands the URL to a shell; no skill install needs it.
+                "-c", "protocol.ext.allow=never",
+                "-c", "protocol.file.allow=never",
+                "clone", "--depth=1", "--", url, str(staging),
+            ],
+            timeout=_SKILL_CLONE_TIMEOUT,
+        )
+        if returncode != 0:
+            raise HTTPException(
+                status_code=400,
+                detail=f"git clone failed: {stderr.strip()}",
+            )
+        # Remove .git directory to save space
+        git_dir = staging / ".git"
+        if git_dir.exists():
+            shutil.rmtree(git_dir)
+        if not _find_skill_mds(staging):
+            raise HTTPException(status_code=400, detail="No SKILL.md found after install")
+        _require_catalogue_names(staging, skill_name)
+        if target.exists():
+            shutil.rmtree(target)
+        staging.replace(target)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="git clone timed out")
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
 @app.post("/skills/install")
 async def install_skill(req: InstallSkillRequest):
     """Install a skill from URL (git clone) or from pasted content."""
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
-
-    install_log = ""
 
     if req.url:
         url = _validate_skill_url(req.url)
@@ -2688,51 +2758,6 @@ async def install_skill(req: InstallSkillRequest):
                 url_path = url_path[:-4]
             skill_name = url_path.split("/")[-1] or "unnamed-skill"
         skill_name = _safe_skill_name(skill_name)
-        target = SKILLS_DIR / skill_name
-        # Clone into a staging directory and swap it in only once it is whole.
-        # Removing the old copy up front meant a failed clone left the user with
-        # neither the new skill nor the one they already had.
-        staging = SKILLS_DIR / f".{skill_name}.incoming"
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        try:
-            returncode, _, stderr = await _run_bounded(
-                [
-                    "git",
-                    # ext:: hands the URL to a shell; no skill install needs it.
-                    "-c", "protocol.ext.allow=never",
-                    "-c", "protocol.file.allow=never",
-                    "clone", "--depth=1", "--", url, str(staging),
-                ],
-                timeout=_SKILL_CLONE_TIMEOUT,
-            )
-            if returncode != 0:
-                shutil.rmtree(staging, ignore_errors=True)
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"git clone failed: {stderr.strip()}",
-                )
-            # Remove .git directory to save space
-            git_dir = staging / ".git"
-            if git_dir.exists():
-                shutil.rmtree(git_dir)
-            if not _find_skill_mds(staging):
-                shutil.rmtree(staging, ignore_errors=True)
-                raise HTTPException(status_code=400, detail="No SKILL.md found after install")
-            _require_catalogue_names(staging, skill_name)
-            if target.exists():
-                shutil.rmtree(target)
-            staging.replace(target)
-        except asyncio.TimeoutError:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise HTTPException(status_code=504, detail="git clone timed out")
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
-        # A cloned skill pack gets the same dependency setup an uploaded archive
-        # does; running install.sh on only one of the two install routes made
-        # the same skill work as a zip and fail from git.
-        install_log = await _run_skill_install_script(target)
     elif req.content:
         meta = _parse_skill_frontmatter(req.content)
         skill_name = _safe_skill_name(req.name or meta.get("name") or "unnamed-skill")
@@ -2741,25 +2766,35 @@ async def install_skill(req: InstallSkillRequest):
                 status_code=400,
                 detail="A Skill name must be one line without '/' or '\\'",
             )
-        target = SKILLS_DIR / skill_name
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "SKILL.md").write_text(req.content, encoding="utf-8")
     else:
         raise HTTPException(status_code=400, detail="Provide either 'url' or 'content'")
 
-    # Create name-based symlinks so skill paths work from /workspace/
-    _ensure_skill_symlinks()
+    target = SKILLS_DIR / skill_name
+    install_log = ""
+    async with _skill_install_lock(skill_name):
+        if req.url:
+            await _clone_skill(url, skill_name, target)
+            # A cloned skill pack gets the same dependency setup an uploaded archive
+            # does; running install.sh on only one of the two install routes made
+            # the same skill work as a zip and fail from git.
+            install_log = await _run_skill_install_script(target)
+        else:
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "SKILL.md").write_text(req.content, encoding="utf-8")
 
-    # Read back and return the installed skill(s)
-    skill_mds = _find_skill_mds(target)
-    if not skill_mds:
-        raise HTTPException(status_code=400, detail="No SKILL.md found after install")
-    # Return the first skill found (most repos have one)
-    skill_md = skill_mds[0]
-    content = skill_md.read_text(encoding="utf-8", errors="replace")
-    meta = _parse_skill_frontmatter(content)
-    skill_data_dir = skill_md.parent
-    files = _skill_files(skill_data_dir)
+        # Create name-based symlinks so skill paths work from /workspace/
+        _ensure_skill_symlinks()
+
+        # Read back and return the installed skill(s)
+        skill_mds = _find_skill_mds(target)
+        if not skill_mds:
+            raise HTTPException(status_code=400, detail="No SKILL.md found after install")
+        # Return the first skill found (most repos have one)
+        skill_md = skill_mds[0]
+        content = skill_md.read_text(encoding="utf-8", errors="replace")
+        meta = _parse_skill_frontmatter(content)
+        skill_data_dir = skill_md.parent
+        files = _skill_files(skill_data_dir)
     return {
         "name": meta.get("name") or skill_name,
         "description": meta.get("description", ""),
@@ -2779,9 +2814,6 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
     Extracts the archive, validates it contains SKILL.md in a standard layout,
     and installs to /data/skills/{name}/.
     """
-    import zipfile
-    import tarfile
-
     SKILLS_DIR.mkdir(parents=True, exist_ok=True)
 
     filename = file.filename or "archive"
@@ -2813,11 +2845,16 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
     # Both the explicit name and the uploaded filename are caller-controlled and
     # end up joined onto SKILLS_DIR, where the existing copy is rmtree'd.
     skill_name = _safe_skill_name(skill_name)
+    async with _skill_install_lock(skill_name):
+        return await _install_skill_archive(skill_name, archive_type, content_bytes)
 
-    # Extract to temp dir first for validation
-    tmp_dir = Path(f"/tmp/skill_upload_{skill_name}_{os.getpid()}")
-    if tmp_dir.exists():
-        shutil.rmtree(tmp_dir)
+
+async def _install_skill_archive(skill_name: str, archive_type: str, content_bytes: bytes) -> dict:
+    """Unpack, check and install an uploaded archive; the caller holds the skill's install lock."""
+    import tarfile
+
+    # Extract to a temp dir of this upload first for validation
+    tmp_dir = Path(f"/tmp/skill_upload_{skill_name}_{secrets.token_hex(6)}")
     tmp_dir.mkdir(parents=True)
 
     try:
@@ -2886,9 +2923,7 @@ async def upload_skill_archive(file: UploadFile = File(...), name: str = Form(""
         # beside the target first so a failed move cannot leave the user with
         # the old skill deleted and nothing in its place.
         target = SKILLS_DIR / skill_name
-        staging = SKILLS_DIR / f".{skill_name}.incoming"
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+        staging = _skill_staging(skill_name)
         shutil.move(str(extract_root), str(staging))
         if target.exists():
             shutil.rmtree(target)
@@ -2950,18 +2985,20 @@ async def uninstall_skill(name: str):
 
     # Direct match by directory name in user skills. The name is joined onto
     # SKILLS_DIR and handed to rmtree, so it has to be checked first.
+    # An install of the same directory in flight finishes first.
     name = _safe_skill_name(name)
-    target = SKILLS_DIR / name
-    if target.exists() and not target.is_symlink():
-        shutil.rmtree(target)
-        # Also remove any symlinks that pointed into this directory
-        _cleanup_broken_symlinks()
-        return {"ok": True, "message": f"Skill '{name}' uninstalled"}
+    async with _skill_install_lock(name):
+        target = SKILLS_DIR / name
+        if target.exists() and not target.is_symlink():
+            shutil.rmtree(target)
+            # Also remove any symlinks that pointed into this directory
+            _cleanup_broken_symlinks()
+            return {"ok": True, "message": f"Skill '{name}' uninstalled"}
 
-    # If it's a symlink (alias), remove the symlink
-    if target.is_symlink():
-        target.unlink()
-        return {"ok": True, "message": f"Skill alias '{name}' removed"}
+        # If it's a symlink (alias), remove the symlink
+        if target.is_symlink():
+            target.unlink()
+            return {"ok": True, "message": f"Skill alias '{name}' removed"}
 
     # Search by skill name (from frontmatter) in user skills only
     user_skills = _scan_skills_in_dir(SKILLS_DIR, source="container")
@@ -2969,11 +3006,12 @@ async def uninstall_skill(name: str):
         if skill["name"] == name:
             install_dir = skill.get("install_dir")
             if install_dir:
-                t = SKILLS_DIR / install_dir
-                if t.exists():
-                    shutil.rmtree(t)
-                    _cleanup_broken_symlinks()
-                    return {"ok": True, "message": f"Skill '{name}' uninstalled"}
+                async with _skill_install_lock(install_dir):
+                    t = SKILLS_DIR / install_dir
+                    if t.exists():
+                        shutil.rmtree(t)
+                        _cleanup_broken_symlinks()
+                        return {"ok": True, "message": f"Skill '{name}' uninstalled"}
     raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
 
 
@@ -3242,6 +3280,22 @@ def _mcp_attr(obj, *names, default=None):
     return default
 
 
+def _sole_exception(error: BaseException) -> BaseException:
+    """The exception an exception group holds when it holds just one, else ``error``.
+
+    The MCP SDK runs stdio and SSE sessions in anyio task groups, which raise
+    whatever ends a session inside an exception group; read as it was, a
+    timed-out initialize() said "unhandled errors in a TaskGroup (1
+    sub-exception)". A group is known by its ``exceptions``: the desktops run
+    Python 3.10, which has no built-in ExceptionGroup (anyio uses a backport).
+    """
+    while True:
+        inner = getattr(error, "exceptions", None)
+        if not (isinstance(inner, tuple) and len(inner) == 1 and isinstance(inner[0], BaseException)):
+            return error
+        error = inner[0]
+
+
 class ContainerMcpManager:
     """Manages MCP servers reachable from the container.
 
@@ -3266,13 +3320,15 @@ class ContainerMcpManager:
     stateless httpx and has no task-group constraint.
     """
 
-    #: Seconds allowed for initialize() before a server is declared unreachable.
-    #: A stdio server that never speaks used to hang the request forever.
+    #: Seconds allowed for initialize() before a server is declared unreachable,
+    #: unless its config sets ``timeout``. A stdio server that never speaks used
+    #: to hang the request forever.
     DEFAULT_TIMEOUT = 60
-    #: Ceiling for one tool call, session setup included. The backend gives the
-    #: call MCP_CALL_TIMEOUT_SECONDS (180 s, sandbox/client.py); ending first
-    #: here lets the caller read which server was too slow.
-    CALL_DEADLINE_CEILING = 150
+    #: Seconds allowed for one tool call, session setup included, whatever the
+    #: server's ``timeout``. The backend gives the call MCP_CALL_TIMEOUT_SECONDS
+    #: (180 s, sandbox/client.py); ending first here lets the caller read which
+    #: server was too slow.
+    CALL_DEADLINE = 150
 
     def __init__(self):
         self._servers: dict[str, dict] = {}  # name -> {"status", "error"}
@@ -3434,6 +3490,23 @@ class ContainerMcpManager:
 
     @asynccontextmanager
     async def _session(self, name: str):
+        """Open a session to ``name`` for the duration of the block.
+
+        What ends the session reaches the caller as itself, not inside the
+        exception group the SDK's task groups put it in, so a timed-out
+        initialize() still reads as a timeout.
+        """
+        try:
+            async with self._open_session(name) as session:
+                yield session
+        except BaseException as error:
+            sole = _sole_exception(error)
+            if sole is error:
+                raise
+            raise sole from None
+
+    @asynccontextmanager
+    async def _open_session(self, name: str):
         """Open a session to ``name`` using whichever transport it needs.
 
         Remote servers try raw streamable HTTP first and fall back to SSE. The
@@ -3597,13 +3670,13 @@ class ContainerMcpManager:
     async def call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
         """Call a tool on a connected MCP server.
 
-        Session setup is held to the server's timeout by ``_session``; the call
-        gets what remains of twice that. Without a bound, a server that never
-        answered kept its session (a stdio child) open after the backend gave up.
+        The call, session setup included, ends at CALL_DEADLINE; within it,
+        ``_session`` holds initialize() to the server's timeout. Without a
+        bound, a server that never answered kept its session (a stdio child)
+        open after the backend gave up.
         """
         self._require_connected(server_name)
-        deadline = min(2 * self._timeout(self._server_config(server_name)), self.CALL_DEADLINE_CEILING)
-        return await asyncio.wait_for(self._call_tool(server_name, tool_name, arguments), timeout=deadline)
+        return await asyncio.wait_for(self._call_tool(server_name, tool_name, arguments), timeout=self.CALL_DEADLINE)
 
     async def _call_tool(self, server_name: str, tool_name: str, arguments: dict) -> dict:
         async with self._session(server_name) as session:
@@ -3930,7 +4003,7 @@ async def call_mcp_tool(server_name: str, tool_name: str, req: CallMcpToolReques
         if isinstance(e, (asyncio.TimeoutError, _httpx.TimeoutException)):
             text = (
                 f"MCP tool '{tool_name}' on server '{server_name}' timed out. "
-                f"The server did not answer within its configured timeout. "
+                f"The server did not answer in time. "
                 f"Try a narrower request, or a tool that returns less."
             )
         elif isinstance(e, _httpx.HTTPError):

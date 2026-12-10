@@ -193,14 +193,31 @@ def _prune_script(store: Store) -> str:
     The default store writes trees without refs, so nothing else ever removes
     them. ``git prune`` keeps what refs (revert points), the index (the
     project as last snapshotted) and objects newer than the window reach, and
-    removes the rest once it is older than the window. The marker is touched
-    first, so a prune cut off by its time limit is not retried until tomorrow.
+    removes the rest once it is older than the window. An object's age is its
+    file's time, which every snapshot refreshes for its tree
+    (``_freshen_script``). The marker is touched first, so a prune cut off by
+    its time limit is not retried until tomorrow.
     """
     marker = shlex.quote(store.gitdir + "/openbox-pruned")
     prune = shlex.join(["git", f"--git-dir={store.gitdir}", "prune", f"--expire={REVERT_WINDOW_DAYS}.days.ago"])
     return (f'if [ -z "$(find {marker} -mmin -1440 2>/dev/null)" ]; then touch {marker}; '
             f"if command -v timeout >/dev/null 2>&1; then timeout {_PRUNE_SECONDS} {prune}; else {prune}; fi "
             f">/dev/null 2>&1; fi")
+
+
+def _freshen_script(store: Store) -> str:
+    """Shell that marks the tree in ``$tree`` as written now, then prints it.
+
+    write-tree takes an unchanged project's tree from the index without
+    writing its object again, so after an idle week the snapshot taken on the
+    user's return looked older than the window, and the next day's prune
+    removed it. Touching the root tree is enough: the prune keeps whatever a
+    recent object reaches. A packed tree has no loose file to touch, and the
+    prune never removes packed objects. A tree whose file cannot be touched is
+    still a snapshot.
+    """
+    objects = shlex.quote(store.gitdir + "/objects")
+    return f'{{ touch -c {objects}/"${{tree%"${{tree#??}}"}}/${{tree#??}}" 2>/dev/null; printf "%s\\n" "$tree"; }}'
 
 
 @dataclass
@@ -250,7 +267,8 @@ async def _write_tree_locked(sandbox, store: Store) -> str | None:
     if getattr(sandbox, "bounded_snapshots", False):
         script = upkeep + managed_snapshot_command(store.gitdir, store.workdir)
     else:
-        script = f"{upkeep}{_prune_script(store)}; {store.git('add', '-A')} && {store.git('write-tree')}"
+        script = (f"{upkeep}{_prune_script(store)}; {store.git('add', '-A')} && "
+                  f"tree=$({store.git('write-tree')}) && {_freshen_script(store)}")
     result = await _run(sandbox, store, script)
     if result.exit_code != 0:
         log.warning(f"Snapshot staging/write-tree failed: {result.stderr}")

@@ -498,6 +498,121 @@ async def test_a_clone_past_its_timeout_is_killed_with_its_children(server, tmp_
     assert not list(server["_test_skills_dir"].iterdir())
 
 
+def _stub_slow_clone(tmp_path, monkeypatch, log: Path, version: str) -> None:
+    """A clone that takes 0.5 s and brings an install.sh taking 0.5 s; both note themselves in ``log``."""
+    _stub_git(tmp_path, monkeypatch, (
+        f"echo clone >> {log}\n"
+        'if [ -e "$dest" ]; then echo "fatal: destination path already exists" >&2; exit 128; fi\n'
+        'mkdir -p "$dest/.git" && sleep 0.5\n'
+        "printf -- '---\\nname: dup\\ndescription: d\\n---\\nbody\\n' > \"$dest/SKILL.md\" || exit 128\n"
+        f"echo {version} > \"$dest/version.txt\" || exit 128\n"
+        f"printf 'echo install >> {log}\\nsleep 0.5\\ncat version.txt\\n' > \"$dest/install.sh\"\n"
+    ))
+
+
+@pytest.mark.asyncio
+async def test_a_second_install_of_a_skill_waits_for_the_first(server, tmp_path, monkeypatch):
+    """Both clones used one staging directory, so a retry or a double click broke an install (review 8, E2)."""
+    import asyncio
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    request = server["InstallSkillRequest"](url="https://example.invalid/dup.git")
+
+    async def again():
+        await asyncio.sleep(0.2)  # while the first clone runs
+        return await server["install_skill"](request)
+
+    first, second = await asyncio.wait_for(asyncio.gather(server["install_skill"](request), again()), timeout=20)
+
+    assert first["name"] == second["name"] == "dup"
+    assert "cloned" in first["install_log"] and "cloned" in second["install_log"]
+    # The second clone started only after the first install.sh had finished.
+    assert log.read_text().split() == ["clone", "install", "clone", "install"]
+    assert [path.name for path in server["_test_skills_dir"].iterdir()] == ["dup"]
+
+
+@pytest.mark.asyncio
+async def test_an_upload_waits_for_a_git_install_of_the_same_skill(server, tmp_path, monkeypatch):
+    """The upload replaced the directory the clone was writing, and the clone failed (review 8, E2)."""
+    import asyncio
+
+    from fastapi import UploadFile
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    blob = _zip({"dup/SKILL.md": "---\nname: dup\ndescription: d\n---\nbody\n",
+                 "dup/version.txt": "uploaded\n",
+                 "dup/install.sh": f"echo install >> {log}\nsleep 0.5\ncat version.txt\n"})
+    skills = server["_test_skills_dir"]
+    stale = skills / ".dup.0123456789ab.incoming"  # left by an Action Server that died mid-install
+    stale.mkdir()
+
+    async def upload():
+        await asyncio.sleep(0.2)  # while the clone runs
+        return await server["upload_skill_archive"](
+            file=UploadFile(io.BytesIO(blob), filename="dup.zip"), name="dup")
+
+    cloned, uploaded = await asyncio.wait_for(asyncio.gather(
+        server["install_skill"](server["InstallSkillRequest"](url="https://example.invalid/dup.git")),
+        upload()), timeout=20)
+
+    assert "cloned" in cloned["install_log"] and "uploaded" in uploaded["install_log"]
+    assert log.read_text().split() == ["clone", "install", "install"]
+    assert (skills / "dup" / "version.txt").read_text() == "uploaded\n"
+    assert [path.name for path in skills.iterdir()] == ["dup"]
+
+
+async def _until_logged(log: Path, line: str) -> None:
+    import asyncio
+
+    for _ in range(500):
+        if log.exists() and line in log.read_text().split():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"{line!r} was never logged")
+
+
+@pytest.mark.asyncio
+async def test_an_uninstall_waits_for_the_install_of_the_same_skill(server, tmp_path, monkeypatch):
+    """The uninstall deleted the directory install.sh was running in, and the install failed."""
+    import asyncio
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    install = asyncio.create_task(
+        server["install_skill"](server["InstallSkillRequest"](url="https://example.invalid/dup.git")))
+    await _until_logged(log, "install")  # install.sh is running
+
+    removed = await asyncio.wait_for(server["uninstall_skill"]("dup"), timeout=20)
+    installed = await install
+
+    assert installed["name"] == "dup" and "cloned" in installed["install_log"]
+    assert removed["ok"]
+    assert not list(server["_test_skills_dir"].iterdir())
+
+
+@pytest.mark.asyncio
+async def test_a_create_waits_for_a_clone_of_the_same_skill(server, tmp_path, monkeypatch):
+    """The create published under the name a clone was about to replace, and the clone discarded it."""
+    import asyncio
+
+    log = tmp_path / "log"
+    _stub_slow_clone(tmp_path, monkeypatch, log, "cloned")
+    install = asyncio.create_task(
+        server["install_skill"](server["InstallSkillRequest"](url="https://example.invalid/dup.git")))
+    await _until_logged(log, "clone")  # the clone is running
+
+    with pytest.raises(HTTPException) as refused:
+        await asyncio.wait_for(server["create_skill"](
+            server["CreateSkillRequest"](name="dup", skill_md=_skill_md("dup"))), timeout=20)
+    installed = await install
+
+    assert refused.value.status_code == 409
+    assert "cloned" in installed["install_log"]
+    assert (server["_test_skills_dir"] / "dup" / "version.txt").read_text() == "cloned\n"
+
+
 def _running(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -528,7 +643,8 @@ async def test_a_tool_call_that_never_answers_ends_at_the_server_deadline(server
     from contextlib import asynccontextmanager
 
     manager = server["ContainerMcpManager"]()
-    manager.add_server("stuck", {"type": "remote", "url": "http://mcp.invalid", "timeout": 0.2})
+    manager.CALL_DEADLINE = 0.4
+    manager.add_server("stuck", {"type": "remote", "url": "http://mcp.invalid"})
     manager._servers["stuck"] = {"status": "connected", "error": None}
     closed = []
 
@@ -554,10 +670,73 @@ async def test_a_tool_call_that_never_answers_ends_at_the_server_deadline(server
     assert closed == ["stuck"]
 
 
+@pytest.mark.asyncio
+async def test_a_slow_tool_call_is_not_cut_off_by_the_servers_initialize_timeout(server):
+    """The call ended at twice the server's timeout, which bounds only initialize() (review 8, E3)."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    manager = server["ContainerMcpManager"]()
+    manager.add_server("slow", {"type": "stdio", "command": "slow-mcp", "timeout": 0.2})
+    manager._servers["slow"] = {"status": "connected", "error": None}
+
+    class Slow:
+        async def call_tool(self, name, arguments):
+            await asyncio.sleep(0.6)
+            return SimpleNamespace(content=[SimpleNamespace(text="done")], isError=False)
+
+    @asynccontextmanager
+    async def session(name):
+        yield Slow()
+
+    manager._session = session
+    server["mcp_manager"] = manager
+    result = await asyncio.wait_for(
+        server["call_mcp_tool"]("slow", "search", server["CallMcpToolRequest"]()), timeout=5)
+
+    assert result == {"content": [{"type": "text", "text": "done"}], "isError": False}
+
+
+@pytest.mark.asyncio
+async def test_an_initialize_timeout_reads_as_a_timeout(server):
+    """The SDK's task group wrapped it: "unhandled errors in a TaskGroup (1 sub-exception)"."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    import anyio
+
+    manager = server["ContainerMcpManager"]()
+    manager.add_server("mute", {"type": "stdio", "command": "mute-mcp", "timeout": 0.2})
+    manager._servers["mute"] = {"status": "connected", "error": None}
+
+    @asynccontextmanager
+    async def stdio_session(cfg):
+        # What the SDK's stdio session does: a reader task in a task group, and
+        # initialize() under the server's timeout. This server never answers it.
+        async with anyio.create_task_group() as group:
+            group.start_soon(anyio.sleep_forever)
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=manager._timeout(cfg))
+            yield None
+
+    manager._stdio_session = stdio_session
+    server["mcp_manager"] = manager
+    result = await asyncio.wait_for(
+        server["call_mcp_tool"]("mute", "search", server["CallMcpToolRequest"]()), timeout=5)
+
+    assert result["isError"]
+    assert result["content"][0]["text"].startswith("MCP tool 'search' on server 'mute' timed out.")
+
+    with pytest.raises(HTTPException):
+        await asyncio.wait_for(server["connect_mcp_server"]("mute"), timeout=5)
+    [listed] = manager.list_servers()
+    assert listed["error"] == "Timed out waiting for the MCP server to initialize"
+
+
 def test_the_desktop_call_deadline_ends_before_the_backend_budget(server):
     from sandbox.client import MCP_CALL_TIMEOUT_SECONDS
 
-    assert server["ContainerMcpManager"].CALL_DEADLINE_CEILING < MCP_CALL_TIMEOUT_SECONDS
+    assert server["ContainerMcpManager"].CALL_DEADLINE < MCP_CALL_TIMEOUT_SECONDS
 
 
 # --- MCP SDK field-name compatibility -----------------------------------------

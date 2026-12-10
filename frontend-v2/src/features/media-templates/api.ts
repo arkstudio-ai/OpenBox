@@ -29,6 +29,8 @@ export interface Template extends Media {
   version?: number
   entry_id: Entry
   scene?: string | null
+  scenes?: string[]
+  scene_labels?: string[]
   scene_label?: string
   mode?: "motion"
   scope?: string

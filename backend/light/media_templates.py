@@ -108,6 +108,16 @@ def _serves(industry):
     return or_(stored == "[]", stored.contains(f'"{industry}"', autoescape=True))
 
 
+def scenes_of(edition) -> list[str]:
+    """Every type an edition is filed under; rows from before multiple types carry only ``scene``."""
+    return list(edition.scenes or ([edition.scene] if edition.scene else []))
+
+
+def _typed(scene):
+    """Editions filed under ``scene``, as their first type or any other."""
+    return or_(Edition.scene == scene, cast(Edition.scenes, String).contains(f'"{scene}"', autoescape=True))
+
+
 def _edition():
     return select(Edition, Family).join(Family, Family.id == Edition.template_id)
 
@@ -346,7 +356,10 @@ def item(edition, family, *, private=False, motion=None):
     tax = taxonomy.taxonomy()
     result = {"id": edition.id, "example_id": edition.id, "family_id": family.id, "entry_id": family.entry_id,
               "title": edition.title, "version": edition.version, "scene": edition.scene,
-              "scene_label": tax.scene_label(family.entry_id, edition.scene),
+              "scenes": (filed := scenes_of(edition)),
+              "scene_labels": (labels := [tax.scene_label(family.entry_id, scene) for scene in filed]),
+              # One line for every client, including those that know a single type.
+              "scene_label": "、".join(labels),
               **_filed(edition.industries or []),
               "status": edition.status, "source": "creator", "created_at": edition.created_at.isoformat()}
     preview_key, preview_mime = edition.preview_key, edition.preview_mime
@@ -386,7 +399,7 @@ def builtin_card(template_id):
 async def motion_candidates(db, filters, *, scene=None, industry=None):
     query = _public_query().where(Family.entry_id == "video", Edition.motion_spec.is_not(None))
     if scene:
-        query = query.where(Edition.scene == scene)
+        query = query.where(_typed(scene))
     if industry:
         query = query.where(_serves(industry))
     candidates = []
@@ -412,7 +425,7 @@ async def catalog(entry_id, scene=None, industry=None, *, motion_filters: motion
             return [item(edition, family, motion=motion) for edition, family, motion in rows]
         query = _public_query().where(Family.entry_id == entry_id)
         if scene:
-            query = query.where(Edition.scene == scene)
+            query = query.where(_typed(scene))
         if industry:
             query = query.where(_serves(industry))
         editions = (await db.execute(query.order_by(Edition.created_at.desc()))).all()
@@ -563,20 +576,22 @@ async def _freeze_author_trial(db, family, edition, session_id):
     }}
 
 
-async def submit(user_id, workspace_id, edition_id, session_id, scene, industries=()):
+async def submit(user_id, workspace_id, edition_id, session_id, scene, industries=(), scenes=None):
     from core.oss import get_oss
     from notifications.inbox import add_inbox
 
+    chosen = list(scenes or ([scene] if scene else []))
     async with get_db_session() as db:
         edition, family = await owned(db, user_id, workspace_id, edition_id, lock=True)
         if edition.status == "pending":
             saved = await db.get(Submission, edition.id)
-            if (saved and saved.trial_session_id == session_id and edition.scene == scene
+            if (saved and saved.trial_session_id == session_id
+                    and scenes_of(edition) == taxonomy.taxonomy().typed_under(family.entry_id, chosen)
                     and edition.industries == taxonomy.taxonomy().filed_under(list(industries))):
                 return item(edition, family, private=True)
         await _require_current_draft(db, edition)
         known = await taxonomy.refresh(force=True)
-        if scene not in known.scene_ids(family.entry_id) or known.filed_under(list(industries)) is None:
+        if known.typed_under(family.entry_id, chosen) is None or known.filed_under(list(industries)) is None:
             raise bad_category()
         if session_id is not None:
             await _freeze_author_trial(db, family, edition, session_id)
@@ -592,11 +607,11 @@ async def submit(user_id, workspace_id, edition_id, session_id, scene, industrie
             raise LightError("MEDIA_TEMPLATE_PREVIEW", "样片保存失败，可以重试提交。", 503)
         await taxonomy.lock_edit(db)
         known = await taxonomy.for_write(db)
-        filed = known.filed_under(list(industries))
-        if scene not in known.scene_ids(family.entry_id) or filed is None:
+        filed, typed = known.filed_under(list(industries)), known.typed_under(family.entry_id, chosen)
+        if typed is None or filed is None:
             raise bad_category()
         edition.preview_key, edition.preview_mime = key, source.mime
-        edition.scene, edition.industries = scene, filed
+        edition.scene, edition.scenes, edition.industries = typed[0], typed, filed
         edition.status, edition.submitted_at = "pending", now()
         db.add(Submission(edition_id=edition.id, trial_session_id=session_id))
         reviewers = (await db.execute(select(User.id, User.default_workspace_id).where(
@@ -813,7 +828,7 @@ async def decide(edition_id, reviewer_id, workspace_id, decision, reason, admin_
         return item(edition, family, private=True)
 
 
-async def classify(edition_id, scene, industries):
+async def classify(edition_id, scene, industries, scenes=None):
     """A reviewer files a submitted template under another type or other industries."""
     async with get_db_session() as db:
         edition, family = await _review_edition(db, edition_id, lock=True)
@@ -822,9 +837,10 @@ async def classify(edition_id, scene, industries):
         await taxonomy.lock_edit(db)
         known = await taxonomy.for_write(db)
         filed = known.filed_under(list(industries))
-        if scene not in known.scene_ids(family.entry_id) or filed is None:
+        typed = known.typed_under(family.entry_id, list(scenes or ([scene] if scene else [])))
+        if typed is None or filed is None:
             raise bad_category()
-        edition.scene, edition.industries = scene, filed
+        edition.scene, edition.scenes, edition.industries = typed[0], typed, filed
         await taxonomy.refresh(force=True)
         return item(edition, family, private=True)
 
@@ -833,11 +849,11 @@ async def admin_list(entry_id, scene, status, query, limit, offset, industry=Non
     """Merge the shared index, with filtering and paging before detail loading."""
     await taxonomy.refresh()
     async with get_db_session() as db:
-        def filtered(stmt, entry, category, state, title, timestamp, serves=None):
+        def filtered(stmt, entry, category, state, title, timestamp, serves=None, typed=None):
             if entry_id:
                 stmt = stmt.where(entry == entry_id)
             if scene:
-                stmt = stmt.where(category == scene)
+                stmt = stmt.where(category == scene if typed is None else typed)
             if industry and serves is not None:
                 stmt = stmt.where(serves)
             if status:
@@ -848,7 +864,7 @@ async def admin_list(entry_id, scene, status, query, limit, offset, industry=Non
 
         from sqlalchemy import case, literal
         creator = filtered(_edition().where(Edition.status != "draft"), Family.entry_id, Edition.scene,
-                           Edition.status, Edition.title, Edition.created_at, _serves(industry))
+                           Edition.status, Edition.title, Edition.created_at, _serves(industry), _typed(scene))
         legacy_status = case((LightExample.status == "active", "listed"), else_="withdrawn")
         historical = filtered(select(LightExample, legacy_status)
                               .join(Import, Import.example_id == LightExample.id), LightExample.entry_id,

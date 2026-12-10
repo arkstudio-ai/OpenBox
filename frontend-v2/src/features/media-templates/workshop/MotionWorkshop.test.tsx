@@ -278,7 +278,16 @@ function fixture(
       }
       if (path === "/api/media-templates/categories") {
         return Response.json({
-          entries: [{ id: "video", label: "Video", scenes: [{ id: "story", label: "Story" }] }],
+          entries: [
+            {
+              id: "video",
+              label: "Video",
+              scenes: [
+                { id: "visit", label: "Visit" },
+                { id: "story", label: "Story" },
+              ],
+            },
+          ],
           industries: [
             { id: "food", label: "Food" },
             { id: "beauty", label: "Beauty" },
@@ -791,14 +800,15 @@ describe("Motion workshop", () => {
     }
 
     await press("Classify and submit")
-    fireEvent.change(screen.getByRole("combobox", { name: /^Type$/ }), { target: { value: "story" } })
+    fireEvent.click(screen.getByRole("button", { name: "Story" }))
+    fireEvent.click(screen.getByRole("button", { name: "Visit" }))
     fireEvent.click(screen.getByRole("button", { name: "Food" }))
     fireEvent.change(screen.getByLabelText(/Topic tags/), { target: { value: "night market, chase" } })
     await press("Save category and tags")
     await press("Submit for review")
     await waitFor(() => expect(actions.at(-1)?.action).toBe("submit"))
     expect(patches.at(-1)).toMatchObject({
-      scene: "story",
+      scenes: ["visit", "story"],
       industries: ["food"],
       tags: ["night market", "chase"],
     })

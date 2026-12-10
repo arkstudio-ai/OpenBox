@@ -32,6 +32,9 @@ IndustryId = Annotated[str, Field(min_length=1, max_length=32, pattern=taxonomy.
 Industries = Annotated[list[IndustryId], Field(default_factory=list, max_length=taxonomy.MAX_INDUSTRIES)]
 
 
+Scenes = Annotated[list[Annotated[str, Field(min_length=1, max_length=32)]] | None, Field(max_length=taxonomy.MAX_SCENES)]
+
+
 class CatalogQuery(MotionFilters):
     model_config = ConfigDict(extra="ignore")
 
@@ -48,14 +51,17 @@ class CatalogQuery(MotionFilters):
 class Submission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str | None = Field(default=None, min_length=1, max_length=64)
-    scene: str = Field(min_length=1, max_length=32)
+    scene: str | None = Field(default=None, min_length=1, max_length=32)
+    #: Every type it is filed under; older clients send the single ``scene``.
+    scenes: Scenes = None
     industries: Industries
     share_finished_preview: Literal[True]
 
 
 class Classification(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    scene: str = Field(min_length=1, max_length=32)
+    scene: str | None = Field(default=None, min_length=1, max_length=32)
+    scenes: Scenes = None
     industries: Industries
 
 
@@ -135,7 +141,7 @@ async def confirm(edition_id: str, body: Confirmation, user=Depends(get_current_
 
 @author.post("/{edition_id}/submit")
 async def submit(edition_id: str, body: Submission, user=Depends(get_current_user)):
-    return await checked(library.submit(*_scope(user), edition_id, body.session_id, body.scene, body.industries))
+    return await checked(library.submit(*_scope(user), edition_id, body.session_id, body.scene, body.industries, body.scenes))
 
 
 @author.post("/{edition_id}/reopen", status_code=201)
@@ -171,7 +177,7 @@ async def confirm_admin_trial(edition_id: str, body: Confirmation, user=Depends(
 
 @admin.put("/{edition_id}/classification")
 async def classify(edition_id: str, body: Classification):
-    return await checked(library.classify(edition_id, body.scene, body.industries))
+    return await checked(library.classify(edition_id, body.scene, body.industries, body.scenes))
 
 
 @admin.post("/{edition_id}/decision", dependencies=[Depends(get_workspace)])

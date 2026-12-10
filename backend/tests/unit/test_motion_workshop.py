@@ -54,6 +54,12 @@ async def setup(client, scenario, monkeypatch):
     return draft, session
 
 
+async def client_get(client, draft):
+    response = await client.get(f"{BASE}/{draft['id']}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 async def patch(client, draft, **changes):
     response = await client.patch(f"{BASE}/{draft['id']}", json={"revision": draft["revision"], **changes})
     assert response.status_code == 200, response.text
@@ -145,6 +151,10 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     # Any number of industries, as in the template library; picked order does not matter.
     draft = await patch(client, one_industry, industries=[known[2], known[0]])
     assert draft["rules"]["scope"] == "general" and draft["samples"] == one_industry["samples"]
+    assert draft["scene"] == "story" and draft["scenes"] == ["story"]
+    await act(client, await patch(client, draft, scenes=[]), "submit", expected=422)
+    draft = await patch(client, await client_get(client, draft), scenes=["story", "visit"])
+    assert draft["scene"] == "story" and draft["samples"] == one_industry["samples"]
     pending = await act(client, draft, "submit")
     assert pending["status"] == "pending"
     edition_id = pending["edition_id"]
@@ -152,6 +162,9 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
         edition = await db.get(MediaTemplateEdition, edition_id)
         assert edition.industries == [known[0], known[2]] and edition.tags == ["追逐"]
         assert edition.motion_spec["scope"] == "general"
+        # Filed in the taxonomy's order (story before visit), whatever order was picked.
+        assert edition.scenes == taxonomy.taxonomy().typed_under("video", ["story", "visit"])
+        assert edition.scene == edition.scenes[0]
         assert edition.motion_spec["handheld_shape"] == "long"
         pin = await media_templates.pin(db, edition, "video")
         assert len(pin["motion_spec"]["samples"]) == 2

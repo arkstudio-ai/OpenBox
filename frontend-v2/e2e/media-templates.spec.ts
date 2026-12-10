@@ -198,13 +198,14 @@ test("template catalogue and private guided publication", async ({ page }, info)
   await page.getByRole("button", { name: "提交审核" }).click()
   const submit = page.getByRole("dialog", { name: "提交审核" })
   await expect(submit.getByRole("button", { name: "提交审核" })).toBeDisabled()
-  await submit.getByRole("combobox", { name: "类型", exact: true }).selectOption("opening")
+  await submit.getByRole("button", { name: "开业宣传", exact: true }).click()
   await submit.getByRole("checkbox").check()
   await submit.getByRole("button", { name: "提交审核" }).click()
   await expect(page.getByText("待审核", { exact: true })).toBeVisible()
   expect(writes.find((item) => item.path.endsWith("/submit"))?.data).toEqual({
     session_id: "trial",
     scene: "opening",
+    scenes: ["opening"],
     industries: [],
     share_finished_preview: true,
   })
@@ -219,7 +220,7 @@ test("author submits an untested draft through the existing review dialog", asyn
   const dialog = page.getByRole("dialog", { name: "提交审核" })
   const submit = dialog.getByRole("button", { name: "提交审核" })
   await expect(dialog.getByText(/可以直接提交/)).toBeVisible()
-  await dialog.getByRole("combobox", { name: "类型", exact: true }).selectOption("opening")
+  await dialog.getByRole("button", { name: "开业宣传", exact: true }).click()
   await expect(submit).toBeDisabled()
   await dialog.getByRole("checkbox").check()
   await submit.click()
@@ -227,7 +228,7 @@ test("author submits an untested draft through the existing review dialog", asyn
   expect(writes).toEqual([
     {
       path: "/api/media-templates/mt_sample/submit",
-      data: { scene: "opening", industries: [], share_finished_preview: true },
+      data: { scene: "opening", scenes: ["opening"], industries: [], share_finished_preview: true },
     },
   ])
   expect(errors).toEqual([])

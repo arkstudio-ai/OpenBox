@@ -1344,6 +1344,18 @@ async def test_templates_are_filed_under_industries(scenario):
     assert moved.json()["scene"] == "holiday" and moved.json()["industry_labels"] == ["美业"]
     assert food["id"] not in await queue("&industry=food")
     assert food["id"] in await queue("&industry=beauty&scene=holiday")
+    assert moved.json()["scenes"] == ["holiday"] and moved.json()["scene_label"] == "节日活动"
+
+    # Several types: stored in the taxonomy's order, found under each, and the first stays ``scene``.
+    several = {"scenes": ["opening", "new_item"], "industries": ["beauty"]}
+    assert (await client.put(url, json={**several, "scenes": ["opening", "menu_red"]}, headers=admin)).status_code == 422
+    assert (await client.put(url, json={"scenes": [], "industries": []}, headers=admin)).status_code == 422
+    typed = await client.put(url, json=several, headers=admin)
+    assert typed.status_code == 200, typed.text
+    assert typed.json()["scenes"] == ["new_item", "opening"] and typed.json()["scene"] == "new_item"
+    assert typed.json()["scene_label"] == "新品上市、开业"
+    assert food["id"] in await queue("&scene=opening") and food["id"] in await queue("&scene=new_item")
+    assert food["id"] not in await queue("&scene=holiday")
 
     async with get_db_session() as db:
         for row in (food, both, everything):

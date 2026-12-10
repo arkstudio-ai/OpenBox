@@ -44,6 +44,8 @@ class MediaTemplateEdition(Base):
     status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
     #: The type within the entry (light/taxonomy.json ``entries[].scenes``).
     scene: Mapped[str | None] = mapped_column(String(32))
+    #: Every type it is filed under, ``scene`` first; empty means only ``scene``.
+    scenes: Mapped[list] = mapped_column(JSONType, nullable=False, default=list, server_default=text("'[]'"))
     #: The industries it is filed under (``industries[].id``); empty means every industry.
     industries: Mapped[list] = mapped_column(JSONType, nullable=False, default=list, server_default=text("'[]'"))
     preview_key: Mapped[str | None] = mapped_column(String(512))

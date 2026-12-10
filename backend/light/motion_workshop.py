@@ -106,6 +106,8 @@ class EditDraft(WorkshopFields):
     rules: Rules | None = None
     sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
     scene: Token | None = None
+    #: Every type the template is filed under; ``scene`` is the first for older clients.
+    scenes: list[Token] | None = Field(default=None, max_length=32)
     industries: list[Token] | None = Field(default=None, max_length=32)
     handheld_shape: HandheldShape | None = None
     tags: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=48)]] | None = Field(
@@ -386,6 +388,10 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             data["samples"] = {key: value for key, value in data.get("samples", {}).items() if key in keep}
             data["sample_fallbacks"] = {key: value for key, value in data.get("sample_fallbacks", {}).items()
                                         if key in keep}
+        if "scenes" in changes:
+            data["scene"] = data["scenes"][0] if data["scenes"] else None
+        elif "scene" in changes:
+            data["scenes"] = [data["scene"]] if data["scene"] else []
         if "industries" in changed and data.get("rules"):
             # The rules keep one industry code for older readers; the chosen industries decide it.
             chosen = data["industries"]

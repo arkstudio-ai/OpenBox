@@ -341,13 +341,14 @@ procedure below instead of re-running bootstrap or the default deploy mode.
 
 `/alive` 返回的 `version` 从 `2026.12.10-bounded-installs-mcp-deadline` 升到
 `2026.12.10-serial-skill-installs-fixed-mcp-deadline`。这个版本含下面三节的全部改动，另加
-[第八次审查修复计划](plans/v2-review8-fixes.md)的两项容器改动，同样只在 v2 上合入，
+[第八次审查修复计划](plans/v2-review8-fixes.md) E2、E3 两项的容器改动及其后续，同样只在 v2 上合入，
 **尚未发布到任何桌面**。
 
 | 改动 | 来源 | 旧桌面上的后端行为 |
 |---|---|---|
-| 同名 Skill 的安装（`/skills/install`、`/skills/upload`）依次进行：后一次等前一次的克隆或解压、替换和 `install.sh` 都结束再开始，暂存目录名各不相同。原来重试或双击时，两次安装共用暂存目录和目标目录，其中一次失败，或在另一次正在替换的目录里运行 `install.sh` | E2 | 后端不需要改动。旧服务上，同名 Skill 的并发安装仍会互相覆盖 |
+| 同名 Skill 的安装（`/skills/install`、`/skills/upload`）依次进行：后一次等前一次的克隆或解压、替换和 `install.sh` 都结束再开始，暂存目录名各不相同。创建（`/skills/create`）和卸载（`DELETE /skills/{name}`）也等同名的安装结束：创建随后返回 409，卸载随后删除。原来重试或双击时，两次安装共用暂存目录和目标目录，其中一次失败，或在另一次正在替换的目录里运行 `install.sh`；卸载会删掉 `install.sh` 正在运行的目录，创建成功后又被克隆替换 | E2 | 后端不需要改动。旧服务上，同名 Skill 的并发安装、创建和卸载仍会互相覆盖 |
 | 桌面 MCP 工具调用（含建立会话）固定在 150 秒时结束，早于后端的 180 秒预算；服务器配置的 `timeout` 只限制初始化。原来调用在 `timeout` 的两倍时结束，`timeout` 设得短的 stdio 服务器，稍慢的工具调用就被截断 | E3 | 后端不需要改动。旧服务上，调用仍在 `timeout` 的两倍、最多 150 秒时结束 |
+| stdio 服务器初始化超时时，工具调用返回和调用超时相同的“timed out”说明，连接探测记录“Timed out waiting for the MCP server to initialize”。原来两处都只显示“unhandled errors in a TaskGroup (1 sub-exception)” | E3 | 后端不需要改动。旧服务上仍显示原来的文字 |
 
 快照（第八次审查 E1）在 `write-tree` 之后用 `touch -c` 刷新根树对象文件的时间，同样通过 `/execute` 在桌面上运行，不依赖这次镜像更新。
 

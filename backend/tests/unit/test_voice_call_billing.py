@@ -147,3 +147,38 @@ async def test_a_call_whose_worker_died_is_billed_from_its_last_progress_and_clo
     await media.settle_voice_call(call_id=dead, workspace_id=wid, user_id="member-a", session_id=None, model_id=MODEL,
                                   snapshot=_snapshot_worth(Decimal("0.5")), duration_sec=120, hold=dead_credit.hold)
     assert (await _events(wid))[2] == balance
+
+
+async def test_live_long_calls_do_not_hide_a_dead_call_from_the_sweep(monkeypatch):
+    """Review 8 V1: the sweep read one page of the oldest active calls; a full page of live ones hid a dead call."""
+    from sqlalchemy import update
+
+    from db.models.billing import UsageEvent
+    from db.models.voice import VoiceCall
+    from kernel_plugins import production_extensions
+    from voice import calls
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    monkeypatch.setattr(calls, "SWEEP_PAGE", 2)
+    _, _, wid = await _fixtures(balance=Decimal("10"))
+    spoken = {**_snapshot_worth(Decimal("0.4")), "price_date": "2026-10-07"}
+    now = datetime.now(timezone.utc)
+    # Three calls have run 20 minutes and wrote their progress a moment ago: more than a page.
+    live = [(await _admit(wid, f"live-{i}"))[0] for i in range(3)]
+    async with get_db_session() as db:
+        await db.execute(update(VoiceCall).where(VoiceCall.id.in_(live)).values(started_at=now - timedelta(minutes=20)))
+    for call_id in live:
+        await calls.record_progress(call_id, duration_seconds=20 * 60 - 5, snapshot=spoken)
+    # The dead call started after them, 15 minutes ago; its worker died two minutes in.
+    dead, _ = await _admit(wid, "dead")
+    async with get_db_session() as db:
+        await db.execute(update(VoiceCall).where(VoiceCall.id == dead).values(started_at=now - timedelta(minutes=15)))
+    await calls.record_progress(dead, duration_seconds=120, snapshot=spoken)
+
+    [sweep] = [hook for hook in production_extensions().recovery_hooks if hook.name == "billing.voice_calls"]
+    assert await sweep.recover() == 1
+    async with get_db_session() as db:
+        statuses = {call_id: (await db.get(VoiceCall, call_id)).status for call_id in (*live, dead)}
+        charge = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{dead}"))
+    assert statuses == {**{call_id: "active" for call_id in live}, dead: "failed"}
+    assert charge.credits == Decimal("0.4")

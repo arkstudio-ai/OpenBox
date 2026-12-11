@@ -234,7 +234,19 @@ async def _validate_fields(db, row: Session, changes: dict) -> None:
     if "asset_ids" in changes:
         assets = (await db.scalars(owned_ready_query(row.user_id, row.workspace_id)
                                    .where(FileAsset.id.in_(changes["asset_ids"])))).all()
-        if len(assets) != len(changes["asset_ids"]) or any(not _media_matches(row.light_entry, a.mime) for a in assets):
+        voice_assets = [asset for asset in assets if asset.mime.startswith("audio/")]
+        if voice_assets and row.light_entry == "video" and motion_adaptation.pinned(_form(row)):
+            from light.motion_voice import asset_format
+
+            if len(voice_assets) != 1 or voice_assets[0].source != "user":
+                raise LightError("LIGHT_PRODUCTION_ASSET", "请选择一份自己上传的音色参考。", 422)
+            asset_format(voice_assets[0])
+            assets = [asset for asset in assets if asset not in voice_assets]
+        else:
+            voice_assets = []
+        if len(assets) + len(voice_assets) != len(changes["asset_ids"]) or any(
+            not _media_matches(row.light_entry, asset.mime) for asset in assets
+        ):
             raise LightError("LIGHT_PRODUCTION_ASSET", "A material is missing or unsupported")
 
 

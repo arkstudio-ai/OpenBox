@@ -22,12 +22,12 @@ log = create_logger("tool.asset_delivery")
 
 async def find_owned_ready_asset(asset_id: str, ctx: ToolContext):
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
 
     value = (asset_id or "").strip()
     if value.startswith("asset:"):
         value = value[6:]
-    if not value:
+    if not value or value.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX):
         return None
     async with get_db_session() as db:
         return (

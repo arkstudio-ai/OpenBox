@@ -113,9 +113,10 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
         valid = args.resolution == "480p" and args.generate_audio is False and roles == ["reference_video"]
     else:
         model, channel = METASO_MODEL, "jusuanhub"
-        valid = (key.startswith(prefix + "sample:") and args.generate_audio is True and args.resolution in LIMITS[METASO_MODEL]
-                 and 0 <= len(roles) - 1 <= MAX_REFERENCE_IMAGES
-                 and roles == ["reference_video", *(["reference_image"] * (len(roles) - 1))])
+        picture_roles = roles[1:-1] if roles and roles[-1] == "reference_audio" else roles[1:]
+        valid = (key.startswith(prefix + "sample:") and args.generate_audio is True
+                 and args.resolution in LIMITS[METASO_MODEL] and roles[:1] == ["reference_video"]
+                 and len(picture_roles) <= MAX_REFERENCE_IMAGES and all(role == "reference_image" for role in picture_roles))
     if (not valid or args.model != model or args.watermark is not False
             or not 4 <= (args.duration or 0) <= 15 or args.ratio not in RATIOS):
         raise VideoRequestError("请从工坊按已配置的单段规格提交生成。")
@@ -386,7 +387,7 @@ async def start_whitebox(ctx: ToolContext, source_asset_id: str, prompt: str, du
 
 async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
                           mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
-                          request_key: str, *, no_speech: bool, resolution: str) -> str:
+                          request_key: str, *, no_speech: bool, resolution: str, voice_asset_id: str | None = None) -> str:
     from core.config import get_config
     from tool.video_production import MotionTake
 
@@ -409,6 +410,11 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
                     for index, key in enumerate(sent, start=1)
                     if image_inputs[key]["source"] == "generated" or key not in SAMPLE_IMAGE_ROLES]
     prompt = "\n".join([*descriptions, prompt])
+    if voice_asset_id:
+        from light import motion_voice
+
+        await motion_voice.describe(await _asset(ctx, voice_asset_id, "audio"))
+        prompt = motion_voice.with_voice_prompt(prompt, no_speech=no_speech)
     if len(prompt) > 7000:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)
     try:
@@ -432,17 +438,21 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
 
 async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
                        mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
-                       request_key: str, *, no_speech: bool = False, resolution: str = "768p") -> dict:
+                       request_key: str, *, no_speech: bool = False, resolution: str = "768p",
+                       voice_asset_id: str | None = None) -> dict:
     from tool.video_production import VideoInputRef, WorkshopTake
 
+    voice = {"voice_asset_id": voice_asset_id} if voice_asset_id else {}
     prompt = await validate_sample(ctx, whitebox_asset_id, spec, prompt, mapping, spoken_lines, image_inputs,
-                                   request_key, no_speech=no_speech, resolution=resolution)
+                                   request_key, no_speech=no_speech, resolution=resolution, **voice)
     if not all(image.get("asset_id") for image in image_inputs.values() if image["source"] != "none"):
         raise LightError("MOTION_WORKSHOP_ASSET", "请等待样片参考图全部就绪。", 409)
     take = spec.segments[0]
     refs = [VideoInputRef(asset_id=whitebox_asset_id, role="reference_video")]
     refs.extend(VideoInputRef(asset_id=image["asset_id"], role="reference_image")
                 for image in image_inputs.values() if image.get("asset_id"))
+    if voice_asset_id:
+        refs.append(VideoInputRef(asset_id=voice_asset_id, role="reference_audio"))
     result = await _submit(ctx, WorkshopTake(action="submit", idempotency_key=_key(ctx, "sample", request_key), prompt=prompt,
         model=METASO_MODEL, resolution=resolution, ratio=take.aspect_ratio, duration=take.duration_sec,
         generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs))

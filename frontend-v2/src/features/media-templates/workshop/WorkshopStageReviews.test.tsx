@@ -9,6 +9,7 @@ import { PublishStage } from "./PublishStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
 import { SourceStage } from "./SourceStage"
+import { VoiceReferenceStage } from "./VoiceReferenceStage"
 import type { Draft, DraftPatch, Sample, SamplePlan } from "./api"
 
 const plans: SamplePlan[] = [
@@ -92,6 +93,28 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+})
+
+describe("Workshop voice reference", () => {
+  it("checks the extract window and confirms before clearing reviewed samples", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    mount(<VoiceReferenceStage draft={draft} busy={false} save={save} upload={vi.fn()} />)
+    expect(screen.getByText(/permission to use this voice/)).toBeVisible()
+    fireEvent.change(screen.getByRole("combobox", { name: "Voice source" }), { target: { value: "source" } })
+    const submit = screen.getByRole("button", { name: "Save voice reference" })
+    const duration = screen.getByRole("spinbutton", { name: "Duration (seconds)" })
+    fireEvent.change(duration, { target: { value: 16 } })
+    expect(submit).toBeDisabled()
+    fireEvent.change(duration, { target: { value: 5 } })
+    fireEvent.click(submit)
+    const dialog = within(screen.getByRole("dialog", { name: "Clear existing results?" }))
+    expect(dialog.getByText(/will clear generated samples/)).toBeVisible()
+    fireEvent.click(dialog.getByRole("button", { name: "Keep existing results" }))
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(submit)
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
+    expect(save).toHaveBeenCalledWith({ voice_reference: { kind: "source", start_sec: 0, duration_sec: 5 } })
+  })
 })
 
 describe("Workshop review and existing results", () => {

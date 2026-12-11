@@ -126,6 +126,17 @@ class SamplePlan(WorkshopFields):
             raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH", "提示词的对白标签须与逐句台词相同。", 422)
 
 
+class VoiceUpload(WorkshopFields):
+    kind: Literal["upload"]
+    asset_id: AssetId
+
+
+class VoiceWindow(WorkshopFields):
+    kind: Literal["source"]
+    start_sec: float = Field(ge=0, le=3600)
+    duration_sec: float = Field(ge=2, le=15)
+
+
 class EditDraft(WorkshopFields):
     revision: int = Field(ge=1)
     title: Title | None = None
@@ -135,6 +146,7 @@ class EditDraft(WorkshopFields):
     duration_sec: int | None = Field(default=None, ge=5, le=15)
     aspect_ratio: Ratio | None = None
     rules: Rules | None = None
+    voice_reference: Annotated[VoiceUpload | VoiceWindow, Field(discriminator="kind")] | None = None
     sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
     scene: Token | None = None
     #: Every type the template is filed under; ``scene`` is the first for older clients.
@@ -225,6 +237,7 @@ async def _show(db, row) -> dict:
     samples = data.get("samples", {})
     silent_samples = {plan["id"] for plan in data.get("sample_plans", []) if plan.get("no_speech")}
     source_id = data.get("source_asset_id")
+    voice_id = (data.get("voice_reference") or {}).get("asset_id")
     status = await _edition_status(db, row)
     rejection_reason = None
     if row.edition_id and (status == "rejected" or data.get("reopened")):
@@ -236,6 +249,8 @@ async def _show(db, row) -> dict:
     ids = {record["asset_id"] for record in [whitebox or {}, *samples.values()] if record.get("asset_id")}
     if source_id:
         ids.add(source_id)
+    if voice_id:
+        ids.add(voice_id)
     signed = {}
     if ids:
         try:
@@ -273,6 +288,7 @@ async def _show(db, row) -> dict:
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
         "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
+        "voice_reference_media_url": signed.get(voice_id),
         "whitebox": preview(whitebox) if whitebox else None,
         "samples": [sample_preview(key, record) for key, record in samples.items()],
         "active": _active_view(active) if active else None,
@@ -380,7 +396,25 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
         "samples": [{"output_key": keys["samples"][plan.id], "prompt": plan.prompt, "mapping": plan.mapping,
                      "model": METASO_MODEL} for plan in plans],
         **({"source": keys["source"]} if "source" in keys else {}),
+        **({"voice_reference": keys["voice_reference"]} if "voice_reference" in keys else {}),
     })
+
+
+async def _voice_change(db, row, selection: VoiceUpload | VoiceWindow, source_id: str | None) -> dict:
+    from light import motion_voice
+
+    if isinstance(selection, VoiceUpload):
+        asset = (await _assets(db, row, {selection.asset_id: "audio"}))[selection.asset_id]
+        if asset.source != "user":
+            raise LightError("MOTION_WORKSHOP_VOICE_FORMAT", "请选择自己上传的音频文件。", 422)
+        return {"kind": "upload", "asset_id": asset.id, **await motion_voice.describe(asset)}
+    if not source_id:
+        raise LightError("MOTION_WORKSHOP_VOICE_WINDOW", "请先选用带声音的原片。", 422)
+    asset_id, facts = await motion_voice.extract(
+        await _ctx(db, row), source_id, selection.start_sec, selection.duration_sec,
+    )
+    return {"kind": "source", "asset_id": asset_id, "source_asset_id": source_id,
+            "start_sec": selection.start_sec, "window_sec": selection.duration_sec, **facts}
 
 
 async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
@@ -392,22 +426,29 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         for plan in body.sample_plans or []:
             plan.check_prompt_dialogue()
         changes = body.model_dump(mode="json", exclude_unset=True, exclude={"revision", "title"})
-        for key in changes.keys() - {"source_asset_id", "rules", "scene", "handheld_shape"}:
+        for key in changes.keys() - {"source_asset_id", "rules", "scene", "handheld_shape", "voice_reference"}:
             if changes[key] is None:
                 raise _error("请为所选字段提供有效值。", 422)
         if "rules" in changes and _rules_match(row.data.get("rules"), changes["rules"]):
             changes.pop("rules")
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
+        source_id = changes.get("source_asset_id", row.data.get("source_asset_id"))
+        if body.voice_reference:
+            changes["voice_reference"] = await _voice_change(db, row, body.voice_reference, source_id)
+        elif "voice_reference" not in changes:
+            previous_voice = row.data.get("voice_reference") or {}
+            if previous_voice.get("kind") == "source" and previous_voice.get("source_asset_id") != source_id:
+                changes["voice_reference"] = None
         data = {**row.data, **changes}
         changed = {key for key, value in changes.items() if value != row.data.get(key)}
-        if data.get("whitebox_fallback") and changed & {"rules", "sample_plans"} and not changed & SOURCE_FIELDS:
+        if data.get("whitebox_fallback") and changed & {"rules", "sample_plans", "voice_reference"} and not changed & SOURCE_FIELDS:
             raise _error("请先确认或拒绝新白模，再修改规则和样片。")
         if changed & SOURCE_FIELDS:
             data.update(whitebox=None, rules=None, samples={})
             data.pop("whitebox_fallback", None)
             data.pop("sample_fallbacks", None)
-        elif "rules" in changed:
+        elif changed & {"rules", "voice_reference"}:
             data["samples"] = {}
             data.pop("sample_fallbacks", None)
         elif "sample_plans" in changed:
@@ -567,6 +608,11 @@ def _video_sample_args(data, plan, operation):
             operation["image_tasks"], operation["key"])
 
 
+def _sample_voice(data):
+    voice = data.get("voice_reference")
+    return {"voice_asset_id": voice["asset_id"]} if voice else {}
+
+
 def _generated_image_ids(data):
     # Explicitly reusing a generated asset does not turn it into an upload.
     records = [entry["roles"] for entry in data.get("generated_sample_images", {}).values()]
@@ -606,7 +652,7 @@ async def _prepare_sample_images(db, row, data, operation):
     operation = {**operation, "status": "preparing_images", "image_tasks": image_tasks,
                  "image_context": _image_context(data, plan_data)}
     await media.validate_sample(await _ctx(db, row), *_video_sample_args(data, plan, operation),
-                                no_speech=plan.no_speech, resolution=plan.resolution)
+                                no_speech=plan.no_speech, resolution=plan.resolution, **_sample_voice(data))
     return operation
 
 
@@ -758,7 +804,7 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
         else:
             plan = _plan(data, sample_id)
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
-                                              no_speech=plan.no_speech, resolution=plan.resolution)
+                                              no_speech=plan.no_speech, resolution=plan.resolution, **_sample_voice(data))
         if name == "start_sample" and "image_tasks" in operation:
             tasks = operation["image_tasks"]
             result = {**result, **{f"{role}_id": tasks.get(role, {}).get("asset_id") for role in LEGACY_IMAGE_KEYS},

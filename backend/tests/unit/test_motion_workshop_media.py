@@ -335,3 +335,57 @@ async def test_resolving_unknown_video_checks_original_receipt_under_lock(worksh
             assert current.result_data["outcome_resolution"] == resolution
         await media._require_no_unresolved_take(workshop.ctx, "future-explicit-user-request")
     workshop.sent.assert_awaited_once()
+
+
+async def test_sample_sends_one_voice_reference_as_timbre(workshop, monkeypatch):
+    from light import motion_voice
+
+    whitebox = await _complete((await _start(workshop))["job_id"])
+    audio = "voice-" + uuid4().hex
+    async with get_db_session() as db:
+        db.add(FileAsset(id=audio, user_id=workshop.ctx.user_id, workspace_id=workshop.ctx.workspace_id,
+                         name="character.wav", mime="audio/wav", size=400, status="ready",
+                         oss_key="test/character.wav", created_at=datetime.now(timezone.utc), source="user"))
+    probe = AsyncMock(return_value={"duration_sec": 4, "mime": "audio/wav", "extension": "wav"})
+    monkeypatch.setattr(motion_voice, "describe", probe)
+    lines = [media.MotionSpokenLine(speaker="hero", text="等一下")]
+    await media.start_sample(workshop.ctx, whitebox, _spec(), "(S1) says <d>[Chinese] 等一下</d>",
+                             {"ending": "展示包裹"}, lines, {}, "voice", voice_asset_id=audio)
+    probe.assert_awaited_once()
+    body = workshop.sent.await_args.args[2]
+    assert "<Audio 1>" in body["content"][0]["text"]
+    assert "vocal timbre only" in body["content"][0]["text"]
+    assert "Speak only the supplied dialogue" in body["content"][0]["text"]
+    assert [item["role"] for item in body["content"][1:]] == ["reference_video", "reference_audio"]
+
+
+async def test_voice_source_window_uses_owned_source_and_reuses_the_private_clip(workshop, monkeypatch):
+    import json
+
+    from light import motion_voice
+
+    async def work(*argv, **kwargs):
+        if argv[0] == "ffprobe":
+            return json.dumps({"streams": [{"codec_type": "audio"}],
+                               "format": {"format_name": "wav", "duration": "3.5"}}).encode()
+        Path(argv[-1]).write_bytes(b"test-wav")
+        return b""
+
+    encoder = AsyncMock(side_effect=work)
+    monkeypatch.setattr(media, "_run", encoder)
+    monkeypatch.setattr(workshop.oss, "head_object_info", AsyncMock(return_value=None), raising=False)
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: workshop.oss)
+    asset_id, facts = await motion_voice.extract(workshop.ctx, workshop.ids["source"], 6.25, 3.5)
+    assert facts == {"mime": "audio/wav", "extension": "wav", "duration_sec": 3.5}
+    args = encoder.await_args_list[0].args
+    assert args[args.index("-ss") + 1] == "6.25"
+    assert args[args.index("-t") + 1] == "3.5"
+    assert args[args.index("-map") + 1] == "0:a:0"
+    assert "-vn" in args
+    assert (await motion_voice.extract(workshop.ctx, workshop.ids["source"], 6.25, 3.5))[0] == asset_id
+    assert len(workshop.oss.uploads) == 1
+    assert encoder.await_count == 2
+    with pytest.raises(LightError, match="有效区间"):
+        await motion_voice.extract(workshop.ctx, workshop.ids["source"], 20, 3.5)
+    with pytest.raises(LightError, match="素材不存在"):
+        await motion_voice.extract(workshop.ctx, workshop.ids["foreign"], 0, 3.5)

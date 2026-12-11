@@ -34,6 +34,7 @@ import {
 } from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
+import { VoiceReferenceStage } from "./VoiceReferenceStage"
 import { SamplesStage } from "./SamplesStage"
 import { PublishStage } from "./PublishStage"
 
@@ -536,6 +537,15 @@ function DraftStages({
               </div>
               <div hidden={currentStep !== "rules"}>
                 <RulesStage key={JSON.stringify(draft.rules)} {...stage(currentStep === "rules")} />
+                {currentStep === "rules" && draft.whitebox?.approved && (
+                  <VoiceReferenceStage
+                    key={JSON.stringify(draft.voice_reference)}
+                    draft={draft}
+                    busy={props.busy || locked}
+                    save={edits.save}
+                    upload={uploadCurrent}
+                  />
+                )}
               </div>
               <div hidden={currentStep !== "samples"}>
                 <SamplesStage

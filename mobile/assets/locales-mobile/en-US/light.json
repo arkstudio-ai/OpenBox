@@ -262,6 +262,9 @@
     "yesterday": "Yesterday {{time}}"
   },
   "production": {
+    "motionVoiceUpload": "Upload a voice reference",
+    "motionVoiceHint": "Use your own voice for the hero. Choose a WAV, MP3, or M4A recording of 2–15 seconds.",
+    "motionVoiceSize": "Choose a recording up to 15 MiB.",
     "confirmTemplateTrial": "Confirm trial result",
     "renderOptions": {
       "title": "Production settings",

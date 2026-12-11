@@ -484,9 +484,9 @@ def _safe_audio_filename(requested: str | None, job_id: str) -> str:
     return f"{stem[:180]}.mp3"
 
 
-async def _find_owned_asset(ref: str, ctx: ToolContext, *, ready: bool = True):
+async def _find_owned_asset(ref: str, ctx: ToolContext, *, ready: bool = True, private_voice: bool = False):
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX
+    from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX, MOTION_VOICE_REFERENCE_ID_PREFIX
 
     value = ref.strip()
     if value.startswith("asset:"):
@@ -494,6 +494,8 @@ async def _find_owned_asset(ref: str, ctx: ToolContext, *, ready: bool = True):
     conditions = [FileAsset.user_id == ctx.user_id, FileAsset.is_deleted.is_(False),
                   or_(FileAsset.session_id == ctx.session_id,
                       ~FileAsset.id.startswith(MOTION_REFERENCE_ID_PREFIX, autoescape=True))]
+    if not private_voice:
+        conditions.append(~FileAsset.id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX, autoescape=True))
     if ready:
         conditions.append(FileAsset.status == "ready")
     async with get_db_session() as db:
@@ -1963,14 +1965,17 @@ async def _missing_frame_hint(asset_id: str, ctx: ToolContext) -> str:
 
 
 async def _resolve_open_inputs(
-    refs: list[Any], ctx: ToolContext
+    refs: list[Any], ctx: ToolContext, *, private_voice: bool = False,
 ) -> tuple[list[Any], list[str]]:
     """Resolve open-mode inputs, returning (asset rows, per-row role)."""
+    from db.models.file_asset import MOTION_VOICE_REFERENCE_ID_PREFIX
     rows: list[Any] = []
     roles: list[str] = []
     seen: set[tuple[str, str]] = set()
     for ref in refs:
-        row = await _find_owned_asset(ref.asset_id, ctx)
+        options = {"private_voice": True} if (private_voice and ref.role == "reference_audio"
+                   and ref.asset_id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX)) else {}
+        row = await _find_owned_asset(ref.asset_id, ctx, **options)
         if not row:
             raise _RequestError(
                 f"asset '{ref.asset_id}' is not a ready OSS resource owned by this user"
@@ -2306,6 +2311,7 @@ async def _resolve_open_submission(
         **({"h3_profile": h3_profile} if h3_profile else {}),
         **({"poster_motion_region": args.poster_motion_region} if args.poster_motion_region is not None else {}),
         **({"motion_pin": pinned_motion, "motion_args": args, "motion_approval": motion_approval} if pinned_motion else {}),
+        **({"motion_workshop": True} if isinstance(args, WorkshopTake) else {}),
     }
 
 
@@ -2658,6 +2664,15 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
                     raise _RequestError(f"Reuse the same replacement asset for template step {source} in this shot.")
                 if step.get("op") == "image_generate" and getattr(asset, "source", None) != "agent":
                     raise _RequestError(f"Generate the template's {binding['role']} image from the current materials first.")
+    declared = video_providers.declared_model(target.model, get_config())
+    if (declared and "reference_audio" in roles and (pinned_motion or approved.get("motion_workshop"))
+            and "supports_reference_audio" not in declared.model_fields_set):
+        from tool.video_jusuanhub import METASO_MODEL
+
+        # Older template route declarations predate the native audio capability.
+        # Leave explicitly configured capability switches and ordinary generation alone.
+        if target.model == METASO_MODEL and target.channel == "jusuanhub":
+            declared = declared.model_copy(update={"supports_reference_audio": True})
     video_providers.validate_request(
         target,
         resolution=approved["resolution"],
@@ -2665,7 +2680,7 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
         duration=approved["duration"],
         generate_audio=approved["generate_audio"],
         input_mimes=[row.mime for row in inputs],
-        declared=video_providers.declared_model(target.model, get_config()),
+        declared=declared,
         roles=tuple(roles),
         prompt=approved["prompt"],
         watermark=approved["watermark"],
@@ -2700,7 +2715,8 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
     try:
         approved = await _resolve_open_submission(args, ctx, may_ask=False)
         target, _settings = _configured_target(approved["model"])
-        inputs, roles = await _resolve_open_inputs(approved["input_assets"], ctx)
+        private_voice = {"private_voice": True} if approved.get("motion_pin") else {}
+        inputs, roles = await _resolve_open_inputs(approved["input_assets"], ctx, **private_voice)
         await _prepare_provider_inputs(target, approved, inputs, roles, ctx)
         quote = None
         if pinned_motion := approved.get("motion_pin"):
@@ -3397,7 +3413,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             seed = approved.get("seed")
             if ratio not in _RATIOS:
                 raise RuntimeError(f"unsupported ratio: {ratio}")
-            inputs, roles = await _resolve_open_inputs(approved["input_assets"], ctx)
+            private_voice = {"private_voice": True} if pinned_motion else {}
+            inputs, roles = await _resolve_open_inputs(approved["input_assets"], ctx, **private_voice)
             from core.oss import get_oss
             from tool import video_providers
 

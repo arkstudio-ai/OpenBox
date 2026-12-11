@@ -121,6 +121,16 @@ class Source(_Spec):
     whitebox_model: str | None = Field(default=None, min_length=1, max_length=120)
 
 
+class VoiceReference(_Spec):
+    key: ObjectKey
+    mime: Literal["audio/wav", "audio/mpeg", "audio/mp4"]
+    duration_sec: float = Field(ge=2, le=15)
+
+    @property
+    def extension(self) -> str:
+        return {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/mp4": "m4a"}[self.mime]
+
+
 class MotionSpec(_Spec):
     segments: list[Segment] = Field(min_length=1, max_length=1)
     skeleton: list[SkeletonItem] = Field(min_length=1, max_length=64)
@@ -133,6 +143,7 @@ class MotionSpec(_Spec):
     handheld_shape: HandheldShape | None = Field(default=None, exclude_if=lambda value: value is None)
     samples: list[Sample] = Field(min_length=1, max_length=16)
     source: Source | None = None
+    voice_reference: VoiceReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_public_content(self):
@@ -145,6 +156,8 @@ class MotionSpec(_Spec):
         if all(sample.preview_only for sample in self.samples):
             raise ValueError("at least one sample must be usable as an adaptation example")
         private_keys = {self.segments[0].whitebox_key}
+        if self.voice_reference:
+            private_keys.add(self.voice_reference.key)
         if self.source and self.source.original_key:
             private_keys.add(self.source.original_key)
         if any(sample.output_key in private_keys for sample in self.samples):
@@ -163,6 +176,7 @@ class MotionSpec(_Spec):
     def public_spec(self) -> dict:
         public = self.model_dump(mode="json", exclude_none=True, exclude={
             "source": True,
+            "voice_reference": True,
             "segments": {"__all__": {"whitebox_key"}},
             "samples": {"__all__": {"output_key", "preview_only", "workshop_review", "workshop_image_sources"}},
         })

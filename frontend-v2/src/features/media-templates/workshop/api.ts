@@ -126,7 +126,16 @@ export interface DraftSummary {
   status: MediaStatus
 }
 
+export type VoiceSelection =
+  { kind: "upload"; asset_id: string } | { kind: "source"; start_sec: number; duration_sec: number }
+
+export type SavedVoice = { asset_id: string; duration_sec: number } & (
+  { kind: "upload" } | { kind: "source"; start_sec: number; window_sec: number }
+)
+
 export interface Draft extends DraftSummary {
+  voice_reference?: SavedVoice | null
+  voice_reference_media_url?: string | null
   source_asset_id?: string | null
   source_media_url?: string | null
   whitebox_prompt?: string | null
@@ -176,7 +185,7 @@ export type DraftPatch = Partial<
     | "handheld_shape"
     | "tags"
   >
->
+> & { voice_reference?: VoiceSelection | null }
 
 export function workshopPath(id: string) {
   return `${WORKSHOP}/${encodeURIComponent(id)}`

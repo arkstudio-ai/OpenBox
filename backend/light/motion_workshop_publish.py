@@ -63,8 +63,11 @@ async def submit(db, row, data) -> str:
     sample_ids = {plan.id: samples[plan.id]["asset_id"] for plan in plans}
     if not src_id or len({src_id, whitebox_id, *sample_ids.values()}) != len(plans) + 2:
         raise workshop._error("原片、白模和各条样片必须是不同的素材。")
-    owned = await workshop._assets(db, row, {key: "video" for key in (src_id, whitebox_id, *sample_ids.values())},
-                                   lock=True)
+    voice = data.get("voice_reference")
+    requested = {key: "video" for key in (src_id, whitebox_id, *sample_ids.values())}
+    if voice:
+        requested[voice["asset_id"]] = "audio"
+    owned = await workshop._assets(db, row, requested, lock=True)
     family_id = f"mf_{row.id}"
     family = await db.get(MediaTemplate, family_id, with_for_update=True)
     if family is None:
@@ -86,6 +89,12 @@ async def submit(db, row, data) -> str:
               "whitebox_model": "wan3.0-video"}
     keys = {"whitebox": f"{prefix}/whitebox/{whitebox_id}.mp4", "source": source,
             "samples": {plan_id: f"{prefix}/samples/{asset_id}.mp4" for plan_id, asset_id in sample_ids.items()}}
+    if voice:
+        keys["voice_reference"] = {
+            "key": f"{prefix}/voice/{voice['asset_id']}.{voice['extension']}",
+            "mime": voice["mime"],
+            "duration_sec": voice["duration_sec"],
+        }
     # Validate the final public/private projection before writing any OSS bytes.
     spec = workshop.specification(data, plans, keys=keys)
     for plan, sample in zip(plans, spec.samples, strict=True):
@@ -101,6 +110,9 @@ async def submit(db, row, data) -> str:
     await _copy(oss, owned[whitebox_id], keys["whitebox"])
     for plan_id, asset_id in sample_ids.items():
         await _copy(oss, owned[asset_id], keys["samples"][plan_id])
+
+    if voice:
+        await _copy(oss, owned[voice["asset_id"]], keys["voice_reference"]["key"])
 
     first = plans[0]
     stamp = datetime.now(timezone.utc)

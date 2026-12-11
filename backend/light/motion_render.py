@@ -107,8 +107,6 @@ def failure_reason(job) -> str | None:
     if reason := data.get("motion_failure"):
         return reason if isinstance(reason, str) and reason in FAILURE_MESSAGES else "provider"
     if rejection := data.get("submit_error"):
-        if rejection.get("submission_outcome") == "not_sent":
-            return "not_sent"
         return provider_failure_reason(rejection=rejection)
     if (not job.provider_task_id and (job.request_data or {}).get("motion_dispatch_fence") is True
             and not data.get("provider_send_started")):

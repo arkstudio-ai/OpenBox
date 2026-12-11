@@ -321,6 +321,7 @@ async def _queue_two(motion, monkeypatch):
 
 
 async def test_batch_cancel_fences_queue_worker_already_preparing(motion, monkeypatch):
+    from billing.media import workspace_in_flight
     from task_queue.store import TaskRequest
     from video import h3_queue
 
@@ -336,6 +337,8 @@ async def test_batch_cancel_fences_queue_worker_already_preparing(motion, monkey
     dispatch = asyncio.create_task(h3_queue._dispatch(str(tickets[first.id]), motion.ctx.workspace_id, first.id, 1))
     try:
         await asyncio.wait_for(preparing.wait(), 5)
+        async with get_db_session() as db:
+            assert await workspace_in_flight(db, motion.ctx.workspace_id) > 0
         result = await video.execute_generate(video.VideoGenerateArgs(action="cancel", job_id=parent_id), motion.ctx)
         assert result.metadata["status"] == "cancelled"
     finally:
@@ -348,6 +351,7 @@ async def test_batch_cancel_fences_queue_worker_already_preparing(motion, monkey
             assert (await db.get(TaskRequest, tickets[child.id])).cancelled_at
             assert (await db.get(FileAsset, child.output_asset_id)).status == "failed"
         assert (await db.get(VideoJob, parent_id)).request_data["motion_balance_holds"] == {}
+        assert await workspace_in_flight(db, motion.ctx.workspace_id) == 0
     motion.provider.assert_not_awaited()
 
 
@@ -666,6 +670,8 @@ async def test_batch_recovery_error_does_not_stop_other_delivery(motion, monkeyp
 
 @pytest.mark.parametrize("late_status", ["processing", "completed"])
 async def test_late_batch_post_does_not_revive_a_recovered_shot(motion, monkeypatch, late_status):
+    from billing.media import workspace_in_flight
+
     await _confirmed_two(motion, monkeypatch)
     posting, reply = asyncio.Event(), asyncio.Event()
     execute = video.execute_generate
@@ -693,6 +699,7 @@ async def test_late_batch_post_does_not_revive_a_recovered_shot(motion, monkeypa
         async with get_db_session() as db:
             parent = await motion_batch.parent_for(db, motion.ctx.session_id, motion.ctx.user_id, motion.prefix)
             parent.updated_at = (await db.get(VideoJob, child.id)).updated_at = now - timedelta(minutes=4)
+            assert await workspace_in_flight(db, motion.ctx.workspace_id) > 0
         recovered = await motion_batch._recover_admission(parent, now)
         assert recovered.status == "failed"
         assert recovered.request_data["motion_balance_holds"] == {}
@@ -702,5 +709,7 @@ async def test_late_batch_post_does_not_revive_a_recovered_shot(motion, monkeypa
     [child] = await _children(motion)
     assert child.status == "failed" and child.provider_task_id is None
     assert child.result_data["motion_failure"] == "submission_unknown"
+    async with get_db_session() as db:
+        assert await workspace_in_flight(db, motion.ctx.workspace_id) == 0
     video._finalize_segment.assert_not_awaited()
     motion.provider.assert_awaited_once()

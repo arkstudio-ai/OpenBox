@@ -163,9 +163,18 @@ async def _call(websocket, access, config, workspace_id, main_id, lock):
                     getattr(provider, "attempts", None))
         with anyio.CancelScope(shield=True):
             await provider.close()
-            await calls.finish_call(call_id, status="failed", end_reason="error", duration_seconds=0, turns=0,
-                                    snapshot=CallMeter(prices.rates, price_date=prices.date).snapshot())
-            await credit.release()
+            from db.base import get_db_session
+            try:
+                # One transaction ends the call and drops its reservation. When it fails, the call stays active
+                # with its reservation, and the stale-call sweep closes both (voice.calls.finish_stale).
+                nothing = CallMeter(prices.rates, price_date=prices.date).snapshot()
+                async with get_db_session() as db:
+                    await calls.finish_call(call_id, status="failed", end_reason="error", duration_seconds=0, turns=0,
+                                            snapshot=nothing, db=db)
+                    await credit.release(db)
+            except Exception as end_error:
+                log.error("voice call=%s not ended, left to the stale-call sweep error=%s", call_id,
+                          type(end_error).__name__)
             await _send(websocket, events.error("provider_unavailable", lang))
             await _close(websocket, 1011)
         if not isinstance(exc, Exception):

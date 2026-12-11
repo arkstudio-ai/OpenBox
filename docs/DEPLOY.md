@@ -102,7 +102,7 @@ Logto SSO 的取值另见 [LOGTO_PROD.md](LOGTO_PROD.md)。
 python -c 'from core.config import get_config; from agent.model.llm import request_output_tokens; print(*[(m.id, request_output_tokens(m.id)) for m in get_config().models], sep="\n")'
 ```
 
-v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-review6-fixes.md)、[第七次](plans/v2-review7-fixes.md)、[第八次](plans/v2-review8-fixes.md)的修复计划）随 v2 一起发布，另按下面几项准备。
+v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-review6-fixes.md)、[第七次](plans/v2-review7-fixes.md)、[第八次](plans/v2-review8-fixes.md)、[第九次](plans/v2-review9-fixes.md)的修复计划）随 v2 一起发布，另按下面几项准备。
 
 - **迁移。** 相对 main，v2 多 10 个修订，`alembic upgrade head` 一次升到位：
   - `va719d3c82ef`、`im24a7c9e31f`、`cb24e8a7d319`、`fx07a3b562cd`，媒体计费；
@@ -117,7 +117,7 @@ v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-r
   - `im24a7c9e31f` 的降级直接删除 `image_charge_reservations`，未结算的预留随之丢失：正在生成的图片不再扣费，预留额度也不再计入余额和上限。只在该表为空时降级。
 
   按[发布可用性要求](#发布可用性要求)停机切换，活跃执行租约为 0 时新旧进程不重叠。改用蓝绿之前，先读[单租约的新旧版本混用](plans/run-single-lease.md#新旧版本混用)和[持久审批的发布与迁移](plans/durable-approvals.md#发布与迁移)。
-- **桌面镜像。** Action Server 升到 `2026.12.10-serial-skill-installs-fixed-mcp-deadline`，含 `2026.12.10-bounded-installs-mcp-deadline`、`2026.12.09-linear-command-guard` 和 `2026.12.08-exact-read-cancel-kill` 的改动，需重建镜像。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名四节。快照脚本要用桌面上的 `pgrep`、`awk`、`find`、`touch`。
+- **桌面镜像。** Action Server 升到 `2026.12.11-skill-aliases-yield-to-installs`，含 `2026.12.10-serial-skill-installs-fixed-mcp-deadline`、`2026.12.10-bounded-installs-mcp-deadline`、`2026.12.09-linear-command-guard` 和 `2026.12.08-exact-read-cancel-kill` 的改动，需重建镜像。新后端也能在旧桌面上工作，见[无影沙箱](WUYING_SANDBOX.md)的同名五节。快照脚本要用桌面上的 `pgrep`、`awk`、`find`、`touch`。
 - **客户端。**
   - 新 Web 随后端发布。
   - 权限审批改成提问卡片。新 App 上架前，旧 App 照样能按选项文字回答，只是看不到工具和范围。
@@ -138,7 +138,13 @@ v2 审查修复（[第五次](plans/v2-review-fixes.md)、[第六次](plans/v2-r
   - **上传链接上限。** 每人每工作区同时最多 50 个未确认的上传链接（6 小时有效），超出返回 429 `CONCURRENT_UPLOAD_QUOTA_EXCEEDED`。每日内部任务 `asset_upload_sweep` 处理链接过期 6 小时到 2 天 6 小时之间的上传：仍未确认的放弃并删除，已确认的删除上传键。发布前就有的、更早的未确认上传不会被清理。
   - **`/v1/files` 计入配额。** 超出配额返回 413 `STORAGE_QUOTA_EXCEEDED`。发布前告知合作方，合作方文档下一版要补上这个错误码。
   - **语音通话准入。** 余额要够尾量才能接通，否则拨号前返回 4029。尾量约为 Audio 模型 56.5 积分、Omni 12.6 积分。余额低于尾量的用户以前能接通（结束后可能透支），发布后无法接通。
-  - **新错误文案。** `AUTH_ACCOUNT_LOCKED`、`CONCURRENT_UPLOAD_QUOTA_EXCEEDED` 的文案在新 Web 和新 App 里，旧 App 显示通用错误。
+  - **新错误文案。** `AUTH_ACCOUNT_LOCKED` 的文案在新 Web、新 App 和 main #406 之后的 App 里，更早的 App 显示服务端返回的英文原句。`CONCURRENT_UPLOAD_QUOTA_EXCEEDED` 的文案在新 Web 和新 App 里：Web 的资源中心一直显示；聊天框在第九次 S1 之前只显示「上传失败」，现在显示原因。没有这条文案的旧 App 显示「请求过于频繁，请稍后再试。」
+- **第九次审查修复带来的变化**，发布前逐项核对：
+  - **上传失败归还名额。** 新 Web 和新 App 在上传或确认失败后删除这次的上传记录，不再占着上限 6 小时；Web 每个标签页同时最多上传 4 个文件，其余排队。聊天框里失败的文件显示原因，移除后才能发送。旧 App 上传失败仍占名额，直到新 App 上架。
+  - **删除会话的通知。** `session.deleted` 发给会话所在工作区中在线的成员，由出站过滤逐人判断。删除共享会话后，其他成员的侧栏实时去掉它，不必刷新。
+  - **定时任务与助理。** 已归档任务的运行在 Driver 结算时结束；还没开始的运行连同输入一起取消，原因记为 `ASSISTANT_TASK_ARCHIVED`。用户停止的运行释放后，停止期间完成的定时结果随即追加。「任务完成」「任务失败」的通知与以前相同。
+  - **模糊编辑。** 去掉 `indentation_flexible` 策略。`replace_all` 不再采用只剩一个词或只有空白的宽松匹配，这时报「找不到 oldString」，模型要改用原文。
+  - **语音通话。** 建立失败时结束通话和释放预留在一个事务里；清扫已结束的通话，挂断时保留清扫的记录与扣费，不再改写。
 - **平台插件。** 工具模块的旧路径 `tool.<旧名>` 已删除（[ADR-0003](decisions/0003-import-moved-modules-by-owner.md)）。在每台主机后端工作目录的 `.openbox/plugins/`、`.openbox/tools/`、`.openagent/tools/` 里查 `from tool.`、`import tool.`，按旧路径导入的改成所属包的路径，例如 `tool.tool` 改为 `tool.framework.tool`。漏改的插件加载失败并记警告，其余插件照常加载。
 - **发布时数两个数**，写进本页的发布记录：
   - gw2 上 `permission_rules` 里 `project_id IS NULL` 的规则数，以后是否清理以它为依据；

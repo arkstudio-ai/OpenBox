@@ -113,8 +113,10 @@ const EMPTY_AGENTS: ChatAgent[] = []
 // backend memory or WUYING tunnel bandwidth. Keep this in sync with the
 // server-side asset ceiling in backend/api/assets.py.
 const MAX_UPLOAD = 1024 * 1024 * 1024
-function canSubmitText(text: string, attachmentCount: number, uploading: boolean) {
-  return (text.trim().length > 0 || attachmentCount > 0) && !uploading
+/** A file still uploading, or one that failed, holds the send: sending would
+ *  quietly leave it out of the message. */
+function canSubmitText(text: string, attachmentCount: number, attachmentsHeld: boolean) {
+  return (text.trim().length > 0 || attachmentCount > 0) && !attachmentsHeld
 }
 
 const EMPTY_DRAFT = { text: "", selectedSkills: [] as string[] }
@@ -281,7 +283,8 @@ export function Composer({
   }, [externalDraft, attachments.addResource])
 
   const hasAttachments = attachments.items.length > 0
-  const canSend = !quotaBlocked && canSubmitText(text, attachments.items.length + selectedSkills.length, attachments.uploading)
+  const canSend = !quotaBlocked && canSubmitText(text, attachments.items.length + selectedSkills.length,
+    attachments.uploading || attachments.failed)
   const showStop = busy && !!onStop
 
   const submitRequest = (request: string, assetIds?: string[], skills?: string[]) =>
@@ -388,6 +391,9 @@ export function Composer({
             </button>)}
           </div>}
           <AttachmentRow items={attachments.items} onRemove={attachments.remove} />
+          {attachments.failed && (
+            <p role="status" className="text-danger px-5 pt-1.5 text-2xs">{t("attachFailedHint")}</p>
+          )}
 
           {/* Mention-menu anchor: relative so G2 can absolutely-position its
               popover against the textarea. */}

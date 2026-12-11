@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/api/providers.dart';
+import '../../../shared/api/upload_ticket.dart';
 import '../../../shared/models/json.dart';
 import '../../../shared/models/light.dart';
 import '../../../shared/models/light_autopilot.dart';
@@ -241,23 +242,25 @@ class LightApi {
       throw StateError('The server returned no upload ticket');
     }
     final headers = asMap(data['headers']);
-    await _uploader.put<dynamic>(
-      putUrl,
-      data: stream(),
-      options: Options(
-        headers: {
-          for (final entry in headers.entries) entry.key: entry.value,
-          Headers.contentLengthHeader: length,
+    return discardTicketOnFailure(_dio, id, () async {
+      await _uploader.put<dynamic>(
+        putUrl,
+        data: stream(),
+        options: Options(
+          headers: {
+            for (final entry in headers.entries) entry.key: entry.value,
+            Headers.contentLengthHeader: length,
+          },
+        ),
+        onSendProgress: (sent, total) {
+          if (total > 0) onProgress?.call(sent / total);
         },
-      ),
-      onSendProgress: (sent, total) {
-        if (total > 0) onProgress?.call(sent / total);
-      },
-    );
-    final done = await _dio.post<Map<String, dynamic>>(
-      '/api/assets/${Uri.encodeComponent(id)}/complete',
-    );
-    return asString(done.data?['id']) ?? id;
+      );
+      final done = await _dio.post<Map<String, dynamic>>(
+        '/api/assets/${Uri.encodeComponent(id)}/complete',
+      );
+      return asString(done.data?['id']) ?? id;
+    });
   }
 }
 

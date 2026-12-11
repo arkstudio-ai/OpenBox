@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/api/providers.dart';
+import '../../../shared/api/upload_ticket.dart';
 import '../../../shared/models/json.dart';
 import '../../../shared/models/resource.dart';
 
@@ -11,9 +12,13 @@ import '../../../shared/models/resource.dart';
 /// Everything here talks to `/api/assets` — the centre is a view over object
 /// storage, not over a sandbox directory, so its files outlive any container.
 class ResourcesApi {
-  ResourcesApi(this._dio);
+  /// [uploader] carries the bytes to object storage: a bare client, since the
+  /// API interceptors would attach our bearer token to an OSS request, and
+  /// the signature covers exactly the ticket's headers.
+  ResourcesApi(this._dio, {Dio? uploader}) : _uploader = uploader ?? Dio();
 
   final Dio _dio;
+  final Dio _uploader;
 
   Future<ResourcePage> list(ResourceQuery query) async {
     final resp = await _dio.get<Map<String, dynamic>>(
@@ -75,25 +80,25 @@ class ResourcesApi {
     final putUrl = asString(data['putUrl']) ?? '';
     final id = asString(data['id']) ?? '';
     final headers = asMap(data['headers']);
-    // A bare Dio instance: the API interceptors would attach our bearer token
-    // to an OSS request, and the signature covers exactly these headers.
-    await Dio().put<dynamic>(
-      putUrl,
-      data: Stream.fromIterable([bytes]),
-      options: Options(
-        headers: {
-          for (final entry in headers.entries) entry.key: entry.value,
-          Headers.contentLengthHeader: bytes.length,
+    return discardTicketOnFailure(_dio, id, () async {
+      await _uploader.put<dynamic>(
+        putUrl,
+        data: Stream.fromIterable([bytes]),
+        options: Options(
+          headers: {
+            for (final entry in headers.entries) entry.key: entry.value,
+            Headers.contentLengthHeader: bytes.length,
+          },
+        ),
+        onSendProgress: (sent, total) {
+          if (total > 0) onProgress?.call(sent / total);
         },
-      ),
-      onSendProgress: (sent, total) {
-        if (total > 0) onProgress?.call(sent / total);
-      },
-    );
-    final done = await _dio.post<Map<String, dynamic>>(
-      '/api/assets/$id/complete',
-    );
-    return Resource.fromJson(done.data ?? const {});
+      );
+      final done = await _dio.post<Map<String, dynamic>>(
+        '/api/assets/$id/complete',
+      );
+      return Resource.fromJson(done.data ?? const {});
+    });
   }
 
   /// Project options. Its own fetch — features never import each other.

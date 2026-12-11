@@ -141,16 +141,85 @@ async def test_session_deleted_reaches_its_prior_readers_whether_or_not_the_sock
                        between=lambda: delete_session(warm.id, user_id=owner, workspace_id=workspace)) == [
         "session.status", "session.deleted"]
 
-    # A peer could read the workspace's shared chat, never the owner's private one.
-    shared = await create_session(user_id=owner, workspace_id=workspace, title="shared")
-    private = await create_session(user_id=owner, workspace_id=workspace, title="private", visibility="private")
-    for session in (shared, private):
-        await delete_session(session.id, user_id=owner, workspace_id=workspace)
-    assert await public_event(peer, deleted(shared.id)) == deleted(shared.id)
-    assert await public_event(peer, deleted(private.id)) is None
-    assert await public_event(owner, deleted(private.id)) == deleted(private.id)
-
     # Someone who has left the workspace hears of no deletion.
+    shared = await create_session(user_id=owner, workspace_id=workspace, title="shared")
+    await delete_session(shared.id, user_id=owner, workspace_id=workspace)
+    assert await public_event(peer, deleted(shared.id)) == deleted(shared.id)
     async with get_db_session() as db:
         (await db.get(WorkspaceMember, (workspace, peer))).status = "removed"
     assert await public_event(peer, deleted(shared.id)) is None
+
+
+async def test_deleting_a_chat_reaches_the_sockets_of_everyone_who_could_open_it(monkeypatch):
+    """DELETE /session/{id}, the bus, its WebSocket bridge and each reader's send loop, all real."""
+    import httpx
+    from fastapi import FastAPI
+
+    from api import sessions as routes
+    from api.ws import ws_manager
+    from auth import jwt, middleware
+    from cache.memory_cache import MemoryCache
+    from tests.unit.test_assistant_foundation import stranger
+
+    owner, peer, workspace = await accounts()
+    outsider = await stranger()
+    monkeypatch.setattr(jwt, "_secret", "session-deleted-fanout-test-key")
+    monkeypatch.setattr(middleware, "_auth_enabled", True)
+    monkeypatch.setattr(middleware, "_cache", MemoryCache())
+    app = FastAPI()
+    app.include_router(routes.router, prefix="/api/agent")
+    headers = {"Authorization": "Bearer " + jwt.create_access_token(owner, "user"), "X-Workspace-Id": workspace}
+
+    readers = {"owner": (owner, workspace), "owner's phone": (owner, workspace), "peer": (peer, workspace),
+               "outsider": (outsider.user_id, outsider.workspace_id)}
+    received = {name: [] for name in readers}
+    sockets, pumps, drained = {}, [], {name: asyncio.Event() for name in readers}
+
+    class Socket:
+        def __init__(self, name):
+            self.name = name
+
+        async def send_json(self, event):
+            if event["type"] == "server.heartbeat":
+                drained[self.name].set()
+            elif event["type"] == "session.deleted":
+                received[self.name].append(event["data"]["sessionId"])
+
+    for name, (user_id, socket_workspace) in readers.items():
+        socket = sockets[name] = Socket(name)
+        queue = ws_manager.register(user_id, socket)
+        pumps.append(asyncio.create_task(_send_loop(
+            socket, queue, access=SocketAccess(user_id, socket_workspace, "web", None, True))))
+
+    async def delete(session_id):
+        before = len(received["owner"])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://ws.test") as api:
+            assert (await api.delete(f"/api/agent/session/{session_id}", headers=headers)).json() == {"ok": True}
+        # The bridge queues the frame for every recipient at once, so the
+        # owner's copy means the others' are queued too; a heartbeat behind it
+        # shows each send loop has decided.
+        async with asyncio.timeout(5):
+            while len(received["owner"]) == before:
+                await asyncio.sleep(0.01)
+        for name, (user_id, _) in readers.items():
+            drained[name].clear()
+            await ws_manager.send_to_user(user_id, {"type": "server.heartbeat", "data": {}})
+        async with asyncio.timeout(5):
+            for event in drained.values():
+                await event.wait()
+
+    try:
+        shared = await create_session(user_id=owner, workspace_id=workspace, title="shared")
+        private = await create_session(user_id=owner, workspace_id=workspace, title="private", visibility="private")
+        await delete(shared.id)
+        await delete(private.id)
+    finally:
+        for pump in pumps:
+            pump.cancel()
+        await asyncio.gather(*pumps, return_exceptions=True)
+        for name, (user_id, _) in readers.items():
+            ws_manager.unregister(user_id, sockets[name])
+
+    # Both of the owner's devices hear of both; the peer only of the chat it could open.
+    assert received == {"owner": [shared.id, private.id], "owner's phone": [shared.id, private.id],
+                        "peer": [shared.id], "outsider": []}

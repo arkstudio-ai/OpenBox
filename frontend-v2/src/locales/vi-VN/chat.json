@@ -257,6 +257,7 @@
   "attachUnavailable": "Hiện chưa thể tải tệp lên cuộc trò chuyện này",
   "attachUploading": "Đang tải lên…",
   "attachFailed": "Tải lên thất bại",
+  "attachFailedHint": "Một số tệp đính kèm tải lên không thành công. Hãy bỏ chúng ra để gửi, rồi thêm lại nếu cần.",
   "attachTooLarge": "Tệp vượt quá 1 GB",
   "trace": {
     "groupTitle": "Các bước xử lý",

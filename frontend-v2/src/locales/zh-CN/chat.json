@@ -257,6 +257,7 @@
   "attachUnavailable": "当前对话暂时无法上传附件",
   "attachUploading": "上传中…",
   "attachFailed": "上传失败",
+  "attachFailedHint": "有附件上传失败，移除后才能发送，需要的话请重新添加。",
   "attachTooLarge": "文件超过 1024 兆",
   "trace": {
     "groupTitle": "处理过程",

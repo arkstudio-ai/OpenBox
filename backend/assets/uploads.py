@@ -23,10 +23,12 @@ log = create_logger("assets.uploads")
 
 #: A 1 GB upload can exceed a 30-minute link on a slow connection.
 UPLOAD_URL_TTL_SECONDS = 6 * 60 * 60
-#: Upload links one person may hold open in a workspace. Web and the app open
-#: one link per selected file, all at once, and fifty covers a large
-#: selection. A link can store up to 5 GB (one OSS PUT) outside the quota
-#: until the sweep, so the cap bounds that too.
+#: Upload links one person may hold open in a workspace. Web opens at most
+#: four at once per tab (``PARALLEL_UPLOADS`` in frontend-v2
+#: shared/api/assets.ts) and the app one at a time; both delete a link whose
+#: upload failed, so fifty leaves room for several tabs and devices. A link
+#: can store up to 5 GB (one OSS PUT) outside the quota until the sweep, so
+#: the cap bounds that too.
 OPEN_UPLOAD_CAP = 50
 #: How long after its link expired an upload is left alone: a PUT started
 #: just before the expiry gets this long to finish and be confirmed.

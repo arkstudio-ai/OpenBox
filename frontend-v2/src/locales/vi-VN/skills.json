@@ -372,6 +372,7 @@
       "sampleMapping": "Cách từng điểm được thể hiện trong video mẫu này",
       "sampleSilent": "Không có lời thoại",
       "sampleLines": "Lời nhân vật chính (mỗi dòng một câu)",
+      "sampleLinesHint": "Nhập lời thoại tại đây. Hệ thống sẽ thêm thẻ thoại khi tạo video mẫu.",
       "resolution": "Độ phân giải",
       "defaultResolution": "Mặc định của mô hình",
       "samplePreview": "Phát video mẫu",

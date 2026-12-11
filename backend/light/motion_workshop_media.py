@@ -388,6 +388,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
                           mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
                           request_key: str, *, no_speech: bool, resolution: str) -> str:
     from core.config import get_config
+    from light.motion_workshop import sample_dialogue_prompt
     from tool.video_production import MotionTake
 
     await _scope(ctx)
@@ -409,6 +410,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
                     for index, key in enumerate(sent, start=1)
                     if image_inputs[key]["source"] == "generated" or key not in SAMPLE_IMAGE_ROLES]
     prompt = "\n".join([*descriptions, prompt])
+    prompt = sample_dialogue_prompt(prompt, [line.text for line in spoken_lines])
     if len(prompt) > 7000:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)
     try:
@@ -418,7 +420,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
         validated = MotionTake(model=METASO_MODEL, duration=take.duration_sec, ratio=take.aspect_ratio,
                                resolution=resolution, prompt=prompt, shot=1, spoken_lines=spoken_lines,
                                motion_mapping=mapping, no_speech=no_speech, generate_audio=True)
-        validate_parameters(validated, {"motion_spec": spec.public_spec()})
+        validate_parameters(validated, {"motion_spec": spec.public_spec()}, ignore_dialogue_case=True)
     except ValueError as exc:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "样片提示词、台词或改编对应表无效。", 422) from exc
     except VideoRequestError as exc:

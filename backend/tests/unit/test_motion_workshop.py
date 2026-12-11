@@ -308,16 +308,24 @@ async def test_partial_dialogue_matches_require_auditable_override_on_submission
     draft = await act(client, draft, "start_whitebox")
     draft = await act(client, draft, "review_whitebox", approved=True)
     plans = [
-        {"id": "one", "idea": "新口味", "prompt": "Actor says <d>[Chinese] 欢迎品尝。</d>",
+        {"id": "one", "idea": "新口味", "prompt": "主角举起托盘，在结尾邀请客人品尝。",
          "mapping": {"carried": "托盘"}, "spoken_lines": [{"speaker": "hero", "text": "欢迎品尝。"}]},
         {"id": "two", "idea": "老招牌", "prompt": "Silent take.", "mapping": {"carried": "灯笼"}, "no_speech": True},
     ]
     mismatch = await client.patch(f"{BASE}/{draft['id']}", json={
-        "revision": draft["revision"], "sample_plans": [{**plans[0], "prompt": "No tags."}],
+        "revision": draft["revision"], "sample_plans": [{
+            **plans[0], "prompt": "Private scene notes. <d>[Chinese] 欢迎 品尝！</d><d>[English] Goodbye.</d>",
+            "spoken_lines": [*plans[0]["spoken_lines"], {"speaker": "hero", "text": "Come again."}],
+        }],
     })
     assert mismatch.status_code == 422
-    assert mismatch.json()["detail"]["code"] == "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH"
+    detail = mismatch.json()["detail"]
+    assert detail["code"] == "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH"
+    assert (detail["line_number"], detail["prompt_line"], detail["script_line"]) == (2, "Goodbye.", "Come again.")
+    assert "Private scene notes" not in detail["message"]
+    assert "Goodbye." in detail["message"] and "Come again." in detail["message"]
     draft = await patch(client, draft, rules=RULES, sample_plans=plans)
+    assert draft["sample_plans"][0]["prompt"] == plans[0]["prompt"]
 
     for sample_id, reason in (("one", "人工试听确认同音字误识。"), ("two", "确认只有环境声。")):
         draft = await act(client, draft, "start_sample", sample_id=sample_id)
@@ -346,6 +354,18 @@ async def test_partial_dialogue_matches_require_auditable_override_on_submission
         edition = await db.get(MediaTemplateEdition, pending["edition_id"])
         pinned = await media_templates.pin(db, edition, "video")
     assert all("workshop_review" not in sample for sample in pinned["motion_spec"]["samples"])
+    assert "<d>[Chinese] 欢迎品尝。</d>" in pinned["motion_spec"]["samples"][0]["prompt"]
+
+
+@pytest.mark.parametrize("prompt,lines,expected_code", [
+    ("<d>[English] Hello.</d>", [], "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH"),
+    ("<D>[English] Hello.</D>", ["Hello."], "MOTION_WORKSHOP_DIALOGUE_TAG_FORMAT"),
+    ("The hero speaks.", ["<d>Hi</d>"], "MOTION_WORKSHOP_DIALOGUE_LINE_FORMAT"),
+])
+def test_sample_dialogue_rejects_malformed_tags_or_dialogue_in_silent_take(prompt, lines, expected_code):
+    with pytest.raises(LightError) as caught:
+        motion_workshop.sample_dialogue_prompt(prompt, lines)
+    assert caught.value.code == expected_code
 
 
 async def _sample_draft(client, scenario, monkeypatch, **plan_fields):

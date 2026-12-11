@@ -610,9 +610,9 @@ describe("Motion workshop", () => {
   })
 
   it.each([
-    ["en-US", "The dialogue tags in the prompt must match the script line by line."],
-    ["zh-CN", "提示词的对白标签须与逐句台词相同。"],
-    ["vi-VN", "Thẻ thoại trong câu lệnh phải khớp từng câu trong kịch bản."],
+    ["en-US", "Line 2 differs. The prompt says “Hello.” and the script says “Hi.”."],
+    ["zh-CN", "第 2 句台词不一致。提示词中写的是「Hello.」，台词框中写的是「Hi.」。"],
+    ["vi-VN", "Câu 2 không khớp. Câu lệnh ghi “Hello.”, còn kịch bản ghi “Hi.”."],
   ])("shows the specific dialogue validation error in %s", async (language, expected) => {
     await i18n.changeLanguage(language)
     fixture(
@@ -635,6 +635,9 @@ describe("Motion workshop", () => {
             detail: {
               code: "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH",
               message: "提示词的对白标签须与逐句台词相同。",
+              line_number: 2,
+              prompt_line: "Hello.",
+              script_line: "Hi.",
             },
           },
           { status: 422 },

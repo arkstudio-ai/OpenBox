@@ -249,12 +249,17 @@ async def resume_unattached_completions() -> None:
 async def _recover_job(job, *, wake_inbox: bool = True) -> bool:
     global _route_mismatch_overflow_warned
 
+    from light.motion_clip_review import retry_requested
     from tool import video_production as vp
     from tool.video_providers import provider_route_mismatch
     from video.transfer import exhausted, retry_after
 
     if retry_after(job):
         return False
+    reviewed_transfer = job.status == "transfer_failed" and retry_requested(job)
+    if reviewed_transfer and exhausted(job.result_data):
+        settled = await vp._stop_exhausted_transfer(job)
+        return settled is not None and settled.status == "failed"
 
     if job.status == "finalizing":
         # A live finalization younger than the tool's own threshold may still
@@ -321,6 +326,9 @@ async def _recover_job(job, *, wake_inbox: bool = True) -> bool:
         return done
 
     if state in ("failed", "cancelled"):
+        if reviewed_transfer:
+            settled = await vp._stop_exhausted_transfer(job, review_error="provider_output_unavailable")
+            return settled is not None and settled.status == "failed"
         values = vp._provider_failure(target, data, state, job)
         if state == "failed" and video_ready.managed(job):
             values["result_data"] = {**(values.get("result_data") or job.result_data or {}),

@@ -1545,7 +1545,7 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
     return head["size"] or total
 
 
-async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
+async def _stop_transfer_in_tx(db, job, now: datetime, *, reason: str = "retry_limit") -> None:
     """End an exhausted transfer while its job row is locked."""
     from db.models.file_asset import FileAsset
     from trajectory.jobs import record_job_in_tx
@@ -1553,10 +1553,12 @@ async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
     result_data = dict(job.result_data or {})
     job.status, job.error, job.completed_at, job.updated_at = "failed", transfer.LIMIT_MESSAGE, now, now
     if (job.request_data or {}).get("motion_batch"):
-        result_data["motion_failure"] = "clip_check_unavailable"
+        from light.motion_clip_review import pending_result
+
+        result_data = pending_result(result_data, now, reason=reason)
         job.error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
     job.result_data = {**result_data, "transfer": {
-        **transfer.state(result_data), "stopped": True, "reason": "retry_limit", "next_retry_at": None}}
+        **transfer.state(result_data), "stopped": True, "reason": reason, "next_retry_at": None}}
     if video_ready.managed(job):
         job.result_data = {**job.result_data, "completion_delivery_pending": True}
     asset = await db.get(FileAsset, job.output_asset_id) if job.output_asset_id else None
@@ -1565,7 +1567,7 @@ async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
     await record_job_in_tx(db, job)
 
 
-async def _stop_exhausted_transfer(job):
+async def _stop_exhausted_transfer(job, *, review_error: str | None = None):
     """The budget also ends recovery when provider status lookup is unavailable."""
     from db.base import get_db_session
     from db.models.video_job import VideoJob
@@ -1575,8 +1577,14 @@ async def _stop_exhausted_transfer(job):
             VideoJob.id == job.id, VideoJob.user_id == job.user_id,
         ).with_for_update())
         now = datetime.now(timezone.utc)
-        if stored and stored.status == "transfer_failed" and transfer.exhausted(stored.result_data, now):
-            await _stop_transfer_in_tx(db, stored, now)
+        if stored and stored.status == "transfer_failed":
+            if review_error is not None:
+                from light.motion_clip_review import KEY, retry_requested
+
+                if (retry_requested(stored) and (stored.result_data or {}).get(KEY) == (job.result_data or {}).get(KEY)):
+                    await _stop_transfer_in_tx(db, stored, now, reason=review_error)
+            elif transfer.exhausted(stored.result_data, now):
+                await _stop_transfer_in_tx(db, stored, now)
         return stored
 
 
@@ -1650,14 +1658,11 @@ async def _finalize_segment(
         if watermark:
             size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
     except motion_assembly.BadSegment as exc:
+        from light import motion_batch
+
         if persist_guard is not None:
             await persist_guard()
-        await _update_job(job.id, expected_statuses={"finalizing"}, status="failed", error=str(exc),
-                          result_data={**result_data, "motion_failure": "bad_segment", "failure_code": exc.code,
-                                       "completion_delivery_pending": True},
-                          completed_at=datetime.now(timezone.utc))
-        await _mark_asset(job.output_asset_id, status="failed")
-        return await _owned_job(job.id, ctx, "segment")
+        return await motion_batch.reject_bad_clip(stored, asset, reason=str(exc), code=exc.code, result=result_data)
     except Exception as exc:
         if persist_guard is not None:
             await persist_guard()
@@ -1666,6 +1671,9 @@ async def _finalize_segment(
         stopped = recovery["stopped"]
         error = transfer.LIMIT_MESSAGE if recovery["reason"] == "retry_limit" else _public_error(exc)
         if motion_clip and stopped:
+            from light.motion_clip_review import pending_result
+
+            result_data = pending_result(result_data, failed_at, reason=recovery["reason"])
             error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
         await _update_job(
             job.id,

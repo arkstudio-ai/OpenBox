@@ -474,6 +474,7 @@ async def test_unavailable_clip_check_never_opens_another_paid_take(motion, monk
         settle.assert_awaited_once()
     else:
         assert stored.status == "failed"
+        assert stored.result_data["clip_review"]["status"] == "pending"
         result = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=parent_id), motion.ctx)
         assert result.metadata["segments"] == [{
             "shot": 2, "reason": motion_render.FAILURE_MESSAGES["clip_check_unavailable"],
@@ -482,6 +483,159 @@ async def test_unavailable_clip_check_never_opens_another_paid_take(motion, monk
         async with get_db_session() as db:
             parent = await db.get(VideoJob, parent_id)
             assert not motion_batch._can_retry(stored, parent)
+    assert motion.provider.await_count == 2
+
+
+@pytest.mark.parametrize("case", ["bad_paid", "bad_unpaid", "retry", "retry_paid", "retry_bad", "retry_unavailable"])
+async def test_admin_clip_review_fences_decisions_and_reuses_the_original_task(motion, monkeypatch, case):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from api.media_templates import router
+    from auth.middleware import get_current_user
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.audit_log import AuditLog
+    from db.models.billing import CreditBalance, CreditLedger, UsageEvent
+    from db.models.user import User
+    from tests.unit.test_v1_routes import seed_scope
+    from video import job_recovery, transfer
+
+    draft, _ = await _confirmed_two(motion, monkeypatch)
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
+    monkeypatch.setattr(transfer, "MAX_ATTEMPTS", 1)
+    account_key = (motion.ctx.workspace_id, "video")
+    async with get_db_session() as db:
+        postgres = db.bind.dialect.name == "postgresql"
+        account = await lock_balance(db, motion.ctx.workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = Decimal(100_000)
+
+    submitted = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    first, target = await _children(motion)
+    assemble_command = video.VideoGenerateArgs(action="await_ready", job_id=submitted.metadata["job_id"])
+    response = {"status": "completed", "video_url": "https://fixture.invalid/clip.mp4",
+                "content": {"url": "https://metaso.cn/offline-fixture.mp4"}}
+    settings = SimpleNamespace(max_provider_output_bytes=10_000)
+    monkeypatch.setattr(video, "_copy_provider_video_to_oss", AsyncMock(return_value=500))
+    probe = AsyncMock()
+    monkeypatch.setattr(motion_assembly, "probe_clip", probe)
+    assert (await video._finalize_segment(first, response, motion.ctx, settings)).status == "completed"
+    was_paid = case in {"bad_paid", "retry_paid", "retry_bad"}
+    if not was_paid:
+        probe.side_effect = motion_assembly._media_unavailable()
+    target = await video._finalize_segment(target, response, motion.ctx, settings)
+    async with get_db_session() as db:
+        target_row = await db.get(VideoJob, target.id)
+        if was_paid:
+            # Previously charged legacy clip after automatic check exhaustion.
+            assert target.status == "completed"
+            target_row.status = "failed"
+            target_row.result_data = {**target_row.result_data, "motion_failure": "clip_check_unavailable"}
+        else:
+            assert target.status == "failed" and target.result_data["clip_review"]["status"] == "pending"
+        asset = await db.get(FileAsset, target.output_asset_id)
+        motion.objects.objects[asset.oss_key] = {"size": 500}
+        starting_balance = (await db.get(CreditBalance, account_key)).balance
+        prior = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"generate:{target.id}"))
+        assert (prior is not None) == was_paid
+    pending = await video.execute_generate(assemble_command, motion.ctx)
+    assert "已转后台人工处理" in pending.output
+
+    actor, _ = await seed_scope()
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: {"user_id": actor, "role": "admin"}
+    base = "/api/media-templates/admin/motion/clip-reviews"
+    address = f"{base}/{target.id}/decision"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture.invalid") as client:
+        assert (await client.get(base)).status_code == 403  # The live DB role still wins over token claims.
+        async with get_db_session() as db:
+            (await db.get(User, actor)).role = "admin"
+        listing = await client.get(base)
+        assert listing.status_code == 200, listing.text
+        review = next(item for item in listing.json()["items"] if item["job_id"] == target.id)
+        assert review["shot"] == 2 and review["batch_id"] == submitted.metadata["job_id"]
+        if was_paid:
+            assert review["review_id"] == f"legacy:{target.id}"
+        preview = await client.get(f"{base}/{target.id}/preview")
+        assert preview.status_code == 200 and preview.json()["media_url"].startswith("https://objects.invalid/")
+        assert preview.headers["cache-control"] == "no-store"
+        decision = "bad" if case.startswith("bad") else "retry"
+        body = {"review_id": review["review_id"], "decision": decision, "reason": " "}
+        assert (await client.post(address, json=body)).status_code == 422
+        body["reason"] = "Checked the original generated clip."
+        if postgres:
+            attempts = await asyncio.gather(*(client.post(address, json=body) for _ in range(2)))
+            assert sorted(result.status_code for result in attempts) == [200, 409]
+            decided = next(result for result in attempts if result.status_code == 200)
+        else:
+            decided = await client.post(address, json=body)
+        assert decided.status_code == 200, decided.text
+        status = "bad" if decision == "bad" else "retry_requested"
+        assert decided.json()["status"] == status and decided.json()["decided_by"] == actor
+        assert decided.json()["decision_reason"] == body["reason"] and decided.json()["decided_at"]
+        assert (await client.post(address, json=body)).status_code == 409
+        assert target.id in {item["job_id"] for item in (await client.get(base, params={"status": status})).json()["items"]}
+
+        target = next(job for job in await _children(motion) if job.id == target.id)
+        async with get_db_session() as db:
+            balance = (await db.get(CreditBalance, account_key)).balance
+            audits = (await db.scalars(select(AuditLog).where(AuditLog.resource_id == target.id))).all()
+            assert len(audits) == 1 and audits[0].user_id == actor
+            reversals = (await db.scalars(select(CreditLedger).where(
+                CreditLedger.workspace_id == motion.ctx.workspace_id, CreditLedger.kind == "usage_reversal",
+            ))).all()
+            refund = was_paid and decision == "bad"
+            assert len(reversals) == int(refund)
+            assert balance == starting_balance + (prior.credits if refund else 0)
+            if refund:
+                assert (await db.get(UsageEvent, prior.id)).status == "reversed"
+                assert reversals[0].amount == prior.credits
+        if decision == "bad":
+            assert target.status == "failed" and motion_render.failure_reason(target) == "bad_segment"
+            await video.execute_generate(assemble_command, motion.ctx)
+            offer = await _offer({"segments": [draft["segments"][1]]}, motion, monkeypatch)
+            approved = offer["payload"]["request"]
+            assert approved["pending"] == [2] and approved["takes"][0]["attempt"] == 1
+            assert approved["takes"][1]["attempt"] == 2
+        else:
+            assert target.status == "transfer_failed" and target.provider_task_id == review["provider_task_id"]
+            assert target.result_data["transfer"]["attempts"] == 0 and probe.await_count == 2
+            provider = AsyncMock(return_value={"status": "failed"} if case == "retry_unavailable" else response)
+            monkeypatch.setattr(video, "_job_provider_status", provider)
+            wake = AsyncMock()
+            monkeypatch.setattr(job_recovery, "resume_conversation", wake)
+            probe.side_effect = motion_assembly.BadSegment(2) if case == "retry_bad" else None
+            assert await job_recovery._recover_job(target)
+            assert provider.await_args.args[1].provider_task_id == review["provider_task_id"]
+            if case == "retry_bad":
+                async with get_db_session() as db:
+                    bad = await db.get(VideoJob, target.id)
+                    assert motion_render.failure_reason(bad) == "bad_segment"
+                    assert (await db.get(UsageEvent, prior.id)).status == "reversed"
+                    assert (await db.get(CreditBalance, account_key)).balance == starting_balance + prior.credits
+            elif case != "retry_unavailable":
+                wake.assert_awaited_once()
+                probe.assert_awaited()
+                assert probe.await_count == 3
+                async with get_db_session() as db:
+                    joined = await db.get(FileAsset, first.output_asset_id)
+                    recovered_event = await db.scalar(select(UsageEvent).where(
+                        UsageEvent.idempotency_key == f"generate:{target.id}",
+                    ))
+                    balance = (await db.get(CreditBalance, account_key)).balance
+                    assert balance == starting_balance - (0 if was_paid else recovered_event.credits)
+                    if was_paid:
+                        assert recovered_event.id == prior.id
+                monkeypatch.setattr(motion_assembly, "assemble", AsyncMock(return_value=joined))
+                monkeypatch.setattr(video, "_attach_completed", AsyncMock())
+                assert (await video.execute_generate(assemble_command, motion.ctx)).metadata["delivered_as"] == "final"
+            else:
+                fresh = next(item for item in (await client.get(base)).json()["items"] if item["job_id"] == target.id)
+                assert fresh["reason"] == "provider_output_unavailable" and fresh["review_id"] != review["review_id"]
+                assert (await client.post(address, json=body)).status_code == 409
     assert motion.provider.await_count == 2
 
 

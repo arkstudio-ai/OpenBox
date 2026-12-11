@@ -11,9 +11,10 @@ import pytest
 from api.motion_workshop import router
 from db.base import get_db_session
 from db.models.billing import CreativeTeamWorkspace
-from db.models.media_template import MediaTemplateEdition
+from db.models.media_template import MediaTemplate, MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
 from light import media_templates, taxonomy, motion_workshop, motion_workshop_images as images, motion_workshop_media as media, motion_workshop_publish
+from light.media_motion_spec import MotionSpec
 from light.mode import LightError
 from tests.unit.test_media_template_library import asset, isolated_media_db, scenario  # noqa: F401
 
@@ -76,6 +77,61 @@ async def act(client, draft, name, *, expected=200, request_id=None, advance=Tru
     if advance and name == "start_sample" and expected == 200 and (result.get("active") or {}).get("status") == "preparing_images":
         return await act(client, result, "refresh")
     return result
+
+
+@pytest.mark.parametrize("actor", ["author", "admin"])
+async def test_delete_private_workshop_draft_requires_its_author_or_live_admin(client, scenario, monkeypatch, actor):
+    draft, _ = await setup(client, scenario, monkeypatch)
+    path = f"{BASE}/{draft['id']}"
+    assert (await client.delete(path, headers={"X-Test-User": scenario.other})).status_code == 403
+    assert (await client_get(client, draft))["status"] == "draft"
+    headers = {"X-Test-User": getattr(scenario, actor)}
+    assert (await client.delete(path, headers=headers)).status_code == 204
+    assert (await client.delete(path, headers=headers)).status_code == 204
+    assert (await client.get(path)).status_code == 404
+    assert (await client.get(BASE)).json()["items"] == []
+    async with get_db_session() as db:
+        archived = await db.get(MotionWorkshop, draft["id"])
+        assert archived.deleted_at and archived.session_id == draft["session_id"]
+
+
+async def test_delete_rejected_motion_template_hides_both_workshop_and_library(client, scenario, monkeypatch):
+    draft, session = await setup(client, scenario, monkeypatch)
+    source = await asset(scenario, session, "video/mp4")
+    family_id = f"mf_{draft['id']}"
+    edition_id = "mt_delete_rejected"
+    spec = MotionSpec.model_validate({
+        "segments": [{"whitebox_key": "media-templates/motion/delete/whitebox.mp4", "duration_sec": 15,
+                      "aspect_ratio": "16:9", "action": RULES["action"]}],
+        "skeleton": RULES["skeleton"], "core": RULES["core"],
+        "samples": [{"output_key": "media-templates/motion/delete/sample.mp4", "model": "Metaso-MiniMax-H3",
+                     "prompt": "主角扛着托盘逃跑", "mapping": {"carried": "托盘"}}],
+    })
+    async with get_db_session() as db:
+        db.add(MediaTemplate(id=family_id, owner_id=session.user_id, workspace_id=session.workspace_id, entry_id="video"))
+        await db.flush()
+        db.add(MediaTemplateEdition(id=edition_id, template_id=family_id, version=1, source_session_id=session.id,
+                                    source_asset_id=source, title=draft["title"], recipe="照抄动作",
+                                    status="rejected", video_spec=spec.video_spec(), motion_spec=spec.model_dump(mode="json"),
+                                    created_at=datetime.now(timezone.utc)))
+        await db.flush()
+        (await db.get(MotionWorkshop, draft["id"])).edition_id = edition_id
+    author_url = f"/api/media-templates/{edition_id}"
+    admin_url = f"/api/media-templates/admin/{edition_id}"
+    admin = {"X-Test-User": scenario.admin}
+    assert (await client.delete(author_url, headers={"X-Test-User": scenario.other})).status_code == 404
+    assert (await client_get(client, draft))["status"] == "rejected"
+    assert (await client.get(admin_url, headers=admin)).status_code == 200
+    mine = "/api/media-templates/mine"
+    assert edition_id in {item["id"] for item in (await client.get(mine)).json()["items"]}
+    assert (await client.delete(author_url)).status_code == 204
+    assert (await client.get(admin_url, headers=admin)).status_code == 404
+    assert (await client.get(f"{BASE}/{draft['id']}")).status_code == 404
+    assert (await client.get(BASE)).json()["items"] == []
+    assert edition_id not in {item["id"] for item in (await client.get(mine)).json()["items"]}
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, edition_id)
+        assert edition.status == "rejected" and edition.source_asset_id == source
 
 
 async def test_workshop_reviews_and_versions_real_drafts_without_revealing_source(client, scenario, monkeypatch):
@@ -159,6 +215,8 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     pending = await act(client, draft, "submit")
     assert pending["status"] == "pending"
     edition_id = pending["edition_id"]
+    deletion = await client.delete(f"{BASE}/{draft['id']}")
+    assert deletion.status_code == 409 and deletion.json()["detail"]["code"] == "MEDIA_TEMPLATE_DELETE_PENDING"
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, edition_id)
         assert edition.industries == [known[0], known[2]] and edition.tags == ["追逐"]
@@ -215,6 +273,24 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     assert public.status_code == 200
     assert published_id in {item["id"] for item in public.json()["items"]}
     assert pending["edition_id"] not in {item["id"] for item in public.json()["items"]}
+    deletion = await client.delete(revision_url)
+    assert deletion.status_code == 409 and deletion.json()["detail"]["code"] == "MEDIA_TEMPLATE_DELETE_LISTED"
+    withdrawn_old = await client.post(
+        f"/api/media-templates/admin/{published_id}/decision",
+        headers={"X-Test-User": scenario.admin},
+        json={"decision": "withdrawn", "reason": "下架旧版本"},
+    )
+    assert withdrawn_old.status_code == 200, withdrawn_old.text
+    # An old edition's archive button cannot archive a concurrently opened version.
+    stale = await client.delete(f"/api/media-templates/{published_id}")
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "MEDIA_TEMPLATE_DELETE_STATE"
+    assert (await client.delete(f"/api/media-templates/{pending['edition_id']}")).status_code == 204
+    assert (await client.get(revision_url)).status_code == 404
+    async with get_db_session() as db:
+        assert (await db.get(MediaTemplate, f"mf_{draft['id']}")).deleted_at
+        assert (await db.get(MotionWorkshop, draft["id"])).deleted_at
+        assert (await db.get(MediaTemplateEdition, published_id)).status == "withdrawn"
+        assert (await db.get(MediaTemplateEdition, pending["edition_id"])).status == "withdrawn"
 
 
 async def test_rejected_whitebox_cancel_and_changed_source(client, scenario, monkeypatch):
@@ -276,6 +352,8 @@ async def test_cancel_keeps_an_unknown_dispatch_reserved(client, scenario, monke
     draft = await patch(client, draft, source_asset_id=source)
     pending = await act(client, draft, "start_whitebox")
     assert pending["active"]["status"] == "outcome_unknown"
+    deletion = await client.delete(f"{BASE}/{draft['id']}")
+    assert deletion.status_code == 409 and deletion.json()["detail"]["code"] == "MOTION_WORKSHOP_DELETE_ACTIVE"
     cancelled = await act(client, pending, "cancel")
     assert cancelled["active"] == pending["active"]
     checked = await act(client, cancelled, "refresh")

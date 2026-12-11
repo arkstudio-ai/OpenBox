@@ -20,7 +20,7 @@ from db.models.part import Part
 from db.models.session import Session
 from db.models.video_job import VideoJob
 from light.media_motion_spec import MotionSpec
-from light import motion_render
+from light import media_templates, motion_render
 from question.question import QuestionSuspended
 from session.session import create_assistant_message, create_session, create_user_message
 from tests.unit.test_v1_routes import seed_scope
@@ -218,9 +218,15 @@ async def test_motion_speaker_and_length_rules(motion):
     assert (await video.validate_motion(args, motion.ctx)).metadata["valid"] is True
 
 
-@pytest.mark.parametrize("guided", [True, False])
-async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_take(motion, monkeypatch, guided):
+@pytest.mark.parametrize(("guided", "archived"), [(True, False), (False, False), (True, True)])
+async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_take(
+    motion, monkeypatch, guided, archived,
+):
     motion.ctx.guided_video_render = guided
+    if archived:
+        async with get_db_session() as db:
+            (await db.get(MediaTemplateEdition, motion.pinned["id"])).status = "withdrawn"
+        await media_templates.delete_edition(motion.pinned["id"])
     take = video.MotionTake(**motion.request)
     validated = await video.validate_motion(take, motion.ctx)
     assert validated.metadata["valid"], validated.output

@@ -194,7 +194,7 @@ async def _permit(db, workspace_id: str) -> None:
 async def _owned(db, user_id: str, workspace_id: str, draft_id: str, *, lock=False) -> MotionWorkshop:
     await _permit(db, workspace_id)
     stmt = select(MotionWorkshop).where(MotionWorkshop.id == draft_id, MotionWorkshop.owner_id == user_id,
-                                       MotionWorkshop.workspace_id == workspace_id)
+                                       MotionWorkshop.workspace_id == workspace_id, MotionWorkshop.deleted_at.is_(None))
     row = await db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None:
         raise _error("找不到这个工坊草稿。", 404)
@@ -285,6 +285,7 @@ async def list_drafts(user_id: str, workspace_id: str) -> list[dict]:
         await _permit(db, workspace_id)
         rows = await db.scalars(select(MotionWorkshop).where(
             MotionWorkshop.owner_id == user_id, MotionWorkshop.workspace_id == workspace_id,
+            MotionWorkshop.deleted_at.is_(None),
         ).order_by(MotionWorkshop.updated_at.desc()).limit(50))
         return [{"id": row.id, "title": row.title, "revision": row.revision, "session_id": row.session_id,
                  "status": await _edition_status(db, row), "updated_at": _iso(row.updated_at)} for row in rows]
@@ -313,6 +314,30 @@ async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
 async def get(user_id, workspace_id, draft_id) -> dict:
     async with get_db_session() as db:
         return await _show(db, await _owned(db, user_id, workspace_id, draft_id))
+
+
+async def soft_delete_locked(db, row: MotionWorkshop, *, edition_id: str | None = None) -> None:
+    from light.media_templates import soft_delete_family
+
+    if row.deleted_at:
+        return
+    if row.data.get("active"):
+        raise LightError("MOTION_WORKSHOP_DELETE_ACTIVE", "请先完成或取消当前步骤，再删除草稿。", 409)
+    stamp = (await soft_delete_family(db, f"mf_{row.id}", edition_id or row.edition_id)
+             if row.edition_id else datetime.now(timezone.utc))
+    row.deleted_at = stamp
+
+
+async def delete(user: dict, workspace_id: str, draft_id: str) -> None:
+    from notifications.testing import check_admin
+
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft_id, with_for_update=True)
+        if row is None:
+            raise _error("找不到这个工坊草稿。", 404)
+        if (row.owner_id, row.workspace_id) != (user["user_id"], workspace_id):
+            await check_admin(db, user)
+        await soft_delete_locked(db, row)
 
 
 def _save(row, data):

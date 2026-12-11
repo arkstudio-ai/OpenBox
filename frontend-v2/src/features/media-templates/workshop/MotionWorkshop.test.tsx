@@ -67,6 +67,7 @@ function fixture(
     holdStart?: Promise<void>
     holdRefresh?: Promise<void>
     patchError?: Response
+    deleteError?: Response
     unknownStart?: boolean
     pendingRefreshes?: number
     imageScenario?: "success" | "failProduct" | "stalled"
@@ -89,6 +90,8 @@ function fixture(
   }
   const actions: SavedAction[] = []
   const patches: DraftPatch[] = []
+  const deletions: string[] = []
+  let removed = false
   const imageDispatches: string[] = []
   const videoDispatches: string[] = []
   let loseRefresh = false
@@ -254,8 +257,15 @@ function fixture(
     "fetch",
     vi.fn(async (input: string, init: RequestInit) => {
       const path = new URL(input, "https://web.invalid").pathname
-      if (path === WORKSHOP) return Response.json({ items: [draft] })
+      if (path === WORKSHOP) return Response.json({ items: removed ? [] : [draft] })
       if (path === `${WORKSHOP}/${draftId}`) {
+        if (init.method === "DELETE") {
+          deletions.push(path)
+          if (options.deleteError) return options.deleteError
+          removed = true
+          return new Response(null, { status: 204 })
+        }
+        if (removed) return new Response(null, { status: 404 })
         if (init.method === "PATCH") {
           const { revision, ...patch } = JSON.parse(String(init.body)) as DraftPatch & { revision: number }
           expect(revision).toBe(draft.revision)
@@ -303,6 +313,7 @@ function fixture(
   return {
     actions,
     patches,
+    deletions,
     imageDispatches,
     videoDispatches,
     loseRefresh: () => {
@@ -330,6 +341,8 @@ const mount = (id: string | undefined = draftId) => {
 }
 
 beforeAll(async () => {
+  // jsdom does not implement element scrolling when the workshop changes steps.
+  HTMLElement.prototype.scrollTo = () => {}
   await i18n.changeLanguage("en-US")
   await i18n.loadNamespaces(["skills", "errors"])
 })
@@ -358,6 +371,54 @@ describe("Motion workshop", () => {
       await vi.advanceTimersByTimeAsync(ms)
     })
   }
+
+  it("deletes a draft only after the confirmation and refreshes the draft list", async () => {
+    const api = fixture()
+    mount()
+    await press("Delete template")
+    const confirmation = () => within(screen.getByRole("dialog", { name: "Delete template" }))
+    expect(confirmation().getByText(/Market Lantern.*can’t restore/)).toBeInTheDocument()
+    expect(api.deletions).toEqual([])
+    await press("Cancel", confirmation)
+    expect(api.deletions).toEqual([])
+    await press("Delete template")
+    await press("Confirm deletion", confirmation)
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: /Market Lantern/ })).not.toBeInTheDocument(),
+    )
+    expect(api.deletions).toEqual([`${WORKSHOP}/${draftId}`])
+  })
+
+  it("prompts to unlist a listed template without sending a deletion", async () => {
+    const api = fixture({ status: "listed" })
+    mount()
+    await press("Delete template")
+    const confirmation = within(screen.getByRole("dialog", { name: "Delete template" }))
+    expect(confirmation.getByText(/Unlist it before deleting it/)).toBeInTheDocument()
+    expect(confirmation.queryByRole("button", { name: "Confirm deletion" })).not.toBeInTheDocument()
+    expect(api.deletions).toEqual([])
+  })
+
+  it("shows the unlist instruction when the server rejects a stale confirmation", async () => {
+    const api = fixture(
+      {},
+      {
+        deleteError: Response.json(
+          { detail: { code: "MEDIA_TEMPLATE_DELETE_LISTED", message: "请先下架模板，再删除。" } },
+          { status: 409 },
+        ),
+      },
+    )
+    mount()
+    await press("Delete template")
+    const confirmation = () => within(screen.getByRole("dialog", { name: "Delete template" }))
+    await press("Confirm deletion", confirmation)
+    expect(await confirmation().findByRole("alert")).toHaveTextContent(
+      "Unlist the template before deleting it.",
+    )
+    expect(api.deletions).toEqual([`${WORKSHOP}/${draftId}`])
+    expect(screen.getByRole("link", { name: /Market Lantern/ })).toBeInTheDocument()
+  })
 
   it.each([
     ["whitebox", false],

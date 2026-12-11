@@ -433,7 +433,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
     if voice_asset_id:
         from light import motion_voice
 
-        await motion_voice.describe(await _asset(ctx, voice_asset_id, "audio"))
+        await motion_voice.workshop_voice_facts(await _asset(ctx, voice_asset_id, "audio"))
         prompt = motion_voice.with_voice_prompt(prompt, no_speech=no_speech)
     if len(prompt) > 7000:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)

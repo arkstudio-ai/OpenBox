@@ -437,7 +437,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
     if voice_asset_id:
         from light import motion_voice
 
-        await motion_voice.describe(await _asset(ctx, voice_asset_id, "audio"))
+        await motion_voice.workshop_voice_facts(await _asset(ctx, voice_asset_id, "audio"))
         prompt = motion_voice.with_voice_prompt(prompt, no_speech=no_speech)
     if spec.use_original_soundtrack and len(spec.segments) > 1:
         from light.motion_soundtrack import SILENT_PERFORMANCE

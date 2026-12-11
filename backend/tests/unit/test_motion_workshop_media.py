@@ -435,20 +435,42 @@ async def test_soundtrack_job_keeps_source_server_side_and_sends_no_speaking_dir
 
 
 async def test_sample_sends_one_voice_reference_as_timbre(workshop, monkeypatch):
+    import wave
+    from hashlib import sha256
+    from io import BytesIO
+
     from light import motion_voice
 
     whitebox = await _complete((await _start(workshop))["job_id"])
     audio = "voice-" + uuid4().hex
+    source_key = "test/character.wav"
+    recording = BytesIO()
+    with wave.open(recording, "wb") as output:
+        output.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        output.writeframes(b"\x00" * (4 * 8000 * 2))
+    wav = recording.getvalue()
+    etag = sha256(wav).hexdigest()
+
     async with get_db_session() as db:
         db.add(FileAsset(id=audio, user_id=workshop.ctx.user_id, workspace_id=workshop.ctx.workspace_id,
-                         name="character.wav", mime="audio/wav", size=400, status="ready",
-                         oss_key="test/character.wav", created_at=datetime.now(timezone.utc), source="user"))
+                         name="character.wav", mime="audio/wav", size=len(wav), status="ready",
+                         oss_key=source_key, created_at=datetime.now(timezone.utc), source="user"))
+    head = AsyncMock(return_value={"size": len(wav), "etag": etag})
+
+    async def read(key, *, if_match, **_kwargs):
+        assert key == source_key and if_match == etag
+        yield wav
+
+    monkeypatch.setattr(workshop.oss, "head_object_info", head, raising=False)
+    monkeypatch.setattr(workshop.oss, "get_object_chunks", read, raising=False)
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: workshop.oss)
     probe = AsyncMock(return_value={"duration_sec": 4, "mime": "audio/wav", "extension": "wav"})
-    monkeypatch.setattr(motion_voice, "describe", probe)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
     lines = [media.MotionSpokenLine(speaker="hero", text="等一下")]
     await media.start_sample(workshop.ctx, whitebox, _spec(), "(S1) says <d>[Chinese] 等一下</d>",
                              {"ending": "展示包裹"}, lines, {}, "voice", voice_asset_id=audio)
-    probe.assert_awaited_once()
+    probe.assert_awaited_once_with(wav, "wav")
+    assert head.await_count == 2
     body = workshop.sent.await_args.args[2]
     assert "<Audio 1>" in body["content"][0]["text"]
     assert "vocal timbre only" in body["content"][0]["text"]

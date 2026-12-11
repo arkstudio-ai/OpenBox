@@ -14,6 +14,7 @@ from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from light.mode import LightError
+from light.motion_soundtrack import Soundtrack, SoundtrackError, apply_file
 from session.agent_event_log import prepare_agent_event_write
 from tool.tool import ToolContext
 from tool.video_jusuanhub import RATIOS
@@ -170,14 +171,15 @@ async def _publish(oss, key: str, path: Path, max_bytes: int) -> int:
 
 
 async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, duration: int, ratio: str,
-                   private: bool) -> FileAsset:
+                   private: bool, soundtrack: Soundtrack | None = None) -> FileAsset:
     """Return the same final asset after retries. This function never attaches it to chat."""
     asset_ids = list(asset_ids)
     if (not identity or len(asset_ids) not in (2, 3, 4) or len(set(asset_ids)) != len(asset_ids)
             or duration != _SECONDS * len(asset_ids) or ratio not in RATIOS):
         raise LightError("MOTION_ASSEMBLY_PLAN", "拼接需要两至四段 15 秒视频，画幅和总时长须一致。", 422)
     asset_id = "asset_final_motion_" + _digest((ctx.user_id, ctx.workspace_id, ctx.session_id, identity))[:40]
-    manifest = _digest((asset_ids, duration, ratio, private))
+    inputs_manifest = (asset_ids, duration, ratio, private)
+    manifest = _digest((*inputs_manifest, soundtrack) if soundtrack else inputs_manifest)
     await ctx.assert_run_current()
     async with get_db_session() as db:
         await _session(db, ctx)
@@ -202,7 +204,13 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                     await _download(oss, source, path, max_bytes)
                 final, preview = folder / "motion.mp4", folder / "preview.mp4"
                 facts = await _join(inputs, final, ratio)
-                # Work on the joined result first if a delivery-time sound replacement is added.
+                if soundtrack:
+                    mixed = folder / "mixed.mp4"
+                    try:
+                        await apply_file(oss, final, soundtrack, mixed)
+                    except SoundtrackError as exc:
+                        raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(exc), 422) from exc
+                    mixed.replace(final)
                 if needs_mark:
                     try:
                         await watermark._encode_video(final, preview)

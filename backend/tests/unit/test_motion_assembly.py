@@ -226,3 +226,77 @@ async def test_assembly_watermarks_the_merchant_final_once_and_keeps_the_clean_o
     assert (await assembly.assemble(ctx, assets, **params)).id == result.id
     assert len(oss.writes) == 2
     encode.assert_awaited_once()
+
+
+@pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="Requires local FFmpeg and ffprobe")
+async def test_assembly_replaces_audio_once_across_15_second_seam_without_publishing_source(motion, tmp_path, monkeypatch):
+    from light.motion_soundtrack import Soundtrack
+
+    ctx, oss, add = motion
+    original = tmp_path / "source.mp4"
+    await assembly._exec(
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=blue:size=160x90:rate=10:duration=35",
+        "-f", "lavfi", "-i", "aevalsrc=sin(2*PI*(220*t+5*t*t)):s=48000:d=35",
+        "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(original),
+    )
+    signed = []
+
+    def signed_source(key, *, expires_sec, internal):
+        assert key == "private-source" and internal and expires_sec == 300
+        signed.append(key)
+        return str(original)
+
+    monkeypatch.setattr(oss, "presign_get", signed_source, raising=False)
+    parts = [await add(await _clip(tmp_path / f"{color}.mp4", color, 24, 800)) for color in ("red", "lime")]
+    options = dict(identity="soundtrack", duration=30, ratio="16:9", private=True)
+    track = Soundtrack("private-source", 2.5)
+    result = await assembly.assemble(ctx, parts, **options, soundtrack=track)
+    replay = await assembly.assemble(ctx, parts, **options, soundtrack=track)
+    assert result.id == replay.id and signed == ["private-source"] and oss.writes == [result.oss_key]
+    assert "private-source" not in str(result.meta) and "private-source" not in result.oss_key
+
+    with pytest.raises(LightError) as error:
+        await assembly.assemble(ctx, parts, **options, soundtrack=Soundtrack("private-source", 1.5))
+    assert error.value.code == "MOTION_ASSEMBLY_CONFLICT"
+
+    output = tmp_path / "output.mp4"
+    output.write_bytes(oss.files[result.oss_key])
+    video, audio = await assembly._streams(output)
+    assert audio and (video["nb_frames"], video["duration"]) == ("900", "30.000000")
+    pixels = await assembly._exec(
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(output), "-vf", r"select=eq(n\,449)+eq(n\,450),crop=2:2,scale=1:1",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    )
+    assert len(pixels) == 6 and pixels[0] > 200 and pixels[4] > 200
+
+    pcm = array("h", await assembly._exec("ffmpeg", "-nostdin", "-v", "error", "-i", str(output), "-vn",
+                                         "-ac", "1", "-ar", "8000", "-f", "s16le", "-"))
+    assert abs(len(pcm) / 8000 - 30) < 0.03
+    for second in (14.8, 15.1):
+        window = pcm[int(second * 8000):int((second + 0.1) * 8000)]
+        tone = 10 * sum(left < 0 <= right for left, right in zip(window, window[1:]))
+        assert tone == pytest.approx(220 + 10 * (2.5 + second), abs=12)
+
+
+async def test_assembly_soundtrack_failure_can_retry_the_same_segments_without_publishing_raw_picture(
+    motion, monkeypatch, stub_join,
+):
+    from light.motion_soundtrack import Soundtrack, SoundtrackError
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+
+    async def apply(_objects, picture, _track, output):
+        output.write_bytes(picture.read_bytes() + b"|soundtrack")
+
+    encoder = AsyncMock(side_effect=SoundtrackError("原声处理失败。"))
+    monkeypatch.setattr(assembly, "apply_file", encoder)
+    options = dict(identity="recover-soundtrack", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1))
+    with pytest.raises(LightError) as error:
+        await assembly.assemble(ctx, parts, **options)
+    assert error.value.code == "MOTION_ASSEMBLY_SOUNDTRACK" and not oss.writes
+    encoder.side_effect = apply
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.status == "ready" and oss.files[result.oss_key] == b"one|two|soundtrack"
+    assert oss.writes == [result.oss_key] and encoder.await_count == 2

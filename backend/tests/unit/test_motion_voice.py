@@ -45,3 +45,39 @@ async def test_voice_media_may_include_cover_art_but_not_video(monkeypatch, cont
     with pytest.raises(LightError) as exc:
         await motion_voice._audio_facts("encrypted-internal-url", container)
     assert exc.value.code == "MOTION_WORKSHOP_VOICE_FORMAT"
+
+
+@pytest.mark.parametrize(("failure", "code"), [
+    (b'{"error":{"code":-1094995529}}', "LIGHT_PRODUCTION_VOICE_FORMAT"),
+    (b'{"error":{"code":-5}}', "LIGHT_PRODUCTION_VOICE_UNAVAILABLE"),
+    (b"", "LIGHT_PRODUCTION_VOICE_UNAVAILABLE"),
+    (LightError("MOTION_WORKSHOP_MEDIA_TIMEOUT", "处理视频超时，请核对原片后重试。", 504),
+     "LIGHT_PRODUCTION_VOICE_UNAVAILABLE"),
+])
+async def test_merchant_probe_only_labels_confirmed_invalid_media(monkeypatch, failure, code):
+    from core.oss import OssError
+
+    async def download(*_args, **_kwargs):
+        yield b"sample"
+
+    asset = SimpleNamespace(id="recording", oss_key="test/recording", size=6, mime="audio/wav")
+    oss = SimpleNamespace(get_object_chunks=download)
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: oss)
+    run = AsyncMock(side_effect=failure) if isinstance(failure, Exception) else AsyncMock(return_value=failure)
+    monkeypatch.setattr(motion_workshop_media, "_run", run)
+    with pytest.raises(LightError) as exc:
+        await motion_voice.check_merchant_upload(asset)
+    assert exc.value.code == code
+    assert "原片" not in str(exc.value) and "视频" not in str(exc.value)
+    run.assert_awaited_once()
+    run.reset_mock()
+
+    async def unavailable(*_args, **_kwargs):
+        yield b"sa"
+        raise OssError(503, "ServiceUnavailable", "", "")
+
+    oss.get_object_chunks = unavailable
+    with pytest.raises(LightError) as exc:
+        await motion_voice.check_merchant_upload(asset)
+    assert exc.value.code == "LIGHT_PRODUCTION_VOICE_UNAVAILABLE"
+    run.assert_not_awaited()

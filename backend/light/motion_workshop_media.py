@@ -176,7 +176,7 @@ async def _generated_whitebox(ctx: ToolContext, asset_id: str) -> FileAsset:
     return await _asset(ctx, asset_id, "video")
 
 
-async def _run(*argv: str, timeout: float) -> bytes:
+async def _run(*argv: str, timeout: float, report_failure: bool = False) -> bytes:
     try:
         process = await asyncio.create_subprocess_exec(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
@@ -192,7 +192,7 @@ async def _run(*argv: str, timeout: float) -> bytes:
         if isinstance(exc, asyncio.CancelledError):
             raise
         raise LightError("MOTION_WORKSHOP_MEDIA_TIMEOUT", "处理视频超时，请核对原片后重试。", 504) from None
-    if process.returncode:
+    if process.returncode and not (report_failure and process.returncode > 0 and b'"error"' in stdout):
         raise LightError("MOTION_WORKSHOP_UNREADABLE_MEDIA", "无法读取或裁剪视频，请检查原片文件。", 422)
     return stdout
 

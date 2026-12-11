@@ -162,8 +162,16 @@ async def sweep() -> int:
                 if len(_failed_once) > 500:
                     _failed_once.clear()
     from light import motion_batch
-    for parent in await motion_batch.recover_stale_admissions():
-        await resume_conversation(parent, MOTION_BATCH_RESUME_PROMPT)
+    try:
+        parents = await motion_batch.recover_stale_admissions()
+    except Exception as exc:
+        log.warning(f"Motion batch admission recovery sweep failed: {type(exc).__name__}")
+    else:
+        for parent in parents:
+            try:
+                await resume_conversation(parent, MOTION_BATCH_RESUME_PROMPT)
+            except Exception as exc:
+                log.warning(f"Motion batch recovery wake for {parent.id} failed: {type(exc).__name__}")
     await resume_unattached_completions()
     try:
         await first_video.sweep_unfinished()

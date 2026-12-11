@@ -1,6 +1,7 @@
 """Private voice reference media for motion templates and approved takes."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -34,7 +35,9 @@ VOICE_PROMPT = (
 FORMAT_ERROR = "请选择 WAV、MP3 或 M4A 音频，大小不超过 15 MiB。"
 DURATION_ERROR = "音色参考的时长必须为 2 到 15 秒。"
 UNAVAILABLE_ERROR = "暂时无法读取音色参考，请稍后重试。"
+MERCHANT_UNAVAILABLE_ERROR = "暂时无法读取你上传的录音，请稍后重试。"
 TEMPLATE_VOICE = "template_voice"
+MERCHANT_FACTS = "motion_merchant_recording"
 
 
 def with_voice_prompt(prompt: str, *, no_speech: bool = False) -> str:
@@ -53,11 +56,21 @@ async def _audio_facts(source: str, kind: str) -> dict:
     from light.motion_workshop_media import _run
 
     try:
-        output = await _run("ffprobe", "-v", "error", "-rw_timeout", "12000000", "-format_whitelist",
+        output = await _run("ffprobe", "-v", "error", "-show_error", "-protocol_whitelist", "file",
+                            "-format_whitelist",
                             "wav,mp3,mov", "-show_entries",
-                            "format=format_name,duration:stream=codec_type,duration:stream_disposition=attached_pic",
-                            "-of", "json", source, timeout=25)
+                            "error:format=format_name,duration:stream=codec_type,duration:stream_disposition=attached_pic",
+                            "-of", "json", source, timeout=25, report_failure=True)
         info = json.loads(output)
+    except (LightError, OSError, ValueError) as exc:
+        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
+    if failure := info.get("error"):
+        # A closed local input rules out network errors. Other probe failures
+        # (I/O, unavailable runtime or killed process) are safe to retry.
+        if failure.get("code") in {-1094995529, -22}:
+            raise LightError("MOTION_WORKSHOP_VOICE_FORMAT", FORMAT_ERROR, 422)
+        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503)
+    try:
         streams = info["streams"]
         audio = [stream for stream in streams if stream["codec_type"] == "audio"]
         other = [stream for stream in streams if stream["codec_type"] != "audio"]
@@ -67,10 +80,6 @@ async def _audio_facts(source: str, kind: str) -> dict:
             raise ValueError
         stream_duration = audio[0].get("duration")
         duration = float(info["format"]["duration"] if stream_duration in (None, "", "N/A") else stream_duration)
-    except LightError as exc:
-        if exc.status != 422:
-            raise
-        raise LightError("MOTION_WORKSHOP_VOICE_FORMAT", FORMAT_ERROR, 422) from exc
     except (KeyError, TypeError, ValueError) as exc:
         raise LightError("MOTION_WORKSHOP_VOICE_FORMAT", FORMAT_ERROR, 422) from exc
     if not math.isfinite(duration) or not MIN_SECONDS <= duration <= MAX_SECONDS:
@@ -78,17 +87,52 @@ async def _audio_facts(source: str, kind: str) -> dict:
     return {"duration_sec": duration, "mime": MIME[kind], "extension": EXTENSIONS[kind]}
 
 
+async def read_voice_bytes(oss, key: str, size: int) -> bytes:
+    data = bytearray()
+    try:
+        async with asyncio.timeout(20):
+            async for chunk in oss.get_object_chunks(key, internal=True, timeout=12):
+                data.extend(chunk)
+                if len(data) > size:
+                    raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
+    except (FileNotFoundError, OssError, OssNotConfigured, TimeoutError) as exc:
+        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
+    if len(data) != size:
+        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503)
+    return bytes(data)
+
+
+async def _probe_bytes(data: bytes, kind: str) -> dict:
+    with tempfile.TemporaryDirectory(prefix="motion-voice-") as folder:
+        input_file = Path(folder) / f"reference.{EXTENSIONS[kind]}"
+        try:
+            await asyncio.to_thread(input_file.write_bytes, data)
+        except OSError as exc:
+            raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
+        return await _audio_facts(str(input_file), kind)
+
+
 async def describe(asset: FileAsset) -> dict:
     kind = asset_format(asset)
     try:
-        return await _audio_facts(get_oss().presign_get(asset.oss_key, expires_sec=300, internal=True), kind)
-    except (OssError, OssNotConfigured) as exc:
+        oss = get_oss()
+    except OssNotConfigured as exc:
         raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
+    return await _probe_bytes(await read_voice_bytes(oss, asset.oss_key, asset.size), kind)
 
 
-async def check_merchant_upload(asset: FileAsset) -> None:
+def asset_signature(asset: FileAsset) -> dict:
+    return {"id": asset.id, "oss_key": asset.oss_key, "size": asset.size, "mime": asset.mime}
+
+
+def has_merchant_facts(asset: FileAsset) -> bool:
+    record = (asset.meta or {}).get(MERCHANT_FACTS) or {}
+    return record.get("asset") == asset_signature(asset)
+
+
+async def check_merchant_upload(asset: FileAsset) -> dict:
     try:
-        await describe(asset)
+        return {"asset": asset_signature(asset), "facts": await describe(asset)}
     except LightError as exc:
         errors = {
             "MOTION_WORKSHOP_VOICE_DURATION": (
@@ -100,23 +144,30 @@ async def check_merchant_upload(asset: FileAsset) -> None:
         }
         if mapped := errors.get(exc.code):
             raise LightError(*mapped, exc.status) from exc
-        raise
+        raise LightError("LIGHT_PRODUCTION_VOICE_UNAVAILABLE", MERCHANT_UNAVAILABLE_ERROR, 503) from exc
 
 
-async def workshop_voice_facts(asset: FileAsset) -> dict:
+async def check_workshop_voice(asset: FileAsset) -> tuple[dict, bytes]:
     """Bind the probe to the exact bytes that the author checked."""
     try:
         oss = get_oss()
+        kind = asset_format(asset)
         before = await oss.head_object_info(asset.oss_key)
         if not before or not before.get("etag") or before["size"] != asset.size:
             raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
-        facts = await describe(asset)
+        data = await read_voice_bytes(oss, asset.oss_key, asset.size)
+        facts = await _probe_bytes(data, kind)
         after = await oss.head_object_info(asset.oss_key)
         if not after or after.get("etag") != before["etag"] or after["size"] != before["size"]:
             raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
-        return {**facts, "etag": before["etag"]}
+        return {**facts, "etag": before["etag"], "sha256": hashlib.sha256(data).hexdigest()}, data
     except (OssError, OssNotConfigured) as exc:
         raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
+
+
+async def workshop_voice_facts(asset: FileAsset) -> dict:
+    facts, _ = await check_workshop_voice(asset)
+    return facts
 
 
 async def extract(ctx, source_id: str, start: float, duration: float) -> tuple[str, dict]:
@@ -143,7 +194,9 @@ async def extract(ctx, source_id: str, start: float, duration: float) -> tuple[s
                    "-vn", "-sn", "-dn", "-map_metadata", "-1", "-ac", "1", "-ar", "24000", "-c:a",
                    "pcm_s16le", str(output), timeout=40)
         info = await _audio_facts(str(output), "wav")
-        size = output.stat().st_size
+        audio = await asyncio.to_thread(output.read_bytes)
+        size = len(audio)
+        info["sha256"] = hashlib.sha256(audio).hexdigest()
         try:
             oss = get_oss()
             existing = await oss.head_object_info(key)
@@ -156,7 +209,7 @@ async def extract(ctx, source_id: str, start: float, duration: float) -> tuple[s
                     existing = await oss.head_object_info(key)
                     if not existing:
                         raise
-            if existing and existing["size"] != size:
+            if existing and (existing["size"] != size or await read_voice_bytes(oss, key, size) != audio):
                 raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "截取的音色参考已变化，请重新选择原片。", 409)
         except (OssError, OssNotConfigured) as exc:
             raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
@@ -187,7 +240,14 @@ def _matches(ctx, asset: FileAsset, key: str) -> bool:
 
 
 def _destination(ctx, asset_id: str, voice) -> str:
-    return f"assets/{ctx.user_id}/{asset_id}/motion-voice.{voice.extension}"
+    return f"assets/{ctx.user_id}/{asset_id}/{asset_id.removeprefix(MOTION_VOICE_REFERENCE_ID_PREFIX)}.{voice.extension}"
+
+
+def _matches_bound_voice(ctx, asset: FileAsset, voice) -> bool:
+    legacy = f"assets/{ctx.user_id}/{asset.id}/motion-voice.{voice.extension}"
+    return asset.mime == voice.mime and (
+        _matches(ctx, asset, _destination(ctx, asset.id, voice)) or _matches(ctx, asset, legacy)
+    )
 
 
 async def selected_upload(db, *, user_id: str, workspace_id: str, form: dict) -> FileAsset | None:
@@ -231,7 +291,7 @@ async def ensure(ctx, pinned: dict, *, no_speech: bool = False) -> str | None:
         destination = _destination(ctx, asset_id, voice)
         row = await db.get(FileAsset, asset_id)
         if row is not None:
-            if _matches(ctx, row, destination) and row.mime == voice.mime and 0 < row.size <= MAX_BYTES:
+            if _matches_bound_voice(ctx, row, voice) and 0 < row.size <= MAX_BYTES:
                 return asset_id
             raise VideoRequestError("本会话的音色参考素材记录异常，请联系支持人员。")
         try:
@@ -243,7 +303,7 @@ async def ensure(ctx, pinned: dict, *, no_speech: bool = False) -> str | None:
             raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503)
         db.add(FileAsset(id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
                          session_id=ctx.session_id, project_id=ctx.project_id or None,
-                         name=f"motion-voice.{voice.extension}", mime=voice.mime, oss_key=destination,
+                         name=destination.rsplit("/", 1)[-1], mime=voice.mime, oss_key=destination,
                          size=copied["size"], source="agent", transient=True, status="ready",
                          meta={"duration_sec": voice.duration_sec}, created_at=datetime.now(timezone.utc)))
         return asset_id
@@ -295,15 +355,30 @@ async def validate_input(ctx, spec: dict, edition_id: str, asset: FileAsset | No
     if asset.user_id != ctx.user_id or asset.workspace_id != ctx.workspace_id:
         raise VideoRequestError("音色参考必须属于当前商家的工作区。")
     if asset.id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX):
-        if (not voice or asset.id != bound_id(ctx, edition_id, voice.key)
-                or not _matches(ctx, asset, _destination(ctx, asset.id, voice)) or asset.mime != voice.mime):
+        if not voice or asset.id != bound_id(ctx, edition_id, voice.key) or not _matches_bound_voice(ctx, asset, voice):
             raise VideoRequestError("请使用当前模板下发的音色参考，或选择自己上传的音频。")
         if not 0 < asset.size <= MAX_BYTES:
             raise VideoRequestError(FORMAT_ERROR)
         return
     if asset.source != "user":
         raise VideoRequestError("请选择自己上传的音色参考。")
+    if has_merchant_facts(asset):
+        return
     try:
-        await describe(asset)
+        checked = await check_merchant_upload(asset)
     except LightError as exc:
+        if exc.status >= 500:
+            raise UnavailableRecording(MERCHANT_UNAVAILABLE_ERROR) from exc
         raise VideoRequestError(str(exc)) from exc
+    # A production saved before the cache was introduced can still render.
+    async with get_db_session() as db:
+        current = await db.get(FileAsset, asset.id, with_for_update=True)
+        if (not current or current.user_id != ctx.user_id or current.workspace_id != ctx.workspace_id
+                or current.is_deleted or current.status != "ready" or current.source != "user"
+                or asset_signature(current) != checked["asset"]):
+            raise VideoRequestError("请在本次制作里重新选择你上传的录音。")
+        current.meta = {**(current.meta or {}), MERCHANT_FACTS: checked}
+
+
+class UnavailableRecording(VideoRequestError):
+    """A recording could not be read before the provider received a request."""

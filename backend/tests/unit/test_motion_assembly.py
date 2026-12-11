@@ -12,7 +12,7 @@ from agent.driver import LeaseLostError
 from core.oss import OssError
 from db import base
 from db.base import get_db_session
-from db.models.file_asset import FileAsset
+from db.models.file_asset import MOTION_CLIP_ID_PREFIX, MOTION_VOICE_REFERENCE_ID_PREFIX, FileAsset
 from light import motion_assembly as assembly
 from light.mode import LightError
 from session.session import create_session
@@ -66,8 +66,8 @@ async def motion(monkeypatch, isolated_db):
     oss = Objects()
     monkeypatch.setattr(assembly, "get_oss", lambda: oss)
 
-    async def add(data: bytes, *, session_id=None, status="ready"):
-        asset_id = uuid4().hex
+    async def add(data: bytes, *, session_id=None, status="ready", prefix=""):
+        asset_id = prefix + uuid4().hex
         key = f"source/{asset_id}.mp4"
         async with get_db_session() as db:
             db.add(FileAsset(id=asset_id, user_id=user_id, workspace_id=workspace_id,
@@ -172,7 +172,7 @@ def stub_join(monkeypatch):
 
 async def test_assembly_recovers_after_a_lost_upload_response_and_fences_the_manifest(motion, stub_join):
     ctx, oss, add = motion
-    first, second = await add(b"one"), await add(b"two")
+    first, second = await add(b"one", prefix=MOTION_CLIP_ID_PREFIX), await add(b"two", prefix=MOTION_CLIP_ID_PREFIX)
     params = dict(identity="sample", duration=30, ratio="16:9", private=True)
     oss.fail_after_put = True
     with pytest.raises(LightError) as error:
@@ -194,7 +194,8 @@ async def test_assembly_refuses_unready_or_cross_session_assets_and_revoked_run(
     ctx, oss, add = motion
     other = await create_session(user_id=ctx.user_id, workspace_id=ctx.workspace_id)
     ready = await add(b"ready")
-    for asset in (await add(b"elsewhere", session_id=other.id), await add(b"pending", status="pending")):
+    for asset in (await add(b"elsewhere", session_id=other.id, prefix=MOTION_CLIP_ID_PREFIX),
+                  await add(b"pending", status="pending"), await add(b"voice", prefix=MOTION_VOICE_REFERENCE_ID_PREFIX)):
         with pytest.raises(LightError) as error:
             await assembly.assemble(ctx, [ready, asset], identity="bad", duration=30, ratio="16:9", private=True)
         assert error.value.code == "MOTION_ASSEMBLY_ASSET"

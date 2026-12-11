@@ -56,12 +56,12 @@ async def _extend(motion, *, voice=False, soundtrack=False):
     return storefront
 
 
-async def _offer(args, motion, monkeypatch):
+async def _offer(args, motion, monkeypatch, *, action="confirm"):
     ask = AsyncMock(side_effect=QuestionSuspended("confirmation"))
     monkeypatch.setattr(motion_adapt, "ask_card", ask)
     monkeypatch.setattr("core.ui_language.ui_language_for", AsyncMock(return_value="zh-CN"))
     with pytest.raises(QuestionSuspended):
-        await motion_adapt.execute(motion_adapt.Args(action="confirm", **args), motion.ctx)
+        await motion_adapt.execute(motion_adapt.Args(action=action, **args), motion.ctx)
     return ask.await_args.kwargs
 
 
@@ -351,6 +351,140 @@ async def _confirmed_two(motion, monkeypatch):
     return draft, offer["payload"]
 
 
+async def _queue_two(motion, monkeypatch):
+    from sqlalchemy.schema import CreateSchema
+    from task_queue.store import SCHEMA, TaskBase, TaskRequest
+    from video import h3_queue
+
+    await _confirmed_two(motion, monkeypatch)
+    async with get_db_session() as db:
+        conn = await db.connection()
+        if conn.dialect.name == "sqlite":
+            attached = await conn.exec_driver_sql("PRAGMA database_list")
+            if SCHEMA not in {row[1] for row in attached}:
+                await conn.exec_driver_sql("ATTACH DATABASE ':memory:' AS openbox_tasks")
+        else:
+            await conn.execute(CreateSchema(SCHEMA, if_not_exists=True))
+        await conn.run_sync(TaskBase.metadata.create_all)
+
+    tickets = {}
+
+    async def enqueue(db, job, ctx):
+        task_id = tickets[job.id] = uuid4()
+        db.add(TaskRequest(id=task_id, workspace_id=ctx.workspace_id, task_type="video",
+                           queue="offline-video", business_id=job.id,
+                           request_hash=job.id, idempotency_key_hash=job.id))
+        job.status = h3_queue.WAITING
+        job.request_data = {**job.request_data, h3_queue.TASK_ID: str(task_id)}
+
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "1")
+    monkeypatch.setattr(h3_queue, "enqueue", enqueue)
+    monkeypatch.setattr(h3_queue, "_legacy_in_flight", AsyncMock(return_value=False))
+    result = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    children = await _children(motion)
+    assert len(children) == len(tickets) == 2
+    assert all(child.status == h3_queue.WAITING for child in children)
+    motion.provider.assert_not_awaited()
+    return result.metadata["job_id"], tickets, children
+
+
+async def test_batch_cancel_fences_queue_worker_already_preparing(motion, monkeypatch):
+    from billing.media import workspace_in_flight
+    from task_queue.store import TaskRequest
+    from video import h3_queue
+
+    parent_id, tickets, (first, second) = await _queue_two(motion, monkeypatch)
+    preparing, continue_preparation = asyncio.Event(), asyncio.Event()
+
+    async def prepare(*_args):
+        preparing.set()
+        await asyncio.wait_for(continue_preparation.wait(), 5)
+        return "/videos", {}, {}
+
+    monkeypatch.setattr(h3_queue, "_payload", prepare)
+    dispatch = asyncio.create_task(h3_queue._dispatch(str(tickets[first.id]), motion.ctx.workspace_id, first.id, 1))
+    try:
+        await asyncio.wait_for(preparing.wait(), 5)
+        async with get_db_session() as db:
+            assert await workspace_in_flight(db, motion.ctx.workspace_id) > 0
+        result = await video.execute_generate(video.VideoGenerateArgs(action="cancel", job_id=parent_id), motion.ctx)
+        assert result.metadata["status"] == "cancelled"
+    finally:
+        continue_preparation.set()
+        assert await dispatch == "cancelled"
+    assert await h3_queue._dispatch(str(tickets[second.id]), motion.ctx.workspace_id, second.id, 1) == "cancelled"
+    assert [child.status for child in await _children(motion)] == ["cancelled", "cancelled"]
+    async with get_db_session() as db:
+        for child in (first, second):
+            assert (await db.get(TaskRequest, tickets[child.id])).cancelled_at
+            assert (await db.get(FileAsset, child.output_asset_id)).status == "failed"
+        assert (await db.get(VideoJob, parent_id)).request_data["motion_balance_holds"] == {}
+        assert await workspace_in_flight(db, motion.ctx.workspace_id) == 0
+    motion.provider.assert_not_awaited()
+
+
+async def test_batch_cancel_after_queue_claim_only_stops_waiting_shots(motion, monkeypatch):
+    from task_queue.store import TaskRequest
+    from video import h3_queue
+
+    parent_id, tickets, (first, second) = await _queue_two(motion, monkeypatch)
+    posting, reply = asyncio.Event(), asyncio.Event()
+
+    async def send(*_args, **_kwargs):
+        posting.set()
+        await asyncio.wait_for(reply.wait(), 5)
+        return {"task_id": "one-paid-task"}
+
+    motion.provider.side_effect = send
+    monkeypatch.setattr(h3_queue, "_payload", AsyncMock(return_value=("/videos", {}, {})))
+    dispatch = asyncio.create_task(h3_queue._dispatch(str(tickets[first.id]), motion.ctx.workspace_id, first.id, 1))
+    cancel = video.VideoGenerateArgs(action="cancel", job_id=parent_id)
+    try:
+        await asyncio.wait_for(posting.wait(), 5)
+        result = await video.execute_generate(cancel, motion.ctx)
+        assert result.metadata["failure_code"] == "motion_cancel_pending"
+    finally:
+        reply.set()
+        assert await dispatch == "accepted"
+    assert (await video.execute_generate(cancel, motion.ctx)).metadata["status"] == "cancelled"
+    assert await h3_queue._dispatch(str(tickets[second.id]), motion.ctx.workspace_id, second.id, 1) == "cancelled"
+    first, second = await _children(motion)
+    assert first.provider_task_id == "one-paid-task" and first.status == "in_progress"
+    assert second.status == "cancelled"
+    async with get_db_session() as db:
+        assert (await db.get(TaskRequest, tickets[first.id])).cancelled_at is None
+        assert (await db.get(TaskRequest, tickets[second.id])).cancelled_at
+    motion.provider.assert_awaited_once()
+
+
+@pytest.mark.parametrize("changed", ["parent", "approval", "price"])
+async def test_queue_dispatch_rejects_stale_batch_or_approval(motion, monkeypatch, changed):
+    from task_queue.store import TaskRequest
+    from video import h3_queue
+
+    parent_id, tickets, (first, _) = await _queue_two(motion, monkeypatch)
+    async with get_db_session() as db:
+        if changed == "parent":
+            (await db.get(VideoJob, parent_id)).status = "cancelled"
+        else:
+            row = await db.get(Session, motion.ctx.session_id)
+            state = row.light_production["motion_adaptation"]
+            approval = state["approved_request"]
+            if changed == "approval":
+                approval = {**approval, "pending": [2]}
+            else:
+                shot, *rest = approval["takes"]
+                approval = {**approval, "takes": [{**shot, "credits": "99999"}, *rest]}
+            row.light_production = {**row.light_production,
+                                    "motion_adaptation": {**state, "approved_request": approval}}
+    monkeypatch.setattr(h3_queue, "_payload", AsyncMock(return_value=("/videos", {}, {})))
+    assert await h3_queue._dispatch(str(tickets[first.id]), motion.ctx.workspace_id, first.id, 1) == "cancelled"
+    async with get_db_session() as db:
+        assert (await db.get(VideoJob, first.id)).status == "cancelled"
+        assert (await db.get(TaskRequest, tickets[first.id])).cancelled_at
+    motion.provider.assert_not_awaited()
+
+
 async def test_unusably_short_provider_segment_is_failed_before_payment(motion, monkeypatch):
     from billing import media
 
@@ -479,7 +613,29 @@ async def test_whole_batch_balance_accounts_for_existing_holds_and_never_partial
     assert prices_at_send == [total + held, total + held]
 
 
-async def test_recovery_records_missing_part_after_restart_without_sending_anything(motion, monkeypatch):
+async def test_recent_hold_counts_for_reused_motion_batch(motion):
+    from billing import media
+    from billing.denomination import video_ratio
+
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=2)
+    async with get_db_session() as db:
+        for kind, stamp, request in [
+            ("render", now, {"motion_batch": motion.prefix, "balance_hold": "100"}),
+            ("render", old, {"motion_batch": motion.prefix, "balance_hold": "50"}),
+            ("segment", now, {"balance_hold": "20"}),
+        ]:
+            job_id = f"review-motion-hold-{uuid4().hex[:16]}"
+            db.add(VideoJob(id=job_id, user_id=motion.ctx.user_id, session_id=motion.ctx.session_id,
+                            kind=kind, idempotency_key=job_id, model="test-video", status="in_progress",
+                            request_data={**request, "billing_quote": {"snapshot": {"credits_per_cny": str(video_ratio())}}},
+                            created_at=old, updated_at=stamp))
+        await db.flush()
+        assert await media.workspace_in_flight(db, motion.ctx.workspace_id) == Decimal("100")
+
+
+@pytest.mark.parametrize("reprice", [False, True])
+async def test_recovery_records_missing_part_after_restart_without_sending_anything(motion, monkeypatch, reprice):
     from video import job_recovery
 
     draft, _ = await _confirmed_two(motion, monkeypatch)
@@ -511,6 +667,7 @@ async def test_recovery_records_missing_part_after_restart_without_sending_anyth
         parent = await motion_batch.parent_for(db, motion.ctx.session_id, motion.ctx.user_id, motion.prefix)
         parent.updated_at = now - timedelta(minutes=4)
         parent_id = parent.id
+        first_wake_key = job_recovery._wake_key_base(parent)
     wake = AsyncMock()
     monkeypatch.setattr(job_recovery, "resume_conversation", wake)
     await job_recovery.sweep()
@@ -519,7 +676,108 @@ async def test_recovery_records_missing_part_after_restart_without_sending_anyth
     assert (await execute(command, motion.ctx)).metadata["status"] == "failed"
     waited = await execute(video.VideoGenerateArgs(action="await_ready", job_id=parent_id), motion.ctx)
     assert waited.metadata["segments"] == [{"shot": 2, "reason": motion_batch._NOT_DISPATCHED, "submission_unknown": False}]
-    offer = await _offer({"segments": [draft["segments"][1]]}, motion, monkeypatch)
+    offer = (await _offer({}, motion, monkeypatch, action="reprice") if reprice else
+             await _offer({"segments": [draft["segments"][1]]}, motion, monkeypatch))
     await _answer(motion, offer)
     await execute(command, motion.ctx)
     assert motion.provider.await_count == 2
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        assert job_recovery._wake_key_base(parent) != first_wake_key
+
+
+async def test_admission_recovery_pages_past_failed_candidates(motion, monkeypatch):
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        ids = [f"stale-motion-{uuid4().hex[:16]}" for _ in range(3)]
+        for i, job_id in enumerate(ids):
+            updated = now - timedelta(minutes=10 - i)
+            db.add(VideoJob(id=job_id, user_id=motion.ctx.user_id, session_id=motion.ctx.session_id,
+                            kind="render", idempotency_key=job_id, model="test-video", status="in_progress",
+                            request_data={"motion_batch": motion.prefix}, result_data={},
+                            created_at=updated, updated_at=updated))
+
+    async def recover(candidate, _now):
+        if candidate.id == ids[0]:
+            raise RuntimeError("this batch is malformed")
+        return SimpleNamespace(id=candidate.id, status="failed", result_data={"completion_delivery_pending": True})
+
+    monkeypatch.setattr(motion_batch, "_ADMISSIONS_PER_SWEEP", 2)
+    monkeypatch.setattr(motion_batch, "_admissions_scan_after", None)
+    monkeypatch.setattr(motion_batch, "_recover_admission", recover)
+    assert [job.id for job in await motion_batch.recover_stale_admissions()] == [ids[1]]
+    assert [job.id for job in await motion_batch.recover_stale_admissions()] == [ids[2]]
+    async with get_db_session() as db:
+        for job_id in ids:
+            await db.delete(await db.get(VideoJob, job_id))
+
+
+@pytest.mark.parametrize("failure", ["query", "wake"])
+async def test_batch_recovery_error_does_not_stop_other_delivery(motion, monkeypatch, failure):
+    from video import job_recovery
+
+    parents = [SimpleNamespace(id="broken"), SimpleNamespace(id="next")]
+    scan = AsyncMock(return_value=parents)
+    wake = AsyncMock(side_effect=[RuntimeError("wake unavailable"), True])
+    if failure == "query":
+        scan.side_effect = RuntimeError("batch scan unavailable")
+    retry_delivery = AsyncMock()
+    first = AsyncMock()
+    monkeypatch.setattr(motion_batch, "recover_stale_admissions", scan)
+    monkeypatch.setattr(job_recovery, "resume_conversation", wake)
+    monkeypatch.setattr(job_recovery, "resume_unattached_completions", retry_delivery)
+    monkeypatch.setattr(job_recovery.first_video, "sweep_unfinished", first)
+    await job_recovery.sweep()
+    if failure == "query":
+        wake.assert_not_awaited()
+    else:
+        assert [call.args[0].id for call in wake.await_args_list] == ["broken", "next"]
+    retry_delivery.assert_awaited_once()
+    first.assert_awaited_once()
+
+
+@pytest.mark.parametrize("late_status", ["processing", "completed"])
+async def test_late_batch_post_does_not_revive_a_recovered_shot(motion, monkeypatch, late_status):
+    from billing.media import workspace_in_flight
+
+    await _confirmed_two(motion, monkeypatch)
+    posting, reply = asyncio.Event(), asyncio.Event()
+    execute = video.execute_generate
+
+    async def hold_second(args, ctx, **options):
+        if isinstance(args, video.MotionTake) and args.action == "submit" and args.shot == 2:
+            await asyncio.wait_for(reply.wait(), 5)
+        return await execute(args, ctx, **options)
+
+    async def send(*_args, **_kwargs):
+        posting.set()
+        await asyncio.wait_for(reply.wait(), 5)
+        return {"task_id": "accepted-too-late", "status": late_status}
+
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
+    monkeypatch.setattr(video, "execute_generate", hold_second)
+    monkeypatch.setattr(video, "_finalize_segment", AsyncMock())
+    motion.provider.side_effect = send
+    submit = asyncio.create_task(execute(video.VideoGenerateArgs(action="submit_motion"), motion.ctx))
+    try:
+        await asyncio.wait_for(posting.wait(), 5)
+        [child] = await _children(motion)
+        assert child.result_data["provider_send_started"] is True
+        now = datetime.now(timezone.utc)
+        async with get_db_session() as db:
+            parent = await motion_batch.parent_for(db, motion.ctx.session_id, motion.ctx.user_id, motion.prefix)
+            parent.updated_at = (await db.get(VideoJob, child.id)).updated_at = now - timedelta(minutes=4)
+            assert await workspace_in_flight(db, motion.ctx.workspace_id) > 0
+        recovered = await motion_batch._recover_admission(parent, now)
+        assert recovered.status == "failed"
+        assert recovered.request_data["motion_balance_holds"] == {}
+    finally:
+        reply.set()
+        await submit
+    [child] = await _children(motion)
+    assert child.status == "failed" and child.provider_task_id is None
+    assert child.result_data["motion_failure"] == "submission_unknown"
+    async with get_db_session() as db:
+        assert await workspace_in_flight(db, motion.ctx.workspace_id) == 0
+    video._finalize_segment.assert_not_awaited()
+    motion.provider.assert_awaited_once()

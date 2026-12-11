@@ -3855,15 +3855,19 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
                 stored_state = "in_progress" if submitted_state == "completed" else submitted_state
                 terminal = (_provider_failure(target, submitted, stored_state, job)
                             if stored_state in {"failed", "cancelled"} else {"error": None})
-                await _update_job(
+                persisted = await _update_job(
                     job.id,
+                    expected_statuses={"submitting", "queued"} if pool_prompt else {"submitting"},
                     provider_task_id=accepted_task_id,
                     status=stored_state,
                     attempt=1,
                     started_at=datetime.now(timezone.utc),
                     **terminal,
                 )
-                return submitted, submitted_state
+                if not persisted:
+                    log.warning("video submit receipt arrived after state changed job_id=%s provider_state=%s",
+                                job.id, submitted_state)
+                return submitted, submitted_state if persisted else None
 
             try:
                 await ctx.update_output(f"Submitting the asynchronous {target.model} video task…")
@@ -3949,22 +3953,26 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
                     # the paid task reconcilable instead of converting a local
                     # persistence/transfer failure into an unrecoverable bill.
                     current = await _owned_job(job.id, ctx, "segment")
-                    if current and current.status != "completed":
-                        await _update_job(
+                    if current:
+                        reconciled = await _update_job(
                             job.id,
+                            expected_statuses={"submitting", "queued", "in_progress"},
                             provider_task_id=provider_task_id,
                             status="in_progress",
                             attempt=max(1, current.attempt or 0),
                             error=("Provider task accepted; local reconciliation pending. " + _public_error(exc)),
                         )
                         current = await _owned_job(job.id, ctx, "segment")
+                    else:
+                        reconciled = False
                     if current:
                         current_asset = await _job_asset(current)
                         return ToolResult(
                             title=(
                                 "Video segment ready"
                                 if current.status == "completed"
-                                else "Video generation accepted; reconciliation pending"
+                                else "Video generation accepted; reconciliation pending" if reconciled
+                                else "Video generation status"
                             ),
                             output="\n".join(await _tool_job_lines(current, ctx, current_asset)),
                             metadata={

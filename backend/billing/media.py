@@ -449,7 +449,7 @@ async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | No
     the balance alone says nothing about what is already committed: 11-11 a
     workspace with 252 credits passed seven concurrent 72-credit submits.
     """
-    from sqlalchemy import select
+    from sqlalchemy import JSON, and_, or_, select, type_coerce
 
     from billing.credit_cap import IN_FLIGHT_JOB_KINDS, SETTLE_KEY_PREFIX
     from db.models.billing import UsageEvent
@@ -457,9 +457,12 @@ async def workspace_in_flight(db, workspace_id: str, *, exclude_job_id: str | No
     from db.models.video_job import VideoJob
 
     since = datetime.now(timezone.utc).replace(tzinfo=None) - HOLD_WINDOW
+    # A new approval can reserve credits again on a motion parent created days ago.
+    recent_motion_batch = and_(VideoJob.kind == "render", VideoJob.updated_at >= since,
+                               type_coerce(VideoJob.request_data, JSON)["motion_batch"].as_string().is_not(None))
     jobs = (await db.execute(
         select(VideoJob).join(Session, Session.id == VideoJob.session_id).where(
-            Session.workspace_id == workspace_id, VideoJob.created_at >= since,
+            Session.workspace_id == workspace_id, or_(VideoJob.created_at >= since, recent_motion_batch),
             VideoJob.kind.in_(IN_FLIGHT_JOB_KINDS), VideoJob.status.not_in(_NO_HOLD_STATUSES))
     )).scalars().all()
     jobs = [job for job in jobs if job.id != exclude_job_id]

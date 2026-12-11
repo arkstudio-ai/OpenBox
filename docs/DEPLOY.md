@@ -1953,7 +1953,7 @@ curl -s https://ai.bossipai.com.cn/api/auth/logto/config | jq
 
 **只要带音色、多段或保留原声的版本已入库，就不能回到旧镜像。** 这个限制适用于已下架版本。
 旧版（如 `6dc6231d`）会拒绝新版规格，作者列表、审核列表和已选模板会话可能返回 409。
-旧版还缺少私有音色的按名下发、托管缓存恢复和直接对象键读取保护。
+旧版还缺少私有音色的按名下发、托管缓存恢复和直接对象键读取保护，对商家录音也会继续签发可被覆盖的上传对象。
 清空规格或下架模板都无法撤销已保存的会话、任务和私有素材。
 
 ##### 准备兼容回退镜像
@@ -2026,11 +2026,13 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
    SELECT 'deleted_templates', count(*) FROM media_templates WHERE deleted_at IS NOT NULL;
    SELECT 'deleted_drafts', count(*) FROM motion_workshops WHERE deleted_at IS NOT NULL;
    SELECT 'private_motion_assets', count(*) FROM file_assets
-     WHERE starts_with(id, 'asset_motion_voice_') OR starts_with(id, 'asset_motion_clip_');" > motion-schema.tsv
+     WHERE starts_with(id, 'asset_motion_voice_') OR starts_with(id, 'asset_motion_clip_')
+        OR meta::jsonb ? 'motion_merchant_recording';" > motion-schema.tsv
 ```
 
 在副本用计划回退的兼容镜像读取盘点中的所有草稿和会话原数据。
 逐项检查分段进度、音色引用、原声区间、退避时间、受理快照、人工裁定、父子任务和重试状态。
+已验证录音的元数据也要能读取，确认 `motion-recordings/` 私有快照与其作用域仍相符。
 暂停写入前后比较版本数、软删除数、在途任务 ID、已扣费用和 OSS 引用，确认状态可继续处理。
 下列探针只验证版本规格，用拟回退镜像的源码和依赖在 `backend/` 目录运行，传入导出文件的绝对路径。
 

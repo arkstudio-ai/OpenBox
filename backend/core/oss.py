@@ -480,15 +480,17 @@ class OssClient:
         raise error
 
     async def get_object_chunks(self, key: str, *, internal: bool = False, chunk_bytes: int = 1024 * 1024,
-                                timeout: float = 120):
+                                timeout: float = 120, if_match: str | None = None):
         """The object as chunks of at most chunk_bytes, for readers that must not hold it whole.
 
         An async generator. The errors of get_object are raised before the
         first chunk; timeout bounds each network read, not the whole transfer.
+        Pass a HEAD ETag as if_match to refuse a different object generation.
         """
         import httpx
 
-        resp = await self._request("GET", _object_key(key), internal=internal, timeout=timeout, stream=True)
+        headers = {"If-Match": f'"{if_match}"'} if if_match else None
+        resp = await self._request("GET", _object_key(key), internal=internal, timeout=timeout, stream=True, headers=headers)
         try:
             if resp.status_code != 200:
                 await resp.aread()

@@ -44,6 +44,7 @@ FAILURE_MESSAGES = {
     "provider": "视频服务报告本次生成失败，未给出可显示的具体原因。",
     "not_sent": "本次生成请求没有发送，请检查素材后重新确认。",
     "recording_unavailable": "暂时无法读取你上传的录音，本次生成请求没有发送。请稍后重新确认。",
+    "recording_changed": "你上传的录音内容已变化，本次生成请求没有发送。请重新上传后确认。",
     "cancelled": "本次动作模板生成已取消。",
     "submission_unknown": "暂未确认视频服务是否已受理本次生成。请先核对旧任务，避免重复提交。",
 }
@@ -80,7 +81,8 @@ def provider_failure_reason(data: dict | None = None, *, rejection: dict | None 
     if rejection.get("submission_outcome") == "ambiguous":
         return "submission_unknown"
     if rejection.get("submission_outcome") == "not_sent":
-        return "recording_unavailable" if rejection.get("code") == "motion_recording_unavailable" else "not_sent"
+        return {"motion_recording_unavailable": "recording_unavailable",
+                "motion_recording_changed": "recording_changed"}.get(rejection.get("code"), "not_sent")
     data = data if isinstance(data, dict) else {}
     error = data.get("error")
     code = error.get("code") if isinstance(error, dict) else data.get("error_code")
@@ -296,7 +298,7 @@ def _validate_private_data(args, spec: dict, key: str) -> None:
         raise VideoRequestError("成片提示词、对应表和台词只能使用当前改编内容，请移除模板制作资料。")
 
 
-async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
+async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> dict[str, str]:
     requested_roles = [ref.role for ref in args.input_assets]
     if any(role in {"first_frame", "last_frame"} for role in requested_roles):
         raise VideoRequestError("动作模板使用全能参考，不支持首帧或尾帧。")
@@ -329,9 +331,11 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     if (len(images) != len(image_roles) or requested_roles.count("reference_image") != len(images)
             or {row.id for row in images} != set(image_roles.values())):
         raise VideoRequestError("motion_image_roles 必须用模板的参考图位标记各自的参考图片 ID，且每个图位单独一张。")
+    _validate_private_data(args, spec, key)
     if not args.no_speech and (audio_count or spec.get("voice_reference")):
         from light import motion_voice
 
         audio = inputs[roles.index("reference_audio")] if audio_count else None
-        await motion_voice.validate_input(ctx, spec, pinned["id"], audio)
-    _validate_private_data(args, spec, key)
+        if recording_key := await motion_voice.validate_input(ctx, spec, pinned["id"], audio):
+            return {audio.id: recording_key}
+    return {}

@@ -628,12 +628,16 @@ async def delete_asset(
     The row survives because message file-parts point at it; a hard delete
     would leave old replies referring to an id that no longer resolves.
     """
+    from light.motion_voice import merchant_recording_key_for_delete
+
     oss = _oss_or_503()
     async with get_db_session() as db:
         row = await _owned_asset(
             db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True
         )
         keys = {row.oss_key}
+        if recording_key := merchant_recording_key_for_delete(row):
+            keys.add(recording_key)
         if row.watermark:
             keys.update((row.watermark["preview_key"], row.watermark["original_key"]))
         row.is_deleted = True

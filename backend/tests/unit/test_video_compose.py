@@ -275,6 +275,45 @@ async def test_own_oss_url_and_own_asset_id_both_resolve_to_https(env):
     assert urls == [f"https://{HOST}/assets/{ctx.user_id}/{aid}/shot1.mp4"] * 2
 
 
+async def test_compose_only_accepts_registered_ready_public_oss_keys(env):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
+
+    _oss, ims = env
+    ctx, asset_id = await _user_with_asset()
+    public_key = f"assets/{ctx.user_id}/voice/录音 A.wav"
+    private_key = f"assets/{ctx.user_id}/private/motion-voice.wav"
+    references = {"public": public_key, MOTION_VOICE_REFERENCE_ID_PREFIX + "private": private_key,
+                  "pending": f"assets/{ctx.user_id}/other/pending.wav",
+                  "foreign-workspace": f"assets/{ctx.user_id}/other/other-workspace.wav"}
+    async with get_db_session() as db:
+        for ref, key in references.items():
+            db.add(FileAsset(id=f"{ref}-{uuid.uuid4().hex[:8]}", user_id=ctx.user_id, oss_key=key,
+                             workspace_id="w_other" if ref == "foreign-workspace" else ctx.workspace_id,
+                             name="voice.wav", mime="audio/wav", size=500,
+                             status="pending" if ref == "pending" else "ready", source="agent",
+                             created_at=datetime.now(timezone.utc)))
+
+    async def submit(ref, request_id):
+        timeline = _timeline(asset_id)
+        timeline["audio"] = [{"asset": ref, "from_sec": 0, "to_sec": 3, "volume": 1}]
+        return await execute_compose(VideoComposeArgs(action="submit", timeline=timeline, idempotency_key=request_id), ctx)
+
+    for index, ref in enumerate([
+        f"oss://{BUCKET}/{private_key}", f"https://{HOST}/{private_key.replace('private', '%70rivate')}",
+        f"https://{HOST}/{references['pending']}", f"https://{HOST}/{references['foreign-workspace']}",
+        f"https://{HOST}/assets/{ctx.user_id}/unregistered.wav",
+    ]):
+        result = await submit(ref, f"unsafe-reference-{index}")
+        assert result.metadata.get("job_id") is None, result.output
+        assert not ims.submits
+
+    public_url = f"https://{HOST}/{public_key.replace('录音 A', '%E5%BD%95%E9%9F%B3%20A')}"
+    result = await submit(public_url, "registered-public-audio")
+    assert result.metadata["status"] == "in_progress", result.output
+    assert public_url in ims.submits[-1]["timeline"]
+
+
 async def test_non_ready_or_non_media_assets_are_refused(env):
     ctx, aid = await _user_with_asset(status="pending")
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=_timeline(aid)), ctx)

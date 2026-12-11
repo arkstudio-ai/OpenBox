@@ -267,6 +267,7 @@
     "motionVoiceFormatError": "你上传的录音必须为 WAV、MP3 或 M4A，且不超过 15 MiB。",
     "motionVoiceOwnerError": "请在本次制作里选择一份自己上传的录音。",
     "motionVoiceUnavailableError": "暂时无法读取你上传的录音，请稍后重试。",
+    "motionVoiceChangedError": "你上传的录音内容已变化，请重新上传后确认。",
     "motionVoiceSize": "音色参考最大为 15 MiB。",
     "confirmTemplateTrial": "确认试做成品",
     "renderOptions": {

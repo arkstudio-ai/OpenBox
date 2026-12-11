@@ -1957,7 +1957,7 @@ async def _job_asset(job):
         ).scalar_one_or_none()
 
 
-async def _input_content_digests(inputs: list[Any], oss) -> list[dict[str, Any]] | None:
+async def _input_content_digests(inputs: list[Any], oss, *, provider_keys=None) -> list[dict[str, Any]] | None:
     """Content identity ("etag:size") per input, or None to skip dedupe.
 
     Any input without an ETag disables dedupe for the whole request: a miss
@@ -1967,7 +1967,7 @@ async def _input_content_digests(inputs: list[Any], oss) -> list[dict[str, Any]]
     digests: list[dict[str, Any]] = []
     for row in inputs:
         try:
-            head = await oss.head(row.oss_key)
+            head = await oss.head((provider_keys or {}).get(row.id, row.oss_key))
         except Exception:
             return None
         etag = (head or {}).get("etag") or ""
@@ -2684,8 +2684,9 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
     from db.models.file_asset import MOTION_REFERENCE_ID_PREFIX
     from tool import video_providers
 
+    provider_keys = {}
     if pinned_motion := approved.get("motion_pin"):
-        await motion_render.validate_inputs(ctx, approved["motion_args"], pinned_motion, inputs, roles)
+        provider_keys = await motion_render.validate_inputs(ctx, approved["motion_args"], pinned_motion, inputs, roles)
     elif any(row.id.startswith(MOTION_REFERENCE_ID_PREFIX) for row in inputs):
         raise motion_render.ApprovalRequired("动作模板白模只能用于其已确认的模板镜头。")
     workflow = None if pinned_motion else getattr(ctx, "production_template_workflow", None)
@@ -2731,7 +2732,8 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
     if getattr(target, "channel", "ark") == "runninghub" and inputs:
         from tool.video_runninghub import prepare_frame_assets
 
-        return await prepare_frame_assets(inputs, roles, user_id=ctx.user_id, save_copies=save_copies)
+        frames = await prepare_frame_assets(inputs, roles, user_id=ctx.user_id, save_copies=save_copies)
+        return {**frames, **provider_keys}
     if getattr(target, "channel", "ark") == "jusuanhub":
         from tool.video_jusuanhub import validate_sizes
 
@@ -2747,7 +2749,7 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
             validate_poster_motion_region(approved["poster_motion_region"], approved.get("h3_profile"),
                                          extended_inputs(target),
                                          {role: row.oss_key for role, row in zip(roles, inputs, strict=True)})
-    return {}
+    return provider_keys
 
 
 async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
@@ -3520,7 +3522,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
             )
             if channel == "comfyui":
                 for ref, row in zip(refs, inputs, strict=True):
-                    ref.update(object_key=row.oss_key, mime=row.mime)
+                    ref.update(object_key=provider_image_keys.get(row.id, row.oss_key), mime=row.mime)
             provider_content = _ark_reference_content(refs) if channel == "ark" else []
             h3_options = {key: approved[key] for key in ("h3_profile", "poster_motion_region")
                           if approved.get(key) is not None}
@@ -3584,7 +3586,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
             )
             prompt_hash = None
             if not grouped_motion and getattr(settings, "dedupe", False):
-                input_digests = await _input_content_digests(inputs, get_oss())
+                input_digests = await _input_content_digests(
+                    inputs, get_oss(), **({"provider_keys": provider_image_keys} if pinned_motion else {}),
+                )
                 if input_digests is not None:
                     prompt_hash = video_providers.compute_prompt_hash(
                         prompt=prompt,
@@ -3769,7 +3773,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
                 asset_urls = {}
                 for ref, row in zip(refs, inputs):
                     url = ref["url"]
-                    if row.id in provider_image_keys:
+                    if row.id in provider_image_keys and not (pinned_motion and ref["kind"] == "audio"):
                         retained_media.update(await retain_derived_media_inputs(ctx, [url], row.id))
                     if url not in retained_media:
                         asset_urls[url] = row.id

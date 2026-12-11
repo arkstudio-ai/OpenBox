@@ -228,13 +228,14 @@ async def _payload(job, ctx, target, settings):
         # at reservation. The editable conversation may have moved on.
         options = await _motion_inputs(job, refs, target)
     inputs, roles = await vp._resolve_open_inputs(refs, ctx, **({"private_voice": True} if options else {}))
-    await vp._prepare_provider_inputs(
+    provider_keys = await vp._prepare_provider_inputs(
         target, {**request, "prompt": job.prompt, **options}, inputs, roles, ctx
     )
     signed = vp._presigned_provider_refs(
         inputs,
         input_url_ttl_seconds=settings.provider_input_url_ttl_seconds,
         roles=roles,
+        **({"provider_image_keys": provider_keys} if provider_keys else {}),
     )
     path, body = video_providers.build_payload(
         target,
@@ -313,7 +314,7 @@ async def _dispatch(
 
     from agent.trajectory import service_scope
     from light import motion_batch
-    from light.motion_voice import UnavailableRecording
+    from light.motion_voice import ChangedRecording, UnavailableRecording
     from tool import video_production as vp
     from tool import video_providers
 
@@ -361,6 +362,10 @@ async def _dispatch(
             return float(5 * attempt)
         await _fail(job, message=str(exc), detail={"submission_outcome": "not_sent",
                                                   "code": "motion_recording_unavailable"})
+        return "failed"
+    except ChangedRecording as exc:
+        await _fail(job, message=str(exc), detail={"submission_outcome": "not_sent",
+                                                  "code": "motion_recording_changed"})
         return "failed"
     except Exception as exc:  # noqa: BLE001 - Preparation cannot charge the provider.
         log.warning("H3 preparation failed job=%s error=%s", job.id, type(exc).__name__)

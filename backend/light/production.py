@@ -247,12 +247,11 @@ async def _validate_fields(db, row: Session, changes: dict, *, checked_recording
             if checked_recording:
                 current = await db.get(FileAsset, recording.id, with_for_update=True, populate_existing=True)
                 if (not current or current.is_deleted or current.status != "ready" or current.source != "user"
-                        or (current.user_id, current.workspace_id) != (row.user_id, row.workspace_id)
-                        or motion_voice.asset_signature(current) != checked_recording["asset"]):
-                    raise LightError("LIGHT_PRODUCTION_CHANGED", "The production changed. Reload its latest draft.", 409)
-                current.meta = {**(current.meta or {}), motion_voice.MERCHANT_FACTS: checked_recording}
+                        or (current.user_id, current.workspace_id) != (row.user_id, row.workspace_id)):
+                    raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
+                motion_voice.save_merchant_facts(current, checked_recording)
             elif (recording.id not in _form(row).get("asset_ids", [])
-                  and not motion_voice.has_merchant_facts(recording)):
+                  and not motion_voice.merchant_facts(recording)):
                 raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
             assets = [asset for asset in assets if asset not in voice_assets]
         else:
@@ -715,9 +714,12 @@ async def _preflight_recording(user_id, workspace_id, session_id, body: forms.Ed
             return None
         recording = await motion_voice.selected_upload(
             db, user_id=user_id, workspace_id=workspace_id, form={"asset_ids": body.asset_ids})
-        if (not recording or recording.id in form.get("asset_ids", [])
-                or motion_voice.has_merchant_facts(recording)):
+        if not recording or recording.id in form.get("asset_ids", []):
             return None
+        checked = motion_voice.merchant_facts(recording)
+    if checked:
+        await motion_voice.require_merchant_source(recording, checked)
+        return checked
     return await motion_voice.check_merchant_upload(recording)
 
 

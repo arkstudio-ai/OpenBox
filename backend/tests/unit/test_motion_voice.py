@@ -61,7 +61,9 @@ async def test_merchant_probe_only_labels_confirmed_invalid_media(monkeypatch, f
         yield b"sample"
 
     asset = SimpleNamespace(id="recording", oss_key="test/recording", size=6, mime="audio/wav")
-    oss = SimpleNamespace(get_object_chunks=download)
+    oss = SimpleNamespace(get_object_chunks=download, head_object_info=AsyncMock(
+        return_value={"size": 6, "etag": "original-etag"},
+    ))
     monkeypatch.setattr(motion_voice, "get_oss", lambda: oss)
     run = AsyncMock(side_effect=failure) if isinstance(failure, Exception) else AsyncMock(return_value=failure)
     monkeypatch.setattr(motion_workshop_media, "_run", run)

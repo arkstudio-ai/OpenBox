@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -32,10 +33,32 @@ from tool.video_jusuanhub import METASO_MODEL
 class Objects:
     def __init__(self):
         self.objects = {"media-templates/motion/test/whitebox.mp4": {"size": 500}}
+        self.blobs = {}
         self.copies = []
 
     async def head(self, key):
         return self.objects.get(key)
+
+    async def head_object_info(self, key, **_kwargs):
+        if key in self.blobs:
+            data = self.blobs[key]
+            return {"size": len(data), "etag": sha256(data).hexdigest()}
+        return await self.head(key)
+
+    async def get_object_chunks(self, key, *, if_match=None, **_kwargs):
+        from core.oss import OssError
+
+        data = self.blobs[key]
+        if if_match is not None and sha256(data).hexdigest() != if_match:
+            raise OssError(412, "PreconditionFailed", "", "")
+        yield data
+
+    async def put_object(self, key, data, *, forbid_overwrite, **_kwargs):
+        assert forbid_overwrite
+        if key in self.blobs:
+            return ""
+        self.blobs[key] = data
+        return sha256(data).hexdigest()
 
     async def copy(self, source, dest):
         self.copies.append((source, dest))
@@ -64,6 +87,7 @@ async def motion(monkeypatch):
     monkeypatch.setattr(video_providers, "submit", provider)
     objects = Objects()
     monkeypatch.setattr("core.oss.get_oss", lambda: objects)
+    monkeypatch.setattr("light.motion_voice.get_oss", lambda: objects)
     monkeypatch.setattr(motion_render, "get_oss", lambda: objects)
     user_id, workspace_id = await seed_scope()
     other_user, other_workspace = await seed_scope()
@@ -449,7 +473,6 @@ async def _template_voice(motion, monkeypatch):
 
     key = "media-templates/motion/test/character.wav"
     motion.objects.objects[key] = {"size": 50}
-    monkeypatch.setattr(motion.objects, "head_object_info", motion.objects.head, raising=False)
     monkeypatch.setattr(motion_voice, "get_oss", lambda: motion.objects)
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
@@ -463,6 +486,7 @@ async def _merchant_recording(motion):
         db.add(FileAsset(id=asset_id, user_id=motion.ctx.user_id, workspace_id=motion.ctx.workspace_id,
                          name="recording.wav", oss_key="assets/" + asset_id, mime="audio/wav", status="ready",
                          size=500, source="user", created_at=datetime.now(timezone.utc)))
+    motion.objects.blobs["assets/" + asset_id] = b"a" * 500
     return asset_id
 
 
@@ -506,7 +530,7 @@ async def test_voice_defaults_to_sealed_session_copy_and_merchant_can_override(m
     voice_key = await _template_voice(motion, monkeypatch)
     own = await _merchant_recording(motion)
     probe = AsyncMock(return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"})
-    monkeypatch.setattr(motion_voice, "describe", probe)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
 
     private_id = await motion_voice.ensure(motion.ctx, motion.pinned)
     assert private_id == await motion_voice.ensure(motion.ctx, motion.pinned)
@@ -553,8 +577,12 @@ async def test_voice_defaults_to_sealed_session_copy_and_merchant_can_override(m
     assert "vocal timbre only" in body["content"][0]["text"]
 
 
-@pytest.mark.parametrize("voice_case", ["none", "template", "merchant", "legacy_retry", "legacy_missing_receipt"])
+@pytest.mark.parametrize("voice_case", [
+    "none", "template", "merchant", "legacy_retry", "legacy_missing_receipt",
+    "same_size_replaced", "overwrite_after_head", "head_outage",
+])
 async def test_h3_queue_restores_the_approved_motion_materials(motion, monkeypatch, voice_case):
+    from core.oss import OssError
     from light import motion_voice, motion_render
     from light.mode import LightError
     from video import h3_queue
@@ -571,11 +599,11 @@ async def test_h3_queue_restores_the_approved_motion_materials(motion, monkeypat
     request = motion.request
     voice_id = None
     probe = AsyncMock(return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"})
-    monkeypatch.setattr(motion_voice, "describe", probe)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
     if voice_case == "template":
         await _template_voice(motion, monkeypatch)
         voice_id = await motion_voice.ensure(motion.ctx, motion.pinned)
-    elif voice_case in {"merchant", "legacy_retry"}:
+    elif voice_case in {"merchant", "legacy_retry", "same_size_replaced", "overwrite_after_head", "head_outage"}:
         voice_id = await _merchant_recording(motion)
         async with get_db_session() as db:
             session = await db.get(Session, motion.ctx.session_id)
@@ -608,14 +636,44 @@ async def test_h3_queue_restores_the_approved_motion_materials(motion, monkeypat
         assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 1) == 5.0
         motion.provider.assert_not_awaited()
         probe.side_effect = None
+    source_key = "assets/" + voice_id if voice_id else None
+    if voice_case == "same_size_replaced":
+        motion.objects.blobs[source_key] = b"b" * 500
+        assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 1) == "failed"
+        motion.provider.assert_not_awaited()
+        probe.assert_awaited_once()
+        async with get_db_session() as db:
+            job = await db.get(VideoJob, job_id)
+        assert motion_render.failure_reason(job) == "recording_changed"
+        return
+    if voice_case in {"overwrite_after_head", "head_outage"}:
+        original_head = motion.objects.head_object_info
+
+        async def replaced(key, **kwargs):
+            info = await original_head(key, **kwargs)
+            if key == source_key:
+                if voice_case == "head_outage":
+                    raise OssError(503, "ServiceUnavailable", "", "")
+                motion.objects.blobs[key] = b"b" * 500
+            return info
+
+        monkeypatch.setattr(motion.objects, "head_object_info", replaced)
+        if voice_case == "head_outage":
+            assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 1) == 5.0
+            motion.provider.assert_not_awaited()
+            monkeypatch.setattr(motion.objects, "head_object_info", original_head)
 
     assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 2) == "accepted"
     motion.provider.assert_awaited_once()
     content = motion.provider.await_args.args[2]["content"]
     assert sum(item.get("role") == "reference_audio" for item in content) == bool(voice_id)
     assert sum(item.get("role") == "reference_video" for item in content) == 1
-    if voice_case == "merchant":
+    if voice_case in {"merchant", "overwrite_after_head", "head_outage"}:
         probe.assert_awaited_once()
+        [ref] = [item for item in content if item.get("role") == "reference_audio"]
+        relative = ref["audio_url"]["url"].removeprefix("https://objects.invalid/")
+        assert relative.startswith(f"motion-recordings/{motion.ctx.workspace_id}/{motion.ctx.user_id}/{voice_id}/")
+        assert motion.objects.blobs[relative] == b"a" * 500
 
 
 @pytest.mark.parametrize("uploaded", [False, True])
@@ -627,7 +685,7 @@ async def test_voice_confirmation_uses_saved_material_and_keeps_private_id_off_c
     own = await _merchant_recording(motion)
     await _merchant_recording(motion)
     probe = AsyncMock(return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"})
-    monkeypatch.setattr(motion_voice, "describe", probe)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
     async with get_db_session() as db:
         session = await db.get(Session, motion.ctx.session_id)
         form = session.light_production
@@ -668,7 +726,7 @@ async def test_merchant_recording_edit_probes_before_write_lock_once(motion, mon
         events.append("lock")
         return await original_lock(*args, **kwargs)
 
-    async def describe(recording):
+    async def probe(recording, kind):
         events.append("probe")
         if failure in {"DURATION", "UNAVAILABLE"}:
             raise LightError(f"MOTION_WORKSHOP_VOICE_{failure}", "fixture only", 503 if failure == "UNAVAILABLE" else 422)
@@ -679,7 +737,7 @@ async def test_merchant_recording_edit_probes_before_write_lock_once(motion, mon
         return {"duration_sec": 5, "mime": "audio/wav", "extension": "wav"}
 
     monkeypatch.setattr(production, "_lock", lock)
-    monkeypatch.setattr(motion_voice, "describe", describe)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
     monkeypatch.setattr(production, "_views", AsyncMock(return_value=[{"status": "draft"}]))
     monkeypatch.setattr(production, "get", AsyncMock(return_value={}))
     async with get_db_session() as db:
@@ -704,9 +762,33 @@ async def test_merchant_recording_edit_probes_before_write_lock_once(motion, mon
         session = await db.get(Session, motion.ctx.session_id)
         revision = session.light_production["revision"]
         assert session.light_production["asset_ids"] == [own]
-        assert motion_voice.has_merchant_facts(await db.get(FileAsset, own))
+        cache = motion_voice.merchant_facts(await db.get(FileAsset, own))
+        assert cache["etag"] and cache["sha256"] == sha256(b"a" * 500).hexdigest()
     await edit(revision)
     assert events == ["probe", "lock", "lock"]
+
+
+async def test_verified_merchant_recording_scope_and_deletion(motion, monkeypatch):
+    from api import assets
+    from light import motion_voice
+
+    own = await _merchant_recording(motion)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", AsyncMock(
+        return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"},
+    ))
+    async with get_db_session() as db:
+        row = await db.get(FileAsset, own)
+    key = await motion_voice.validate_input(motion.ctx, {}, motion.pinned["id"], row)
+    assert key in motion.objects.blobs
+    other = SimpleNamespace(user_id=motion.ctx.user_id, workspace_id="another-workspace")
+    with pytest.raises(video_providers.VideoRequestError, match="工作区"):
+        await motion_voice.validate_input(other, {}, motion.pinned["id"], row)
+    delete = AsyncMock()
+    monkeypatch.setattr(motion.objects, "delete", delete, raising=False)
+    monkeypatch.setattr(assets, "get_oss", lambda: motion.objects)
+    await assets.delete_asset(own, current_user={"user_id": motion.ctx.user_id,
+                                                "workspace_id": motion.ctx.workspace_id}, _workspace={})
+    assert {call.args[0] for call in delete.await_args_list} == {row.oss_key, key}
 
 
 async def test_no_dialogue_skips_an_available_template_voice(motion, monkeypatch):

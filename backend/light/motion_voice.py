@@ -36,8 +36,10 @@ FORMAT_ERROR = "请选择 WAV、MP3 或 M4A 音频，大小不超过 15 MiB。"
 DURATION_ERROR = "音色参考的时长必须为 2 到 15 秒。"
 UNAVAILABLE_ERROR = "暂时无法读取音色参考，请稍后重试。"
 MERCHANT_UNAVAILABLE_ERROR = "暂时无法读取你上传的录音，请稍后重试。"
+MERCHANT_CHANGED_ERROR = "你上传的录音内容已变化，请重新上传后确认。"
 TEMPLATE_VOICE = "template_voice"
 MERCHANT_FACTS = "motion_merchant_recording"
+MERCHANT_RECORDING_PREFIX = "motion-recordings/"
 
 
 def with_voice_prompt(prompt: str, *, no_speech: bool = False) -> str:
@@ -87,15 +89,18 @@ async def _audio_facts(source: str, kind: str) -> dict:
     return {"duration_sec": duration, "mime": MIME[kind], "extension": EXTENSIONS[kind]}
 
 
-async def read_voice_bytes(oss, key: str, size: int) -> bytes:
+async def read_voice_bytes(oss, key: str, size: int, *, etag: str | None = None) -> bytes:
     data = bytearray()
     try:
         async with asyncio.timeout(20):
-            async for chunk in oss.get_object_chunks(key, internal=True, timeout=12):
+            condition = {"if_match": etag} if etag else {}
+            async for chunk in oss.get_object_chunks(key, internal=True, timeout=12, **condition):
                 data.extend(chunk)
                 if len(data) > size:
                     raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
     except (FileNotFoundError, OssError, OssNotConfigured, TimeoutError) as exc:
+        if isinstance(exc, OssError) and exc.status == 412:
+            raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409) from exc
         raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
     if len(data) != size:
         raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503)
@@ -112,27 +117,74 @@ async def _probe_bytes(data: bytes, kind: str) -> dict:
         return await _audio_facts(str(input_file), kind)
 
 
-async def describe(asset: FileAsset) -> dict:
-    kind = asset_format(asset)
-    try:
-        oss = get_oss()
-    except OssNotConfigured as exc:
-        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
-    return await _probe_bytes(await read_voice_bytes(oss, asset.oss_key, asset.size), kind)
-
-
 def asset_signature(asset: FileAsset) -> dict:
     return {"id": asset.id, "oss_key": asset.oss_key, "size": asset.size, "mime": asset.mime}
 
 
-def has_merchant_facts(asset: FileAsset) -> bool:
+def merchant_signature(asset: FileAsset) -> dict:
+    return {**asset_signature(asset), "user_id": asset.user_id, "workspace_id": asset.workspace_id}
+
+
+def merchant_facts(asset: FileAsset) -> dict | None:
     record = (asset.meta or {}).get(MERCHANT_FACTS) or {}
-    return record.get("asset") == asset_signature(asset)
+    if not record.get("etag") or not record.get("sha256"):
+        return None  # Metadata written before content binding was introduced.
+    if record.get("asset") != merchant_signature(asset):
+        raise LightError("LIGHT_PRODUCTION_VOICE_CHANGED", MERCHANT_CHANGED_ERROR, 409)
+    return record
+
+
+def _recording_key(asset: FileAsset, checked: dict) -> str:
+    scope = f"{asset.workspace_id}/{asset.user_id}/{asset.id}"
+    return f"{MERCHANT_RECORDING_PREFIX}{scope}/{checked['sha256']}.{checked['facts']['extension']}"
+
+
+def merchant_recording_key_for_delete(asset: FileAsset) -> str | None:
+    cached = (asset.meta or {}).get(MERCHANT_FACTS) or {}
+    scope = cached.get("asset") or {}
+    if (cached.get("sha256") and
+            (scope.get("id"), scope.get("user_id"), scope.get("workspace_id"))
+            == (asset.id, asset.user_id, asset.workspace_id)):
+        return _recording_key(asset, cached)
+    return None
+
+
+async def require_merchant_source(asset: FileAsset, checked: dict) -> None:
+    try:
+        info = await get_oss().head_object_info(asset.oss_key, internal=True)
+    except (OssError, OssNotConfigured) as exc:
+        raise LightError("LIGHT_PRODUCTION_VOICE_UNAVAILABLE", MERCHANT_UNAVAILABLE_ERROR, 503) from exc
+    if info is not None and not info.get("etag"):
+        raise LightError("LIGHT_PRODUCTION_VOICE_UNAVAILABLE", MERCHANT_UNAVAILABLE_ERROR, 503)
+    if not info or info["etag"] != checked["etag"] or info["size"] != asset.size:
+        raise LightError("LIGHT_PRODUCTION_VOICE_CHANGED", MERCHANT_CHANGED_ERROR, 409)
+
+
+def save_merchant_facts(asset: FileAsset, checked: dict) -> None:
+    if merchant_signature(asset) != checked["asset"]:
+        raise LightError("LIGHT_PRODUCTION_VOICE_CHANGED", MERCHANT_CHANGED_ERROR, 409)
+    existing = merchant_facts(asset)
+    if existing is not None and existing != checked:
+        raise LightError("LIGHT_PRODUCTION_VOICE_CHANGED", MERCHANT_CHANGED_ERROR, 409)
+    if existing is None:
+        asset.meta = {**(asset.meta or {}), MERCHANT_FACTS: checked}
 
 
 async def check_merchant_upload(asset: FileAsset) -> dict:
     try:
-        return {"asset": asset_signature(asset), "facts": await describe(asset)}
+        facts, audio = await check_workshop_voice(asset)
+        etag, digest = facts.pop("etag"), facts.pop("sha256")
+        checked = {"asset": merchant_signature(asset), "facts": facts, "etag": etag, "sha256": digest}
+        oss = get_oss()
+        key = _recording_key(asset, checked)
+        # Browser uploads retain an overwriteable PUT grant. Only the copy
+        # whose bytes were checked is ever signed for the video provider.
+        stored = await oss.put_object(key, audio, content_type=facts["mime"], forbid_overwrite=True, internal=True)
+        if not stored and await read_voice_bytes(oss, key, asset.size) != audio:
+            raise LightError("LIGHT_PRODUCTION_VOICE_UNAVAILABLE", MERCHANT_UNAVAILABLE_ERROR, 503)
+        return checked
+    except (OssError, OssNotConfigured) as exc:
+        raise LightError("LIGHT_PRODUCTION_VOICE_UNAVAILABLE", MERCHANT_UNAVAILABLE_ERROR, 503) from exc
     except LightError as exc:
         errors = {
             "MOTION_WORKSHOP_VOICE_DURATION": (
@@ -141,6 +193,7 @@ async def check_merchant_upload(asset: FileAsset) -> dict:
             "MOTION_WORKSHOP_VOICE_FORMAT": (
                 "LIGHT_PRODUCTION_VOICE_FORMAT", "你上传的录音必须为 WAV、MP3 或 M4A，且不超过 15 MiB。",
             ),
+            "MOTION_WORKSHOP_VOICE_CHANGED": ("LIGHT_PRODUCTION_VOICE_CHANGED", MERCHANT_CHANGED_ERROR),
         }
         if mapped := errors.get(exc.code):
             raise LightError(*mapped, exc.status) from exc
@@ -153,12 +206,16 @@ async def check_workshop_voice(asset: FileAsset) -> tuple[dict, bytes]:
         oss = get_oss()
         kind = asset_format(asset)
         before = await oss.head_object_info(asset.oss_key)
-        if not before or not before.get("etag") or before["size"] != asset.size:
+        if before is not None and not before.get("etag"):
+            raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503)
+        if not before or before["size"] != asset.size:
             raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
-        data = await read_voice_bytes(oss, asset.oss_key, asset.size)
+        data = await read_voice_bytes(oss, asset.oss_key, asset.size, etag=before["etag"])
         facts = await _probe_bytes(data, kind)
         after = await oss.head_object_info(asset.oss_key)
-        if not after or after.get("etag") != before["etag"] or after["size"] != before["size"]:
+        if after is not None and not after.get("etag"):
+            raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503)
+        if not after or after["etag"] != before["etag"] or after["size"] != before["size"]:
             raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
         return {**facts, "etag": before["etag"], "sha256": hashlib.sha256(data).hexdigest()}, data
     except (OssError, OssNotConfigured) as exc:
@@ -344,7 +401,7 @@ async def restore_card_request(db, session: Session, edition_id: str, request: d
     ]}
 
 
-async def validate_input(ctx, spec: dict, edition_id: str, asset: FileAsset | None) -> None:
+async def validate_input(ctx, spec: dict, edition_id: str, asset: FileAsset | None) -> str | None:
     from light.media_motion_spec import VoiceReference
 
     voice = VoiceReference.model_validate(raw) if (raw := spec.get("voice_reference")) else None
@@ -362,23 +419,32 @@ async def validate_input(ctx, spec: dict, edition_id: str, asset: FileAsset | No
         return
     if asset.source != "user":
         raise VideoRequestError("请选择自己上传的音色参考。")
-    if has_merchant_facts(asset):
-        return
     try:
-        checked = await check_merchant_upload(asset)
+        checked = merchant_facts(asset)
+        if checked:
+            await require_merchant_source(asset, checked)
+        else:
+            # A production saved before content binding can seal its source
+            # on first use. It must never replace a different sealed receipt.
+            checked = await check_merchant_upload(asset)
+            async with get_db_session() as db:
+                current = await db.get(FileAsset, asset.id, with_for_update=True)
+                if (not current or current.user_id != ctx.user_id or current.workspace_id != ctx.workspace_id
+                        or current.is_deleted or current.status != "ready" or current.source != "user"):
+                    raise LightError("LIGHT_PRODUCTION_VOICE_CHANGED", MERCHANT_CHANGED_ERROR, 409)
+                save_merchant_facts(current, checked)
     except LightError as exc:
         if exc.status >= 500:
             raise UnavailableRecording(MERCHANT_UNAVAILABLE_ERROR) from exc
+        if exc.code == "LIGHT_PRODUCTION_VOICE_CHANGED":
+            raise ChangedRecording(MERCHANT_CHANGED_ERROR) from exc
         raise VideoRequestError(str(exc)) from exc
-    # A production saved before the cache was introduced can still render.
-    async with get_db_session() as db:
-        current = await db.get(FileAsset, asset.id, with_for_update=True)
-        if (not current or current.user_id != ctx.user_id or current.workspace_id != ctx.workspace_id
-                or current.is_deleted or current.status != "ready" or current.source != "user"
-                or asset_signature(current) != checked["asset"]):
-            raise VideoRequestError("请在本次制作里重新选择你上传的录音。")
-        current.meta = {**(current.meta or {}), MERCHANT_FACTS: checked}
+    return _recording_key(asset, checked)
 
 
 class UnavailableRecording(VideoRequestError):
     """A recording could not be read before the provider received a request."""
+
+
+class ChangedRecording(VideoRequestError):
+    """The upload no longer matches the verified audio."""

@@ -267,6 +267,7 @@
     "motionVoiceFormatError": "Tải lên bản ghi WAV, MP3 hoặc M4A tối đa 15 MiB.",
     "motionVoiceOwnerError": "Chọn một bản ghi bạn đã tải lên cho sản phẩm này.",
     "motionVoiceUnavailableError": "Tạm thời không đọc được bản ghi âm bạn đã tải lên. Vui lòng thử lại sau.",
+    "motionVoiceChangedError": "Bản ghi âm của bạn đã thay đổi. Hãy tải lại trước khi xác nhận.",
     "motionVoiceSize": "Chọn bản ghi tối đa 15 MiB.",
     "confirmTemplateTrial": "Xác nhận thành phẩm thử",
     "renderOptions": {

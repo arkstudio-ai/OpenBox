@@ -19,7 +19,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
@@ -49,7 +49,7 @@ class VideoComposeArgs(BaseModel):
     action: Literal["schema", "validate", "submit", "replace_music", "status", "await_ready", "wait", "retry_delivery", "cancel"]
     #: An OpenBox timeline (action="schema" returns the exact format). Shots
     #: reference assets you own by asset_id; oss:// and OSS https URLs are
-    #: accepted only when they point at your own objects.
+    #: accepted only when they point at your own ready assets.
     timeline: dict[str, Any] | None = None
     music: MusicSelection | None = None
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180)
@@ -104,40 +104,60 @@ def _parse_timeline(raw: dict[str, Any]) -> Timeline:
         raise ComposeRefusal(f"timeline is not valid: {problems}") from exc
 
 
-def _owned_oss_url(ref: str, ctx: ToolContext, oss) -> str | None:
-    """Return the https form of an oss:// or https OSS reference if it is the
-    caller's own object in the asset bucket; None if the reference is not an
-    OSS URL at all (so the caller may be naming an asset id instead)."""
-    if ref.startswith("oss://"):
-        bucket, _, key = ref[6:].partition("/")
+def _owned_oss_key(ref: str, ctx: ToolContext, oss) -> str | None:
+    """Parse a storage reference before resolving its exact key in FileAsset."""
+    parts = urlsplit(ref)
+    if parts.scheme in {"http", "https"}:
+        allowed = parts.netloc in {oss.host, getattr(oss, "internal_host", None)}
+    elif parts.scheme == "oss":
+        allowed = parts.netloc == oss.bucket
     else:
-        parts = urlsplit(ref)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            return None
-        bucket = parts.netloc.split(".", 1)[0]
-        key = parts.path.lstrip("/")
-    if bucket != oss.bucket:
-        raise ComposeRefusal(f"asset {ref!r} is outside the asset bucket; only your own uploaded or generated assets can be composed")
+        return None
+    if not allowed:
+        raise ComposeRefusal("Asset URL is outside the asset bucket.")
+    key = unquote(parts.path.removeprefix("/"))
     if not key.startswith(f"assets/{ctx.user_id}/"):
-        raise ComposeRefusal(f"asset {ref!r} is not owned by you")
-    return f"https://{oss.host}/{key}"
+        raise ComposeRefusal("Asset URL is outside your asset folder.")
+    if any(part in {"", ".", ".."} for part in key.split("/")) or "\\" in key or "\x00" in key:
+        raise ComposeRefusal("Asset URL contains an invalid object key.")
+    return key
+
+
+async def _ready_oss_assets(keys: set[str], ctx: ToolContext) -> dict:
+    from sqlalchemy import select
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX, is_private_motion_asset
+
+    if not keys:
+        return {}
+    async with get_db_session() as db:
+        rows = (await db.scalars(select(FileAsset).where(FileAsset.oss_key.in_(keys)))).all()
+    blocked = {row.oss_key for row in rows if is_private_motion_asset(row.id)}
+    return {row.oss_key: row for row in rows if row.oss_key not in blocked and row.user_id == ctx.user_id
+            and (not ctx.workspace_id or row.workspace_id == ctx.workspace_id)
+            and row.status == "ready" and not row.is_deleted
+            and (not row.id.startswith(MOTION_REFERENCE_ID_PREFIX) or row.session_id == ctx.session_id)}
 
 
 async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Timeline:
     from tool.video_production import _find_owned_asset
 
+    raw = {clip.asset: _owned_oss_key(clip.asset, ctx, oss)
+           for clip in (*timeline.shots, *timeline.overlays, *timeline.audio) if clip.asset}
+    rows = await _ready_oss_assets({key for key in raw.values() if key is not None}, ctx)
+
+    async def resolve(ref, field):
+        key = raw[ref]
+        row = rows.get(key) if key is not None else await _find_owned_asset(ref, ctx)
+        if not row:
+            raise ComposeRefusal(f"{field}.asset is not a ready asset owned by you")
+        return row, f"https://{oss.host}/{quote(row.oss_key, safe='/')}"
+
     async def visual(clip, field):
-        fields = {}
-        url = _owned_oss_url(clip.asset, ctx, oss)
-        if url is None:
-            row = await _find_owned_asset(clip.asset, ctx)
-            if not row:
-                raise ComposeRefusal(f"{field}.asset {clip.asset!r} is not a ready asset owned by you")
-            if row.mime not in _VIDEO_MIMES and not row.mime.startswith("image/"):
-                raise ComposeRefusal(f"{field}.asset is {row.mime}; visual clips must be video or image")
-            url = f"https://{oss.host}/{row.oss_key}"
-            if isinstance(clip, Overlay):
-                fields["kind"] = "image" if row.mime.startswith("image/") else "video"
+        row, url = await resolve(clip.asset, field)
+        if row.mime not in _VIDEO_MIMES and not row.mime.startswith("image/"):
+            raise ComposeRefusal(f"{field}.asset is {row.mime}; visual clips must be video or image")
+        fields = {"kind": "image" if row.mime.startswith("image/") else "video"} if isinstance(clip, Overlay) else {}
         return clip.model_copy(update={**fields, "asset": url})
 
     shots = [await visual(shot, f"shots[{i}]") for i, shot in enumerate(timeline.shots)]
@@ -157,22 +177,15 @@ async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Tim
                 raise ComposeRefusal(f"audio[{index}].library_id {item.library_id!r} is not in the music library")
             audio.append(item.model_copy(update={"source_sec": found.sec}))
             continue
-        url = _owned_oss_url(item.asset, ctx, oss)
-        if url is None:
-            row = await _find_owned_asset(item.asset, ctx)
-            if not row:
-                raise ComposeRefusal(f"audio[{index}].asset {item.asset!r} is not a ready asset owned by you")
-            if not row.mime.startswith(("audio/", "video/")):
-                raise ComposeRefusal(f"audio[{index}].asset is {row.mime}; audio must be an audio or video file")
-            url = f"https://{oss.host}/{row.oss_key}"
+        row, url = await resolve(item.asset, f"audio[{index}]")
+        if not row.mime.startswith(("audio/", "video/")):
+            raise ComposeRefusal(f"audio[{index}].asset is {row.mime}; audio must be an audio or video file")
         audio.append(item.model_copy(update={"asset": url}))
     return timeline.model_copy(update={"shots": shots, "audio": audio, "overlays": overlays})
 
 
 async def _render_sources(timeline: Timeline, ctx: ToolContext, oss) -> tuple[Timeline, dict[str, str]]:
     """Use the original bytes only inside the trusted renderer's request."""
-    from urllib.parse import unquote
-
     from sqlalchemy import or_, select
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -193,7 +206,7 @@ async def _render_sources(timeline: Timeline, ctx: ToolContext, oss) -> tuple[Ti
     originals = {}
     for asset in assets:
         if asset.watermark:
-            original = prefix + asset.watermark["original_key"]
+            original = prefix + quote(asset.watermark["original_key"], safe="/")
             originals[asset.oss_key] = original
             originals[asset.watermark["preview_key"]] = original
     replacements = {url: originals[key] for url, key in keys.items() if key in originals}
@@ -233,7 +246,8 @@ async def _refuse_voiceover_over_spoken_shots(shots: list[Shot], audio: list, ct
     an AI voiceover of a different text. Shot spans are the naive cumulative lengths (transitions
     overlap a little); a shot of unknown length runs to the end of the cut.
     """
-    keys = [shot.asset.split(f"https://{oss.host}/", 1)[1] for shot in shots if shot.asset.startswith(f"https://{oss.host}/")]
+    prefix = f"https://{oss.host}/"
+    keys = [unquote(shot.asset.removeprefix(prefix)) for shot in shots if shot.asset.startswith(prefix)]
     spoken = await _spoken_lines_by_key(keys, ctx)
     if not spoken:
         return

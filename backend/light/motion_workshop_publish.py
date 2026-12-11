@@ -37,15 +37,15 @@ async def submit(db, row, data) -> str:
     if not whitebox.get("approved") or not workshop._physical_ok(whitebox):
         raise workshop._error("请先通过白模过检。")
     plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
-    for plan in plans:
-        plan.check_prompt_dialogue()
+    sample_prompts = {plan.id: plan.check_prompt_dialogue() for plan in plans}
     samples = data.get("samples", {})
     if not 2 <= len(plans) <= 3 or any(
         not samples.get(plan.id, {}).get("approved") or not workshop.dialogue_passed(plan, samples[plan.id])
         for plan in plans
     ):
         raise workshop._error("提交前需有 2–3 条不同立意的样片通过台词核对和人工检查。")
-    plans = [plan.model_copy(update={"prompt": samples[plan.id].get("prompt") or plan.prompt}) for plan in plans]
+    plans = [plan.model_copy(update={"prompt": samples[plan.id].get("prompt") or sample_prompts[plan.id]})
+             for plan in plans]
     draft_spec = workshop.specification(data, plans)
     await taxonomy.lock_edit(db)
     known = await taxonomy.for_write(db)

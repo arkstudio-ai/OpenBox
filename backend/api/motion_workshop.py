@@ -31,6 +31,12 @@ async def edit(draft_id: str, body: workshop.EditDraft, user=Depends(get_current
     return await checked(workshop.edit(*_scope(user), draft_id, body))
 
 
+@router.delete("/{draft_id}", status_code=204)
+async def delete(draft_id: str, user=Depends(get_current_user)):
+    _, workspace_id = _scope(user)
+    await checked(workshop.delete(user, workspace_id, draft_id))
+
+
 @router.post("/{draft_id}/actions")
 async def action(draft_id: str, body: workshop.DraftAction, user=Depends(get_current_user)):
     return await checked(workshop.action(*_scope(user), draft_id, body))

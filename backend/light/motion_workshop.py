@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
+from itertools import zip_longest
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
@@ -25,7 +27,8 @@ from light.media_motion_spec import (LEGACY_IMAGE_KEYS, Direction, HandheldShape
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
-from video.minimax_h3 import _words, dialogue
+from tool.video_providers import VideoRequestError
+from video.minimax_h3 import _words, dialogue, tag_workshop_dialogue
 
 ENTRY = "motion_workshop"
 AssetId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -42,6 +45,7 @@ IMAGE_POLL_TIMEOUT_SECONDS = 45
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "retain_source_audio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
+_DIALOGUE_MARKER = re.compile(r"</?d(?:\s|>)", re.I)
 WHITEBOX_PROMPT = (
     "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
     "保留道具形状和街道结构。把人物全部换成无五官、无服装细节的纯白关节人偶，"
@@ -85,6 +89,34 @@ class Spoken(WorkshopFields):
     text: str = Field(min_length=1, max_length=500)
 
 
+def sample_dialogue_prompt(prompt: str, script: list[str]) -> str:
+    """Validate authored tags or prepare the provider prompt from the script fields."""
+    try:
+        tagged = dialogue(prompt)
+        if len(_DIALOGUE_MARKER.findall(prompt)) != 2 * len(tagged):
+            raise VideoRequestError("Malformed H3 dialogue tag")
+    except VideoRequestError:
+        raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_FORMAT",
+                         "提示词里的对白标签格式有误。可以删除标签，由系统按逐句台词补写。", 422) from None
+
+    if not tagged and script:
+        try:
+            return tag_workshop_dialogue(prompt, script)
+        except VideoRequestError:
+            raise LightError("MOTION_WORKSHOP_DIALOGUE_LINE_FORMAT",
+                             "请在逐句台词中填写原句和实际语言的文字，不要写标签或尖括号。", 422) from None
+
+    for number, (prompt_line, script_line) in enumerate(zip_longest(tagged, script), 1):
+        if prompt_line is None or script_line is None or _words(prompt_line) != _words(script_line):
+            raise LightError(
+                "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH",
+                f"第 {number} 句台词不一致。提示词中写的是「{prompt_line or '没有这句'}」，"
+                f"台词框中写的是「{script_line or '没有这句'}」。",
+                422, line_number=number, prompt_line=prompt_line, script_line=script_line,
+            )
+    return prompt
+
+
 ImageMode = Literal["upload", "generate", "model"]
 
 
@@ -121,9 +153,8 @@ class SamplePlan(WorkshopFields):
             raise ValueError("填写逐句台词或声明无对白。")
         return self
 
-    def check_prompt_dialogue(self):
-        if dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
-            raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH", "提示词的对白标签须与逐句台词相同。", 422)
+    def check_prompt_dialogue(self) -> str:
+        return sample_dialogue_prompt(self.prompt, [line.text for line in self.spoken_lines])
 
 
 class EditDraft(WorkshopFields):
@@ -195,7 +226,7 @@ async def _permit(db, workspace_id: str) -> None:
 async def _owned(db, user_id: str, workspace_id: str, draft_id: str, *, lock=False) -> MotionWorkshop:
     await _permit(db, workspace_id)
     stmt = select(MotionWorkshop).where(MotionWorkshop.id == draft_id, MotionWorkshop.owner_id == user_id,
-                                       MotionWorkshop.workspace_id == workspace_id)
+                                       MotionWorkshop.workspace_id == workspace_id, MotionWorkshop.deleted_at.is_(None))
     row = await db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None:
         raise _error("找不到这个工坊草稿。", 404)
@@ -287,6 +318,7 @@ async def list_drafts(user_id: str, workspace_id: str) -> list[dict]:
         await _permit(db, workspace_id)
         rows = await db.scalars(select(MotionWorkshop).where(
             MotionWorkshop.owner_id == user_id, MotionWorkshop.workspace_id == workspace_id,
+            MotionWorkshop.deleted_at.is_(None),
         ).order_by(MotionWorkshop.updated_at.desc()).limit(50))
         return [{"id": row.id, "title": row.title, "revision": row.revision, "session_id": row.session_id,
                  "status": await _edition_status(db, row), "updated_at": _iso(row.updated_at)} for row in rows]
@@ -315,6 +347,30 @@ async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
 async def get(user_id, workspace_id, draft_id) -> dict:
     async with get_db_session() as db:
         return await _show(db, await _owned(db, user_id, workspace_id, draft_id))
+
+
+async def soft_delete_locked(db, row: MotionWorkshop, *, edition_id: str | None = None) -> None:
+    from light.media_templates import soft_delete_family
+
+    if row.deleted_at:
+        return
+    if row.data.get("active"):
+        raise LightError("MOTION_WORKSHOP_DELETE_ACTIVE", "请先完成或取消当前步骤，再删除草稿。", 409)
+    stamp = (await soft_delete_family(db, f"mf_{row.id}", edition_id or row.edition_id)
+             if row.edition_id else datetime.now(timezone.utc))
+    row.deleted_at = stamp
+
+
+async def delete(user: dict, workspace_id: str, draft_id: str) -> None:
+    from notifications.testing import check_admin
+
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft_id, with_for_update=True)
+        if row is None:
+            raise _error("找不到这个工坊草稿。", 404)
+        if (row.owner_id, row.workspace_id) != (user["user_id"], workspace_id):
+            await check_admin(db, user)
+        await soft_delete_locked(db, row)
 
 
 def _save(row, data):

@@ -37,13 +37,15 @@ def dialogue(prompt: str) -> list[str]:
     return lines
 
 
-def _words(value: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFC", value).casefold()
+def _words(value: str, *, ignore_case: bool = True) -> str:
+    normalized = unicodedata.normalize("NFC", value)
+    if ignore_case:
+        normalized = normalized.casefold()
+    return "".join(c for c in normalized
                    if not c.isspace() and not unicodedata.category(c).startswith("P"))
 
 
-def _tag_legacy_line(prompt: str, line: str, language: str) -> str:
-    """Upgrade the earlier cloud tool's approved line without repeating it."""
+def _utterance(line: str, language: str) -> str:
     from light.video_language import for_text, language_code
 
     languages = {"zh": "Chinese", "en": "English", "vi": "Vietnamese", "th": "Thai"}
@@ -54,7 +56,17 @@ def _tag_legacy_line(prompt: str, line: str, language: str) -> str:
         tag = languages.get(for_text(line, "en" if re.search(r"[A-Za-z]", line) else None))
     if not tag or any(c in line for c in "<>"):
         raise VideoRequestError("请用 <d>[Language] 原句</d> 标明本镜对白及实际语言。")
-    utterance = f"<d>[{tag}] {line}</d>"
+    return f"<d>[{tag}] {line}</d>"
+
+
+def _insert_dialogue(prompt: str, speech: str) -> str:
+    scene, separator, sound = prompt.partition("overall_soundscape:")
+    return f"{scene.rstrip()}\n{speech}\n{separator}{sound}".strip()
+
+
+def _tag_legacy_line(prompt: str, line: str, language: str) -> str:
+    """Upgrade the earlier cloud tool's approved line without repeating it."""
+    utterance = _utterance(line, language)
     if _words(line) in _words(prompt):
         # Only replace a clearly identified utterance. Text on signs and
         # labels can intentionally share words with the approved dialogue.
@@ -68,8 +80,17 @@ def _tag_legacy_line(prompt: str, line: str, language: str) -> str:
         if _words(prompt) == _words(line):
             return utterance
         raise VideoRequestError("对白已出现在镜头描述中，请在实际发声处用 <d>[Language] 原句</d> 标记一次。")
-    scene, separator, sound = prompt.partition("overall_soundscape:")
-    return f"{scene.rstrip()}\n(S1) says {utterance}\n{separator}{sound}".strip()
+    return _insert_dialogue(prompt, f"(S1) says {utterance}")
+
+
+def tag_workshop_dialogue(prompt: str, lines: list[str]) -> str:
+    """Add the author's ordered script to a prompt that has no native tags."""
+    # The script fields own the actual words. Remove former structured speech
+    # labels so that the general H3 preparation does not treat them as overrides.
+    prompt = _OLD_LABEL.sub("", prompt)
+    speech = ["Only the protagonist speaks. Speak only the tagged lines below, in order."]
+    speech.extend(f"(S1) says {_utterance(line, '')}" for line in lines)
+    return _insert_dialogue(prompt, "\n".join(speech))
 
 
 def prepare_dialogue(prompt: str, line: str, *, no_speech: bool, generate_audio: bool,

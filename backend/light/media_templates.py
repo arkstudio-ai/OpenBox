@@ -17,6 +17,7 @@ from db.models.media_template import (
     MediaTemplateReview as Review, MediaTemplateSubmission as Submission, MediaTemplateTrial as Trial,
 )
 from db.models.message import Message
+from db.models.motion_workshop import MotionWorkshop
 from db.models.part import Part
 from db.models.session import Session
 from db.models.user import User
@@ -50,6 +51,7 @@ _MEDIA_FIELDS = (
 
 # Closed by a reviewer. The author continues from a new draft version.
 REOPENABLE = ("rejected", "withdrawn")
+DELETABLE = ("draft", *REOPENABLE)
 
 
 def now():
@@ -119,7 +121,50 @@ def _typed(scene):
 
 
 def _edition():
-    return select(Edition, Family).join(Family, Family.id == Edition.template_id)
+    return select(Edition, Family).join(Family, Family.id == Edition.template_id).where(Family.deleted_at.is_(None))
+
+
+async def soft_delete_family(db, family_id: str, edition_id: str) -> datetime:
+    """Serialize against submission and review, which also take the family lock."""
+    family = await db.get(Family, family_id, with_for_update=True)
+    if family is None:
+        raise missing()
+    if family.deleted_at:
+        return family.deleted_at
+    if await db.scalar(select(Edition.id).where(Edition.template_id == family_id,
+                                               Edition.status == "listed").limit(1)):
+        raise LightError("MEDIA_TEMPLATE_DELETE_LISTED", "请先下架模板，再删除。", 409)
+    if await db.scalar(select(Edition.id).where(Edition.template_id == family_id,
+                                               Edition.status == "pending").limit(1)):
+        raise LightError("MEDIA_TEMPLATE_DELETE_PENDING", "请先撤回审核，再删除模板。", 409)
+    latest = (await db.execute(select(Edition.id, Edition.status).where(Edition.template_id == family_id)
+                               .order_by(Edition.version.desc()).limit(1))).first()
+    if latest is None or latest.id != edition_id or latest.status not in DELETABLE:
+        raise LightError("MEDIA_TEMPLATE_DELETE_STATE", "请从最新的草稿、已驳回或已下架版本删除模板。", 409)
+    family.deleted_at = now()
+    return family.deleted_at
+
+
+async def delete_edition(edition_id: str, *, owner: tuple[str, str] | None = None) -> None:
+    from light import motion_workshop
+
+    async with get_db_session() as db:
+        statement = (select(Edition.template_id, Edition.source_session_id, Edition.video_spec)
+                     .join(Family, Family.id == Edition.template_id).where(Edition.id == edition_id))
+        if owner is not None:
+            statement = statement.where(Family.owner_id == owner[0], Family.workspace_id == owner[1])
+        selected = (await db.execute(statement)).first()
+        if selected is None or (selected.video_spec or {}).get("mode") != "motion":
+            raise missing()
+        # Workshop submissions acquire the draft lock before the family lock.
+        draft = await db.scalar(select(MotionWorkshop).where(
+            MotionWorkshop.session_id == selected.source_session_id,
+            MotionWorkshop.id == selected.template_id.removeprefix("mf_"),
+        ).with_for_update()) if selected.template_id.startswith("mf_") else None
+        if draft is not None:
+            await motion_workshop.soft_delete_locked(db, draft, edition_id=edition_id)
+        else:
+            await soft_delete_family(db, selected.template_id, edition_id)
 
 
 async def owned(db, user_id, workspace_id, edition_id, *, lock=False):

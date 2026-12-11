@@ -687,9 +687,12 @@ class CallCredit:
         if self._short(spent, tail):
             self.retry_at = now + VOICE_TOP_UP_RETRY_SECONDS
 
-    async def release(self) -> None:
+    async def release(self, db) -> None:
+        """Drop the reservation in the caller's transaction, the one that ends the call without billing it (a call
+        that never connected, or one the stale-call sweep billed first): it goes when the call ends, or the call
+        stays active with it for the sweep (``voice.calls.finish_stale``)."""
         if self.hold is not None:
-            await self.hold.release()
+            await _drop_hold(db, self.hold.key)
 
 
 async def admit_voice_call(workspace_id: str, *, user_id: str, session_id: str, model: str,

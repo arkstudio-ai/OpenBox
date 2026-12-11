@@ -99,12 +99,20 @@ def _usage(snapshot: dict) -> dict:
 
 
 async def finish_call(call_id: str, *, status: str, end_reason: str | None, duration_seconds: float,
-                      turns: int, snapshot: dict, db=None) -> None:
-    """With ``db`` the caller's transaction ends the call (hang-up bills it in the same one) and the caller commits."""
+                      turns: int, snapshot: dict, db=None) -> bool:
+    """End a call that is still active; False when it has ended already.
+
+    Only ``finish_stale`` ends a call before its worker does: it closed the
+    call as failed and billed its last progress, and that stays the call's
+    record, matching its charge. With ``db`` the caller's transaction ends
+    the call (hang-up bills it in the same one) and the caller commits.
+    """
     async with (get_db_session() if db is None else nullcontext(db)) as session:
-        await session.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
-            status=status, end_reason=end_reason, ended_at=_now(), duration_seconds=int(round(duration_seconds)),
-            turns=turns, **_usage(snapshot)))
+        ended = await session.execute(update(VoiceCall).where(VoiceCall.id == call_id, VoiceCall.status == "active")
+                                      .values(status=status, end_reason=end_reason, ended_at=_now(),
+                                              duration_seconds=int(round(duration_seconds)), turns=turns,
+                                              **_usage(snapshot)))
+    return ended.rowcount == 1
 
 
 async def record_progress(call_id: str, *, duration_seconds: float, snapshot: dict) -> None:

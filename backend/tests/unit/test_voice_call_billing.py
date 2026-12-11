@@ -82,7 +82,6 @@ async def test_two_live_calls_share_the_room_and_never_overdraw(monkeypatch):
         await media.settle_voice_call(call_id=call_id, workspace_id=wid, user_id=user, session_id=None, model_id=MODEL,
                                       snapshot=_snapshot_worth(credit.limit), duration_sec=600, hold=credit.hold)
         assert credit.hold.released
-        await credit.release()
     _, ledger, balance = await _events(wid)
     assert balance == 0 and await _in_flight(wid) == 0
     assert sorted(entry.amount for entry in ledger if entry.amount < 0) == sorted([-credit_a.limit, -credit_b.limit])
@@ -111,7 +110,8 @@ async def test_shadow_mode_reserves_nothing_and_never_ends_a_call_for_credits(mo
     assert (credit.hold, credit.limit) == (None, None)
     assert not credit.due(Decimal(100), _tail(), 0) and not credit.exhausted(Decimal(100), _tail())
     assert await _in_flight(wid) == 0
-    await credit.release()
+    async with get_db_session() as db:
+        await credit.release(db)  # nothing held, nothing to drop
 
 
 async def test_a_call_stops_while_its_last_words_are_reserved_and_tops_up_past_them(monkeypatch):
@@ -128,7 +128,9 @@ async def test_a_call_stops_while_its_last_words_are_reserved_and_tops_up_past_t
     # The room is gone: once only the tail is left, the call is out of credits.
     spent = credit.limit - tail + Decimal("0.01")
     assert credit.exhausted(spent, tail) and credit.limit - spent > 0
-    await credit.release()
+    async with get_db_session() as db:
+        await credit.release(db)
+    assert await _in_flight(wid) == 0
 
 
 async def test_a_call_whose_worker_died_is_billed_from_its_last_progress_and_closed(monkeypatch):

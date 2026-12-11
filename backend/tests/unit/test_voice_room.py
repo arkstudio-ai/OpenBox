@@ -59,3 +59,69 @@ async def test_replies_landing_in_the_bound_room_are_told_once_and_only_after_en
     assert reply.title == "艾薇兰" and reply.text == "Result from this run" and reply.inbox_id
     assert await watcher.poll() == []
     await lease.release(session_status="idle")
+
+
+async def test_a_reply_still_in_progress_at_later_looks_is_told_once_it_settles():
+    """Review 9 V1: a look after the first took a reply still being worked on as heard; a real helper takes minutes,
+    so the 15 s fallback scan looked at it before it settled. A reply already there on entering stays untold."""
+    from agent import inbox
+    from assistant.commands import accept_task_command
+    args, receipt, lease, batch = await running()
+    steer = await accept_task_command(**args)  # waits for the run's next step
+    await terminal(lease, batch.messages[0].id)  # the first input's reply lands before the call enters
+    room = {"task_id": receipt["task_id"], "title": "艾薇兰", "session_id": receipt["execution_session_id"]}
+    watcher = RoomWatcher(user_id=args["user_id"], workspace_id=args["workspace_id"], call_id="call-r",
+                          room=lambda: room)
+    assert await watcher.poll() == []  # on entering: the first reply is already there
+    assert await watcher.poll() == []  # fallback scans while the steer waits and runs
+    second = await inbox.claim_inbox_boundary(lease, step=2, include_next_turn=False)
+    assert [row.id for row in second.receipts] == [steer["inbox_id"]]
+    assert await watcher.poll() == []
+    await terminal(lease, second.messages[0].id)
+    [reply] = await watcher.poll()
+    assert reply.inbox_id == steer["inbox_id"] and reply.text == "Result from this run"
+    assert await watcher.poll() == []
+    await lease.release(session_status="idle")
+
+
+async def test_a_room_read_cut_off_by_the_watch_timeout_is_told_on_the_next_read(monkeypatch):
+    """Review 9 V1: the row was taken as heard before its reply was read, so a read cut off by the 2 s timeout of
+    ``CallUpdates.watch`` lost it."""
+    import asyncio
+    import voice.assistant_link as link
+    import voice.updates as updates_module
+    from voice.updates import CallUpdates
+    args, receipt, lease, batch = await running()
+    room = {"task_id": receipt["task_id"], "title": "艾薇兰", "session_id": receipt["execution_session_id"]}
+    watcher = RoomWatcher(user_id=args["user_id"], workspace_id=args["workspace_id"], call_id="call-r",
+                          room=lambda: room)
+    assert await watcher.poll() == []  # the look made on entering
+    await terminal(lease, batch.messages[0].id)
+    await lease.release(session_status="idle")
+    reads, read = [], link.reply_text
+
+    async def slow_once(*args, **kwargs):
+        reads.append(args)
+        if len(reads) == 1:
+            await asyncio.sleep(5)  # past the read timeout
+        return await read(*args, **kwargs)
+    monkeypatch.setattr(link, "reply_text", slow_once)
+    monkeypatch.setattr(updates_module, "READ_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(updates_module, "RETRY_SECONDS", 0.05)
+    updates = CallUpdates(CallScope(user_id=args["user_id"], workspace_id=args["workspace_id"],
+                                    main_session_id=args["main_id"], call_id="call-r"))
+    told = []
+
+    async def deliver(replies):
+        told.extend(replies)
+    watching = asyncio.create_task(updates.watch(updates.rooms, watcher.poll, deliver, name="room"))
+    try:
+        for _ in range(100):
+            if told:
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        watching.cancel()
+        await asyncio.gather(watching, return_exceptions=True)
+        updates.close()
+    assert len(reads) >= 2 and [reply.text for reply in told] == ["Result from this run"]

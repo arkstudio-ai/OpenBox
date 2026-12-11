@@ -17,14 +17,16 @@ from voice.meter import CallMeter
 async def test_first_introduction_ignores_failed_handshake_and_other_users():
     owner, other, workspace = await accounts()
     main = await ensure_main_session(user_id=owner, workspace_id=workspace, model="test/model")
-    call = await calls.create_call(user_id=owner, workspace_id=workspace, main_session_id=main.id,
-                                  client="web", model="m", voice="v")
+    async def call():
+        return await calls.create_call(user_id=owner, workspace_id=workspace, main_session_id=main.id,
+                                       client="web", model="m", voice="v")
+    failed = await call()
     assert await calls.first_call(owner)
-    await calls.finish_call(call, status="failed", end_reason="error", duration_seconds=0, turns=0,
-                            snapshot=CallMeter().snapshot())
+    assert await calls.finish_call(failed, status="failed", end_reason="error", duration_seconds=0, turns=0,
+                                   snapshot=CallMeter().snapshot())
     assert await calls.first_call(owner)
-    await calls.finish_call(call, status="ended", end_reason="hangup", duration_seconds=20, turns=1,
-                            snapshot=CallMeter().snapshot())
+    assert await calls.finish_call(await call(), status="ended", end_reason="hangup", duration_seconds=20, turns=1,
+                                   snapshot=CallMeter().snapshot())
     assert not await calls.first_call(owner)
     assert await calls.first_call(other)
     assert "首次使用" in phrases.greeting_instructions("zh", first_call=True)

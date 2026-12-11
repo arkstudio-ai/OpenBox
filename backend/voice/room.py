@@ -84,8 +84,10 @@ class RoomWatcher:
     """Replies landing in the bound room's conversation, told to the user directly.
 
     ``room`` returns the call's current binding or None. The first look at a room only learns what is
-    already there, so entering wakes it at once (``Bridge.enter_room``); from then on each settled run with a
-    reply is one ``RoomReply``."""
+    already there, so entering wakes it at once (``Bridge.enter_room``); from then on each run that settles with
+    a reply is one ``RoomReply``. A row counts as seen only once it has settled and this look has read its reply:
+    one still being worked on is looked at again until it settles, and a read cut off by the watcher's timeout
+    (voice/updates.py ``CallUpdates.watch``) is made again by the next look."""
 
     def __init__(self, *, user_id: str, workspace_id: str, call_id: str, room, lang: str = "zh"):
         self.user_id, self.workspace_id, self.call_id, self.room, self.lang = user_id, workspace_id, call_id, room, lang
@@ -99,20 +101,16 @@ class RoomWatcher:
         rows = await self._recent(session_id)
         primed = session_id in self._seen
         seen = self._seen.setdefault(session_id, set())
+        settled = [row for row in sorted(rows, key=lambda row: row.id) if row.id not in seen and row.state == "settled"]
         replies = []
-        for row in sorted(rows, key=lambda row: row.id):
-            if row.id in seen:
-                continue
-            seen.add(row.id)
-            if not primed or row.state != "settled" or row.outcome != "succeeded" or not row.result_message_id:
+        for row in settled if primed else ():
+            if row.outcome != "succeeded" or not row.result_message_id:
                 continue
             from voice.assistant_link import reply_text
             text = await reply_text(session_id, row.result_message_id, self.user_id)
             if text.strip():
                 replies.append(RoomReply(row.id, room.get("title") or "", text, await self._result_id(row)))
-        if not primed:
-            # Items still being worked on when the room was entered are told once they settle.
-            seen.difference_update(row.id for row in rows if row.state != "settled")
+        seen.update(row.id for row in settled)
         if replies:
             log.info("voice room replies call=%s room=%s count=%s", self.call_id, session_id, len(replies))
         return replies

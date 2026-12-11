@@ -836,6 +836,100 @@ async def test_a_hang_up_whose_bill_fails_is_billed_once_by_the_stale_call_sweep
         assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == 100 - event.credits
 
 
+async def test_a_call_that_fails_to_connect_never_keeps_its_reservation_once_ended(http, providers, app,
+                                                                                   monkeypatch):
+    """Review 9 V2: a failed setup ended the call, then dropped its reservation apart; when the drop failed, a failed
+    call held about 356 credits for 24 h, and the stale-call sweep only reads active calls."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from sqlalchemy import update
+    from billing import media
+    from db.base import get_db_session
+    from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
+    from db.models.voice import VoiceCall
+    from kernel_plugins import production_extensions
+    from voice import calls
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    original, failed = media._drop_hold, []
+
+    async def fails_once(db, key):
+        if not failed:
+            failed.append(key)
+            raise ConnectionError("the database went away")
+        return await original(db, key)
+    monkeypatch.setattr(media, "_drop_hold", fails_once)
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    await set_balance(workspace_id, 100)
+    providers.fail = True
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        told = read_until(socket, lambda item: False)
+    assert told == [{"type": "error", "code": "provider_unavailable", "message": "没能接通，请稍后再试。"},
+                    {"type": "<close>", "code": 1011}]
+    [key] = failed
+    call_id = key.removeprefix(media.voice_hold_key(""))
+    # Nothing of the ending committed: the call is still active with its reservation, for the sweep.
+    async with get_db_session() as db:
+        row = await db.get(VoiceCall, call_id)
+        assert row.status == "active" and await db.get(ImageChargeReservation, key) is not None
+        await db.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
+            started_at=datetime.now(timezone.utc) - timedelta(seconds=calls.STALE_SECONDS + 5)))
+    [sweep] = [hook for hook in production_extensions().recovery_hooks if hook.name == "billing.voice_calls"]
+    assert await sweep.recover() == 1
+    async with get_db_session() as db:
+        assert (await db.get(VoiceCall, call_id)).status == "failed"
+        assert await db.get(ImageChargeReservation, key) is None
+        assert await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}")) is None
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == Decimal(100)
+
+
+async def test_a_hang_up_after_the_stale_call_sweep_keeps_the_sweeps_bill(http, providers, app, monkeypatch):
+    """Review 9 V3: hang-up ended the call by id alone. After the sweep had closed it as failed and billed its last
+    progress under ``voice:<call id>``, hang-up rewrote it as ended with its final usage, while the bill, finding
+    that key, charged nothing more: the call's row and its charge disagreed."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from sqlalchemy import update
+    from billing import media
+    from billing.denomination import video_ratio
+    from db.base import get_db_session
+    from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
+    from db.models.voice import VoiceCall
+    from kernel_plugins import production_extensions
+    from voice import calls
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    await set_balance(workspace_id, 100)
+    [sweep] = [hook for hook in production_extensions().recovery_hooks if hook.name == "billing.voice_calls"]
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        greeting = read_until(socket, lambda item: item["type"] == "cost")[-1]
+        # The call's progress writes stalled after the greeting, long enough for the sweep to take it for dead.
+        await calls.record_progress(call_id, duration_seconds=1, snapshot=greeting)
+        async with get_db_session() as db:
+            hold = await db.get(ImageChargeReservation, media.voice_hold_key(call_id))
+            held = {column.name: getattr(hold, column.name) for column in ImageChargeReservation.__table__.columns}
+            await db.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
+                started_at=datetime.now(timezone.utc) - timedelta(seconds=calls.STALE_SECONDS + 6)))
+        assert await sweep.recover() == 1
+        async with get_db_session() as db:
+            assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+            db.add(ImageChargeReservation(**held))  # the live call's next top-up writes its reservation again
+        socket.send_json({"type": "stop"})
+        ended = read_until(socket, lambda item: item["type"] == "ended")[-1]
+    async with get_db_session() as db:
+        row = await db.get(VoiceCall, call_id)
+        [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
+        assert (row.status, row.end_reason, row.estimated_yuan) == ("failed", "error", greeting["total_yuan"])
+        assert event.credits == Decimal(greeting["total_yuan"]) * video_ratio()
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == 100 - event.credits
+    assert ended["reason"] == "hangup"
+
+
 async def test_a_live_call_writes_what_it_has_used_for_the_stale_call_sweep(http, providers, app, monkeypatch):
     """Review 7 V2: a crashed worker's call is billed from the progress it wrote while it ran."""
     from db.base import get_db_session
@@ -954,26 +1048,11 @@ async def test_a_task_report_finished_during_the_call_is_told_unasked(http, prov
 async def test_a_room_reply_that_settles_right_after_entering_is_told(http, providers, app, entry):
     """Review 8 V2: the room's first look takes every settled reply as already there, and nothing made that look
     on entering; with the 15 s fallback scan, the first look came after a reply settling a moment later."""
-    from agent import inbox
-    from agent.driver import reserve_run
-    from assistant.commands import accept_task_command
-    from db.base import get_db_session
-    from db.models.session import Session
-    from models.message import TextPart
-    from session.session import create_assistant_message, save_part, update_message_info
     from tests.support.voice_fakes import done, started, tool_call
     reply = "第二镜已经换成夜景，成片两分钟后出。"
     headers = await account(http)
-    workspace_id = await workspace_of(http, headers)
-    async with get_db_session() as db:
-        main = await db.scalar(select(Session).where(Session.workspace_id == workspace_id,
-                                                     Session.kind == "assistant"))
-    task = await accept_task_command(user_id=main.user_id, workspace_id=main.workspace_id, main_id=main.id,
-                                     project_id=main.project_id, idempotency_key=f"room-{entry}",
-                                     prompt="第二镜换成夜景", title="艾薇兰调研")
     # The helper is at work on it before the call; the call enters its room by the task card's switch or by voice.
-    lease = await reserve_run(task["execution_session_id"], main.user_id)
-    batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+    task, lease, batch = await _room_at_work(http, headers, f"room-{entry}")
     with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
         socket.receive_json()
         read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
@@ -994,22 +1073,81 @@ async def test_a_room_reply_that_settles_right_after_entering_is_told(http, prov
         entered = read_until(socket, lambda item: item["type"] == "focus" and item["bound"])
         assert entered[-1]["type"] == "focus", provider.commands("output")
         time.sleep(0.5)
-        # Its reply lands a moment later.
-        fence = (lease.session_id, lease.run_id, lease.generation)
-        message = await create_assistant_message(lease.session_id, batch.messages[0].id, model_id="test/model",
-                                                 agent="build", user_id=main.user_id, run_fence=fence)
-        await save_part(TextPart(session_id=lease.session_id, message_id=message.id, text=reply),
-                        user_id=main.user_id, is_new=True, run_fence=fence)
-        message.finish = "stop"
-        await update_message_info(message, user_id=main.user_id, run_fence=fence)
-        await inbox.settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
-        await lease.release(session_status="idle")
+        await _room_reply_lands(lease, batch, reply)  # a moment later
         # Told as the room's own reply (a note, then a reply). The settled task also reaches the call's shared
         # context, but that only goes into the instructions and is not read out.
         told = wait_until(lambda: any(reply in text for _, text in provider.commands("note")), timeout=20)
         socket.send_json({"type": "stop"})
         read_until(socket, lambda item: item["type"] == "ended")
     assert told, provider.commands("note")
+
+
+async def test_a_room_reply_still_in_progress_at_later_looks_is_told_once_it_settles(http, providers, app,
+                                                                                       monkeypatch):
+    """Review 9 V1: every look but the first took a reply still being worked on as heard, so one settling after the
+    15 s fallback scan (or any hint) was never told. A real helper takes minutes, so it nearly always did."""
+    import voice.updates as updates_module
+    from voice.room import RoomWatcher
+    monkeypatch.setattr(updates_module, "POLL_SECONDS", 0.2)  # the fallback scan, 15 s in production
+    looks = []
+    poll = RoomWatcher.poll
+
+    async def counted(self):
+        if self.room():
+            looks.append(time.monotonic())
+        return await poll(self)
+    monkeypatch.setattr(RoomWatcher, "poll", counted)
+    reply = "第二镜已经换成夜景，成片两分钟后出。"
+    headers = await account(http)
+    task, lease, batch = await _room_at_work(http, headers, "room-later-looks")
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        socket.receive_json()
+        read_until(socket, lambda item: item["type"] == "phase" and item["value"] == "listening")
+        heard_greeting()
+        provider = providers.made[-1]
+        socket.send_json({"type": "room", "task_id": task["task_id"]})
+        read_until(socket, lambda item: item["type"] == "focus" and item["bound"])
+        # The look made on entering and at least two fallback scans while the helper still works.
+        assert wait_until(lambda: len(looks) >= 4)
+        await _room_reply_lands(lease, batch, reply)
+        told = wait_until(lambda: any(reply in text for _, text in provider.commands("note")), timeout=10)
+        socket.send_json({"type": "stop"})
+        read_until(socket, lambda item: item["type"] == "ended")
+    assert told, provider.commands("note")
+
+
+async def _room_at_work(http, headers, key):
+    """A task whose helper has claimed its input and is at work on it: (task receipt, run lease, claimed batch)."""
+    from agent import inbox
+    from agent.driver import reserve_run
+    from assistant.commands import accept_task_command
+    from db.base import get_db_session
+    from db.models.session import Session
+    workspace_id = await workspace_of(http, headers)
+    async with get_db_session() as db:
+        main = await db.scalar(select(Session).where(Session.workspace_id == workspace_id,
+                                                     Session.kind == "assistant"))
+    task = await accept_task_command(user_id=main.user_id, workspace_id=main.workspace_id, main_id=main.id,
+                                     project_id=main.project_id, idempotency_key=key,
+                                     prompt="第二镜换成夜景", title="艾薇兰调研")
+    lease = await reserve_run(task["execution_session_id"], main.user_id)
+    return task, lease, await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+
+
+async def _room_reply_lands(lease, batch, reply):
+    """The helper's run ends with ``reply`` and settles the input it claimed."""
+    from agent import inbox
+    from models.message import TextPart
+    from session.session import create_assistant_message, save_part, update_message_info
+    fence = (lease.session_id, lease.run_id, lease.generation)
+    message = await create_assistant_message(lease.session_id, batch.messages[0].id, model_id="test/model",
+                                             agent="build", user_id=lease.user_id, run_fence=fence)
+    await save_part(TextPart(session_id=lease.session_id, message_id=message.id, text=reply),
+                    user_id=lease.user_id, is_new=True, run_fence=fence)
+    message.finish = "stop"
+    await update_message_info(message, user_id=lease.user_id, run_fence=fence)
+    await inbox.settle_claimed_inbox_items(lease, result_message_id=message.id, outcome="succeeded")
+    await lease.release(session_status="idle")
 
 
 async def test_user_switches_models_restores_voices_and_keeps_a_live_call_unchanged(http, providers, app, monkeypatch):

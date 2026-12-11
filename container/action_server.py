@@ -82,7 +82,7 @@ _cache_store = configured_store(executor_identity(execution_user()) if execution
 
 # --- 启动时间记录 ---
 START_TIME = time.time()
-ACTION_SERVER_VERSION = "2026.12.10-serial-skill-installs-fixed-mcp-deadline"
+ACTION_SERVER_VERSION = "2026.12.11-skill-aliases-yield-to-installs"
 CATALOGUE_PROTOCOL_VERSION = 1
 _ACTION_SERVER_BOOT_ID = hashlib.sha256(
     f"{platform.node()}:{START_TIME:.9f}".encode("utf-8")

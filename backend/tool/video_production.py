@@ -3943,12 +3943,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
 
     from light import motion_batch
 
-    if not batch_cancel and args.action in {"status", "cancel", "wait"}:
-        if args.action == "status" and args.job_id:
+    if (not batch_cancel and args.action in {"status", "cancel", "wait"}
+            and (args.job_id or "").startswith(motion_batch.PARENT_ID_PREFIX)):
+        if args.action == "status":
             parent = await _owned_job(args.job_id, ctx, "render")
-            if parent and parent.session_id == ctx.session_id and (parent.request_data or {}).get("motion_batch"):
+            if (parent and (parent.request_data or {}).get("motion_batch")
+                    and parent.session_id == getattr(ctx, "session_id", None)):
                 return await motion_batch.control(ctx, parent)
-        if (parent := await motion_batch.parent_for_wait(ctx, args)) is not None:
+        elif (parent := await motion_batch.parent_for_wait(ctx, args)) is not None:
             return await motion_batch.control(ctx, parent, cancel=args.action == "cancel")
     job = await _owned_job(args.job_id or "", ctx, "segment")
     if not job or (motion_batch.is_child(job) and not (batch_cancel and args.action == "cancel")):

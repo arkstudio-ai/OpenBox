@@ -278,7 +278,8 @@ def test_an_ordinary_miss_spends_a_small_part_of_the_budget():
     budget = _Counting(edit.FUZZY_MATCH_BUDGET)
     for strategy in edit.ALL_REPLACERS:
         assert list(strategy(content, old_string, budget)) == []
-    assert budget.spent == 19_242  # 0.01 % of FUZZY_MATCH_BUDGET
+    # 0.3 % of FUZZY_MATCH_BUDGET, nearly all of it two prefilters comparing each line's text once.
+    assert budget.spent == 428_468
 
 
 @pytest.mark.parametrize("tool, args", [
@@ -404,7 +405,7 @@ def test_a_one_line_old_string_with_other_spacing_replaces_those_words_of_the_li
     assert files.contents["/workspace/f.py"] == expected
 
 
-# ─── Review 9: the budget reaches the strategy that matches (W1) ───
+# ─── Review 9: the budget reaches the strategy that matches (W1, W2) ───
 
 def _brace_module(functions=1500, block=500):
     """A brace-style module without blank lines, one line in seven a "}", and its ``block`` lines
@@ -436,3 +437,28 @@ def test_a_long_block_starting_at_a_common_line_reaches_the_strategy_that_matche
     result = call(edit_tool, files, {"file_path": "module.js", "old_string": copy(block), "new_string": "NEW"})
     assert not result.metadata.get("error"), result.output
     assert files.contents["/workspace/module.js"] == content.replace(replaced(block), "NEW")
+
+
+def _blank_runs_before_long_lines(runs=40, blank=300, width=3000):
+    """Each long line follows a run of blank lines that old_string's height spans, and differs from
+    old_string's first line halfway along: no block passes the prefilters."""
+    line = "a" * (width // 2) + "c" + "a" * (width - width // 2)
+    content = ("\n" * blank + line + "\n") * runs
+    return content, " " + "a" * (width + 1) + "\n" + "x\n" * blank
+
+
+@pytest.mark.parametrize("strategy", [edit.whitespace_normalized_replacer, edit.trimmed_boundary_replacer])
+def test_prefilter_comparisons_are_paid_for_before_they_are_made(strategy):
+    """W2: these prefilters compared each long line with old_string again for every blank line above
+    it, unpaid, so neither the budget nor a cancelled call stopped them: 5.7 s on a 10 MB file."""
+    content, old_string = _blank_runs_before_long_lines()
+    with pytest.raises(edit._Exhausted):
+        list(strategy(content, old_string, _Counting(len(content) // 2)))
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(edit._Exhausted):
+        list(strategy(content, old_string, edit._Budget(edit.FUZZY_MATCH_BUDGET, stop)))
+
+    budget = _Counting(edit.FUZZY_MATCH_BUDGET)
+    assert list(strategy(content, old_string, budget)) == []
+    assert 0 < budget.spent <= len(content)  # Each line once, however many blank lines are above it.

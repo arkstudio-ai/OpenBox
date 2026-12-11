@@ -112,15 +112,38 @@ def _line_offsets(lines: list[str]) -> list[int]:
 def _first_from(flags: list) -> list[int]:
     """For each index, the first index from it on whose flag is true, or len(flags) when none is.
 
-    Prefilters find with it the first line of a candidate that can tell it
-    apart, past blank lines or lines without a backslash: an old_string that
-    begins with a blank line would otherwise make each blank line of the file
-    a candidate, and spend the budget the later strategies need.
+    escape_normalized_replacer finds with it a candidate's first line with a
+    backslash: the lines before it must equal old_string's, which tells most
+    candidates apart without unescaping them.
     """
     found = [len(flags)] * (len(flags) + 1)
     for i in range(len(flags) - 1, -1, -1):
         found[i] = i if flags[i] else found[i + 1]
     return found
+
+
+def _text_candidates(texts: list[str], find: str, height: int, budget: _Budget) -> Generator[int, None, None]:
+    """The lines a block of ``height`` lines may start at to match ``find``, given ``texts``,
+    the lines trimmed or with their whitespace collapsed: the block's first line with text
+    begins ``find``, or, when ``find`` has no text, the block has none either.
+
+    The lines that begin ``find`` are found once, not again for each blank line above them,
+    and paid for first: comparisons of at most the characters of ``texts``.
+    """
+    budget.spend(sum(map(len, texts)))
+    if not find:
+        blank = 0  # The blank lines that end at this one.
+        for k, text in enumerate(texts):
+            blank = 0 if text else blank + 1
+            if blank >= height:
+                yield k - height + 1
+        return
+    last = len(texts) - height  # The last line a block can start at.
+    for j in [j for j, text in enumerate(texts) if text and find.startswith(text)]:
+        start = j  # Blocks from the blank lines above it also begin with it.
+        while start > max(j - height + 1, 0) and not texts[start - 1]:
+            start -= 1
+        yield from range(start, min(j, last) + 1)
 
 
 # ─── Levenshtein distance for BlockAnchorReplacer ───
@@ -310,12 +333,7 @@ def whitespace_normalized_replacer(content: str, find: str, budget: _Budget) -> 
     find_lines = find.split("\n")
     if len(find_lines) > 1:
         offsets = _line_offsets(lines)
-        text_from = _first_from(normalized_lines)
-        for i in range(len(lines) - len(find_lines) + 1):
-            # A block that matches begins with the text of its first line that has any.
-            j = text_from[i]
-            if j < i + len(find_lines) and not normalized_find.startswith(normalized_lines[j]):
-                continue
+        for i in _text_candidates(normalized_lines, normalized_find, len(find_lines), budget):
             budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
             block = lines[i:i + len(find_lines)]
             if normalize_ws("\n".join(block)) == normalized_find:
@@ -378,14 +396,8 @@ def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Repla
     lines = content.split("\n")
     offsets = _line_offsets(lines)
     find_lines = find.split("\n")
-    texts = [line.strip() for line in lines]
-    text_from = _first_from(texts)
 
-    for i in range(len(lines) - len(find_lines) + 1):
-        # A block that matches begins with the text of its first line that has any.
-        j = text_from[i]
-        if j < i + len(find_lines) and not trimmed.startswith(texts[j]):
-            continue
+    for i in _text_candidates([line.strip() for line in lines], trimmed, len(find_lines), budget):
         budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
         block = "\n".join(lines[i:i + len(find_lines)])
         if block.strip() == trimmed:

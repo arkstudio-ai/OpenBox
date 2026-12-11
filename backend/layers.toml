@@ -110,9 +110,9 @@ catalogs = "products"
 # A run's revocation check; work to run once the caller's transaction commits. Whether a turn
 # is open, before appending an exchange outside every turn (a scheduled result).
 "question.runtime" = ["assert_current", "after_commit", "admission_blocked_locked", "turn_closed_locked"]
-# Accepting an input, and what accepting it raises.
+# Accepting an input, and what accepting it raises; canceling input no run has claimed yet.
 "agent.inbox" = ["accept_inbox_item", "accept_inbox_item_locked", "InboxError", "InboxIdempotencyConflict",
-                 "InboxAttachmentError", "InboxAttachmentDeliveryPending"]
+                 "InboxAttachmentError", "InboxAttachmentDeliveryPending", "cancel_inbox_items"]
 # The run generation bound to the current task (sandbox calls fence on it), and the fence a
 # write made in a generation's name takes in its own transaction (run-single-lease.md).
 "agent.driver" = ["current_lease", "assert_run_fence_locked"]

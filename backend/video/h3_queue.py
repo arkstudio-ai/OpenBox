@@ -103,16 +103,13 @@ async def enqueue(db, job, ctx, *, retry_key: str = "") -> None:
 
 
 async def cancel_waiting(job_id: str, ctx) -> bool:
-    from uuid import UUID
-
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
     from db.models.video_job import VideoJob
-    from sqlalchemy import select, update
-    from task_queue.store import TaskRequest
-    from trajectory.jobs import record_job_in_tx
+    from session.internal_parts import begin_session_write
+    from sqlalchemy import select
 
     async with get_db_session() as db:
+        await begin_session_write(db)
         job = await db.scalar(
             select(VideoJob)
             .where(
@@ -123,30 +120,42 @@ async def cancel_waiting(job_id: str, ctx) -> bool:
             )
             .with_for_update()
         )
-        if job is None or not owns(job):
-            return False
-        asset = await db.get(FileAsset, job.output_asset_id)
-        if asset is None or asset.workspace_id != ctx.workspace_id:
-            return False
-        now = datetime.now(UTC)
-        await db.execute(
-            update(TaskRequest)
-            .where(
-                TaskRequest.id == UUID(_task_id(job)),
-                TaskRequest.workspace_id == ctx.workspace_id,
-                TaskRequest.business_id == job.id,
-            )
-            .values(cancelled_at=now)
+        return job is not None and await cancel_waiting_in_tx(db, job, ctx.workspace_id)
+
+
+async def cancel_waiting_in_tx(db, job, workspace_id: str) -> bool:
+    """Cancel a locked waiting video and its queue request in the same commit."""
+    from uuid import UUID
+
+    from db.models.file_asset import FileAsset
+    from sqlalchemy import update
+    from task_queue.store import TaskRequest
+    from trajectory.jobs import record_job_in_tx
+
+    task_id = _task_id(job)
+    if job.status != WAITING or job.provider_task_id or not task_id:
+        return False
+    asset = await db.get(FileAsset, job.output_asset_id)
+    if asset is None or asset.workspace_id != workspace_id:
+        return False
+    now = datetime.now(UTC)
+    await db.execute(
+        update(TaskRequest)
+        .where(
+            TaskRequest.id == UUID(task_id),
+            TaskRequest.workspace_id == workspace_id,
+            TaskRequest.business_id == job.id,
         )
-        job.status, job.updated_at, job.completed_at, job.error = (
-            "cancelled",
-            now,
-            now,
-            None,
-        )
-        asset.status = "failed"
-        await record_job_in_tx(db, job)
-        return True
+        .values(cancelled_at=now)
+    )
+    job.status, job.updated_at, job.completed_at, job.error = "cancelled", now, now, None
+    asset.status = "failed"
+    await record_job_in_tx(db, job)
+    return True
+
+
+def is_waiting_task(job, task_id: str) -> bool:
+    return job.status == WAITING and not job.provider_task_id and _task_id(job) == task_id
 
 
 def _ensure_business_database() -> None:
@@ -303,6 +312,7 @@ async def _dispatch(
     from uuid import UUID
 
     from agent.trajectory import service_scope
+    from light import motion_batch
     from tool import video_production as vp
     from tool import video_providers
 
@@ -350,9 +360,13 @@ async def _dispatch(
         await _fail(job, message=vp._public_error(exc))
         return "failed"
 
-    if not await vp._update_job(
-        job.id, expected_statuses={WAITING}, status="submitting", error=None
-    ):
+    if motion_batch.is_child(job):
+        claimed = await motion_batch.claim_child_dispatch(ctx, job, waiting_task_id=task_id)
+    else:
+        claimed = await vp._update_job(
+            job.id, expected_statuses={WAITING}, status="submitting", error=None
+        )
+    if not claimed:
         return "cancelled"
 
     try:

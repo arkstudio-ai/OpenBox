@@ -9,6 +9,7 @@ from decimal import Decimal
 
 from sqlalchemy import JSON, select, type_coerce
 
+from core.log import create_logger
 from db.base import get_db_session
 from db.models.video_job import VideoJob
 from light import motion_adaptation as motion
@@ -22,6 +23,9 @@ TERMINAL = ready.TERMINAL
 PARENT_ID_PREFIX = "motion_batch_"
 _DISPATCH_STALE_AFTER = timedelta(minutes=3)
 _NOT_DISPATCHED = "此片段未发送到视频服务。请确认后只重做这一段。"
+log = create_logger(__name__)
+_admissions_scan_after: tuple[datetime, str] | None = None
+_ADMISSIONS_PER_SWEEP = 10
 
 
 def is_batch(edition: dict | None) -> bool:
@@ -109,19 +113,45 @@ def definitely_not_sent(job: VideoJob) -> bool:
     )
 
 
-async def claim_child_dispatch(ctx, job: VideoJob) -> bool:
-    from light import production
+async def claim_child_dispatch(ctx, job: VideoJob, *, waiting_task_id: str | None = None) -> bool:
+    """Fence the provider send with the same lock order as batch cancellation."""
+    from light import motion_render, production
+    from trajectory.jobs import record_job_in_tx
+    from video import h3_queue
 
     prefix = job.request_data["motion_batch"]
     async with get_db_session() as db:
-        session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
+        try:
+            session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
+        except LightError as exc:
+            if waiting_task_id is None or exc.code != "LIGHT_PRODUCTION_NOT_FOUND":
+                raise
+            session = None
         parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix, lock=True)
         child = await db.get(VideoJob, job.id, with_for_update=True)
-        if (parent is None or parent.status != "in_progress" or child is None
-                or not definitely_not_sent(child) or approved_take(session.light_production, child.idempotency_key) is None):
+        if child is None:
+            return False
+        request = child.request_data or {}
+        approved = (
+            session is not None and parent is not None and parent.status == "in_progress"
+            and motion_render.approval_matches(
+                session.light_production, child.idempotency_key, request.get("motion_approval_hash"),
+                (request.get("billing_quote") or {}).get("credits"),
+            )
+        )
+        if waiting_task_id is not None:
+            if not h3_queue.is_waiting_task(child, waiting_task_id):
+                return False
+            if not approved:
+                await h3_queue.cancel_waiting_in_tx(db, child, ctx.workspace_id)
+                return False
+            child.status, child.error = "submitting", None
+        elif not approved or not definitely_not_sent(child):
             return False
         child.result_data = {**(child.result_data or {}), "provider_send_started": True}
         child.updated_at = datetime.now(timezone.utc)
+        if waiting_task_id is not None:
+            await record_job_in_tx(db, child)
         return True
 
 
@@ -210,7 +240,8 @@ async def submit(ctx, form: dict) -> ToolResult:
                 parent.status, parent.error, parent.completed_at = "in_progress", None, None
                 parent.updated_at = now
                 dispatch_id = ascending("motion_dispatch")
-                parent.result_data = {**(parent.result_data or {}), "dispatching": dispatch_id}
+                parent.result_data = {**(parent.result_data or {}), "dispatching": dispatch_id,
+                                      "delivery_wake_key": f"vjob:{parent.id}:{dispatch_id}"}
                 parent_id = parent.id
                 concurrent = db.bind.dialect.name != "sqlite"
     except InsufficientMediaCredits as exc:
@@ -408,6 +439,7 @@ async def control(ctx, parent: VideoJob, *, cancel: bool = False) -> ToolResult:
         return _receipt(parent)
 
     from db.models.file_asset import FileAsset
+    from video import h3_queue
 
     prefix = parent.request_data["motion_batch"]
     pending_cancels = []
@@ -439,6 +471,8 @@ async def control(ctx, parent: VideoJob, *, cancel: bool = False) -> ToolResult:
                     asset = await db.get(FileAsset, job.output_asset_id)
                     if asset:
                         asset.status = "failed"
+                elif job.status == h3_queue.WAITING:
+                    await h3_queue.cancel_waiting_in_tx(db, job, ctx.workspace_id)
                 elif job.status not in TERMINAL and (job.provider_task_id or job.status == "queued"):
                     pending_cancels.append(job.id)
         parent = locked
@@ -478,6 +512,11 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
             raise motion_render.ApprovalRequired("请先提交各段改编。")
         takes = [dict(take) for take in previous_takes]
         pending = [take["request"]["shot"] for take in takes if take_key(prefix, take) not in jobs]
+        admission_errors = (parent.result_data or {}).get("admission_errors", {}) if parent else {}
+        for number in pending:
+            take = takes[number - 1]
+            if take_key(prefix, take) in admission_errors:
+                take["attempt"] += 1
         continuity = previous["continuity"]
     elif parent and parent.status in {"failed", "cancelled"}:
         if not previous or not proposed or args.continuity or args.hero_image_id or args.product_image_id or args.images:
@@ -640,17 +679,35 @@ async def _recover_admission(candidate: VideoJob, now: datetime) -> VideoJob:
 
 async def recover_stale_admissions() -> list[VideoJob]:
     """Recover whole batches even when a restart left no child receipt to wake from."""
+    global _admissions_scan_after
+
+    from sqlalchemy import and_, or_
+
     now = datetime.now(timezone.utc)
+    conditions = [
+        VideoJob.kind == "render", VideoJob.status == "in_progress",
+        type_coerce(VideoJob.request_data, JSON)["motion_batch"].as_string().is_not(None),
+        VideoJob.updated_at < now - _DISPATCH_STALE_AFTER,
+    ]
+    if _admissions_scan_after is not None:
+        updated_at, job_id = _admissions_scan_after
+        conditions.append(or_(VideoJob.updated_at > updated_at,
+                              and_(VideoJob.updated_at == updated_at, VideoJob.id > job_id)))
     async with get_db_session() as db:
         candidates = list(await db.scalars(select(VideoJob).where(
-            VideoJob.kind == "render", VideoJob.status == "in_progress",
-            type_coerce(VideoJob.request_data, JSON)["motion_batch"].as_string().is_not(None),
-            VideoJob.updated_at < now - _DISPATCH_STALE_AFTER,
-        ).order_by(VideoJob.updated_at, VideoJob.id).limit(10)))
+            *conditions,
+        ).order_by(VideoJob.updated_at, VideoJob.id).limit(_ADMISSIONS_PER_SWEEP)))
+    # Even if every row on this page fails, the next sweep reaches newer rows.
+    _admissions_scan_after = ((candidates[-1].updated_at, candidates[-1].id)
+                              if len(candidates) == _ADMISSIONS_PER_SWEEP else None)
     ready_to_notify = []
     for candidate in candidates:
-        repaired = await _recover_admission(candidate, now)
-        if repaired.status == "failed" and repaired.result_data.get("completion_delivery_pending"):
+        try:
+            repaired = await _recover_admission(candidate, now)
+        except Exception as exc:
+            log.warning(f"Motion batch admission recovery for {candidate.id} failed: {type(exc).__name__}")
+            continue
+        if repaired.status == "failed" and (repaired.result_data or {}).get("completion_delivery_pending"):
             ready_to_notify.append(repaired)
     return ready_to_notify
 

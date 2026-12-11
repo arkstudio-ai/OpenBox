@@ -656,6 +656,7 @@
     "script": "Copy",
     "referenceCopy": "Reference direction",
     "motionVoiceHint": "To use your own voice for the hero, add one WAV, MP3, or M4A recording of 2–15 seconds.",
+    "motionVoiceRights": "Make sure you have permission to use the voice in the recording.",
     "materials": "Production materials",
     "dishes": "Dishes and prices",
     "name": "Name",

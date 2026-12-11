@@ -49,9 +49,18 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     hero = await asset(scenario, session, "image/png")
     product = await asset(scenario, session, "image/png")
     voice = await asset(scenario, session, "audio/wav", source="user")
-    monkeypatch.setattr(motion_voice, "describe", AsyncMock(
-        return_value={"duration_sec": 3, "mime": "audio/wav", "extension": "wav"},
-    ))
+    facts = {"duration_sec": 3, "mime": "audio/wav", "extension": "wav"}
+    monkeypatch.setattr(motion_voice, "describe", AsyncMock(return_value=facts))
+    monkeypatch.setattr(motion_voice, "_audio_facts", AsyncMock(return_value=facts))
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: scenario.objects)
+    presign = scenario.objects.presign_get
+    monkeypatch.setattr(scenario.objects, "presign_get", lambda key, **kw: presign(key))
+
+    async def head(key):
+        size = scenario.objects.keys.get(key)
+        return {"size": size, "etag": "stable-voice"} if size else None
+
+    monkeypatch.setattr(scenario.objects, "head_object_info", head)
     source = AsyncMock()
     start = AsyncMock(side_effect=[
         {"status": "completed", "asset_id": box_a}, {"status": "completed", "asset_id": box_b},
@@ -96,8 +105,8 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     started = []
     submitted = {}
 
-    async def sample(_ctx, whitebox, spec, prompt, mapping, _lines, pictures, key, *, segment, peers, voice_asset_id, **_kw):
-        assert voice_asset_id == voice
+    async def sample(_ctx, whitebox, spec, prompt, mapping, _lines, pictures, key, *, segment, peers, voice_asset_id=None, **_kw):
+        assert voice_asset_id == (voice if segment == 1 else None)
         assert spec.segments[segment - 1].has_audio is True
         started.append(segment)
         submitted[f"job-{len(started)}"] = segment

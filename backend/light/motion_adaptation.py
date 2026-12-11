@@ -104,7 +104,7 @@ def instruction(form: dict) -> str:
             "the H3 prompt for that shot's actions, mapping entries for unscoped points and points assigned to that shot, "
             "and ordered hero spoken_lines or no_speech=true. Keep the shared character, clothing and location "
             "consistent. If a required picture is missing, ask the merchant for it before confirming. "
-            "If the merchant provided a recording to use as the hero's voice, pass its asset ID in voice_audio_id. "
+            "The server chooses the voice from the production form or template for segments with dialogue. "
             "Selected idea: " + json.dumps(idea, ensure_ascii=False)
         )
     elif idea := current.get("idea"):
@@ -115,8 +115,7 @@ def instruction(form: dict) -> str:
             "and the IDs of any current hero and product images. Match each role to the visible attachments and their "
             "asset IDs. Ask the merchant to identify the images if the role is unclear or the images cannot be loaded. "
             "If a required image is missing, ask for it first. If a hero is optional and no photo was provided, describe "
-            "an original protagonist in the prompt. When the motion form includes a voice recording, or the merchant asks to use "
-            "their uploaded recording as the hero's voice, pass its asset ID as voice_audio_id. Otherwise the server uses any template voice. "
+            "an original protagonist in the prompt. The server chooses the voice from the production form or template. "
             "Wait for the merchant's confirmation. "
             "Selected idea: " + json.dumps(idea, ensure_ascii=False)
         )

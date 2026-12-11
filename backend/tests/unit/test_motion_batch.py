@@ -93,8 +93,8 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
         "continuity": "Same baker wearing a green apron in the same street.",
         "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
         "segments": [
-            {"shot": 1, "prompt": "The baker runs around a corner.", "mapping": {"speech": "baker", "ending": "corner"},
-             "no_speech": True},
+            {"shot": 1, "prompt": "The baker runs around a corner. (S1) says <d>[Chinese] 来了</d>",
+             "mapping": {"speech": "baker", "ending": "corner"}, "spoken_lines": [{"speaker": "hero", "text": "来了"}]},
             {"shot": 2, "prompt": "The baker turns toward the camera.", "mapping": {"speech": "baker"}, "no_speech": True},
         ],
     }
@@ -103,6 +103,9 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     total = quote.credits * 2
     assert total == Decimal(offer["payload"]["credits"]) > 0
     assert motion_adapt._display_credits(str(total)) in offer["question"]
+    assert "模板音色" in offer["question"]
+    assert "asset_motion_voice_" not in repr(offer["payload"])
+    assert offer["payload"]["request"]["takes"][0]["request"]["input_assets"][-1]["asset_id"] == motion_voice.TEMPLATE_VOICE
     assert motion.provider.await_count == 0
     await _answer(motion, offer)
 
@@ -124,13 +127,15 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert sum(Decimal(job.request_data["billing_quote"]["credits"]) for job in children) == total
     assert all(job.request_data["billing_quote"]["snapshot"]["inputs"]["video_seconds"] == 15 for job in children)
     request_prompts = [call.args[2]["content"][0]["text"] for call in motion.provider.await_args_list]
-    assert all(draft["continuity"] in prompt and "<Audio 1>" in prompt for prompt in request_prompts)
+    assert all(draft["continuity"] in prompt for prompt in request_prompts)
+    assert ["<Audio 1>" in prompt for prompt in request_prompts if "runs around" in prompt] == [True]
+    assert ["<Audio 1>" in prompt for prompt in request_prompts if "turns toward" in prompt] == [False]
     assert all(motion.original not in prompt and motion.conversion not in prompt for prompt in request_prompts)
     from light.media_motion_spec import WHITEBOX_AUDIO_GUIDANCE
     asserts = [WHITEBOX_AUDIO_GUIDANCE in prompt for prompt in request_prompts]
     assert asserts.count(True) == 1
-    audio_ids = [job.request_data["input_asset_ids"][-1] for job in children]
-    assert audio_ids[0] == audio_ids[1]
+    voice_id = children[0].request_data["input_asset_ids"][-1]
+    assert voice_id.startswith("asset_motion_voice_") and "reference_audio" not in children[1].request_data["roles"]
     assert [key for key, _ in motion.objects.copies].count("media-templates/motion/test/voice.wav") == 1
 
     await _settle(children[0], "completed")
@@ -156,7 +161,10 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert "服务拒绝" in failed.output
     same = await motion_adapt.execute(motion_adapt.Args(action="confirm", segments=[draft["segments"][1]]), motion.ctx)
     assert "先根据退回原因调整第 2 段" in same.output
-    ready = await _offer({"segments": [{**draft["segments"][1], "prompt": "The baker steadies the tray."}]}, motion, monkeypatch)
+    ready = await _offer({"segments": [{**draft["segments"][1], "no_speech": False,
+                                        "prompt": "The baker steadies the tray. (S1) says <d>[Chinese] 请坐</d>",
+                                        "spoken_lines": [{"speaker": "hero", "text": "请坐"}]}]}, motion, monkeypatch)
+    assert "模板音色" in ready["question"] and "asset_motion_voice_" not in repr(ready["payload"])
     assert Decimal(ready["payload"]["credits"]) == quote.credits
     await _answer(motion, ready)
     assert (await video.execute_generate(command, motion.ctx)).metadata["job_id"] == first.metadata["job_id"]
@@ -165,6 +173,7 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert (old_first.id, old_second.id) == (children[0].id, children[1].id)
     assert retry.idempotency_key.endswith(":motion:2:2")
     assert draft["continuity"] in motion.provider.await_args.args[2]["content"][0]["text"]
+    assert retry.request_data["input_asset_ids"][-1] == voice_id
     await _settle(retry, "completed")
 
     now = datetime.now(timezone.utc)

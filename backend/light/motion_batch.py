@@ -480,12 +480,12 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
         pending = [take["request"]["shot"] for take in takes if take_key(prefix, take) not in jobs]
         continuity = previous["continuity"]
     elif parent and parent.status in {"failed", "cancelled"}:
-        if (not previous or not proposed or args.continuity or args.hero_image_id or args.product_image_id
-                or args.images or args.voice_audio_id):
+        if not previous or not proposed or args.continuity or args.hero_image_id or args.product_image_id or args.images:
             raise motion_render.ApprovalRequired("请只修正失败的片段，沿用已确认的人物、服装、场景和参考图片。")
         takes = [dict(take) for take in previous_takes]
         pending = sorted(proposed)
         continuity = previous["continuity"]
+        voice_id = await motion_voice.ensure(ctx, edition, no_speech=all(item.no_speech for item in proposed.values()))
         for number in pending:
             if not 1 <= number <= count:
                 raise motion_render.ApprovalRequired("请选择失败的片段。")
@@ -494,11 +494,14 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
             if job and not _can_retry(job, parent):
                 raise motion_render.ApprovalRequired(f"第 {number} 段已有结果或受理状态未明，无法重做。")
             item = proposed[number]
-            has_voice = any(value["role"] == "reference_audio" for value in old["request"]["input_assets"])
+            inputs = [value for value in old["request"]["input_assets"] if value["role"] != "reference_audio"]
+            has_voice = bool(voice_id and not item.no_speech)
+            if has_voice:
+                inputs.append({"asset_id": voice_id, "role": "reference_audio"})
             request = {
                 **old["request"],
                 "prompt": _segment_prompt(motion_render.segment(edition, number), item, continuity, has_voice=has_voice),
-                "motion_mapping": item.mapping, "no_speech": item.no_speech,
+                "motion_mapping": item.mapping, "no_speech": item.no_speech, "input_assets": inputs,
                 "spoken_lines": [line.model_dump(mode="json") for line in item.spoken_lines],
             }
             if job and motion_render.failure_reason(job) in {"moderation", "parameters"} and request == old["request"]:
@@ -512,7 +515,7 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
         model, resolution, _ = motion.settings(get_config(), edition, form.get("video_resolution"))
         image_roles = {role: asset for role, asset in (("hero_image", args.hero_image_id),
                                                       ("product_image", args.product_image_id), *args.images.items()) if asset}
-        voice_id = await motion_voice.ensure(ctx, edition, args.voice_audio_id)
+        voice_id = await motion_voice.ensure(ctx, edition, no_speech=all(item.no_speech for item in proposed.values()))
         takes = []
         for number in pending:
             item = proposed[number]
@@ -520,10 +523,11 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
             whitebox_id = await motion_render.ensure_whitebox(ctx, edition, number)
             inputs = [{"asset_id": whitebox_id, "role": "reference_video"},
                       *({"asset_id": asset, "role": "reference_image"} for asset in image_roles.values())]
-            if voice_id:
+            has_voice = bool(voice_id and not item.no_speech)
+            if has_voice:
                 inputs.append({"asset_id": voice_id, "role": "reference_audio"})
             request = video.MotionTake(
-                prompt=_segment_prompt(segment, item, continuity, has_voice=bool(voice_id)), model=model, resolution=resolution,
+                prompt=_segment_prompt(segment, item, continuity, has_voice=has_voice), model=model, resolution=resolution,
                 duration=segment["duration_sec"], ratio=segment["aspect_ratio"], generate_audio=True, shot=number,
                 no_speech=item.no_speech, spoken_lines=item.spoken_lines, motion_mapping=item.mapping,
                 motion_image_roles=image_roles,

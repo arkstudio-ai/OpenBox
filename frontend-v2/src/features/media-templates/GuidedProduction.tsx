@@ -293,7 +293,12 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           }}
         />
       </label>
-      {motion && <p className="text-n600 text-sm">{tx("motionVoiceHint")}</p>}
+      {motion && (
+        <div className="text-n600 text-sm">
+          <p>{tx("motionVoiceHint")}</p>
+          <p>{tx("motionVoiceRights")}</p>
+        </div>
+      )}
       {current.materials
         .filter((asset) => inputs.assetIds.includes(asset.id))
         .map((asset) => (

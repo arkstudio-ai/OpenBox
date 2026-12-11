@@ -262,6 +262,10 @@
   "production": {
     "motionVoiceUpload": "Tải giọng tham chiếu lên",
     "motionVoiceHint": "Dùng giọng của bạn cho nhân vật chính. Chọn bản ghi WAV, MP3 hoặc M4A dài 2–15 giây.",
+    "motionVoiceRights": "Hãy bảo đảm bạn được phép sử dụng giọng nói trong bản ghi.",
+    "motionVoiceDurationError": "Bản ghi của bạn phải dài từ 2 đến 15 giây.",
+    "motionVoiceFormatError": "Tải lên bản ghi WAV, MP3 hoặc M4A tối đa 15 MiB.",
+    "motionVoiceOwnerError": "Chọn một bản ghi bạn đã tải lên cho sản phẩm này.",
     "motionVoiceSize": "Chọn bản ghi tối đa 15 MiB.",
     "confirmTemplateTrial": "Xác nhận thành phẩm thử",
     "renderOptions": {

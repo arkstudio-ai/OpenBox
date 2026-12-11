@@ -7,9 +7,9 @@ import math
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
-from assets.service import owned_ready_query
-from core.oss import get_oss
+from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
 from db.models.media_template import MediaTemplateEdition
@@ -33,6 +33,8 @@ VOICE_PROMPT = (
 )
 FORMAT_ERROR = "请选择 WAV、MP3 或 M4A 音频，大小不超过 15 MiB。"
 DURATION_ERROR = "音色参考的时长必须为 2 到 15 秒。"
+UNAVAILABLE_ERROR = "暂时无法读取音色参考，请稍后重试。"
+TEMPLATE_VOICE = "template_voice"
 
 
 def with_voice_prompt(prompt: str, *, no_speech: bool = False) -> str:
@@ -52,13 +54,19 @@ async def _audio_facts(source: str, kind: str) -> dict:
 
     try:
         output = await _run("ffprobe", "-v", "error", "-rw_timeout", "12000000", "-format_whitelist",
-                            "wav,mp3,mov", "-show_entries", "format=format_name,duration:stream=codec_type,duration",
+                            "wav,mp3,mov", "-show_entries",
+                            "format=format_name,duration:stream=codec_type,duration:stream_disposition=attached_pic",
                             "-of", "json", source, timeout=25)
         info = json.loads(output)
         streams = info["streams"]
-        if kind not in info["format"]["format_name"].split(",") or len(streams) != 1 or streams[0]["codec_type"] != "audio":
+        audio = [stream for stream in streams if stream["codec_type"] == "audio"]
+        other = [stream for stream in streams if stream["codec_type"] != "audio"]
+        if (kind not in info["format"]["format_name"].split(",") or len(audio) != 1
+                or any(stream["codec_type"] != "video" or stream.get("disposition", {}).get("attached_pic") != 1
+                       for stream in other)):
             raise ValueError
-        duration = float(streams[0].get("duration") or info["format"]["duration"])
+        stream_duration = audio[0].get("duration")
+        duration = float(info["format"]["duration"] if stream_duration in (None, "", "N/A") else stream_duration)
     except LightError as exc:
         if exc.status != 422:
             raise
@@ -72,25 +80,62 @@ async def _audio_facts(source: str, kind: str) -> dict:
 
 async def describe(asset: FileAsset) -> dict:
     kind = asset_format(asset)
-    return await _audio_facts(get_oss().presign_get(asset.oss_key, expires_sec=300, internal=True), kind)
+    try:
+        return await _audio_facts(get_oss().presign_get(asset.oss_key, expires_sec=300, internal=True), kind)
+    except (OssError, OssNotConfigured) as exc:
+        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
+
+
+async def check_merchant_upload(asset: FileAsset) -> None:
+    try:
+        await describe(asset)
+    except LightError as exc:
+        errors = {
+            "MOTION_WORKSHOP_VOICE_DURATION": (
+                "LIGHT_PRODUCTION_VOICE_DURATION", "你上传的录音必须为 2 到 15 秒。",
+            ),
+            "MOTION_WORKSHOP_VOICE_FORMAT": (
+                "LIGHT_PRODUCTION_VOICE_FORMAT", "你上传的录音必须为 WAV、MP3 或 M4A，且不超过 15 MiB。",
+            ),
+        }
+        if mapped := errors.get(exc.code):
+            raise LightError(*mapped, exc.status) from exc
+        raise
+
+
+async def workshop_voice_facts(asset: FileAsset) -> dict:
+    """Bind the probe to the exact bytes that the author checked."""
+    try:
+        oss = get_oss()
+        before = await oss.head_object_info(asset.oss_key)
+        if not before or not before.get("etag") or before["size"] != asset.size:
+            raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
+        facts = await describe(asset)
+        after = await oss.head_object_info(asset.oss_key)
+        if not after or after.get("etag") != before["etag"] or after["size"] != before["size"]:
+            raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
+        return {**facts, "etag": before["etag"]}
+    except (OssError, OssNotConfigured) as exc:
+        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
 
 
 async def extract(ctx, source_id: str, start: float, duration: float) -> tuple[str, dict]:
     from light.motion_workshop_media import _asset, _probe, _run, _url, _VIDEO_CONTAINERS, require_scope
 
     asset = await _asset(ctx, source_id, "video")
-    source = _url(asset)
-    facts = await _probe(source)
-    if not facts["has_audio"] or start + duration > facts["duration_sec"]:
-        raise LightError("MOTION_WORKSHOP_VOICE_WINDOW", "请选择原片音轨内的有效区间。", 422)
     identity = f"{ctx.session_id}:{asset.id}:{asset.oss_key}:{start:.6f}:{duration:.6f}"
     asset_id = "asset_workshop_voice_" + hashlib.sha256(identity.encode()).hexdigest()[:32]
     name = "workshop-voice.wav"
     key = f"assets/{ctx.user_id}/{asset_id}/{name}"
     async with get_db_session() as db:
+        await require_scope(db, ctx, await db.get(Session, ctx.session_id))
         prior = await db.get(FileAsset, asset_id)
         if prior and _matches(ctx, prior, key) and prior.meta and prior.meta.get("motion_voice"):
             return prior.id, prior.meta["motion_voice"]
+    source = _url(asset)
+    facts = await _probe(source)
+    if not facts["has_audio"] or start + duration > facts["duration_sec"]:
+        raise LightError("MOTION_WORKSHOP_VOICE_WINDOW", "请选择原片音轨内的有效区间。", 422)
     with tempfile.TemporaryDirectory(prefix="motion-voice-") as folder:
         output = Path(folder) / name
         await _run("ffmpeg", "-nostdin", "-v", "error", "-rw_timeout", "12000000", "-format_whitelist",
@@ -99,6 +144,22 @@ async def extract(ctx, source_id: str, start: float, duration: float) -> tuple[s
                    "pcm_s16le", str(output), timeout=40)
         info = await _audio_facts(str(output), "wav")
         size = output.stat().st_size
+        try:
+            oss = get_oss()
+            existing = await oss.head_object_info(key)
+            if existing is None:
+                try:
+                    await oss.put_object_file(key, output, content_type="audio/wav", forbid_overwrite=True)
+                except OssError as exc:
+                    if exc.status != 409:
+                        raise
+                    existing = await oss.head_object_info(key)
+                    if not existing:
+                        raise
+            if existing and existing["size"] != size:
+                raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "截取的音色参考已变化，请重新选择原片。", 409)
+        except (OssError, OssNotConfigured) as exc:
+            raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
         async with get_db_session() as db:
             session = await db.get(Session, ctx.session_id, with_for_update=True)
             await require_scope(db, ctx, session)
@@ -106,9 +167,6 @@ async def extract(ctx, source_id: str, start: float, duration: float) -> tuple[s
             if row and not _matches(ctx, row, key):
                 raise LightError("MOTION_WORKSHOP_ASSET", "这个素材标识已由其他素材使用。", 409)
             if row is None:
-                oss = get_oss()
-                if not await oss.head_object_info(key):
-                    await oss.put_object_file(key, output, content_type="audio/wav", forbid_overwrite=True)
                 row = FileAsset(id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
                                 session_id=ctx.session_id, project_id=ctx.project_id or None, name=name,
                                 mime="audio/wav", size=size, oss_key=key, source="agent", status="ready",
@@ -132,30 +190,43 @@ def _destination(ctx, asset_id: str, voice) -> str:
     return f"assets/{ctx.user_id}/{asset_id}/motion-voice.{voice.extension}"
 
 
-async def ensure(ctx, pinned: dict, override_id: str | None = None) -> str | None:
+async def selected_upload(db, *, user_id: str, workspace_id: str, form: dict) -> FileAsset | None:
+    asset_ids = form.get("asset_ids", [])
+    if not asset_ids:
+        return None
+    from sqlalchemy import select
+
+    rows = (await db.scalars(select(FileAsset).where(
+        FileAsset.user_id == user_id, FileAsset.workspace_id == workspace_id,
+        FileAsset.id.in_(asset_ids), FileAsset.mime.startswith("audio/"),
+    ))).all()
+    if len(rows) > 1 or any(row.source != "user" or row.is_deleted or row.status != "ready" for row in rows):
+        raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
+    return rows[0] if rows else None
+
+
+async def ensure(ctx, pinned: dict, *, no_speech: bool = False) -> str | None:
     from light.media_motion_spec import MotionSpec
     from light.motion_adaptation import pinned as current_pin
     from session.agent_event_log import prepare_agent_event_write
 
+    if no_speech:
+        return None
     await ctx.assert_run_current()
     async with get_db_session() as db:
-        if override_id:
-            row = await db.scalar(owned_ready_query(ctx.user_id, ctx.workspace_id).where(
-                FileAsset.id == override_id, FileAsset.source == "user",
-                ~FileAsset.id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX, autoescape=True)))
-            if not row:
-                raise VideoRequestError("请使用当前商家工作区中自己上传的音色参考。")
-            await describe(row)
-            return row.id
-        edition = await db.get(MediaTemplateEdition, pinned["id"])
-        if not (edition and (edition.motion_spec or {}).get("voice_reference")):
-            return None
-        voice = MotionSpec.model_validate(edition.motion_spec).voice_reference
         session = await prepare_agent_event_write(db, session_id=ctx.session_id, user_id=ctx.user_id,
                                                   run_fence=ctx.run_fence)
         current = current_pin(session.light_production)
         if session.workspace_id != ctx.workspace_id or not current or current["id"] != pinned["id"]:
             raise VideoRequestError("会话选用的动作模板已变更，请重新准备改编。")
+        uploaded = await selected_upload(db, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                                         form=session.light_production)
+        if uploaded:
+            return uploaded.id
+        edition = await db.get(MediaTemplateEdition, pinned["id"])
+        if not (edition and (edition.motion_spec or {}).get("voice_reference")):
+            return None
+        voice = MotionSpec.model_validate(edition.motion_spec).voice_reference
         asset_id = bound_id(ctx, edition.id, voice.key)
         destination = _destination(ctx, asset_id, voice)
         row = await db.get(FileAsset, asset_id)
@@ -163,16 +234,54 @@ async def ensure(ctx, pinned: dict, override_id: str | None = None) -> str | Non
             if _matches(ctx, row, destination) and row.mime == voice.mime and 0 < row.size <= MAX_BYTES:
                 return asset_id
             raise VideoRequestError("本会话的音色参考素材记录异常，请联系支持人员。")
-        oss = get_oss()
-        copied = await oss.head_object_info(destination) or await oss.copy(voice.key, destination)
+        try:
+            oss = get_oss()
+            copied = await oss.head_object_info(destination) or await oss.copy(voice.key, destination)
+        except (OssError, OssNotConfigured) as exc:
+            raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503) from exc
         if not copied or not 0 < copied["size"] <= MAX_BYTES:
-            raise VideoRequestError("模板的音色参考暂不可用。")
+            raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", UNAVAILABLE_ERROR, 503)
         db.add(FileAsset(id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
                          session_id=ctx.session_id, project_id=ctx.project_id or None,
                          name=f"motion-voice.{voice.extension}", mime=voice.mime, oss_key=destination,
                          size=copied["size"], source="agent", transient=True, status="ready",
                          meta={"duration_sec": voice.duration_sec}, created_at=datetime.now(timezone.utc)))
         return asset_id
+
+
+def card_request(request: dict) -> dict:
+    """Private platform asset IDs are reconstructed at approval, never attached to cards."""
+    if "takes" in request:
+        return {**request, "takes": [{**take, "request": card_request(take["request"])}
+                                     for take in request["takes"]]}
+    inputs = request.get("input_assets", [])
+    if not any(asset["asset_id"].startswith(MOTION_VOICE_REFERENCE_ID_PREFIX) for asset in inputs):
+        return request
+    return {**request, "input_assets": [
+        {**asset, "asset_id": TEMPLATE_VOICE}
+        if asset["asset_id"].startswith(MOTION_VOICE_REFERENCE_ID_PREFIX) else asset for asset in inputs
+    ]}
+
+
+async def restore_card_request(db, session: Session, edition_id: str, request: dict) -> dict:
+    if "takes" in request:
+        takes = []
+        for take in request["takes"]:
+            take_request = await restore_card_request(db, session, edition_id, take["request"])
+            takes.append({**take, "request": take_request})
+        return {**request, "takes": takes}
+    inputs = request.get("input_assets", [])
+    if not any(asset["asset_id"] == TEMPLATE_VOICE for asset in inputs):
+        return request
+    edition = await db.get(MediaTemplateEdition, edition_id)
+    voice = (edition.motion_spec or {}).get("voice_reference") if edition else None
+    if not voice:
+        raise VideoRequestError("模板音色参考已变更，请重新确认改编。")
+    ctx = SimpleNamespace(session_id=session.id, user_id=session.user_id, workspace_id=session.workspace_id)
+    asset_id = bound_id(ctx, edition_id, voice["key"])
+    return {**request, "input_assets": [
+        {**asset, "asset_id": asset_id} if asset["asset_id"] == TEMPLATE_VOICE else asset for asset in inputs
+    ]}
 
 
 async def validate_input(ctx, spec: dict, edition_id: str, asset: FileAsset | None) -> None:

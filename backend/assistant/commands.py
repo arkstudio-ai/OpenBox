@@ -887,7 +887,7 @@ async def record_submission_canceled_locked(db, execution, inbox, *, now) -> Non
         return
     submission.disposition = "canceled"
     from assistant.schedule_runs import submission_canceled_locked
-    await submission_canceled_locked(db, submission, now)
+    await submission_canceled_locked(db, submission, now, reason=(inbox.error or {}).get("code"))
     task.control_revision += 1
     task.updated_at = now
     # An invalid queued attachment is not ongoing work. Other queued/claimed

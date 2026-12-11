@@ -174,6 +174,54 @@ async def test_a_result_finishing_while_the_run_finalizes_is_appended_once_it_re
     assert await _transcript() == ["user", "assistant", "cron user", "cron assistant"]
 
 
+@pytest.fixture
+def stopped_loop(monkeypatch):
+    """The real loop; the person presses Stop while the reply streams."""
+    harness = _harness(monkeypatch, "baseline")
+
+    async def provider(*args, **kwargs):
+        from api.sessions import stop_session
+        from session.session import get_session
+        yield {"type": "text_delta", "text": "Working on it"}
+        await stop_session(await get_session("s1", user_id="u1"), "u1")
+        yield {"type": "text_delta", "text": "..."}
+        yield {"type": "finish", "reason": "stop", "usage": {}}
+    monkeypatch.setattr(harness.processor, "stream_llm", provider)
+    return harness
+
+
+async def test_a_result_finishing_while_a_stopped_run_finalizes_is_appended_once_it_releases(
+        state, stopped_loop, monkeypatch):
+    """Review 9 C3: a run the person stopped closes its turn too; its release appends what queued behind it.
+
+    Its end is no completion: no 「任务完成」 notice goes out for it.
+    """
+    from agent import loop as agent_loop
+    from cron.injector import try_inject_result
+    from notifications import events
+    cleanup = agent_loop._post_loop_cleanup
+    during, sent = {}, []
+
+    async def cleanup_then_the_cron_job_finishes(r):
+        await cleanup(r)
+        await _cron_result("cr1")
+        during["injected"] = await try_inject_result("cr1", JOB)
+
+    async def emit(db, **kwargs):
+        sent.append(kwargs["kind"])
+    monkeypatch.setattr(agent_loop, "_post_loop_cleanup", cleanup_then_the_cron_job_finishes)
+    monkeypatch.setattr(events, "emit", emit)
+
+    await create_user_message("s1", "Work", user_id="u1")
+    await stopped_loop.loop.run_loop("s1", "u1")
+
+    assert during["injected"] is False  # the stopping run still held the Session
+    assert (await read(Session, "s1")).status == "idle"
+    assert (await read(CronRun, "cr1")).injected
+    assert await _transcript() == ["user", "assistant", "cron user", "cron assistant"]
+    assert sent == []
+
+
 async def test_a_session_broken_before_this_fix_recovers_on_the_next_message(state, loop_with_question, monkeypatch):
     """A result injected after a waiting card by an earlier release: no manual repair is needed.
 

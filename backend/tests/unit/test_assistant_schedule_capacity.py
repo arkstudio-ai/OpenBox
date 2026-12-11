@@ -123,10 +123,109 @@ async def test_an_archived_task_ends_its_schedule_run(monkeypatch):
     lease, _ = await finish_run(scope, receipt)  # the conversation still finishes; nothing is recorded
     await lease.release(session_status="idle")
 
+    # Its Driver's settlement ended the run; the sweep has nothing left to close.
+    assert await close_abandoned_runs() == 0
+    job, run = await _job_and_run(job_id)
+    assert job.running_at is None and job.total_runs == 1
+    assert (run.status, run.error_message) == ("skipped", "ASSISTANT_TASK_ARCHIVED")
+
+
+async def test_an_archived_task_watched_again_before_the_sweep_does_not_strand_its_schedule(monkeypatch):
+    """Review 9 C1: the Driver that settles an archived Task's run ends it; the sweep no longer has to."""
+    from assistant.linking import archive_task, link_existing, version
+    from db.models.agent_event import AgentEvent
+    from db.models.assistant import TaskResult
+    from db.models.session import Session
+
+    _caps(monkeypatch, total=1)
+    scope, args = await setup_schedule(enabled=True)
+    job_id, receipt = await _dispatch(args, "unarchived")
+    lease, reply = await finish_run(scope, receipt, settle=False)  # executing: claimed and replied
+    async with get_db_session() as db:
+        revision = (await db.get(AssistantTask, receipt["task_id"])).control_revision
+    await archive_task(**scope, task_id=receipt["task_id"], expected_revision=revision, idempotency_key="archive")
+    assert await close_abandoned_runs() == 0  # its Driver is still live
+    await inbox.settle_claimed_inbox_items(lease, result_message_id=reply.id, outcome="succeeded")
+    await lease.release(session_status="idle")
+
+    job, run = await _job_and_run(job_id)
+    assert job.running_at is None and job.total_runs == 1
+    assert (run.status, run.error_message, run.assistant_result_id) == ("skipped", "ASSISTANT_TASK_ARCHIVED", None)
+    async with get_db_session() as db:
+        # An archived Task still records and reports nothing.
+        assert await db.scalar(select(TaskResult.id).where(TaskResult.task_id == receipt["task_id"])) is None
+        assert await db.scalar(select(AgentEvent.id).where(
+            AgentEvent.session_id == receipt["execution_session_id"],
+            AgentEvent.kind == "assistant.execution.completed")) is None
+        current = await version(db, await db.get(Session, receipt["execution_session_id"]))
+    # The person links the conversation again before the sweep: the schedule's next slot still runs.
+    await link_existing(**scope, session_id=receipt["execution_session_id"], expected_version=current,
+                        idempotency_key="relink")
+    assert await close_abandoned_runs() == 0
+    async with get_db_session() as db:
+        (await db.get(CronJob, job_id)).next_run_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    assert await _dispatch_one(job_id, now=datetime.now(timezone.utc)) is True
+
+
+async def test_an_archived_tasks_queued_run_ends_with_its_input(monkeypatch):
+    """Review 9 C2: the sweep cancels the input of a run that never started, so it never runs beside the next slot."""
+    from assistant.linking import archive_task
+    from db.models.agent_inbox import AgentInboxItem
+    from db.models.assistant import TaskSubmission
+
+    _caps(monkeypatch, total=1)
+    scope, args = await setup_schedule(enabled=True)
+    job_id, receipt = await _dispatch(args, "queued-archived")
+    await archive_task(**scope, task_id=receipt["task_id"], expected_revision=1, idempotency_key="archive")
+
     assert await close_abandoned_runs() == 1
     job, run = await _job_and_run(job_id)
     assert job.running_at is None and job.total_runs == 1
     assert (run.status, run.error_message) == ("skipped", "ASSISTANT_TASK_ARCHIVED")
+    async with get_db_session() as db:
+        item = await db.get(AgentInboxItem, receipt["inbox_id"])
+        assert (item.state, item.error["code"]) == ("canceled", "ASSISTANT_TASK_ARCHIVED")
+        assert (await db.get(TaskSubmission, receipt["submission_id"])).disposition == "canceled"
+        task = await db.get(AssistantTask, receipt["task_id"])
+        assert task.observed_state != "queued"
+    assert await close_abandoned_runs() == 0
+
+    # The schedule's next slot runs, and the canceled input never does.
+    async with get_db_session() as db:
+        (await db.get(CronJob, job_id)).next_run_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    assert await _dispatch_one(job_id, now=datetime.now(timezone.utc)) is True
+    lease = await reserve_run(receipt["execution_session_id"], scope["user_id"])
+    try:
+        batch = await inbox.claim_inbox_boundary(lease, step=1, include_next_turn=True)
+        assert not batch.messages
+    finally:
+        await lease.release(session_status="idle")
+
+
+async def test_the_sweep_leaves_a_queued_input_a_driver_claimed_meanwhile(monkeypatch):
+    """The cancel touches unclaimed input only: a run that started since goes on with its Driver."""
+    from assistant.linking import archive_task
+    from db.models.agent_inbox import AgentInboxItem
+
+    scope, args = await setup_schedule(enabled=True)
+    job_id, receipt = await _dispatch(args, "claimed-meanwhile")
+    await archive_task(**scope, task_id=receipt["task_id"], expected_revision=1, idempotency_key="archive")
+    cancel, leases = inbox.cancel_inbox_items, []
+
+    async def claimed_first(**kwargs):
+        # After the sweep read the run as queued, a Driver takes its input.
+        leases.append(await reserve_run(receipt["execution_session_id"], scope["user_id"]))
+        await inbox.claim_inbox_boundary(leases[0], step=1, include_next_turn=True)
+        return await cancel(**kwargs)
+    monkeypatch.setattr(inbox, "cancel_inbox_items", claimed_first)
+    try:
+        assert await close_abandoned_runs() == 0
+        job, run = await _job_and_run(job_id)
+        assert (run.status, run.ended_at) == ("running", None) and job.running_at is not None
+        async with get_db_session() as db:
+            assert (await db.get(AgentInboxItem, receipt["inbox_id"])).state == "claimed"
+    finally:
+        await leases[0].release(session_status="idle")
 
 
 async def test_an_archived_task_still_running_holds_its_schedule_and_slot_until_its_driver_ends(monkeypatch):
@@ -161,6 +260,10 @@ async def test_an_archived_task_still_running_holds_its_schedule_and_slot_until_
     assert job.running_at is None
     assert (run.status, run.error_message) == ("skipped", "ASSISTANT_TASK_ARCHIVED")
     assert await _another_users_schedule_runs(args)
+    from db.models.agent_inbox import AgentInboxItem
+    async with get_db_session() as db:
+        # Its claimed input belongs to that Driver's run (recovery settles it), not to the sweep.
+        assert (await db.get(AgentInboxItem, receipt["inbox_id"])).state == "claimed"
 
 
 async def test_schedules_the_caps_refuse_cost_the_same_however_many_are_due(monkeypatch):

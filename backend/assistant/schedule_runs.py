@@ -12,6 +12,7 @@ from core.log import create_logger
 from cron.schedule import apply_stagger, as_aware_utc, compute_next_run_at, schedule_from_dict
 from cron.timer import job_result_values
 from db.base import get_db_session
+from db.models.agent_inbox import AgentInboxItem
 from db.models.assistant import AssistantCommand, TaskSubmission
 from db.models.cron import CronJob, CronRun
 from session.internal_parts import begin_session_write
@@ -74,11 +75,31 @@ async def result_settled_locked(db, task, result, now):
     await _finish_locked(db, run, status=status, result_id=result.id, now=now)
 
 
-async def submission_canceled_locked(db, submission, now):
+async def archived_settled_locked(db, task, now):
+    """A Driver settled a turn of an archived Task, which records no result.
+
+    The run whose input has settled ends now, in that settlement. Left to
+    close_abandoned_runs, it stayed open for good once the Task was watched
+    again before the sweep (linking.link_existing, a tasks.followup), and the
+    schedule's running_at refused every later slot. A run whose input is still
+    queued waits for its Driver, or for the sweep to cancel that input.
+    """
+    run = await db.scalar(select(CronRun).where(CronRun.assistant_task_id == task.id,
+                                               CronRun.ended_at.is_(None)).with_for_update())
+    if run is None:
+        return
+    submission = await db.get(TaskSubmission, run.assistant_submission_id)
+    item = await db.get(AgentInboxItem, submission.inbox_id)
+    if item is not None and item.state == "settled":
+        await _finish_locked(db, run, status="skipped", result_id=None, now=now, reason="ASSISTANT_TASK_ARCHIVED")
+
+
+async def submission_canceled_locked(db, submission, now, reason=None):
+    """The run's input was canceled before any Driver claimed it: it ends as skipped, with the cancel's code."""
     run = await db.scalar(select(CronRun).where(CronRun.assistant_submission_id == submission.id,
                                                CronRun.ended_at.is_(None)).with_for_update())
     if run is not None:
-        await _finish_locked(db, run, status="skipped", result_id=None, now=now)
+        await _finish_locked(db, run, status="skipped", result_id=None, now=now, reason=reason)
 
 
 async def task_canceled_locked(db, task, now):
@@ -92,29 +113,42 @@ async def task_canceled_locked(db, task, now):
 async def close_abandoned_runs(*, now=None):
     """End runs whose Task conversation was deleted or archived; returns how many.
 
-    Neither reaches settlement: deleting a conversation settles none of its
-    input, and an archived Task records no result. A run whose Driver still
-    holds its conversation goes on and keeps its slots (cron.records.executing)
-    until that Driver ends; then this frees the schedule's next slot.
+    Deleting a conversation settles none of its input. An archived Task
+    records no result; the Driver that settles its run's input ends the run
+    (archived_settled_locked), and this ends the ones no Driver settled. A run
+    whose Driver still holds its conversation goes on and keeps its slots
+    (cron.records.executing) until that Driver ends; then this frees the
+    schedule's next slot. An archived Task's run that never started ends with
+    its input canceled, or a Driver would still run it beside that next slot.
     """
-    from sqlalchemy import case, or_
+    from sqlalchemy import or_
+    from agent.inbox import cancel_inbox_items
     from cron.records import driver_live
     from db.models.assistant import AssistantTask
     from db.models.session import Session
 
     now = now or datetime.now(timezone.utc)
     async with get_db_session() as db:
-        abandoned = (await db.execute(select(CronRun.id, AssistantTask.execution_session_id, case(
-                (Session.is_deleted.is_(True), "ASSISTANT_TASK_CONVERSATION_DELETED"),
-                else_="ASSISTANT_TASK_ARCHIVED"))
+        abandoned = (await db.execute(select(CronRun.id, CronRun.status, TaskSubmission.inbox_id,
+                AssistantTask.execution_session_id, AssistantTask.user_id, Session.is_deleted)
             .join(AssistantTask, AssistantTask.id == CronRun.assistant_task_id)
             .join(Session, Session.id == AssistantTask.execution_session_id)
+            .join(TaskSubmission, TaskSubmission.id == CronRun.assistant_submission_id)
             .where(CronRun.ended_at.is_(None),
                    or_(AssistantTask.archived_at.isnot(None), Session.is_deleted.is_(True)),
                    ~driver_live(AssistantTask.execution_session_id, now)))).all()
     closed = 0
-    for run_id, session_id, reason in abandoned:
+    for run_id, status, inbox_id, session_id, user_id, deleted in abandoned:
+        reason = "ASSISTANT_TASK_CONVERSATION_DELETED" if deleted else "ASSISTANT_TASK_ARCHIVED"
         try:
+            if status == "queued" and not deleted:
+                # Cancel its unclaimed input the way a person's cancel does (Session -> Inbox -> Task
+                # -> run -> schedule); that transaction ends the run (submission_canceled_locked).
+                if await cancel_inbox_items(session_id=session_id, user_id=user_id, item_ids=(inbox_id,),
+                        reason="The task was archived before this scheduled run started", error_code=reason):
+                    closed += 1
+                    continue
+                # A Driver claimed it since: the run started and ends below once that Driver is gone.
             async with get_db_session() as db:
                 await begin_session_write(db)
                 run = await db.scalar(select(CronRun).where(CronRun.id == run_id,

@@ -45,7 +45,8 @@ class TurnNotices:
 
     async def observe(self, fact):
         from agent.extensions import RunFinished
-        if isinstance(fact, RunFinished):
+        # A run the person stopped, or one with nothing in its reply, neither completed nor failed.
+        if isinstance(fact, RunFinished) and (fact.failed or fact.completed):
             await self._run_finished(fact.ticket, failed=fact.failed)
 
     @staticmethod

@@ -1116,7 +1116,8 @@ class RunLease:
         if settled is not None and settled[1]:
             from question import runtime
             # Only the transaction that ended the run gets here, so the end is told once.
-            await runtime.run_ended(ending.ticket, failed=written == "error")
+            await runtime.run_ended(ending.ticket, failed=written == "error",
+                                    completed=written == "idle" and ending.completed)
 
     def _retire_local_activity(self) -> None:
         clear_abort(self.session_id, self.abort)

@@ -201,6 +201,19 @@ async def _decode_clip(path: Path, number: int) -> None:
         raise BadSegment(number) from exc
 
 
+async def _check_segment(path: Path, number: int, *, decode: bool = False) -> tuple[dict, bool]:
+    # Recheck the same local bytes before any media verdict can change billing.
+    for attempt in range(2):
+        try:
+            tracks = await _segment_streams(path, number)
+            if decode:
+                await _decode_clip(path, number)
+            return tracks
+        except BadSegment:
+            if attempt == 1:
+                raise
+
+
 async def probe_clip(oss, key: str, max_bytes: int, *, number: int, expected_size: int | None = None) -> None:
     """Reject unusably short or corrupt merchant clips before customer settlement."""
     try:
@@ -208,8 +221,7 @@ async def probe_clip(oss, key: str, max_bytes: int, *, number: int, expected_siz
             with TemporaryDirectory(prefix="motion-segment-") as directory:
                 path = Path(directory) / "segment.mp4"
                 await _download(oss, key, path, max_bytes, expected_size=expected_size)
-                await _segment_streams(path, number)
-                await _decode_clip(path, number)
+                await _check_segment(path, number, decode=True)
     except TimeoutError as exc:
         raise _ProcessingUnavailable("MOTION_ASSEMBLY_TIMEOUT", "检查视频超时，可以重试。", 504) from exc
     except (OSError, OssError, OssNotConfigured) as exc:
@@ -218,7 +230,7 @@ async def probe_clip(oss, key: str, max_bytes: int, *, number: int, expected_siz
 
 async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
     """Encode continuous frame/sample clocks. Each take owns exactly 450 frames."""
-    tracks = [await _segment_streams(source, number) for number, source in enumerate(sources, 1)]
+    tracks = [await _check_segment(source, number) for number, source in enumerate(sources, 1)]
     first = tracks[0][0]
     width, height = first["width"], first["height"]
     if any(abs(item.get("rotation", 0)) % 180 == 90 for item in first.get("side_data_list", [])):
@@ -264,7 +276,7 @@ async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
     except _InvalidVideo as exc:
         # Only a standalone decode can positively identify which take is bad.
         for number, source in enumerate(sources, 1):
-            await _decode_clip(source, number)
+            await _check_segment(source, number, decode=True)
         raise _media_unavailable() from exc
     video, has_audio = await _streams(output)
     if (not has_audio or _decimal(video.get("nb_frames")) != frames * count

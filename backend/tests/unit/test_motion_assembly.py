@@ -237,6 +237,35 @@ async def test_incomplete_oss_read_never_reaches_bad_clip_validation(motion, mon
     process.assert_not_awaited()
 
 
+@pytest.mark.parametrize("verify_decode", [False, True])
+@pytest.mark.parametrize("second_result", ["valid", "retry", "bad"])
+async def test_invalid_evidence_requires_a_second_check_of_the_same_clip(
+    tmp_path, monkeypatch, verify_decode, second_result,
+):
+    path = tmp_path / "take.mp4"
+    tracks = ({"width": 160, "height": 90}, False)
+    stream = AsyncMock(return_value=tracks)
+    decode = AsyncMock(return_value=None)
+    terminal = {"valid": None if verify_decode else tracks, "retry": assembly._media_unavailable(),
+                "bad": assembly.BadSegment(2)}[second_result]
+    check = decode if verify_decode else stream
+    check.side_effect = [assembly.BadSegment(2), terminal]
+    monkeypatch.setattr(assembly, "_segment_streams", stream)
+    monkeypatch.setattr(assembly, "_decode_clip", decode)
+
+    if second_result == "valid":
+        assert await assembly._check_segment(path, 2, decode=verify_decode) == tracks
+    elif second_result == "retry":
+        with pytest.raises(LightError) as error:
+            await assembly._check_segment(path, 2, decode=verify_decode)
+        assert error.value.status == 503 and not isinstance(error.value, assembly.BadSegment)
+    else:
+        with pytest.raises(assembly.BadSegment, match="第 2 段"):
+            await assembly._check_segment(path, 2, decode=verify_decode)
+    assert check.await_count == 2
+    assert all(call.args == (path, 2) for call in check.await_args_list)
+
+
 @pytest.fixture
 def stub_join(monkeypatch):
     async def join(paths, output, _ratio):

@@ -85,6 +85,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
   const [files, setFiles] = useState<File[]>([])
   const video = task.entry_id === "video"
   const motion = task.template_mode === "motion"
+  const offersVoiceReference = motion && !task.template_uses_original_soundtrack
   const footage = task.entry_id === "footage_edit"
   const poster = task.entry_id === "poster"
   const menu = task.entry_id === "menu"
@@ -283,7 +284,13 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           className={field}
           type="file"
           multiple={!gallery}
-          accept={menu || poster || gallery || motion ? "image/*" : "image/*,video/*"}
+          accept={
+            offersVoiceReference
+              ? "image/*,.wav,.mp3,.m4a"
+              : motion || menu || poster || gallery
+                ? "image/*"
+                : "image/*,video/*"
+          }
           required={inputs.assetIds.length === 0 && (footage || gallery || requiresPlan)}
           onChange={(event) => {
             setFiles(Array.from(event.target.files ?? []))
@@ -291,6 +298,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           }}
         />
       </label>
+      {offersVoiceReference && <p className="text-n600 text-sm">{tx("motionVoiceHint")}</p>}
       {current.materials
         .filter((asset) => inputs.assetIds.includes(asset.id))
         .map((asset) => (

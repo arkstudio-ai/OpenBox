@@ -175,8 +175,12 @@ async def deliver(scenario, session, asset_id, mime, *, guided):
                             created_at=stamp, updated_at=stamp, completed_at=stamp))
 
 
-@pytest.mark.parametrize("client_action", ["prepare", "render"])
-async def test_motion_catalog_and_guided_render_keep_source_private(scenario, monkeypatch, client_action):
+@pytest.mark.parametrize(("client_action", "archive_before_render"), [
+    ("prepare", False), ("render", False), ("render", True),
+])
+async def test_motion_catalog_and_guided_render_keep_source_private(
+    scenario, monkeypatch, client_action, archive_before_render,
+):
     from core.config import OpenBoxConfig
     from db.models.media_template import MediaTemplate
     from light.media_motion_spec import MOTION_OWNER_ID, MOTION_WORKSPACE_ID, MotionSpec
@@ -264,6 +268,25 @@ async def test_motion_catalog_and_guided_render_keep_source_private(scenario, mo
                                 "motion_adaptation": {"internal_state": "private-adaptation-check"}}
     restored = await client.get(url, headers=headers)
     assert restored.status_code == 200 and restored.json()["template_duration"] == 15
+    if archive_before_render:
+        admin = {"X-Test-User": scenario.admin}
+        admin_url = f"/api/media-templates/admin/{edition_id}"
+        assert (await client.delete(admin_url, headers=headers)).status_code == 403
+        listed = await client.delete(admin_url, headers=admin)
+        assert listed.status_code == 409 and listed.json()["detail"]["code"] == "MEDIA_TEMPLATE_DELETE_LISTED"
+        unlisted = await client.post(f"{admin_url}/decision", headers=admin,
+                                     json={"decision": "withdrawn", "reason": "fixture review"})
+        assert unlisted.status_code == 200, unlisted.text
+        snapshot = scenario.objects.keys.copy()
+        assert (await client.delete(admin_url, headers=admin)).status_code == 204
+        assert (await client.get(admin_url, headers=admin)).status_code == 404
+        assert (await client.get(f"/api/media-templates/catalog/{edition_id}?entry_id=video",
+                                 headers=headers)).status_code == 404
+        assert scenario.objects.keys == snapshot
+        listed_ids = {item["id"] for item in (await client.get(
+            "/api/media-templates/admin?status=withdrawn", headers=admin,
+        )).json()["items"]}
+        assert edition_id not in listed_ids
     request = {"revision": changed.json()["revision"], "action": client_action, "request_id": uuid4().hex}
     started = await client.post(f"{url}/actions", headers=headers, json=request)
     assert started.status_code == 200, started.text
@@ -291,7 +314,8 @@ async def test_motion_catalog_and_guided_render_keep_source_private(scenario, mo
         edition.tags = None
     archived = await client.get("/api/media-templates/admin?status=withdrawn", headers={"x-test-user": scenario.admin})
     assert archived.status_code == 200, archived.text
-    assert any(row["id"] == edition_id and row["status"] == "withdrawn" for row in archived.json()["items"])
+    assert any(row["id"] == edition_id and row["status"] == "withdrawn"
+               for row in archived.json()["items"]) is not archive_before_render
     assert (await client.get(f"/api/media-templates/catalog/{edition_id}?entry_id=video", headers=headers)).status_code == 404
 
 

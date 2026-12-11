@@ -82,6 +82,7 @@ export interface Job {
 }
 
 export interface Whitebox extends Job {
+  retain_source_audio?: boolean
   facts?: {
     duration_sec?: number
     duration_matches?: boolean
@@ -147,10 +148,20 @@ export interface DraftSummary {
   status: MediaStatus
 }
 
+export type VoiceSelection =
+  { kind: "upload"; asset_id: string } | { kind: "source"; start_sec: number; duration_sec: number }
+
+export type SavedVoice = { asset_id: string; duration_sec: number } & (
+  { kind: "upload" } | { kind: "source"; start_sec: number; window_sec: number }
+)
+
 export interface Draft extends DraftSummary {
+  voice_reference?: SavedVoice | null
+  voice_reference_media_url?: string | null
   source_asset_id?: string | null
   source_media_url?: string | null
   whitebox_prompt?: string | null
+  retain_source_audio?: boolean
   start_sec?: number | null
   use_original_soundtrack?: boolean
   duration_sec?: number | null
@@ -191,6 +202,7 @@ export type DraftPatch = Partial<
     | "title"
     | "source_asset_id"
     | "whitebox_prompt"
+    | "retain_source_audio"
     | "start_sec"
     | "use_original_soundtrack"
     | "duration_sec"
@@ -204,7 +216,7 @@ export type DraftPatch = Partial<
     | "handheld_shape"
     | "tags"
   >
->
+> & { voice_reference?: VoiceSelection | null }
 
 export function segmentCount(duration?: number | null) {
   return Math.max(1, Math.floor((duration ?? SEGMENT_SECONDS) / SEGMENT_SECONDS))

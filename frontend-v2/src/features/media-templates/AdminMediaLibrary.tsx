@@ -18,6 +18,7 @@ import {
   type Template,
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
+import { TemplateDeleteButton } from "./TemplateDeleteButton"
 import {
   button,
   field,
@@ -287,6 +288,15 @@ function ReviewActions({
         <button className={button} onClick={() => choose("withdrawn")}>
           {t("withdraw")}
         </button>
+      )}
+      {item.source === "creator" && item.mode === "motion" && (
+        <TemplateDeleteButton
+          path={`${MEDIA}/admin/${encodeURIComponent(item.id)}`}
+          title={item.title}
+          status={item.status}
+          disabled={starting}
+          onRemoved={close}
+        />
       )}
     </div>
   )

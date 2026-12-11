@@ -19,7 +19,7 @@ from db.models.media_template import MediaTemplateEdition
 from light.media_motion_spec import MOTION_OSS_PREFIX
 from light.motion_adaptation import SUFFIX, pinned as pin, state
 from tool.video_providers import VideoRequestError
-from video.minimax_h3 import dialogue
+from video.minimax_h3 import _words, dialogue
 
 
 class MotionSpokenLine(BaseModel):
@@ -202,7 +202,7 @@ async def ensure_whitebox(ctx, pinned: dict, number: int = 1) -> str:
         current = pin(session.light_production)
         if session.workspace_id != ctx.workspace_id or not current or current["id"] != pinned["id"]:
             raise VideoRequestError("会话选用的动作模板已变更，请重新准备改编。")
-        _, key = await _sealed_spec(db, current, number)
+        spec, key = await _sealed_spec(db, current, number)
         asset_id = whitebox_id(ctx, current["id"], key)
         row = await db.get(FileAsset, asset_id)
         if row and _matches_whitebox(ctx, row, asset_id):
@@ -227,7 +227,8 @@ async def ensure_whitebox(ctx, pinned: dict, number: int = 1) -> str:
         row.size = copied["size"]
         row.is_deleted = False
         row.deleted_at = None
-        row.meta = {"duration_sec": segment(current, number)["duration_sec"], "has_audio": False}
+        row.meta = {"duration_sec": segment(current, number)["duration_sec"],
+                    "has_audio": spec["segments"][number - 1].get("has_audio", False)}
         return asset_id
 
 
@@ -242,7 +243,7 @@ def request_payload(args) -> dict:
     return args.model_dump(mode="json", include=_APPROVAL_FIELDS, exclude_none=True)
 
 
-def validate_parameters(args, pinned: dict) -> None:
+def validate_parameters(args, pinned: dict, *, ignore_dialogue_case: bool = False) -> None:
     number = args.shot or 0
     take = segment(pinned, number)
     if args.model != model(pinned):
@@ -263,8 +264,10 @@ def validate_parameters(args, pinned: dict) -> None:
         if any(ref.role == "reference_audio" for ref in args.input_assets):
             raise VideoRequestError(VOICE_ERROR)
     text = [line.text for line in args.spoken_lines]
-    if dialogue(args.prompt or "") != text:
-        raise VideoRequestError("提示词中的 H3 <d>[Language] 台词</d> 必须与逐句 spoken_lines 内容和顺序完全一致。")
+    tagged = dialogue(args.prompt or "")
+    if ([_words(line, ignore_case=ignore_dialogue_case) for line in tagged]
+            != [_words(line, ignore_case=ignore_dialogue_case) for line in text]):
+        raise VideoRequestError("提示词中的 H3 <d>[Language] 台词</d> 须与逐句 spoken_lines 内容和顺序一致（忽略标点和空格）。")
     speech = [line.get("chars") for line in take.get("speech", [])]
     limit = next((item["max_chars"] for item in skeleton
                   if item["key"] == "speech" and item.get("max_chars") is not None), None)
@@ -330,8 +333,11 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
         raise VideoRequestError("动作模板使用全能参考，不支持首帧或尾帧。")
     if requested_roles.count("reference_video") != 1 or roles.count("reference_video") != 1:
         raise VideoRequestError("请使用恰好一个 reference_video，并填写本会话下发的白模 ID。")
-    if set(requested_roles) - {"reference_video", "reference_image"}:
-        raise VideoRequestError("动作模板只接受白模和参考图片，请显式指定各素材角色。")
+    if set(requested_roles) - {"reference_video", "reference_image", "reference_audio"}:
+        raise VideoRequestError("请显式指定动作模板的白模、参考图片和音色参考角色。")
+    audio_count = requested_roles.count("reference_audio")
+    if audio_count > 1 or audio_count != roles.count("reference_audio"):
+        raise VideoRequestError("每条动作模板镜头最多使用一段音色参考。")
     async with get_db_session() as db:
         spec, key = await _sealed_spec(db, pinned, args.shot or 1)
     if pinned["motion_spec"].get("use_original_soundtrack"):
@@ -356,4 +362,9 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     if (len(images) != len(image_roles) or requested_roles.count("reference_image") != len(images)
             or {row.id for row in images} != set(image_roles.values())):
         raise VideoRequestError("motion_image_roles 必须用模板的参考图位标记各自的参考图片 ID，且每个图位单独一张。")
+    if audio_count or spec.get("voice_reference"):
+        from light import motion_voice
+
+        audio = inputs[roles.index("reference_audio")] if audio_count else None
+        await motion_voice.validate_input(ctx, spec, pinned["id"], audio)
     _validate_private_data(args, spec, key)

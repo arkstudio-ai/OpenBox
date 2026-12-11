@@ -20,7 +20,7 @@ from db.models.part import Part
 from db.models.session import Session
 from db.models.video_job import VideoJob
 from light.media_motion_spec import MotionSpec
-from light import motion_render
+from light import media_templates, motion_render
 from question.question import QuestionSuspended
 from session.session import create_assistant_message, create_session, create_user_message
 from tests.unit.test_v1_routes import seed_scope
@@ -151,7 +151,8 @@ async def test_whitebox_copy_is_idempotent_and_read_only(motion):
     ("spoken_lines", [], "逐句"),
     ("no_speech", True, "只能选一个"),
     ("spoken_line", "别追了！", "逐句"),
-    ("prompt", "The pursuer says <d>[Chinese] 停下</d>", "完全一致"),
+    ("prompt", "The pursuer says <d>[Chinese] 停下</d>", "内容和顺序一致"),
+    ("prompt", "The hero speaks naturally.", "内容和顺序一致"),
     ("prompt", "original_key <d>[Chinese] 别追了！</d>", "制作资料"),
     ("prompt", "media-templates/motion/test/private-original.mp4 <d>[Chinese] 别追了！</d>", "制作资料"),
     ("prompt", "Retarget the original scene to gray mannequins. <d>[Chinese] 别追了！</d>", "制作资料"),
@@ -217,11 +218,22 @@ async def test_motion_speaker_and_length_rules(motion):
     args = video.MotionTake(**{**motion.request, "prompt": "Nobody speaks.", "spoken_lines": [], "no_speech": True})
     assert (await video.validate_motion(args, motion.ctx)).metadata["valid"] is True
 
+    args = video.MotionTake(**{**motion.request,
+        "prompt": "(S1) says <d>[English] Hi!</d>", "spoken_lines": [{"speaker": "hero", "text": "hi"}]})
+    result = await video.validate_motion(args, motion.ctx)
+    assert result.metadata["validation_failed"] and "内容和顺序一致" in result.output
 
-@pytest.mark.parametrize("guided", [True, False])
-async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_take(motion, monkeypatch, guided):
+
+@pytest.mark.parametrize(("guided", "archived"), [(True, False), (False, False), (True, True)])
+async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_take(
+    motion, monkeypatch, guided, archived,
+):
     motion.ctx.guided_video_render = guided
-    take = video.MotionTake(**motion.request)
+    if archived:
+        async with get_db_session() as db:
+            (await db.get(MediaTemplateEdition, motion.pinned["id"])).status = "withdrawn"
+        await media_templates.delete_edition(motion.pinned["id"])
+    take = video.MotionTake(**{**motion.request, "prompt": "(S1) says <d>[Chinese] 别 追了。</d>"})
     validated = await video.validate_motion(take, motion.ctx)
     assert validated.metadata["valid"], validated.output
     estimate = validated.metadata["quote"]
@@ -268,6 +280,7 @@ async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_
     assert (route.model, path, payload["duration"], payload["ratio"], payload["resolution"]) == (
         METASO_MODEL, "/v2/video_generation", 15, "16:9", "768P")
     assert [part.get("role") for part in payload["content"]] == [None, "reference_video", "reference_image", "reference_image"]
+    assert "<d>[Chinese] 别 追了。</d>" in payload["content"][0]["text"]
     assert motion.whitebox in payload["content"][1]["video_url"]["url"]
     assert motion.key not in str(payload) and motion.original not in str(payload) and motion.conversion not in str(payload)
 
@@ -432,15 +445,28 @@ async def test_motion_completion_attaches_once_as_a_final_video(motion, monkeypa
 
 
 async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_ready(motion, monkeypatch):
-    from light import motion_soundtrack
+    from light import motion_soundtrack, motion_voice, production
 
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
         edition.motion_spec = {**edition.motion_spec, "use_original_soundtrack": True,
                                "source": {**edition.motion_spec["source"], "soundtrack_start_sec": 4}}
         motion.pinned["motion_spec"]["use_original_soundtrack"] = True
+        motion.pinned["title"] = edition.title
+        motion.form["run"]["id"] = "soundtrack-render"
         session = await db.get(Session, motion.ctx.session_id)
-        session.light_production = motion.form
+        session.light_production = {**production.forms.initial_form("video", "", ""), **motion.form}
+        [view] = await production._views(db, [session], include_shots=True)
+        assert view["template_uses_original_soundtrack"] is True
+    with monkeypatch.context() as scoped:
+        ensure = AsyncMock(side_effect=AssertionError("original soundtrack must reject before opening audio"))
+        scoped.setattr(motion_voice, "ensure", ensure)
+        conflict = await motion_adapt.execute(motion_adapt.Args(
+            action="confirm", prompt="Silent take", mapping=motion.request["motion_mapping"],
+            no_speech=True, voice_audio_id="own-recording",
+        ), motion.ctx)
+        assert "只能选一项" in conflict.output
+        ensure.assert_not_awaited()
     refused = await video.validate_motion(video.MotionTake(**motion.request), motion.ctx)
     assert refused.metadata["valid"] is False and "无对白" in refused.output
     motion.provider.assert_not_awaited()
@@ -482,3 +508,68 @@ async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_re
     replay = await video.execute_generate(submit, motion.ctx)
     assert replay.metadata["idempotent_reuse"]
     motion.provider.assert_awaited_once()
+
+
+async def test_voice_defaults_to_sealed_session_copy_and_merchant_can_override(motion, monkeypatch):
+    from light import motion_voice, production
+    from light.mode import LightError
+    from tool.video_providers import VideoRequestError
+    from tool.asset_delivery import find_owned_ready_asset
+
+    voice_key = "media-templates/motion/test/character.wav"
+    voice = {"key": voice_key, "mime": "audio/wav", "duration_sec": 5}
+    motion.objects.objects[voice_key] = {"size": 50}
+    monkeypatch.setattr(motion.objects, "head_object_info", motion.objects.head, raising=False)
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: motion.objects)
+    probe = AsyncMock(return_value=voice)
+    monkeypatch.setattr(motion_voice, "describe", probe)
+    own = f"own-recording-{uuid4().hex}"
+    foreign = f"external-recording-{uuid4().hex}"
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
+        owner = await db.get(MediaTemplate, edition.template_id)
+        edition.motion_spec = {**edition.motion_spec, "voice_reference": voice}
+        for asset_id, user, workspace in (
+            (own, motion.ctx.user_id, motion.ctx.workspace_id),
+            (foreign, owner.owner_id, owner.workspace_id),
+        ):
+            db.add(FileAsset(id=asset_id, user_id=user, workspace_id=workspace,
+                             name=asset_id + ".wav", oss_key="assets/" + asset_id,
+                             mime="audio/wav", status="ready", size=500, source="user",
+                             created_at=datetime.now(timezone.utc)))
+
+    private_id = await motion_voice.ensure(motion.ctx, motion.pinned)
+    assert private_id == await motion_voice.ensure(motion.ctx, motion.pinned)
+    assert [source for source, _ in motion.objects.copies].count(voice_key) == 1
+    assert await find_owned_ready_asset(private_id, motion.ctx) is None
+    assert await video._find_owned_asset(private_id, motion.ctx) is None
+    async with get_db_session() as db:
+        with pytest.raises(HTTPException) as failure:
+            await _owned_asset(db, private_id, motion.ctx.user_id, motion.ctx.workspace_id)
+        assert failure.value.status_code == 404
+
+    assert await motion_voice.ensure(motion.ctx, motion.pinned, own) == own
+    probe.assert_awaited_once()
+    with pytest.raises(VideoRequestError, match="自己上传"):
+        await motion_voice.ensure(motion.ctx, motion.pinned, foreign)
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        await production._validate_fields(db, row, {"asset_ids": [own]})
+        with pytest.raises(LightError, match="自己上传"):
+            await production._validate_fields(db, row, {"asset_ids": [private_id]})
+
+    request = {**motion.request, "prompt": motion_voice.with_voice_prompt(motion.request["prompt"]),
+               "input_assets": [*motion.request["input_assets"], {"asset_id": private_id, "role": "reference_audio"}]}
+    validation = await video.validate_motion(video.MotionTake(action="validate", **request), motion.ctx)
+    assert validation.metadata["valid"], validation.output
+    no_voice_pin = {**motion.pinned, "motion_spec": {**motion.pinned["motion_spec"]}}
+    standard_quote = await motion_render.quote(motion.ctx.session_id, no_voice_pin, "768p", 2)
+    assert Decimal(validation.metadata["quote"]["credits"]) == standard_quote.credits
+    take = video.MotionTake(action="submit", idempotency_key=motion.prefix + ":shot1", **request)
+    await confirm(motion, take, credits=validation.metadata["quote"]["credits"])
+    result = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    assert result.metadata["job_id"]
+    body = motion.provider.await_args.args[2]
+    assert body["content"][-1]["role"] == "reference_audio"
+    assert voice_key not in str(body)
+    assert "vocal timbre only" in body["content"][0]["text"]

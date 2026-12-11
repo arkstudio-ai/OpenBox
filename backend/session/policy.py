@@ -1,6 +1,7 @@
 """Shared SQL audience rules for session metadata and transcript read surfaces."""
 from sqlalchemy import and_, exists, or_, select
 
+from db.models.file_asset import MOTION_VOICE_REFERENCE_ID_PREFIX
 from db.models.session import Session
 from db.models.workspace import Workspace, WorkspaceMember
 
@@ -39,7 +40,8 @@ def asset_audience(user_id: str, asset):
     Files remain available to their owner after a chat is removed. Unknown
     Session links never grant access to a workspace peer.
     """
-    return and_(active_membership(user_id, asset.workspace_id), or_(
+    return and_(~asset.id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX, autoescape=True),
+                active_membership(user_id, asset.workspace_id), or_(
         asset.user_id == user_id,
         asset.session_id.is_(None),
         exists(select(Session.id).where(

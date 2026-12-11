@@ -37,6 +37,17 @@ export function useWorkshopErrorMessage() {
   return (error: unknown) => {
     if (typeof error === "string") return reasonText(error)
     if (error instanceof ApiError) {
+      if (error.code === "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH") {
+        const { line_number, prompt_line, script_line } = error.meta
+        if (typeof line_number === "number") {
+          const missing = t("workshopDialogueMissing")
+          return t("workshopDialogueMismatch", {
+            line: line_number,
+            prompt: typeof prompt_line === "string" ? prompt_line : missing,
+            script: typeof script_line === "string" ? script_line : missing,
+          })
+        }
+      }
       if (error.code.startsWith("MOTION_WORKSHOP_")) {
         const reason = error.message.trim() === error.code ? "" : reasonText(error.message)
         const byCode = t(error.code, { defaultValue: "", detail: reason })

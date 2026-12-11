@@ -260,6 +260,9 @@
     "yesterday": "Hôm qua {{time}}"
   },
   "production": {
+    "motionVoiceUpload": "Tải giọng tham chiếu lên",
+    "motionVoiceHint": "Dùng giọng của bạn cho nhân vật chính. Chọn bản ghi WAV, MP3 hoặc M4A dài 2–15 giây.",
+    "motionVoiceSize": "Chọn bản ghi tối đa 15 MiB.",
     "confirmTemplateTrial": "Xác nhận thành phẩm thử",
     "renderOptions": {
       "title": "Cài đặt sản xuất",

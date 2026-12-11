@@ -11,7 +11,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
-from light import media_templates, motion_workshop_media as media
+from light import media_templates, motion_voice, motion_workshop_media as media
 from light.mode import LightError
 from light.motion_soundtrack import Soundtrack
 from tests.unit.test_motion_workshop import BASE, FACTS, RULES, act, client, client_get, patch, setup  # noqa: F401
@@ -53,6 +53,10 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     ]
     hero = await asset(scenario, session, "image/png")
     product = await asset(scenario, session, "image/png")
+    voice = await asset(scenario, session, "audio/wav", source="user")
+    monkeypatch.setattr(motion_voice, "describe", AsyncMock(
+        return_value={"duration_sec": 3, "mime": "audio/wav", "extension": "wav"},
+    ))
     source = AsyncMock()
     start = AsyncMock(side_effect=[
         {"status": "completed", "asset_id": box_a}, {"status": "completed", "asset_id": box_b},
@@ -60,13 +64,18 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     monkeypatch.setattr(media, "validate_source_segments", source)
     monkeypatch.setattr(media, "source_info", AsyncMock(return_value={"has_audio": True, "duration_sec": 40}))
     monkeypatch.setattr(media, "start_whitebox", start)
-    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
-    monkeypatch.setattr(media, "transcribe", AsyncMock(return_value={"status": "completed", "text": ""}))
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(
+        side_effect=lambda *_args, retain_source_audio: {**FACTS, "has_audio": retain_source_audio},
+    ))
+    monkeypatch.setattr(media, "transcribe", AsyncMock(
+        return_value={"status": "completed", "text": "" if soundtrack else "看我进店。"},
+    ))
     assembly = AsyncMock(side_effect=[SimpleNamespace(id=joined), SimpleNamespace(id=other_joined)])
     monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(assemble=assembly), raising=False)
     draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="保密白模提示词",
                         scene="story", duration_sec=30, start_sec=2, segment_starts=[2, 18.7],
-                        use_original_soundtrack=soundtrack)
+                        retain_source_audio=True, use_original_soundtrack=soundtrack,
+                        voice_reference=None if soundtrack else {"kind": "upload", "asset_id": voice})
     await act(client, draft, "start_whitebox", expected=422)
     draft = await act(client, draft, "start_whitebox", segment=1)
     draft = await act(client, draft, "review_whitebox", segment=1, approved=True)
@@ -76,12 +85,16 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     assert [entry["asset_id"] for entry in draft["whiteboxes"]] == [box_a, box_b]
     assert [call.kwargs["start_sec"] for call in start.await_args_list] == [2, 18.7]
     assert [call.args[3] for call in start.await_args_list] == [15, 15]
+    assert all(call.kwargs["retain_source_audio"] is True for call in start.await_args_list)
     assert all(call.args[2] == [2, 18.7] for call in source.await_args_list)
 
     def plan(sample_id, idea):
         return {"id": sample_id, "idea": idea, "hero_image_id": hero, "product_image_id": product,
                 "continuity": "Same person in denim, same red shop.", "segments": [
-                    {"prompt": "Enter the shop.", "mapping": {"carried": "basket"}, "no_speech": True},
+                    {"prompt": "Enter the shop.", "mapping": {"carried": "basket"},
+                     **({"no_speech": True} if soundtrack else {
+                         "spoken_lines": [{"speaker": "hero", "text": "看我进店。"}],
+                     })},
                     {"prompt": "Place the basket.", "mapping": {"carried": "basket", "end": "on the table"},
                      "no_speech": True},
                 ]}
@@ -94,7 +107,9 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     started = []
     submitted = {}
 
-    async def sample(_ctx, whitebox, spec, prompt, mapping, _lines, pictures, key, *, segment, peers, **_kw):
+    async def sample(_ctx, whitebox, spec, prompt, mapping, _lines, pictures, key, *, segment, peers, voice_asset_id=None, **_kw):
+        assert voice_asset_id == (None if soundtrack else voice)
+        assert spec.segments[segment - 1].has_audio is True
         started.append(segment)
         submitted[f"job-{len(started)}"] = segment
         assert len(peers) == 1 and peers[0] != key
@@ -155,8 +170,14 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
         assert len({segment["whitebox_key"] for segment in edition.motion_spec["segments"]}) == 2
         pin = await media_templates.pin(db, edition, "video")
         assert pin["motion_spec"]["segments"][1]["action"] == "放下物品"
+        assert all(part["has_audio"] is True for part in pin["motion_spec"]["segments"])
+        if not soundtrack:
+            assert edition.motion_spec["voice_reference"]["duration_sec"] == 3
+            assert "<d>[Chinese]" in pin["motion_spec"]["samples"][0]["segments"][0]["prompt"]
         assert pin["motion_spec"]["samples"][0]["continuity"] == "Same person in denim, same red shop."
-        assert all(secret not in repr(pin) for secret in ("whitebox_key", "segment_starts", "soundtrack_start_sec", "保密白模提示词"))
+        assert all(secret not in repr(pin) for secret in (
+            "whitebox_key", "segment_starts", "soundtrack_start_sec", "voice_reference", "保密白模提示词",
+        ))
 
 
 @pytest.mark.parametrize("recover", ["assembly", "unknown"])

@@ -1,5 +1,5 @@
 import { useWorkshopText } from "./text"
-import { useRef, useState, type FormEvent } from "react"
+import { useId, useRef, useState, type FormEvent } from "react"
 import { button, field, useMediaText } from "../shared"
 import {
   Busy,
@@ -32,6 +32,7 @@ function sourceFields(draft: Draft) {
   return {
     asset: draft.source_asset_id ?? "",
     prompt: draft.whitebox_prompt ?? "",
+    retainAudio: draft.retain_source_audio ?? false,
     start: String(draft.start_sec ?? 0),
     duration: String(draft.duration_sec ?? SEGMENT_SECONDS),
     cuts: draft.segment_starts?.slice(1).map(String) ?? [],
@@ -43,6 +44,7 @@ function sourcePatch(values: ReturnType<typeof sourceFields>) {
   return {
     source_asset_id: values.asset || null,
     whitebox_prompt: values.prompt.trim(),
+    retain_source_audio: values.retainAudio,
     start_sec: Number(values.start),
     duration_sec: Number(values.duration),
     ...(segmentCount(Number(values.duration)) > 1
@@ -180,7 +182,7 @@ function WhiteboxReview({
   const physical =
     facts?.duration_matches === true &&
     facts.ratio_matches === true &&
-    facts.has_audio === false &&
+    facts.has_audio === (whitebox.retain_source_audio ?? false) &&
     facts.has_subtitles === false
   // The frame text check is a model's reading, so the author may waive it with a reason.
   const textFound = physical && facts?.has_text === true
@@ -199,6 +201,7 @@ function WhiteboxReview({
               <p className="text-n600 text-sm">
                 {t("measuredDuration", { seconds: facts.duration_sec })}
                 {facts.has_audio === false && <> · {t("noAudioTrack")}</>}
+                {facts.has_audio === true && <> · {t("hasAudioTrack")}</>}
               </p>
             )}
             {facts && !physical && (
@@ -246,10 +249,11 @@ export function SourceStage({
   running,
 }: StageProps & { upload: UploadAsset; part: "source" | "whitebox" }) {
   const t = useWorkshopText()
+  const audioHintId = useId()
   const [values, setValues] = useState(() => sourceFields(draft))
   const [pending, setPending] = useState<ReturnType<typeof sourcePatch> | null>(null)
   const [detected, setDetected] = useState<SourceFacts | null>(null)
-  const { asset, prompt, start, duration, ratio, cuts } = values
+  const { asset, prompt, start, duration, ratio, cuts, retainAudio } = values
   const count = segmentCount(Number(duration))
   const savedCount = segmentCount(draft.duration_sec)
   const allowed =
@@ -428,6 +432,20 @@ export function SourceStage({
                   rows={9}
                   maxLength={12000}
                 />
+                <div className="grid gap-1">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={retainAudio}
+                      aria-describedby={audioHintId}
+                      onChange={(event) => update({ retainAudio: event.target.checked })}
+                    />
+                    {t("retainSourceAudio")}
+                  </label>
+                  <p id={audioHintId} className="text-n600 text-xs">
+                    {t("retainSourceAudioHint")}
+                  </p>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <button type="submit" className={button} disabled={!canSave}>
                     <Busy on={saving} text={t("waitSaving")}>

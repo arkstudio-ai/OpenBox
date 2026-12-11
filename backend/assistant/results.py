@@ -129,8 +129,13 @@ async def record_execution_result_locked(db, execution, *, lease, result_message
     generation is repairing settlement after a process restart.
     """
     task = await execution_task_locked(db, execution.id, lock=True)
-    if task is None or task.user_id != execution.user_id or task.archived_at is not None:
+    if task is None or task.user_id != execution.user_id:
+        return None
+    if task.archived_at is not None:
         # Not watched (V2 6.2): an archived task records and reports nothing.
+        # Its scheduled run ends here once its input settled.
+        from assistant.schedule_runs import archived_settled_locked
+        await archived_settled_locked(db, task, now)
         return None
     terminal = None
     message = None

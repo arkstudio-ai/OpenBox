@@ -884,6 +884,52 @@ async def test_a_call_that_fails_to_connect_never_keeps_its_reservation_once_end
         assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == Decimal(100)
 
 
+async def test_a_hang_up_after_the_stale_call_sweep_keeps_the_sweeps_bill(http, providers, app, monkeypatch):
+    """Review 9 V3: hang-up ended the call by id alone. After the sweep had closed it as failed and billed its last
+    progress under ``voice:<call id>``, hang-up rewrote it as ended with its final usage, while the bill, finding
+    that key, charged nothing more: the call's row and its charge disagreed."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from sqlalchemy import update
+    from billing import media
+    from billing.denomination import video_ratio
+    from db.base import get_db_session
+    from db.models.billing import CreditBalance, ImageChargeReservation, UsageEvent
+    from db.models.voice import VoiceCall
+    from kernel_plugins import production_extensions
+    from voice import calls
+
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    headers = await account(http)
+    workspace_id = await workspace_of(http, headers)
+    await set_balance(workspace_id, 100)
+    [sweep] = [hook for hook in production_extensions().recovery_hooks if hook.name == "billing.voice_calls"]
+    with TestClient(app).websocket_connect(f"/ws/assistant/voice?ticket={await ticket(http, headers)}") as socket:
+        call_id = socket.receive_json()["call_id"]
+        greeting = read_until(socket, lambda item: item["type"] == "cost")[-1]
+        # The call's progress writes stalled after the greeting, long enough for the sweep to take it for dead.
+        await calls.record_progress(call_id, duration_seconds=1, snapshot=greeting)
+        async with get_db_session() as db:
+            hold = await db.get(ImageChargeReservation, media.voice_hold_key(call_id))
+            held = {column.name: getattr(hold, column.name) for column in ImageChargeReservation.__table__.columns}
+            await db.execute(update(VoiceCall).where(VoiceCall.id == call_id).values(
+                started_at=datetime.now(timezone.utc) - timedelta(seconds=calls.STALE_SECONDS + 6)))
+        assert await sweep.recover() == 1
+        async with get_db_session() as db:
+            assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+            db.add(ImageChargeReservation(**held))  # the live call's next top-up writes its reservation again
+        socket.send_json({"type": "stop"})
+        ended = read_until(socket, lambda item: item["type"] == "ended")[-1]
+    async with get_db_session() as db:
+        row = await db.get(VoiceCall, call_id)
+        [event] = (await db.scalars(select(UsageEvent).where(UsageEvent.idempotency_key == f"voice:{call_id}"))).all()
+        assert (row.status, row.end_reason, row.estimated_yuan) == ("failed", "error", greeting["total_yuan"])
+        assert event.credits == Decimal(greeting["total_yuan"]) * video_ratio()
+        assert await db.get(ImageChargeReservation, media.voice_hold_key(call_id)) is None
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == 100 - event.credits
+    assert ended["reason"] == "hangup"
+
+
 async def test_a_live_call_writes_what_it_has_used_for_the_stale_call_sweep(http, providers, app, monkeypatch):
     """Review 7 V2: a crashed worker's call is billed from the progress it wrote while it ran."""
     from db.base import get_db_session

@@ -689,8 +689,8 @@ class CallCredit:
 
     async def release(self, db) -> None:
         """Drop the reservation in the caller's transaction, the one that ends the call without billing it (a call
-        that never connected): it goes when the call ends, or the call stays active with it for the stale-call
-        sweep (``voice.calls.finish_stale``)."""
+        that never connected, or one the stale-call sweep billed first): it goes when the call ends, or the call
+        stays active with it for the sweep (``voice.calls.finish_stale``)."""
         if self.hold is not None:
             await _drop_hold(db, self.hold.key)
 

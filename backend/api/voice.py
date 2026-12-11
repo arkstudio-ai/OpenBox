@@ -585,10 +585,20 @@ async def _end(websocket, bridge, provider, ending: CallEnded, *, call_id, user_
         # fails nothing commits: the call stays active with its reservation, and the sweep bills it from the final
         # usage written below (voice.calls.finish_stale).
         async with get_db_session() as db:
-            await calls.finish_call(call_id, status=STATUS[ending.reason], end_reason=ending.reason,
-                                    duration_seconds=duration, turns=len(bridge.refs), snapshot=snapshot, db=db)
-            await settle_voice_call(call_id=call_id, workspace_id=workspace_id, user_id=user_id, session_id=main_id,
-                                    model_id=model, snapshot=snapshot, duration_sec=duration, hold=credit.hold, db=db)
+            ended = await calls.finish_call(call_id, status=STATUS[ending.reason], end_reason=ending.reason,
+                                            duration_seconds=duration, turns=len(bridge.refs), snapshot=snapshot,
+                                            db=db)
+            if ended:
+                await settle_voice_call(call_id=call_id, workspace_id=workspace_id, user_id=user_id,
+                                        session_id=main_id, model_id=model, snapshot=snapshot, duration_sec=duration,
+                                        hold=credit.hold, db=db)
+            else:
+                # The sweep took the call for dead (no progress for STALE_SECONDS) and billed its last progress;
+                # that stays its record and its bill. A top-up since then may have written its reservation again.
+                await credit.release(db)
+        if not ended:
+            log.warning("voice call=%s ended by the stale-call sweep before hang-up; final usage yuan=%s not billed",
+                        call_id, snapshot["total_yuan"])
     except Exception as exc:
         log.error("voice call=%s not billed, left to the stale-call sweep error=%s", call_id, type(exc).__name__)
         try:

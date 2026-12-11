@@ -427,8 +427,12 @@ def _output_candidates(row: Session, jobs: list, files: list, *, advanced_messag
     form = _form(row)
     run = form.get("run") or {}
     if motion_adaptation.pinned(form) and run.get("job_prefix"):
-        key = run["job_prefix"] + motion_adaptation.SUFFIX
-        return [job.output_asset_id for job in jobs if job.kind == "segment" and job.status == "completed"
+        from light import motion_batch
+
+        batch = motion_batch.is_batch(motion_adaptation.pinned(form))
+        key = motion_batch.final_key(run["job_prefix"]) if batch else run["job_prefix"] + motion_adaptation.SUFFIX
+        kind = "render" if batch else "segment"
+        return [job.output_asset_id for job in jobs if job.kind == kind and job.status == "completed"
                 and job.idempotency_key == key and job.output_asset_id]
     expected = "image/" if row.light_entry in forms.IMAGE_ENTRIES else "video/"
     edited_at = form.get("edited_at")

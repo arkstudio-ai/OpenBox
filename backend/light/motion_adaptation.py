@@ -77,6 +77,16 @@ def options(config, form: dict, edition: dict) -> dict:
 def instruction(form: dict) -> str:
     current = state(form)
     spec = pinned(form)["motion_spec"]
+    multi = len(spec["segments"]) > 1
+    if multi and current.get("approved_request"):
+        return (
+            'The merchant confirmed this motion adaptation and price. Call video_generate(action="submit_motion"). '
+            "Use its job ID with await_ready to receive only the assembled final video. "
+            "If the quote changed, call motion_adapt(action=reprice) for unsubmitted segments. "
+            "If await_ready reports a failed segment, tell the merchant that segment number and reason. "
+            "Only if the merchant asks to retry, call motion_adapt(action=confirm) with corrected segments for the "
+            "failed numbers only. Omit continuity and image IDs on retry. Never retry an uncertain submission."
+        )
     if current.get("approved_request"):
         return (
             'The merchant confirmed this motion adaptation and price. Call video_generate(action="submit_motion"). '
@@ -85,7 +95,17 @@ def instruction(form: dict) -> str:
             "If the take failed, report the reason and wait for the merchant to ask for another attempt. "
             "The saved take cannot be submitted again after a rejection."
         )
-    if idea := current.get("idea"):
+    if multi and (idea := current.get("idea")):
+        step = (
+            f"Develop the selected idea into {len(spec['segments'])} consecutive 15-second shots. "
+            "Call motion_adapt(action=confirm) once with continuity (one description of the hero, clothing, and setting "
+            "shared by all shots), current image asset IDs, and segments in order. In each segment put the shot number, "
+            "the H3 prompt for that shot's actions, mapping entries for unscoped points and points assigned to that shot, "
+            "and ordered hero spoken_lines or no_speech=true. Keep the shared character, clothing and location "
+            "consistent. If a required picture is missing, ask the merchant for it before confirming. "
+            "Selected idea: " + json.dumps(idea, ensure_ascii=False)
+        )
+    elif idea := current.get("idea"):
         step = (
             "Develop the merchant's selected idea into a new H3 six-section prompt for one continuous shot. "
             "Match the pinned action and camera timing. Call motion_adapt(action=confirm) with the full prompt, a nonempty "

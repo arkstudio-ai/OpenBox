@@ -32,6 +32,15 @@ _IMAGE_LABELS = {
 }
 
 
+class SegmentDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    shot: int = Field(ge=1, le=4)
+    prompt: str = Field(min_length=1, max_length=7000)
+    mapping: dict[str, str] = Field(default_factory=dict, max_length=64)
+    spoken_lines: list[MotionSpokenLine] = Field(default_factory=list, max_length=32)
+    no_speech: bool = False
+
+
 class Args(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     action: Literal["ideas", "confirm", "reprice"]
@@ -40,6 +49,8 @@ class Args(BaseModel):
     mapping: dict[str, str] = Field(default_factory=dict, max_length=64)
     spoken_lines: list[MotionSpokenLine] = Field(default_factory=list, max_length=32)
     no_speech: bool = False
+    continuity: str | None = Field(default=None, min_length=1, max_length=1600)
+    segments: list[SegmentDraft] = Field(default_factory=list, max_length=4)
     hero_image_id: AssetID | None = None
     product_image_id: AssetID | None = None
     images: dict[str, AssetID] = Field(
@@ -51,8 +62,10 @@ class Args(BaseModel):
     def validate_action(self):
         if self.action == "ideas" and not 2 <= len({idea.casefold() for idea in self.ideas}) == len(self.ideas) <= 3:
             raise ValueError("Offer 2 or 3 distinct one-sentence ideas.")
-        if self.action == "confirm" and not (self.prompt and self.mapping):
-            raise ValueError("Include the complete H3 prompt and the skeleton mapping.")
+        if self.action == "confirm" and not (self.segments or (self.prompt and self.mapping)):
+            raise ValueError("Include the complete H3 prompt and mapping for the take or its segments.")
+        if self.segments and (self.prompt or self.mapping or self.spoken_lines or self.no_speech):
+            raise ValueError("Put prompt, mapping and dialogue inside each segment.")
         return self
 
 
@@ -88,14 +101,17 @@ def _offer(form: dict, edition: dict) -> dict:
 
 
 async def _has_take(db, session_id: str, form: dict) -> bool:
+    from light import motion_batch
     from sqlalchemy import select
 
     from db.models.video_job import VideoJob
 
+    prefix = form["run"]["job_prefix"]
+    key = (VideoJob.idempotency_key.startswith(prefix + ":motion:", autoescape=True)
+           if motion_batch.is_batch(motion.pinned(form)) else VideoJob.idempotency_key == prefix + motion.SUFFIX)
     return await db.scalar(select(VideoJob.id).where(
-        VideoJob.session_id == session_id, VideoJob.kind == "segment",
-        VideoJob.idempotency_key == form["run"]["job_prefix"] + motion.SUFFIX,
-    )) is not None
+        VideoJob.session_id == session_id, VideoJob.kind == "segment", key,
+    ).limit(1)) is not None
 
 
 async def _answer(db, session, row, payload: dict, option: dict | None) -> dict:
@@ -117,7 +133,15 @@ async def _answer(db, session, row, payload: dict, option: dict | None) -> dict:
         saved = {**base, "idea_id": row.id, "idea": idea}
     else:
         previous_credits = payload.get("previous_credits")
-        if (current.get("idea") != payload.get("idea") or current.get("approved_credits") != previous_credits
+        if payload["request"].get("takes"):
+            from light import motion_batch
+            from tool.video_production import content_hash
+
+            if (current.get("idea") != payload.get("idea")
+                    or content_hash(current.get("approved_request")) != payload.get("previous_hash")
+                    or not await motion_batch.confirmation_current(db, session, form, payload["request"])):
+                return {"title": "改编已更新", "output": "This confirmation is stale. Use the current production state."}
+        elif (current.get("idea") != payload.get("idea") or current.get("approved_credits") != previous_credits
                 or (previous_credits is not None and
                     (current.get("approved_request") != payload["request"] or await _has_take(db, session.id, form)))):
             return {"title": "改编已更新", "output": "This confirmation is stale. Use the current production state."}
@@ -133,7 +157,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
     from core.config import get_config
     from core.ui_language import ui_language_for
     from db.base import get_db_session
-    from light import motion_render, production
+    from light import motion_batch, motion_render, production
     from tool.video_model_card import unattended
     from tool.video_production import MotionTake, content_hash, validate_motion
     from tool.video_providers import VideoRequestError
@@ -150,7 +174,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
             current = motion.state(form)
             offer = {**_offer(form, edition), "choice": motion.choice(current)}
             previous = current.get("approved_request")
-            if args.action in {"ideas", "reprice"} and previous and await _has_take(db, ctx.session_id, form):
+            if (args.action == "ideas" or (args.action == "reprice" and not motion_batch.is_batch(edition))) and previous and await _has_take(db, ctx.session_id, form):
                 return ToolResult(title="动作参考模板", output=motion.instruction(form))
         lang = await ui_language_for(ctx.user_id)
         ideas_title, ideas_question, confirm_title, mapping_title, lines_title, silent, price, go, cancel, back = _TEXT.get(lang, _TEXT["zh-CN"])
@@ -160,6 +184,10 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
                            options=[*[CardOption(id=key, label=f"{key}. {value}") for key, value in ideas.items()],
                                     CardOption(id="back", label=back, role="cancel")],
                            payload={**offer, "ideas": ideas})
+        if current.get("idea") and motion_batch.is_batch(edition):
+            return await _confirm_batch(args, ctx, form, edition, offer, lang)
+        if args.segments or args.continuity:
+            raise LightError("MOTION_PRODUCTION_REQUIRED", "当前模板只有一段，请提交单段改编。", 422)
         if not current.get("idea") or (args.action == "reprice") != bool(previous):
             return ToolResult(title="动作参考模板", output=motion.instruction(form))
 
@@ -209,6 +237,35 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
         return ToolResult.failure("动作参考模板暂不可用", str(exc), exc.code)
     except (VideoRequestError, ValueError) as exc:
         return ToolResult.failure("请调整改编", str(exc), "motion_adaptation_invalid")
+    raise AssertionError("ask_card() always suspends")  # pragma: no cover
+
+
+async def _confirm_batch(args, ctx, form, edition, offer, lang) -> ToolResult:
+    from light import motion_batch
+    from tool.video_production import content_hash
+
+    current = motion.state(form)
+    previous = current.get("approved_request")
+    snapshot, credits = await motion_batch.prepare_confirmation(args, ctx, form, edition)
+    if snapshot == previous:
+        return ToolResult(title="动作参考模板", output=motion.instruction(form))
+    ideas_title, ideas_question, title, mapping, dialogue, silent, price, go, cancel, back = _TEXT.get(lang, _TEXT["zh-CN"])
+    sections = []
+    rules = {rule["key"]: rule["fact"] for rule in edition["motion_spec"]["skeleton"]}
+    for item in snapshot["takes"]:
+        if item["request"]["shot"] not in snapshot["pending"]:
+            continue
+        request = item["request"]
+        table = "\n".join(f"- {_text(rules[key])} → {_text(value)}" for key, value in request["motion_mapping"].items())
+        lines = " / ".join(_text(line["text"]) for line in request["spoken_lines"]) or silent
+        sections.append(f"**{request['shot']} · {_display_credits(item['credits'])}**\n{mapping}\n{table}\n{dialogue} · {lines}")
+    roles = snapshot["takes"][0]["request"]["motion_image_roles"]
+    images = await _image_summary(ctx, lang, roles, edition["motion_spec"].get("need_names") or {})
+    question = "\n\n".join([_text(current["idea"]) + images, *sections, f"**{price} {_display_credits(credits)}**"])
+    await ask_card(ctx, kind=CONFIRM_KIND, header=title, question=question,
+                   options=[CardOption(id="generate", label=go), CardOption(id="cancel", label=cancel, role="cancel")],
+                   payload={**offer, "idea": current["idea"], "request": snapshot, "credits": credits,
+                            "previous_hash": content_hash(previous)}, requires_confirmation=True)
     raise AssertionError("ask_card() always suspends")  # pragma: no cover
 
 

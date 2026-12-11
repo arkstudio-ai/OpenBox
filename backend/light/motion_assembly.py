@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+from contextlib import suppress
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -27,6 +28,10 @@ _MAX_PROCESSING_SEC = 300
 _ENCODERS = asyncio.Semaphore(2)
 # H3 outputs MP4. Restrict the demuxer so a forged input cannot open a playlist.
 _LOCAL_VIDEO = ("-protocol_whitelist", "file", "-format_whitelist", "mov")
+_INVALID_DATA = -1094995529  # libavutil AVERROR_INVALIDDATA
+_IO_ERRORS = (b"input/output error", b"i/o error", b"no space left", b"permission denied",
+              b"resource temporarily unavailable", b"cannot allocate memory", b"out of memory",
+              b"no such file", b"operation timed out", b"partial file", b"short read", b"killed")
 
 
 class BadSegment(LightError):
@@ -43,104 +48,170 @@ def _decimal(value) -> Decimal | None:
     return number if number.is_finite() else None
 
 
-def _bad_media() -> LightError:
-    return LightError("MOTION_ASSEMBLY_MEDIA", "无法拼接分段视频。请检查每段视频是否完整。", 422)
+class _ProcessingUnavailable(LightError):
+    public_message = True
+
+
+class _InvalidVideo(_ProcessingUnavailable):
+    """Positive evidence about media bytes, not a failure of the inspection itself."""
+
+
+def _media_unavailable(error_type=_ProcessingUnavailable) -> LightError:
+    return error_type("MOTION_ASSEMBLY_MEDIA", "暂时无法检查或拼接视频，可以使用原片段重试。", 503)
+
+
+def _storage_unavailable() -> LightError:
+    return _ProcessingUnavailable("MOTION_ASSEMBLY_STORAGE", "未能读取分段或保存成片，可以重试。", 503)
 
 
 def _digest(value) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
 
 
-async def _exec(*argv: str) -> bytes:
+def _confirmed_invalid(data: bytes, stderr: bytes, returncode: int, check: str) -> bool:
+    if check == "probe" and returncode == 1:
+        try:
+            return json.loads(data)["error"]["code"] == _INVALID_DATA
+        except (KeyError, TypeError, ValueError):
+            return False
+    return check == "decode" and returncode == (_INVALID_DATA & 0xff) and _invalid_nal(stderr)
+
+
+def _invalid_nal(stderr: bytes) -> bool:
+    # These H.264 diagnostics together identify an impossible length in a packet.
+    return b"invalid nal unit size (" in stderr and b"error splitting the input into nal units" in stderr
+
+
+async def _exec(*argv: str, check: str = "") -> bytes:
     try:
         process = await asyncio.create_subprocess_exec(
-            *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            *argv, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE if check else asyncio.subprocess.DEVNULL,
         )
     except FileNotFoundError as exc:
-        raise LightError("MOTION_ASSEMBLY_UNAVAILABLE", "视频拼接服务缺少视频处理程序。", 503) from exc
+        raise _ProcessingUnavailable("MOTION_ASSEMBLY_UNAVAILABLE", "暂时无法启动视频检查或拼接程序。", 503) from exc
     try:
-        data, _ = await process.communicate()
+        data, stderr = await process.communicate()
     finally:
         if process.returncode is None:
-            process.kill()
+            with suppress(ProcessLookupError):
+                process.kill()
             await process.wait()
+    stderr = (stderr or b"").lower()
+    if any(error in stderr for error in _IO_ERRORS):
+        raise _media_unavailable()
     if process.returncode:
-        raise _bad_media()
+        raise _media_unavailable(_InvalidVideo if _confirmed_invalid(data, stderr, process.returncode, check)
+                                 else _ProcessingUnavailable)
+    # Stream info can still be complete after a probe sees a bad H.264 packet.
+    # Continue to the standalone decode for proof before classifying that take.
+    if check == "probe" and stderr and not _invalid_nal(stderr):
+        raise _media_unavailable()
     return data
+
+
+def _probe_rows(data: bytes, field: str) -> list[dict]:
+    try:
+        rows = json.loads(data)[field]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _media_unavailable() from exc
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise _media_unavailable()
+    return rows
 
 
 async def _streams(path: Path) -> tuple[dict, bool]:
     data = await _exec(
-        "ffprobe", "-v", "error", *_LOCAL_VIDEO, "-show_entries",
-        "stream=codec_type,width,height,start_time,duration,nb_frames:stream_side_data=rotation", "-of", "json", str(path),
+        "ffprobe", "-v", "error", *_LOCAL_VIDEO, "-show_error", "-show_entries",
+        "stream=codec_type,width,height,start_time,duration,nb_frames:stream_side_data=rotation:error=code",
+        "-of", "json", str(path), check="probe",
     )
-    try:
-        tracks = json.loads(data).get("streams", [])
-    except (AttributeError, ValueError) as exc:
-        raise _bad_media() from exc
+    tracks = _probe_rows(data, "streams")
+    if any(not isinstance(stream.get("codec_type"), str) for stream in tracks):
+        raise _media_unavailable()
     video = next((stream for stream in tracks if stream.get("codec_type") == "video"), None)
-    if not video or not video.get("width") or not video.get("height"):
-        raise _bad_media()
+    if video is None:
+        raise _media_unavailable(_InvalidVideo)
+    if any(type(video.get(field)) is not int or video[field] <= 0 for field in ("width", "height")):
+        raise _media_unavailable()
+    side_data = video.get("side_data_list", [])
+    if (not isinstance(side_data, list) or any(
+            not isinstance(item, dict) or type(item.get("rotation", 0)) is not int for item in side_data
+    )):
+        raise _media_unavailable()
     return video, any(stream.get("codec_type") == "audio" for stream in tracks)
 
 
-async def _download(oss, key: str, target: Path, max_bytes: int) -> None:
+async def _download(oss, key: str, target: Path, max_bytes: int, *, expected_size: int | None = None) -> None:
+    if expected_size is None:
+        expected_size = ((await oss.head(key)) or {}).get("size")
+    if type(expected_size) is not int or not 0 < expected_size <= max_bytes:
+        raise _storage_unavailable()
     size = 0
     with target.open("wb") as file:
         async for chunk in oss.get_object_chunks(key, internal=True):
             size += len(chunk)
-            if size > max_bytes:
-                raise _bad_media()
+            if size > expected_size:
+                raise _storage_unavailable()
             file.write(chunk)
-    if not size:
-        raise _bad_media()
+    if size != expected_size:
+        raise _storage_unavailable()
 
 
 async def _segment_streams(path: Path, number: int) -> tuple[dict, bool]:
     try:
         video, has_audio = await _streams(path)
         duration = _decimal(video.get("duration"))
-        if duration is None:
+        if duration is None or duration == 0:
             # The container may omit a per-stream duration. Derive it from
             # video packet timestamps so a longer audio stream cannot hide a short picture.
             data = await _exec(
-                "ffprobe", "-v", "error", *_LOCAL_VIDEO, "-select_streams", "v:0",
-                "-show_entries", "packet=pts_time,duration_time", "-of", "json", str(path),
+                "ffprobe", "-v", "error", *_LOCAL_VIDEO, "-select_streams", "v:0", "-show_error",
+                "-show_entries", "packet=pts_time,duration_time:error=code", "-of", "json", str(path), check="probe",
             )
             starts, ends = [], []
-            for packet in json.loads(data).get("packets", []):
+            for packet in _probe_rows(data, "packets"):
                 start = _decimal(packet.get("pts_time"))
-                if start is not None:
-                    starts.append(start)
-                    ends.append(start + (_decimal(packet.get("duration_time")) or Decimal(0)))
-            duration = max(ends) - min(starts) if starts else None
-        if duration is None or duration < _MIN_SECONDS:
+                length = _decimal(packet.get("duration_time"))
+                if start is None or length is None or length <= 0:
+                    raise _media_unavailable()
+                starts.append(start)
+                ends.append(start + length)
+            if not starts:
+                raise BadSegment(number)
+            duration = max(ends) - min(starts)
+        if duration < 0:
+            raise _media_unavailable()
+        if duration < _MIN_SECONDS:
             raise BadSegment(number)
         return video, has_audio
-    except LightError as exc:
-        if exc.code == "MOTION_ASSEMBLY_MEDIA":
-            raise BadSegment(number) from exc
-        raise
-    except (AttributeError, TypeError, ValueError) as exc:
+    except _InvalidVideo as exc:
         raise BadSegment(number) from exc
 
 
-async def probe_clip(oss, key: str, max_bytes: int, *, number: int) -> None:
+async def _decode_clip(path: Path, number: int) -> None:
+    try:
+        await _exec(
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", *_LOCAL_VIDEO,
+            "-threads", "2", "-i", str(path), "-map", "0:v:0", "-t", str(_SECONDS), "-f", "null", "-", check="decode",
+        )
+    except _InvalidVideo as exc:
+        raise BadSegment(number) from exc
+
+
+async def probe_clip(oss, key: str, max_bytes: int, *, number: int, expected_size: int | None = None) -> None:
     """Reject unusably short or corrupt merchant clips before customer settlement."""
-    async with _ENCODERS, asyncio.timeout(_MAX_PROCESSING_SEC):
-        with TemporaryDirectory(prefix="motion-segment-") as directory:
-            path = Path(directory) / "segment.mp4"
-            try:
-                await _download(oss, key, path, max_bytes)
+    try:
+        async with _ENCODERS, asyncio.timeout(_MAX_PROCESSING_SEC):
+            with TemporaryDirectory(prefix="motion-segment-") as directory:
+                path = Path(directory) / "segment.mp4"
+                await _download(oss, key, path, max_bytes, expected_size=expected_size)
                 await _segment_streams(path, number)
-                await _exec(
-                    "ffmpeg", "-nostdin", "-v", "error", "-xerror", *_LOCAL_VIDEO,
-                    "-threads", "2", "-i", str(path), "-map", "0:v:0", "-t", str(_SECONDS), "-f", "null", "-",
-                )
-            except LightError as exc:
-                if exc.code == "MOTION_ASSEMBLY_MEDIA":
-                    raise BadSegment(number) from exc
-                raise
+                await _decode_clip(path, number)
+    except TimeoutError as exc:
+        raise _ProcessingUnavailable("MOTION_ASSEMBLY_TIMEOUT", "检查视频超时，可以重试。", 504) from exc
+    except (OSError, OssError, OssNotConfigured) as exc:
+        raise _storage_unavailable() from exc
 
 
 async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
@@ -154,7 +225,7 @@ async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
     # Square pixels, an exact display ratio, and dimensions compatible with yuv420p.
     scale = int(min(width / x, height / y) // 2) * 2
     if not scale:
-        raise _bad_media()
+        raise _media_unavailable()
     width, height = x * scale, y * scale
     frames, samples = _SECONDS * _FPS, _SECONDS * _SAMPLE_RATE
     filters, video_labels, audio_labels, inputs = [], [], [], []
@@ -179,17 +250,24 @@ async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
         f"{''.join(video_labels)}concat=n={count}:v=1:a=0,setpts=N/({_FPS}*TB)[video]",
         f"{''.join(audio_labels)}concat=n={count}:v=0:a=1,asetpts=N/SR/TB[audio]",
     ]
-    await _exec(
-        "ffmpeg", "-nostdin", "-v", "error", "-copyts", *inputs, "-filter_complex_threads", "1",
-        "-filter_complex", ";".join(filters), "-map", "[video]", "-map", "[audio]", "-c:v", "libx264",
-        "-threads", "2", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
-        "-fps_mode", "cfr", "-r", str(_FPS),
-        "-c:a", "aac", "-ar", str(_SAMPLE_RATE), "-map_metadata", "-1", "-movflags", "+faststart", str(output),
-    )
+    try:
+        await _exec(
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-copyts", *inputs, "-filter_complex_threads", "1",
+            "-filter_complex", ";".join(filters), "-map", "[video]", "-map", "[audio]", "-c:v", "libx264",
+            "-threads", "2", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
+            "-fps_mode", "cfr", "-r", str(_FPS),
+            "-c:a", "aac", "-ar", str(_SAMPLE_RATE), "-map_metadata", "-1", "-movflags", "+faststart", str(output),
+            check="decode",
+        )
+    except _InvalidVideo as exc:
+        # Only a standalone decode can positively identify which take is bad.
+        for number, source in enumerate(sources, 1):
+            await _decode_clip(source, number)
+        raise _media_unavailable() from exc
     video, has_audio = await _streams(output)
     if (not has_audio or _decimal(video.get("nb_frames")) != frames * count
             or _decimal(video.get("duration")) != _SECONDS * count):
-        raise _bad_media()
+        raise _media_unavailable()
     return {"width": width, "height": height, "duration_sec": _SECONDS * count, "has_audio": True}
 
 
@@ -200,7 +278,7 @@ async def _session(db, ctx: ToolContext):
     return row
 
 
-async def _inputs(db, ctx: ToolContext, asset_ids: list[str]) -> list[str]:
+async def _inputs(db, ctx: ToolContext, asset_ids: list[str]) -> list[tuple[str, int | None]]:
     rows = await db.scalars(select(FileAsset).where(
         FileAsset.id.in_(asset_ids), FileAsset.user_id == ctx.user_id, FileAsset.workspace_id == ctx.workspace_id,
         FileAsset.session_id == ctx.session_id, FileAsset.status == "ready", FileAsset.is_deleted.is_(False),
@@ -211,7 +289,7 @@ async def _inputs(db, ctx: ToolContext, asset_ids: list[str]) -> list[str]:
     if len(by_id) != len(asset_ids):
         raise LightError("MOTION_ASSEMBLY_ASSET", "找不到当前会话的完整分段视频。", 404)
     return [
-        asset.watermark["original_key"] if watermark.is_watermarked(asset) else asset.oss_key
+        (asset.watermark["original_key"], None) if watermark.is_watermarked(asset) else (asset.oss_key, asset.size)
         for asset in (by_id[asset_id] for asset_id in asset_ids)
     ]
 
@@ -227,7 +305,7 @@ async def _published(db, ctx: ToolContext, asset_id: str, manifest: str, private
 
 async def _publish(oss, key: str, path: Path, max_bytes: int) -> int:
     if not 0 < path.stat().st_size <= max_bytes:
-        raise _bad_media()
+        raise _media_unavailable()
     existing = await oss.head(key)
     if existing is None:
         await oss.put_object_file(key, path, content_type="video/mp4", forbid_overwrite=True, internal=True)
@@ -267,8 +345,8 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
             with TemporaryDirectory(prefix="motion-assembly-") as directory:
                 folder = Path(directory)
                 inputs = [folder / f"segment-{i}.mp4" for i in range(len(asset_ids))]
-                for source, path in zip(source_keys, inputs, strict=True):
-                    await _download(oss, source, path, max_bytes)
+                for (source, size), path in zip(source_keys, inputs, strict=True):
+                    await _download(oss, source, path, max_bytes, expected_size=size)
                 final, preview = folder / "motion.mp4", folder / "preview.mp4"
                 facts = await _join(inputs, final, ratio)
                 # Work on the joined result first if a delivery-time sound replacement is added.
@@ -301,5 +379,5 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                 return ready
     except TimeoutError as exc:
         raise LightError("MOTION_ASSEMBLY_TIMEOUT", "拼接视频超时，可以重试。", 504) from exc
-    except (FileNotFoundError, OssError, OssNotConfigured) as exc:
-        raise LightError("MOTION_ASSEMBLY_STORAGE", "未能读取分段或保存成片，可以重试。", 503) from exc
+    except (OSError, OssError, OssNotConfigured) as exc:
+        raise _storage_unavailable() from exc

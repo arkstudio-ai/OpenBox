@@ -868,11 +868,14 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     final path = file.path;
     final mime = formats[file.extension?.toLowerCase()];
     if (path == null || mime == null) return;
-    if (file.size > 15 * 1024 * 1024) {
+    final recording = XFile(path, name: file.name, mimeType: mime);
+    final length = await recording.length();
+    if (!mounted) return;
+    if (length > 15 * 1024 * 1024) {
       ref.read(toastProvider.notifier).error(_text('motionVoiceSize'));
       return;
     }
-    await _upload([XFile(path, name: file.name, mimeType: mime)]);
+    await _upload([recording]);
   });
 
   Future<void> _upload(List<XFile> files) async {

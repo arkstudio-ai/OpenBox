@@ -1,4 +1,5 @@
 """Exercise the merchant confirmation, provider fan-out, retry and final card."""
+import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -105,9 +106,17 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     await _answer(motion, offer)
 
     command = video.VideoGenerateArgs(action="submit_motion")
-    first = await video.execute_generate(command, motion.ctx)
+    async with get_db_session() as db:
+        concurrent = db.bind.dialect.name == "postgresql"
+    if concurrent:
+        first, repeated = await asyncio.gather(
+            video.execute_generate(command, motion.ctx), video.execute_generate(command, motion.ctx),
+        )
+    else:
+        first = await video.execute_generate(command, motion.ctx)
+        repeated = await video.execute_generate(command, motion.ctx)
     assert first.metadata.get("job_id"), first.output
-    assert (await video.execute_generate(command, motion.ctx)).metadata["job_id"] == first.metadata["job_id"]
+    assert repeated.metadata["job_id"] == first.metadata["job_id"]
     assert motion.provider.await_count == 2
     children = await _children(motion)
     assert len(children) == 2
@@ -220,3 +229,29 @@ async def test_only_pending_segments_can_use_current_approval(motion, monkeypatc
     [job] = await _children(motion)
     assert job.idempotency_key.endswith(":motion:2:1")
     assert motion.provider.await_count == 1
+
+
+async def test_cancelled_parent_will_not_submit_its_saved_approval_again(motion, monkeypatch):
+    await _extend(motion)
+    offer = await _offer({
+        "continuity": "Baker, green apron, street.",
+        "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
+        "segments": [
+            {"shot": 1, "prompt": "Baker stops.", "mapping": {"speech": "baker", "ending": "door"}, "no_speech": True},
+            {"shot": 2, "prompt": "Baker waves.", "mapping": {"speech": "baker"}, "no_speech": True},
+        ],
+    }, motion, monkeypatch)
+    await _answer(motion, offer)
+    submit = video.VideoGenerateArgs(action="submit_motion")
+    submitted = await video.execute_generate(submit, motion.ctx)
+    parent_id = submitted.metadata["job_id"]
+    cancel = AsyncMock()
+    monkeypatch.setattr(video, "_provider_cancel", cancel)
+    result = await video.execute_generate(video.VideoGenerateArgs(action="cancel", job_id=parent_id), motion.ctx)
+    assert result.metadata["status"] == "cancelled"
+    assert (await video.execute_generate(submit, motion.ctx)).metadata["status"] == "cancelled"
+    waiting = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=parent_id), motion.ctx)
+    assert waiting.metadata["status"] == "cancelled"
+    children = await _children(motion)
+    assert len(children) == motion.provider.await_count == cancel.await_count == 2
+    assert all(job.status == "cancelled" for job in children)

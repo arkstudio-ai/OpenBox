@@ -673,10 +673,11 @@ async def test_an_install_finishing_during_a_clone_does_not_alias_the_clone(serv
         ("bar", False), ("foo", False)]
 
 
-@pytest.mark.parametrize("route", ["upload", "url"])
+@pytest.mark.parametrize("route", ["content", "upload", "url"])
 @pytest.mark.asyncio
 async def test_an_install_under_an_alias_name_gets_its_own_directory(server, tmp_path, monkeypatch, route):
-    """An upload or clone failed on the link (review 9, E1)."""
+    """Pasted content went through the alias into the other pack under the alias's lock (review 9, E2);
+    an upload or clone failed on the link (E1)."""
     from fastapi import UploadFile
 
     skills = server["_test_skills_dir"]
@@ -689,7 +690,9 @@ async def test_an_install_under_an_alias_name_gets_its_own_directory(server, tmp
     assert own.is_symlink() and own.resolve() == inner.resolve()
 
     pasted = "---\nname: ui-pack\ndescription: pasted\n---\npasted body\n"
-    if route == "upload":
+    if route == "content":
+        installed = await server["install_skill"](server["InstallSkillRequest"](content=pasted))
+    elif route == "upload":
         installed = await server["upload_skill_archive"](
             file=UploadFile(io.BytesIO(_zip({"ui-pack/SKILL.md": pasted})), filename="ui-pack.zip"),
             name="ui-pack")

@@ -2817,6 +2817,7 @@ async def install_skill(req: InstallSkillRequest):
             # the same skill work as a zip and fail from git.
             install_log = await _run_skill_install_script(target)
         else:
+            _unlink_alias(target)
             target.mkdir(parents=True, exist_ok=True)
             (target / "SKILL.md").write_text(req.content, encoding="utf-8")
 

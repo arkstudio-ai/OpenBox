@@ -178,7 +178,7 @@ describe("Workshop review and existing results", () => {
 
   it("uses one shared continuity description and scopes sample mappings to their segments", () => {
     const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
-    const long = {
+    const long: Draft = {
       ...draft,
       duration_sec: 30,
       whiteboxes: [draft.whitebox ?? null, draft.whitebox ?? null],

@@ -530,9 +530,9 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
         data = {**row.data, **changes}
-        if "source_asset_id" in changes and not data.get("source_asset_id") and "use_original_soundtrack" not in changes:
-            if data.get("use_original_soundtrack"):
-                data["use_original_soundtrack"] = False
+        if ("source_asset_id" in changes and not data.get("source_asset_id") and data.get("use_original_soundtrack")
+                and "use_original_soundtrack" not in changes):
+            data["use_original_soundtrack"] = False
         if data["duration_sec"] not in TEMPLATE_DURATIONS and data["duration_sec"] != row.data.get("duration_sec"):
             raise _error("新模板时长请选择 15、30、45 或 60 秒。", 422)
         count = segment_count(data)

@@ -1,0 +1,163 @@
+"""Exercise the merchant confirmation, provider fan-out, retry and final card."""
+from datetime import datetime, timezone
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import select
+
+from db.base import get_db_session
+from db.models.file_asset import FileAsset
+from db.models.media_template import MediaTemplateEdition
+from db.models.part import Part
+from db.models.session import Session
+from db.models.video_job import VideoJob
+from light import motion_adaptation, motion_assembly, motion_batch, motion_render
+from light.media_motion_spec import MotionSpec
+from light.motion_soundtrack import SILENT_PERFORMANCE, Soundtrack
+from question.question import QuestionSuspended
+from session.session import create_assistant_message, create_user_message
+from tests.unit.test_motion_render import motion  # noqa: F401
+from tool import motion_adapt, video_production as video
+
+
+async def _extend(motion, soundtrack=False):
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
+        raw = edition.motion_spec
+        second_key = "media-templates/motion/test/second-box.mp4"
+        motion.objects.objects[second_key] = {"size": 500}
+        prompt = raw["samples"][0]["prompt"]
+        mapping = raw["samples"][0]["mapping"]
+        sample = {**raw["samples"][0], "continuity": "Same person, apron and street.",
+                  "segments": [{"prompt": prompt, "mapping": mapping},
+                               {"prompt": prompt, "mapping": {"speech": mapping["speech"]}}]}
+        if soundtrack:
+            raw = {**raw, "use_original_soundtrack": True, "source": {**raw["source"], "soundtrack_start_sec": 3}}
+        spec = MotionSpec.model_validate({
+            **raw, "segments": [raw["segments"][0], {**raw["segments"][0], "whitebox_key": second_key}],
+            "skeleton": [raw["skeleton"][0], {**raw["skeleton"][1], "segment": 1}], "samples": [sample],
+        })
+        edition.motion_spec, edition.video_spec = spec.model_dump(mode="json"), spec.video_spec()
+        storefront = {**motion.pinned, "motion_spec": spec.public_spec(), "video_spec": spec.video_spec()}
+        row = await db.get(Session, motion.ctx.session_id)
+        row.light_production = {**motion.form, "media_template": storefront,
+                                "run": {**motion.form["run"], "id": "batch-run"},
+                                "motion_adaptation": {"revision": motion.form["revision"],
+                                                      "edition_id": edition.id, "idea": "主题", "idea_id": "idea-id"}}
+    return storefront
+
+
+async def _offer(args, motion, monkeypatch):
+    ask = AsyncMock(side_effect=QuestionSuspended("confirmation"))
+    monkeypatch.setattr(motion_adapt, "ask_card", ask)
+    monkeypatch.setattr("core.ui_language.ui_language_for", AsyncMock(return_value="zh-CN"))
+    with pytest.raises(QuestionSuspended):
+        await motion_adapt.execute(motion_adapt.Args(action="confirm", **args), motion.ctx)
+    return ask.await_args.kwargs
+
+
+async def _answer(motion, offer):
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id, with_for_update=True)
+        answer = await motion_adapt._answer(db, row, SimpleNamespace(), offer["payload"], {"id": "generate"})
+        assert answer["title"] == "已确认改编"
+
+
+async def _children(motion):
+    async with get_db_session() as db:
+        return (await db.scalars(select(VideoJob).where(
+            VideoJob.session_id == motion.ctx.session_id, VideoJob.kind == "segment",
+        ).order_by(VideoJob.idempotency_key))).all()
+
+
+async def _settle(job, state):
+    async with get_db_session() as db:
+        row = await db.get(VideoJob, job.id)
+        row.status, row.completed_at = state, datetime.now(timezone.utc)
+        row.result_data = {"completion_delivery_pending": True,
+                           **({"motion_failure": "parameters"} if state == "failed" else {})}
+        asset = await db.get(FileAsset, job.output_asset_id)
+        asset.status, asset.size = ("ready", 500) if state == "completed" else ("failed", 0)
+
+
+@pytest.mark.parametrize("soundtrack", [False, True])
+async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, monkeypatch, soundtrack):
+    pin = await _extend(motion, soundtrack)
+    draft = {
+        "continuity": "Same baker wearing a green apron in the same street.",
+        "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
+        "segments": [
+            {"shot": 1, "prompt": "The baker runs around a corner.", "mapping": {"speech": "baker", "ending": "corner"},
+             "no_speech": True},
+            {"shot": 2, "prompt": "The baker turns toward the camera.", "mapping": {"speech": "baker"}, "no_speech": True},
+        ],
+    }
+    offer = await _offer(draft, motion, monkeypatch)
+    quote = await motion_render.quote(motion.ctx.session_id, pin, "768p", 2)
+    total = quote.credits * 2
+    assert total == Decimal(offer["payload"]["credits"]) > 0
+    assert motion_adapt._display_credits(str(total)) in offer["question"]
+    assert motion.provider.await_count == 0
+    await _answer(motion, offer)
+
+    command = video.VideoGenerateArgs(action="submit_motion")
+    first = await video.execute_generate(command, motion.ctx)
+    assert first.metadata.get("job_id"), first.output
+    assert (await video.execute_generate(command, motion.ctx)).metadata["job_id"] == first.metadata["job_id"]
+    assert motion.provider.await_count == 2
+    children = await _children(motion)
+    assert len(children) == 2
+    assert sum(Decimal(job.request_data["billing_quote"]["credits"]) for job in children) == total
+    assert all(job.request_data["billing_quote"]["snapshot"]["inputs"]["video_seconds"] == 15 for job in children)
+    request_prompts = [call.args[2]["content"][0]["text"] for call in motion.provider.await_args_list]
+    assert all(draft["continuity"] in prompt for prompt in request_prompts)
+    assert all((SILENT_PERFORMANCE in prompt) is soundtrack for prompt in request_prompts)
+    assert all("motion_soundtrack" not in child.request_data for child in children)
+    assert all(motion.original not in prompt and motion.conversion not in prompt for prompt in request_prompts)
+
+    await _settle(children[0], "completed")
+    assert await motion_batch.recovery_child(children[0]) is None
+    await _settle(children[1], "failed")
+    wake = await motion_batch.recovery_child(children[0])
+    assert wake.id == children[1].id
+    await_command = video.VideoGenerateArgs(action="await_ready", job_id=first.metadata["job_id"])
+    failed = await video.execute_generate(await_command, motion.ctx)
+    assert failed.metadata["segments"][0]["shot"] == 2
+    assert "服务拒绝" in failed.output
+    same = await motion_adapt.execute(motion_adapt.Args(action="confirm", segments=[draft["segments"][1]]), motion.ctx)
+    assert "先根据退回原因调整第 2 段" in same.output
+    ready = await _offer({"segments": [{**draft["segments"][1], "prompt": "The baker steadies the tray."}]}, motion, monkeypatch)
+    assert Decimal(ready["payload"]["credits"]) == quote.credits
+    await _answer(motion, ready)
+    assert (await video.execute_generate(command, motion.ctx)).metadata["job_id"] == first.metadata["job_id"]
+    assert motion.provider.await_count == 3
+    old_first, old_second, retry = await _children(motion)
+    assert (old_first.id, old_second.id) == (children[0].id, children[1].id)
+    assert retry.idempotency_key.endswith(":motion:2:2")
+    await _settle(retry, "completed")
+
+    now = datetime.now(timezone.utc)
+    asset = FileAsset(id=f"batch-final-{motion.ctx.session_id}", user_id=motion.ctx.user_id, workspace_id=motion.ctx.workspace_id,
+                      session_id=motion.ctx.session_id, name="assembled.mp4", mime="video/mp4", oss_key="test/assembled.mp4",
+                      size=500, status="ready", created_at=now)
+    async with get_db_session() as db:
+        db.add(asset)
+    assemble = AsyncMock(return_value=asset)
+    monkeypatch.setattr(motion_assembly, "assemble", assemble)
+    human = await create_user_message(session_id=motion.ctx.session_id, text="生成", user_id=motion.ctx.user_id)
+    assistant = await create_assistant_message(motion.ctx.session_id, human.id, model_id=None, agent="build",
+                                               user_id=motion.ctx.user_id)
+    motion.ctx.message_id = assistant.id
+    result = await video.execute_generate(await_command, motion.ctx)
+    assert result.metadata["delivered_as"] == "final"
+    assert assemble.await_args.args[1] == [old_first.output_asset_id, retry.output_asset_id]
+    assert assemble.await_args.kwargs["duration"] == 30
+    assert assemble.await_args.kwargs.get("soundtrack") == (Soundtrack(motion.original, 3) if soundtrack else None)
+    assert (await video.execute_generate(await_command, motion.ctx)).metadata["asset_id"] == asset.id
+    assemble.assert_awaited_once()
+    async with get_db_session() as db:
+        all_parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))
+        [card] = [part.data for part in all_parts if part.data.get("asset_id")]
+        assert card["asset_id"] == asset.id and card["relation"]["role"] == "final"

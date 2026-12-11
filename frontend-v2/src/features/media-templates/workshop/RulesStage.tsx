@@ -401,7 +401,10 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
   const t = useWorkshopText()
   const reservedKeys = [
     ...(draft.rules?.skeleton.map(({ key }) => key) ?? []),
-    ...draft.sample_plans.flatMap(({ mapping }) => Object.keys(mapping)),
+    ...draft.sample_plans.flatMap(({ mapping, segments }) => [
+      ...Object.keys(mapping),
+      ...(segments?.flatMap((part) => Object.keys(part.mapping)) ?? []),
+    ]),
   ]
   const count = segmentCount(draft.duration_sec)
   const multi = count > 1

@@ -41,6 +41,13 @@ def sealed_source(spec: dict) -> Soundtrack:
     return Soundtrack(key, start)
 
 
+async def edition_source(db, edition_id: str) -> Soundtrack:
+    from db.models.media_template import MediaTemplateEdition
+
+    row = await db.get(MediaTemplateEdition, edition_id)
+    return sealed_source((row.motion_spec or {}) if row else {})
+
+
 async def for_job(job, ctx) -> Soundtrack | None:
     """Recover source identity from the admitted request on every finalization attempt."""
     data = (job.request_data or {}).get("motion_soundtrack")
@@ -48,11 +55,9 @@ async def for_job(job, ctx) -> Soundtrack | None:
         return None
     if edition := data.get("edition_id"):
         from db.base import get_db_session
-        from db.models.media_template import MediaTemplateEdition
 
         async with get_db_session() as db:
-            row = await db.get(MediaTemplateEdition, edition)
-            return sealed_source((row.motion_spec or {}) if row else {})
+            return await edition_source(db, edition)
     from light.motion_workshop_media import _asset, _scope
 
     await _scope(ctx)

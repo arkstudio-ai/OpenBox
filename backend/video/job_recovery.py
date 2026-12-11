@@ -339,6 +339,10 @@ MOTION_RESUME_PROMPT = (
     '系统提示：动作模板成片 {job_id} 已完成。调用 video_generate(action="status", job_id="{job_id}")，'
     '取回成片并自动挂到对话里，然后简短交付。'
 )
+MOTION_BATCH_RESUME_PROMPT = (
+    '系统提示：已确认的动作模板片段有了结果。调用 video_generate(action="await_ready", job_id="{job_id}")，'
+    '服务端会交付完成的整条视频，或返回具体失败的片段。请按结果简短告知用户。'
+)
 MOTION_FAILED_PROMPT = (
     '系统提示：动作模板任务 {job_id} 失败。用 video_generate(action="status", job_id="{job_id}") 取回并告知失败原因。'
     '请保留旧回执。若受理状态不明，先核对旧任务。若已明确失败，新的付费生成须先换立意并重新确认改编。'
@@ -387,7 +391,13 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
     try:
         from agent.inbox import accept_inbox_item, wake_inbox_session
         from video.compose_recovery import _session_busy
+        from light import motion_batch
 
+        if motion_batch.is_child(job):
+            job = await motion_batch.recovery_child(job)
+            if job is None:
+                return False
+            prompt = MOTION_BATCH_RESUME_PROMPT
         if video_ready.managed(job) and await _session_busy(session_id):
             # An active agent consumes this receipt in await_ready. The durable
             # pending flag is swept again if that turn exits before delivery.

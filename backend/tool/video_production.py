@@ -755,15 +755,10 @@ async def _create_pending_job(
             form = getattr(session, "light_production", None) or {}
             scoped_motion = motion_render.guided_motion(ctx, form) or motion_render.reserved_key(form, idempotency_key)
             if motion_hash or scoped_motion:
-                state = motion_render.state(form)
-                run = form.get("run") or {}
-                if (not motion_hash or not motion_render.current_pin(form) or not state.get("approved_request")
-                        or session is None or session.is_deleted or session.user_id != ctx.user_id
+                credits = (request_data.get("billing_quote") or {}).get("credits")
+                if (not motion_hash or session is None or session.is_deleted or session.user_id != ctx.user_id
                         or session.workspace_id != ctx.workspace_id or session.light_entry != "video"
-                        or idempotency_key != run["job_prefix"] + motion_render.SUFFIX
-                        or content_hash(state["approved_request"]) != motion_hash
-                        or not motion_render.prices_equal(state.get("approved_credits"),
-                                                          (request_data.get("billing_quote") or {}).get("credits"))):
+                        or not motion_render.approval_matches(form, idempotency_key, motion_hash, credits)):
                     raise _RequestError("动作模板或确认内容已更改，请在当前会话确认后再提交。")
         project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
         watermark = None
@@ -1069,8 +1064,8 @@ async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = N
 async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = None) -> bool:
     """``claimed_as``: the placeholder a direct delivery put in ``attached_message_id`` before it wrote its
     messages (video/job_recovery.py), so two sweeps never post the same video twice."""
-    from light import remake_case, wan_story
-    if remake_case.owns_job(job) and job.kind == "segment":
+    from light import motion_batch, remake_case, wan_story
+    if job.kind == "segment" and (motion_batch.is_child(job) or remake_case.owns_job(job)):
         return False
     if remake_case.owns_job(job) and any(f":{version}:" in job.idempotency_key for version in wan_story.VERSIONS) and ctx.message_id:
         from db.base import get_db_session
@@ -2735,7 +2730,7 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
         quote = None
         if pinned_motion := approved.get("motion_pin"):
             price = await _quote_motion(approved, roles, ctx)
-            duration = motion_render.segment(pinned_motion)["duration_sec"]
+            duration = motion_render.segment(pinned_motion, approved["shot"])["duration_sec"]
             quote = {"credits": str(price.credits), "model_id": price.model_id, "tier": price.tier,
                      "reference_seconds": duration, "output_seconds": duration}
     except Exception as exc:
@@ -2804,8 +2799,9 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
 
 
 async def _quote_motion(approved, roles, ctx):
+    options = {"number": approved["shot"]} if (approved.get("shot") or 1) > 1 else {}
     price = await motion_render.quote(ctx.session_id, approved["motion_pin"], approved["resolution"],
-                                     roles.count("reference_image"))
+                                     roles.count("reference_image"), **options)
     if price.credits is None:
         raise _RequestError("此动作模板的所选清晰度暂无积分报价，请换一个清晰度后重试。")
     if approval := approved.get("motion_approval"):
@@ -2819,7 +2815,8 @@ async def validate_motion(take: MotionTake, ctx: ToolContext) -> ToolResult:
     return await _execute_validate(take.model_copy(update={"action": "validate"}), ctx)
 
 
-async def _load_motion_take(ctx: ToolContext) -> MotionTake:
+async def _load_motion_take(ctx: ToolContext) -> MotionTake | ToolResult:
+    from light import motion_batch
     from tool.video_model_card import session_state, unattended
 
     await ctx.assert_run_current()
@@ -2831,6 +2828,8 @@ async def _load_motion_take(ctx: ToolContext) -> MotionTake:
             or session.light_entry != "video" or session.parent_id or unattended(session, ctx.session_id)
             or not motion_render.current_pin(form) or not state.get("approved_request")):
         raise motion_render.ApprovalRequired("请先确认当前动作模板的改编，再提交视频生成。")
+    if motion_batch.is_batch(motion_render.current_pin(form)):
+        return await motion_batch.submit(ctx, form)
     try:
         return MotionTake.model_validate({**state["approved_request"], "action": "submit",
                                           "idempotency_key": run["job_prefix"] + motion_render.SUFFIX})
@@ -3240,8 +3239,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                       "motion_use_approved_request", validation_failed=True)
         try:
             args = await _load_motion_take(ctx)
+        except motion_render.QuoteChanged as exc:
+            return ToolResult.failure("动作模板报价已变更", str(exc), "motion_quote_changed", validation_failed=True)
         except motion_render.ApprovalRequired as exc:
             return ToolResult.failure("动作模板尚未确认", str(exc), "motion_approval_required", validation_failed=True)
+        if isinstance(args, ToolResult):
+            return args
     template = getattr(ctx, "fixed_video_template", None)
     if (args.template_slot or args.template_retry) and (not template or args.action not in {"submit", "validate"}):
         return ToolResult.failure("Template slot unavailable", "Open the current fixed-template render.", "invalid_template_slot")
@@ -3297,6 +3300,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     if args.action == "status" and not args.job_id:
         return await _execute_list(ctx)
     if args.action == "await_ready":
+        from light import motion_batch
+
+        if (parent := await motion_batch.parent_for_wait(ctx, args)) is not None:
+            return await motion_batch.await_result(ctx, parent)
         previous = []
         confirmed_slots = {}
         if template:
@@ -3472,7 +3479,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             soundtrack = None
             if workshop_take and args.soundtrack:
                 soundtrack = args.soundtrack.model_dump(mode="json")
-            elif pinned_motion and pinned_motion["motion_spec"].get("use_original_soundtrack"):
+            elif (pinned_motion and len(pinned_motion["motion_spec"]["segments"]) == 1
+                  and pinned_motion["motion_spec"].get("use_original_soundtrack")):
                 soundtrack = {"edition_id": pinned_motion["id"]}
             request_data = {
                 "submit_run_id": getattr(ctx, "run_id", ""),
@@ -3494,6 +3502,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 "watermark": watermark,
                 **h3_options,
                 **({"motion_approval_hash": motion_hash, "motion_dialogue_check": True} if motion_hash else {}),
+                **({"motion_batch": args.idempotency_key.rsplit(":", 3)[0]} if pinned_motion and
+                   len(pinned_motion["motion_spec"]["segments"]) > 1 else {}),
                 **({"motion_workshop": True} if workshop_take else {}),
                 **({"motion_soundtrack": soundtrack} if soundtrack else {}),
             }

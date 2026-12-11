@@ -143,6 +143,20 @@ describe("WorkspaceDetailPage", () => {
     expect(container.querySelectorAll("button")).toHaveLength(0)
   })
 
+  it("labels a bad clip's returned credits in the ledger and usage", async () => {
+    const fixture = detail()
+    answer(detail({
+      ledger: [{ ...fixture.ledger[0], kind: "usage_reversal", amount: "10" }],
+      usage: {
+        ...fixture.usage,
+        items: [{ meter: "video", status: "reversed", events: 1, total_tokens: 0, credits: "0" }],
+      },
+    }))
+    mount()
+    await screen.findByText("坏片积分退回")
+    expect(screen.getByText(/积分已退回/)).toBeDefined()
+  })
+
   it("marks the live term and the queued renewal", async () => {
     answer(detail())
     mount()

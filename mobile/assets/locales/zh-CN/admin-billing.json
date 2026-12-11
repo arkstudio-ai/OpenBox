@@ -54,6 +54,7 @@
   },
   "usageStatus": {
     "charged": "已扣积分",
+    "reversed": "积分已退回",
     "shadow": "已统计",
     "historical": "历史估算",
     "unpriced": "待定价",
@@ -202,6 +203,7 @@
     "allowance": "套餐积分",
     "topup": "支付充值",
     "usage": "使用扣费",
+    "usage_reversal": "坏片积分退回",
     "grant": "积分发放",
     "signup_gift": "新人首条视频"
   },

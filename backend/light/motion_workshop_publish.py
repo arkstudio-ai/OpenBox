@@ -33,8 +33,8 @@ async def withdraw_pending(db, row) -> None:
 
 
 async def submit(db, row, data) -> str:
-    whitebox = data.get("whitebox") or {}
-    if not whitebox.get("approved") or not workshop._physical_ok(whitebox):
+    whiteboxes = workshop.whiteboxes(data)
+    if not all(record and record.get("approved") and workshop._physical_ok(record) for record in whiteboxes):
         raise workshop._error("请先通过白模过检。")
     plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
     for plan in plans:
@@ -59,12 +59,13 @@ async def submit(db, row, data) -> str:
         raise workshop._error("请选择有效的视频类型和适用行业。", 422)
     data = {**data, "rules": {**data["rules"], "scope": filed[0] if len(filed) == 1 else "general"}}
 
-    src_id, whitebox_id = data.get("source_asset_id"), whitebox["asset_id"]
+    src_id = data.get("source_asset_id")
+    whitebox_ids = [record["asset_id"] for record in whiteboxes]
     sample_ids = {plan.id: samples[plan.id]["asset_id"] for plan in plans}
-    if not src_id or len({src_id, whitebox_id, *sample_ids.values()}) != len(plans) + 2:
+    asset_ids = [src_id, *whitebox_ids, *sample_ids.values()]
+    if not src_id or len(set(asset_ids)) != len(asset_ids):
         raise workshop._error("原片、白模和各条样片必须是不同的素材。")
-    owned = await workshop._assets(db, row, {key: "video" for key in (src_id, whitebox_id, *sample_ids.values())},
-                                   lock=True)
+    owned = await workshop._assets(db, row, {key: "video" for key in asset_ids}, lock=True)
     family_id = f"mf_{row.id}"
     family = await db.get(MediaTemplate, family_id, with_for_update=True)
     if family is None:
@@ -84,7 +85,9 @@ async def submit(db, row, data) -> str:
     prefix = f"{MOTION_OSS_PREFIX}{edition_id}"
     source = {"original_key": f"{prefix}/source/{src_id}", "whitebox_prompt": data["whitebox_prompt"],
               "whitebox_model": "wan3.0-video"}
-    keys = {"whitebox": f"{prefix}/whitebox/{whitebox_id}.mp4", "source": source,
+    if len(whitebox_ids) > 1:
+        source["segment_starts"] = workshop.segment_starts(data)
+    keys = {"whiteboxes": [f"{prefix}/whitebox/{asset_id}.mp4" for asset_id in whitebox_ids], "source": source,
             "samples": {plan_id: f"{prefix}/samples/{asset_id}.mp4" for plan_id, asset_id in sample_ids.items()}}
     # Validate the final public/private projection before writing any OSS bytes.
     spec = workshop.specification(data, plans, keys=keys)
@@ -93,12 +96,13 @@ async def submit(db, row, data) -> str:
         sample.workshop_image_sources = record.get("image_sources", {})
         if override := record.get("dialogue_override"):
             sample.workshop_review = WorkshopSampleReview(
-                sample_id=plan.id, idea=plan.idea, expected_dialogue=" ".join(line.text for line in plan.spoken_lines),
+                sample_id=plan.id, idea=plan.idea, expected_dialogue=plan.expected_dialogue(),
                 transcript=record["transcript"], dialogue_override=override,
             )
     oss = get_oss()
     await _copy(oss, owned[src_id], source["original_key"])
-    await _copy(oss, owned[whitebox_id], keys["whitebox"])
+    for asset_id, key in zip(whitebox_ids, keys["whiteboxes"], strict=True):
+        await _copy(oss, owned[asset_id], key)
     for plan_id, asset_id in sample_ids.items():
         await _copy(oss, owned[asset_id], keys["samples"][plan_id])
 

@@ -95,6 +95,136 @@ afterEach(() => {
 })
 
 describe("Workshop review and existing results", () => {
+  it("keeps 15-second segments and saves an adjusted cut for a 30-second template", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const run = vi.fn()
+    const clean = { ...draft, whitebox: null, rules: null, samples: [] }
+    mount(
+      <SourceStage
+        draft={clean}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={run}
+        upload={vi.fn()}
+        part="source"
+      />,
+    )
+    const lengths = screen.getByRole("combobox", { name: "Clip duration (sec)" })
+    expect(
+      within(lengths)
+        .getAllByRole("option")
+        .map((choice) => choice.textContent),
+    ).toEqual(["15", "30", "45", "60"])
+    fireEvent.change(lengths, { target: { value: "30" } })
+    expect(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" })).toHaveValue(15)
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" }), {
+      target: { value: "18.25" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: /save source/i }))
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ duration_sec: 30, segment_starts: [0, 18.25] }),
+    )
+  })
+
+  it("opens rules only after all references are approved and saves per-segment details", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const long = {
+      ...draft,
+      duration_sec: 30,
+      whiteboxes: [draft.whitebox ?? null, null],
+      rules: null,
+      samples: [],
+      sample_plans: [],
+    }
+    const props = { busy: false, commit: vi.fn(), current: true, save, run: vi.fn() }
+    const view = mount(<RulesStage draft={long} {...props} />)
+    expect(screen.getByRole("button", { name: "Save rules" })).toBeDisabled()
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <RulesStage
+            draft={{ ...long, whiteboxes: [draft.whitebox ?? null, draft.whitebox ?? null] }}
+            {...props}
+          />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    fireEvent.change(screen.getByRole("textbox", { name: "Core story structure" }), {
+      target: { value: "Run and stop" },
+    })
+    fireEvent.change(screen.getByRole("textbox", { name: /^Detail$/ }), {
+      target: { value: "Stop suddenly" },
+    })
+    fireEvent.change(screen.getByRole("combobox", { name: "Applies to" }), { target: { value: "2" } })
+    const first = within(screen.getByRole("group", { name: "Segment 1" }))
+    const second = within(screen.getByRole("group", { name: "Segment 2" }))
+    fireEvent.change(first.getByRole("textbox", { name: "Action and camera movement" }), {
+      target: { value: "Run" },
+    })
+    fireEvent.change(second.getByRole("textbox", { name: "Action and camera movement" }), {
+      target: { value: "Stop" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }))
+    expect(save.mock.lastCall?.[0].rules).toMatchObject({
+      segments: [
+        { action: "Run", speech: [] },
+        { action: "Stop", speech: [] },
+      ],
+      skeleton: [{ key: "k1", fact: "Stop suddenly", segment: 2 }],
+    })
+  })
+
+  it("uses one shared continuity description and scopes sample mappings to their segments", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const long = {
+      ...draft,
+      duration_sec: 30,
+      whiteboxes: [draft.whitebox ?? null, draft.whitebox ?? null],
+      rules: { ...draft.rules!, skeleton: [{ ...draft.rules!.skeleton[0], segment: 2 }] },
+      sample_plans: [
+        {
+          ...plans[1],
+          continuity: "Same jacket, same courtyard",
+          segments: [
+            { prompt: "Enter", mapping: {}, spoken_lines: [], no_speech: true },
+            { prompt: "Exit", mapping: { walk: "Leave" }, spoken_lines: [], no_speech: true },
+          ],
+          no_speech: false,
+        },
+      ],
+      samples: [],
+    }
+    mount(
+      <SamplesStage
+        draft={long}
+        busy={false}
+        commit={vi.fn()}
+        save={save}
+        run={vi.fn()}
+        current
+        upload={vi.fn()}
+        select={vi.fn()}
+      />,
+    )
+    const first = within(screen.getByRole("group", { name: "Segment 1" }))
+    const second = within(screen.getByRole("group", { name: "Segment 2" }))
+    expect(first.queryByRole("textbox", { name: "Keep walking" })).toBeNull()
+    expect(second.getByRole("textbox", { name: "Keep walking" })).toHaveValue("Leave")
+    fireEvent.change(first.getByRole("textbox", { name: "H3 sample prompt" }), {
+      target: { value: "Open the gate" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save sample plans" }))
+    expect(save.mock.lastCall?.[0].sample_plans?.[0]).toMatchObject({
+      continuity: "Same jacket, same courtyard",
+      segments: [
+        { prompt: "Open the gate", mapping: {} },
+        { prompt: "Exit", mapping: { walk: "Leave" } },
+      ],
+    })
+  })
+
   it("adds two details with distinct hidden keys and shows the same details after reloading", () => {
     const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
     const newDraft = { ...draft, rules: null, sample_plans: [], samples: [] }

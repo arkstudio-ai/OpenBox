@@ -16,6 +16,7 @@ import {
   useWorkshopList,
   useWorkshopScope,
   workshopPath,
+  whiteboxesReady,
   type Action,
   type Draft,
   type DraftPatch,
@@ -216,7 +217,7 @@ function initialStep(draft: Draft): Step {
     )
   if (draft.status !== "draft" || ready) return "submit"
   if (draft.active?.sample_id || draft.rules) return "samples"
-  if (draft.whitebox?.approved) return "rules"
+  if (whiteboxesReady(draft)) return "rules"
   return draft.whitebox ? "whitebox" : "source"
 }
 
@@ -392,6 +393,17 @@ function RunningJob({ draft, edits }: { draft: Draft; edits: ReturnType<typeof u
           ))}
         </ul>
       )}
+      {!!draft.active.parts?.length && (
+        <ul aria-label={t("segments.progress")} className="grid w-full gap-2 text-sm">
+          {draft.active.parts.map((part) => (
+            <li className="text-n700 flex flex-wrap gap-2" key={part.segment}>
+              <span className="font-medium">{t("segments.number", { number: part.segment })}</span>
+              <span>{t(`job.${part.status}`)}</span>
+              {part.error && <span className="text-dangerink break-words">{message(part.error)}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       {(draft.active.status === "outcome_unknown" || (preparingImages && draft.active.can_abandon)) && (
         <AbandonRequest
           key={draft.active.request_id}
@@ -528,6 +540,7 @@ function DraftStages({
                     draft.whitebox_prompt,
                     draft.start_sec,
                     draft.duration_sec,
+                    draft.segment_starts,
                     draft.aspect_ratio,
                   ])}
                   {...stage(position < 2)}
@@ -535,11 +548,14 @@ function DraftStages({
                 />
               </div>
               <div hidden={currentStep !== "rules"}>
-                <RulesStage key={JSON.stringify(draft.rules)} {...stage(currentStep === "rules")} />
+                <RulesStage
+                  key={JSON.stringify([draft.duration_sec, draft.rules])}
+                  {...stage(currentStep === "rules")}
+                />
               </div>
               <div hidden={currentStep !== "samples"}>
                 <SamplesStage
-                  key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
+                  key={JSON.stringify([draft.duration_sec, draft.sample_plans, draft.rules?.skeleton])}
                   {...stage(currentStep === "samples")}
                   upload={uploadCurrent}
                   selected={sampleId}

@@ -148,12 +148,12 @@ async def _job(ctx: ToolContext, job_id: str, *, kind: str = "segment") -> Video
     return job
 
 
-async def _require_no_unresolved_take(ctx: ToolContext, request_key: str) -> None:
+async def _require_no_unresolved_take(ctx: ToolContext, request_key: str, peers=()) -> None:
     async with get_db_session() as db:
         unresolved = await db.scalar(select(VideoJob.id).where(
             VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id, VideoJob.kind == "segment",
             VideoJob.idempotency_key.startswith(f"{KEY_PREFIX}{ctx.session_id}:", autoescape=True),
-            VideoJob.idempotency_key != request_key,
+            ~VideoJob.idempotency_key.in_([request_key, *peers]),
             or_(and_(VideoJob.status == "submitting", VideoJob.provider_task_id.is_(None)),
                 type_coerce(VideoJob.result_data, JSON)["submit_error"]["submission_outcome"].as_string() == "ambiguous"),
         ).limit(1))
@@ -265,6 +265,12 @@ def _check_cut(facts: dict, duration_sec: int, ratio: str, start_sec: float) -> 
         raise LightError("MOTION_WORKSHOP_TRIM", "请把裁剪区间放在原片时长内。", 422)
     if ratio not in RATIOS or facts["aspect_ratio"] != ratio:
         raise LightError("MOTION_WORKSHOP_ASPECT", "请选择与原片一致且模型支持的画幅。", 422)
+
+
+async def validate_source_segments(ctx: ToolContext, asset_id: str, starts: list[float], ratio: str) -> None:
+    facts = await source_info(ctx, asset_id)
+    for start in starts:
+        _check_cut(facts, 15, ratio, start)
 
 
 async def _prepare(ctx: ToolContext, source: FileAsset, duration_sec: int, ratio: str, start_sec: float) -> str:
@@ -386,14 +392,14 @@ async def start_whitebox(ctx: ToolContext, source_asset_id: str, prompt: str, du
 
 async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
                           mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
-                          request_key: str, *, no_speech: bool, resolution: str) -> str:
+                          request_key: str, *, no_speech: bool, resolution: str, segment: int = 1, peers=()) -> str:
     from core.config import get_config
     from tool.video_production import MotionTake
 
     await _scope(ctx)
     await _generated_whitebox(ctx, whitebox_asset_id)
-    await _require_no_unresolved_take(ctx, _key(ctx, "sample", request_key))
-    take = spec.segments[0]
+    await _require_no_unresolved_take(ctx, _key(ctx, "sample", request_key), [_key(ctx, "sample", key) for key in peers])
+    take = spec.segments[segment - 1]
     if len(image_inputs) > MAX_REFERENCE_IMAGES:
         raise LightError("MOTION_WORKSHOP_ASSET", f"一条样片最多带 {MAX_REFERENCE_IMAGES} 张参考图。", 422)
     image_ids = [image["asset_id"] for image in image_inputs.values() if image.get("asset_id")]
@@ -416,7 +422,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
         if not low <= take.duration_sec <= high:
             raise VideoRequestError("请选择秘塔 H3 支持的样片清晰度。")
         validated = MotionTake(model=METASO_MODEL, duration=take.duration_sec, ratio=take.aspect_ratio,
-                               resolution=resolution, prompt=prompt, shot=1, spoken_lines=spoken_lines,
+                               resolution=resolution, prompt=prompt, shot=segment, spoken_lines=spoken_lines,
                                motion_mapping=mapping, no_speech=no_speech, generate_audio=True)
         validate_parameters(validated, {"motion_spec": spec.public_spec()})
     except ValueError as exc:
@@ -432,14 +438,16 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
 
 async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
                        mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
-                       request_key: str, *, no_speech: bool = False, resolution: str = "768p") -> dict:
+                       request_key: str, *, no_speech: bool = False, resolution: str = "768p",
+                       segment: int = 1, peers=()) -> dict:
     from tool.video_production import VideoInputRef, WorkshopTake
 
+    options = {"segment": segment, "peers": peers} if len(spec.segments) > 1 else {}
     prompt = await validate_sample(ctx, whitebox_asset_id, spec, prompt, mapping, spoken_lines, image_inputs,
-                                   request_key, no_speech=no_speech, resolution=resolution)
+                                   request_key, no_speech=no_speech, resolution=resolution, **options)
     if not all(image.get("asset_id") for image in image_inputs.values() if image["source"] != "none"):
         raise LightError("MOTION_WORKSHOP_ASSET", "请等待样片参考图全部就绪。", 409)
-    take = spec.segments[0]
+    take = spec.segments[segment - 1]
     refs = [VideoInputRef(asset_id=whitebox_asset_id, role="reference_video")]
     refs.extend(VideoInputRef(asset_id=image["asset_id"], role="reference_image")
                 for image in image_inputs.values() if image.get("asset_id"))

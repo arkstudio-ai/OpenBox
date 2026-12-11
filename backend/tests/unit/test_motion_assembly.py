@@ -229,7 +229,7 @@ async def test_assembly_watermarks_the_merchant_final_once_and_keeps_the_clean_o
 
 
 @pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="Requires local FFmpeg and ffprobe")
-async def test_assembly_replaces_audio_once_across_15_second_seam_without_publishing_source(motion, tmp_path, monkeypatch):
+async def test_assembly_replaces_audio_once_across_15_second_seam_without_publishing_source(motion, tmp_path):
     from light.motion_soundtrack import Soundtrack
 
     ctx, oss, add = motion
@@ -239,20 +239,13 @@ async def test_assembly_replaces_audio_once_across_15_second_seam_without_publis
         "-f", "lavfi", "-i", "aevalsrc=sin(2*PI*(220*t+5*t*t)):s=48000:d=35",
         "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(original),
     )
-    signed = []
-
-    def signed_source(key, *, expires_sec, internal):
-        assert key == "private-source" and internal and expires_sec == 300
-        signed.append(key)
-        return str(original)
-
-    monkeypatch.setattr(oss, "presign_get", signed_source, raising=False)
+    oss.files["private-source"] = original.read_bytes()
     parts = [await add(await _clip(tmp_path / f"{color}.mp4", color, 24, 800)) for color in ("red", "lime")]
     options = dict(identity="soundtrack", duration=30, ratio="16:9", private=True)
     track = Soundtrack("private-source", 2.5)
     result = await assembly.assemble(ctx, parts, **options, soundtrack=track)
     replay = await assembly.assemble(ctx, parts, **options, soundtrack=track)
-    assert result.id == replay.id and signed == ["private-source"] and oss.writes == [result.oss_key]
+    assert result.id == replay.id and oss.reads.count("private-source") == 1 and oss.writes == [result.oss_key]
     assert "private-source" not in str(result.meta) and "private-source" not in result.oss_key
 
     with pytest.raises(LightError) as error:
@@ -300,3 +293,20 @@ async def test_assembly_soundtrack_failure_can_retry_the_same_segments_without_p
     result = await assembly.assemble(ctx, parts, **options)
     assert result.status == "ready" and oss.files[result.oss_key] == b"one|two|soundtrack"
     assert oss.writes == [result.oss_key] and encoder.await_count == 2
+
+
+async def test_permanent_soundtrack_failure_keeps_and_marks_the_assembled_native_track(motion, stub_join, monkeypatch):
+    from light.motion_soundtrack import Soundtrack, UnavailableSoundtrack
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+    mix = AsyncMock(side_effect=UnavailableSoundtrack("missing"))
+    monkeypatch.setattr(assembly, "apply_file", mix)
+    options = dict(identity="permanent-audio", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1))
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.status == "ready" and result.meta["soundtrack_fallback"] is True
+    assert oss.files[result.oss_key] == b"one|two"
+    replay = await assembly.assemble(ctx, parts, **options)
+    assert replay.id == result.id
+    mix.assert_awaited_once()

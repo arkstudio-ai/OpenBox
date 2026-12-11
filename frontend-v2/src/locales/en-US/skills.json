@@ -440,6 +440,8 @@
         "transcribe_sample": "Transcribing sample"
       },
       "originalSoundtrack": {
+        "sampleReview": "Watch the sample and check that no one speaks. The system skips automatic dialogue transcription.",
+        "unavailable": "Sound replacement did not complete for this sample. Check the selected window and generate it again.",
         "label": "Use original sound in the finished video",
         "hint": "Only available for dialogue-free templates. The sound may include copyrighted music or other people's voices. Make sure you have commercial usage rights.",
         "clearSamples": "Changing the original sound setting clears existing samples. Generate them again and review them.",

@@ -444,7 +444,8 @@ async def test_motion_completion_attaches_once_as_a_final_video(motion, monkeypa
         assert (await db.get(VideoJob, job_id)).attached_message_id == assistant.id
 
 
-async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_ready(motion, monkeypatch):
+@pytest.mark.parametrize("source_missing", [False, True])
+async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_ready(motion, monkeypatch, source_missing):
     from light import motion_soundtrack, motion_voice, production
 
     async with get_db_session() as db:
@@ -486,9 +487,18 @@ async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_re
         job = await db.get(VideoJob, job_id)
         asset = await db.get(FileAsset, job.output_asset_id)
         assert job.request_data["motion_soundtrack"] == {"edition_id": motion.pinned["id"]}
+        assert job.request_data["motion_dialogue_check"] is False
     assert asset.status == "pending"
 
-    transfer = AsyncMock(return_value=144)
+    async def copy(*_args, **kwargs):
+        if source_missing:
+            await kwargs["on_soundtrack_fallback"]()
+            async with get_db_session() as db:
+                persisted = await db.get(VideoJob, job_id)
+                assert persisted.result_data["soundtrack_fallback"] is True
+        return 144
+
+    transfer = AsyncMock(side_effect=copy)
     watermark = AsyncMock(return_value=144)
     monkeypatch.setattr("assets.watermark.publish_video", watermark)
     monkeypatch.setattr(video, "_copy_provider_video_to_oss", transfer)
@@ -496,6 +506,7 @@ async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_re
     settings = video._configured_target(METASO_MODEL)[1]
     completed = await video._finalize_segment(job, {"status": "completed"}, motion.ctx, settings)
     assert completed.status == "completed", completed.error
+    assert bool(completed.result_data.get("soundtrack_fallback")) is source_missing
     assert transfer.await_args.kwargs["soundtrack"] == motion_soundtrack.Soundtrack(motion.original, 4)
     if asset.watermark:
         assert transfer.await_args.args[2] == asset.watermark["original_key"]
@@ -508,6 +519,28 @@ async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_re
     replay = await video.execute_generate(submit, motion.ctx)
     assert replay.metadata["idempotent_reuse"]
     motion.provider.assert_awaited_once()
+
+    user = await create_user_message(session_id=motion.ctx.session_id, text="生成", user_id=motion.ctx.user_id)
+    assistant = await create_assistant_message(motion.ctx.session_id, user.id, model_id=None, agent="build",
+                                               user_id=motion.ctx.user_id)
+    motion.ctx.message_id = assistant.id
+    delivered = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=job.id), motion.ctx)
+    [result] = delivered.metadata["jobs"]
+    assert result["asset_id"] == asset.id and result["delivered_as"] == "final"
+    assert bool(result.get("delivery_notice")) is source_missing
+    if source_missing:
+        async with get_db_session() as db:
+            parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))
+            [card] = [part.data for part in parts if part.data.get("asset_id") == asset.id]
+        assert card["relation"]["caption"] in motion_soundtrack._FALLBACK_NOTICES.values()
+        assert "原片" not in card["relation"]["caption"] and motion.original not in delivered.output
+
+    from video import motion_dialogue
+
+    read_lyrics = AsyncMock(return_value=("有歌词", "offline-asr", "offline-asr"))
+    monkeypatch.setattr(motion_dialogue, "_read", read_lyrics)
+    await motion_dialogue._process(job_id, datetime.now(timezone.utc))
+    read_lyrics.assert_not_awaited()
 
 
 async def test_voice_defaults_to_sealed_session_copy_and_merchant_can_override(motion, monkeypatch):

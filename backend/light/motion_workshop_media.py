@@ -357,6 +357,8 @@ async def _job_view(ctx: ToolContext, job: VideoJob) -> dict:
         if asset.session_id != ctx.session_id:
             raise LightError("MOTION_WORKSHOP_JOB", "作业结果不属于当前草稿。", 409)
         views["asset_id"] = asset.id
+        if (job.result_data or {}).get("soundtrack_fallback"):
+            views["soundtrack_fallback"] = True
     if status == "outcome_unknown":
         views.update(error="暂未确认服务商是否受理，请先检查原作业。", failure_code="MOTION_WORKSHOP_UNKNOWN_OUTCOME")
     elif job.status in {"failed", "cancelled"}:

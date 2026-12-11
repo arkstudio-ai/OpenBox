@@ -216,12 +216,15 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
 
     from video import motion_dialogue
 
-    read = AsyncMock(return_value=("", "stub-asr", "stub-asr"))
+    read = AsyncMock(return_value=("音乐里的歌词" if soundtrack else "", "stub-asr", "stub-asr"))
     monkeypatch.setattr(motion_dialogue, "_read", read)
-    assert await motion_dialogue.sweep() == 1
+    assert await motion_dialogue.sweep() == (0 if soundtrack else 1)
     assert await motion_dialogue.sweep() == 0
-    assert read.await_args.args[0].id == first.metadata["job_id"]
-    assert read.await_args.args[1].id == asset.id
+    if soundtrack:
+        read.assert_not_awaited()
+    else:
+        assert read.await_args.args[0].id == first.metadata["job_id"]
+        assert read.await_args.args[1].id == asset.id
 
 
 async def test_only_pending_segments_can_use_current_approval(motion, monkeypatch):

@@ -325,3 +325,29 @@ async def test_partial_object_upload_can_retry(import_db, seed):
         edition, created = await importer.import_template(db, store, manifest, motion, assets)
         assert created and edition.status == "listed"
         assert len(store.data) == len(assets)
+
+
+def test_import_refuses_silent_original_window_even_if_an_audio_track_is_declared(seed, monkeypatch):
+    from light import motion_soundtrack
+    from types import SimpleNamespace
+
+    manifest, root = seed
+    spec = manifest.motion_spec
+    spec["use_original_soundtrack"] = True
+    spec["source"]["soundtrack_start_sec"] = 0
+    spec["segments"][0]["speech"] = []
+    for sample in spec["samples"]:
+        sample["prompt"] = "No one speaks in this example."
+
+    calls = []
+
+    def decode(args, **options):
+        calls.append(args[0])
+        output = (b'{"streams":[{"codec_type":"video","duration":"15"},{"codec_type":"audio","duration":"15"}]}'
+                  if args[0] == "ffprobe" else bytes(15 * 8000 * 2 * 2))
+        return SimpleNamespace(stdout=output)
+
+    monkeypatch.setattr(motion_soundtrack.subprocess, "run", decode)
+    with pytest.raises(ValueError, match=motion_soundtrack.SOURCE_ERROR):
+        importer._bind_media(manifest, root)
+    assert calls == ["ffprobe", "ffmpeg"]

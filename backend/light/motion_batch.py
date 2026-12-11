@@ -145,8 +145,15 @@ async def submit(ctx, form: dict) -> ToolResult:
 
 
 def _receipt(parent: VideoJob) -> ToolResult:
-    return ToolResult(title="动作模板分段生成", output=f"job_id={parent.id} status={parent.status}",
-                      metadata={"job_id": parent.id, "status": parent.status})
+    from light.motion_soundtrack import fallback_notice
+
+    fallback = (getattr(parent, "result_data", None) or {}).get("soundtrack_fallback")
+    output = f"job_id={parent.id} status={parent.status}"
+    if fallback:
+        output += f"\n{fallback_notice()}"
+    return ToolResult(title="动作模板分段生成", output=output,
+                      metadata={"job_id": parent.id, "status": parent.status,
+                                **({"soundtrack_fallback": True} if fallback else {})})
 
 
 async def parent_for_wait(ctx, args) -> VideoJob | None:
@@ -224,8 +231,11 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
         try:
             soundtrack = {}
             if pinned["motion_spec"].get("use_original_soundtrack"):
-                async with get_db_session() as db:
-                    soundtrack["soundtrack"] = await motion_soundtrack.edition_source(db, pinned["id"])
+                try:
+                    async with get_db_session() as db:
+                        soundtrack["soundtrack"] = await motion_soundtrack.edition_source(db, pinned["id"])
+                except motion_soundtrack.UnavailableSoundtrack:
+                    soundtrack["soundtrack_fallback"] = True
             asset = await motion_assembly.assemble(
                 ctx, ordered_assets, identity=parent.id, duration=len(takes) * 15,
                 ratio=takes[0]["request"]["ratio"], private=False, **soundtrack,
@@ -239,8 +249,13 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
         if parent.status == "cancelled":
             return _receipt(parent)
     await video._attach_completed(parent, ctx)
-    return ToolResult(title="动作模板成片已完成", output="已拼接并交付整条视频。",
-                      metadata={"job_id": parent.id, "asset_id": parent.output_asset_id, "delivered_as": "final"})
+    fallback = (parent.result_data or {}).get("soundtrack_fallback")
+    message = "已拼接并交付整条视频。"
+    if fallback:
+        message += motion_soundtrack.fallback_notice()
+    return ToolResult(title="动作模板成片已完成", output=message,
+                      metadata={"job_id": parent.id, "asset_id": parent.output_asset_id, "delivered_as": "final",
+                                **({"soundtrack_fallback": True} if fallback else {})})
 
 
 async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=None, asset=None):
@@ -264,13 +279,18 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
             locked.output_asset_id = asset.id
             locked.request_data = {
                 **locked.request_data, "motion_approval_hash": content_hash(approved),
-                "motion_dialogue_check": True,
+                "motion_dialogue_check": not motion.pinned(session.light_production)["motion_spec"].get(
+                    "use_original_soundtrack", False,
+                ),
                 "motion_spoken_lines": [line["text"] for take in approved["takes"]
                                         for line in take["request"]["spoken_lines"]],
                 "output_language": (session.light_production.get("run") or {}).get("output_language"),
             }
             locked.result_data = {**locked.result_data, "duration_sec": len(approved["takes"]) * 15,
-                                  "completion_delivery_pending": True}
+                                  "completion_delivery_pending": True,
+                                  **({"soundtrack_fallback": True} if (getattr(asset, "meta", None) or {}).get(
+                                      "soundtrack_fallback",
+                                  ) else {})}
         for job in jobs.values():
             current = await db.get(VideoJob, job.id, with_for_update=True)
             if current and (current.result_data or {}).get("completion_delivery_pending"):

@@ -200,7 +200,7 @@ class MotionSpec(_Spec):
             raise ValueError("a skeleton item refers to a nonexistent segment")
         starts = self.source.segment_starts if self.source else []
         if self.use_original_soundtrack:
-            from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR
+            from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR, check_contiguous
             from video.minimax_h3 import dialogue
 
             if self.voice_reference:
@@ -212,6 +212,7 @@ class MotionSpec(_Spec):
             if (not self.source or not self.source.original_key or self.source.soundtrack_start_sec is None
                     or (starts and self.source.soundtrack_start_sec != starts[0])):
                 raise ValueError(SOURCE_ERROR)
+            check_contiguous(starts)
         if starts and (len(starts) != count or starts != sorted(set(starts))):
             raise ValueError("source segment starts must be distinct and ordered")
         expected_keys = [{item.key for item in rules_for_segment(self.skeleton, number)}

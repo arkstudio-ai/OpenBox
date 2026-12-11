@@ -659,6 +659,47 @@ describe("Workshop review and existing results", () => {
 })
 
 describe("Original soundtrack", () => {
+  it.each([false, true])("uses manual review and blocks failed mixing, fallback %s", (fallback) => {
+    const run = vi.fn()
+    const sample = {
+      ...samples[1],
+      approved: false,
+      transcript: "A song lyric",
+      dialogue_matches: false,
+      soundtrack_fallback: fallback,
+    }
+    mount(
+      <SamplesStage
+        draft={{ ...draft, use_original_soundtrack: true, sample_plans: [plans[1]], samples: [sample] }}
+        busy={false}
+        commit={vi.fn()}
+        save={vi.fn()}
+        run={run}
+        current
+        upload={vi.fn()}
+        select={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole("button", { name: /transcribe/i })).toBeNull()
+    expect(screen.queryByText("A song lyric")).toBeNull()
+    expect(
+      screen.getByText(fallback ? /Sound replacement did not complete/ : /check that no one speaks/),
+    ).toBeVisible()
+    const approve = screen.getByRole("button", { name: /^Approve$/ })
+    expect(approve).toBeDisabled()
+    fireEvent.click(screen.getByRole("checkbox", { name: /watched/i }))
+    if (fallback) {
+      expect(approve).toBeDisabled()
+    } else {
+      fireEvent.click(approve)
+      expect(run).toHaveBeenCalledWith({
+        action: "review_sample",
+        sample_id: sample.sample_id,
+        approved: true,
+      })
+    }
+  })
+
   it("defaults off, shows commercial-use guidance and confirms before clearing samples", () => {
     const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
     mount(<OriginalSoundtrackSetting draft={draft} busy={false} save={save} />)

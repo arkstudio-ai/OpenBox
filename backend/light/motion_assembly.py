@@ -14,7 +14,7 @@ from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from light.mode import LightError
-from light.motion_soundtrack import Soundtrack, SoundtrackError, apply_file
+from light.motion_soundtrack import PROCESSING_SECONDS, Soundtrack, SoundtrackError, UnavailableSoundtrack, apply_file
 from session.agent_event_log import prepare_agent_event_write
 from tool.tool import ToolContext
 from tool.video_jusuanhub import RATIOS
@@ -171,7 +171,7 @@ async def _publish(oss, key: str, path: Path, max_bytes: int) -> int:
 
 
 async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, duration: int, ratio: str,
-                   private: bool, soundtrack: Soundtrack | None = None) -> FileAsset:
+                   private: bool, soundtrack: Soundtrack | None = None, soundtrack_fallback: bool = False) -> FileAsset:
     """Return the same final asset after retries. This function never attaches it to chat."""
     asset_ids = list(asset_ids)
     if (not identity or len(asset_ids) not in (2, 3, 4) or len(set(asset_ids)) != len(asset_ids)
@@ -179,7 +179,8 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
         raise LightError("MOTION_ASSEMBLY_PLAN", "拼接需要两至四段 15 秒视频，画幅和总时长须一致。", 422)
     asset_id = "asset_final_motion_" + _digest((ctx.user_id, ctx.workspace_id, ctx.session_id, identity))[:40]
     inputs_manifest = (asset_ids, duration, ratio, private)
-    manifest = _digest((*inputs_manifest, soundtrack) if soundtrack else inputs_manifest)
+    manifest = _digest((*inputs_manifest, soundtrack or "soundtrack_unavailable")
+                       if soundtrack or soundtrack_fallback else inputs_manifest)
     await ctx.assert_run_current()
     async with get_db_session() as db:
         await _session(db, ctx)
@@ -196,7 +197,8 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                                    f"{prefix}/preview/motion.mp4")
     try:
         oss = get_oss()
-        async with _ENCODERS, asyncio.timeout(_MAX_PROCESSING_SEC):
+        budget = _MAX_PROCESSING_SEC + (PROCESSING_SECONDS if soundtrack else 0)
+        async with _ENCODERS, asyncio.timeout(budget):
             with TemporaryDirectory(prefix="motion-assembly-") as directory:
                 folder = Path(directory)
                 inputs = [folder / f"segment-{i}.mp4" for i in range(len(asset_ids))]
@@ -208,9 +210,14 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                     mixed = folder / "mixed.mp4"
                     try:
                         await apply_file(oss, final, soundtrack, mixed)
+                        if not 0 < mixed.stat().st_size <= max_bytes:
+                            raise UnavailableSoundtrack("替换声音后的成片大小超出限制。")
+                    except UnavailableSoundtrack:
+                        soundtrack_fallback = True
                     except SoundtrackError as exc:
-                        raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(exc), 422) from exc
-                    mixed.replace(final)
+                        raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(exc), 503) from exc
+                    else:
+                        mixed.replace(final)
                 if needs_mark:
                     try:
                         await watermark._encode_video(final, preview)
@@ -232,7 +239,9 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                         id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id, session_id=ctx.session_id,
                         project_id=session.project_id, name=final.name, mime="video/mp4", size=size, oss_key=key,
                         status="ready", source="agent", transient=private, watermark=link if needs_mark else None,
-                        meta={**facts, "motion_assembly": manifest}, created_at=datetime.now(timezone.utc),
+                        meta={**facts, "motion_assembly": manifest,
+                              **({"soundtrack_fallback": True} if soundtrack_fallback else {})},
+                        created_at=datetime.now(timezone.utc),
                     )
                     db.add(ready)
                 return ready

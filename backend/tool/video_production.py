@@ -1121,7 +1121,14 @@ async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = N
         await _update_job(job.id, attached_message_id=None)
         return False
     intermediate = job.kind == "segment" and not (job.request_data or {}).get("motion_approval_hash")
+    caption = segment.script_text if segment else ((production.brief or production.title) if production else None)
     try:
+        if (getattr(job, "result_data", None) or {}).get("soundtrack_fallback"):
+            from core.ui_language import ui_language_for
+            from light.motion_soundtrack import fallback_notice
+
+            notice = fallback_notice(await ui_language_for(job.user_id))
+            caption = f"{caption}\n{notice}" if caption else notice
         await save_part(
             FilePart(
                 path=f"/workspace/generated_videos/{asset.name}",
@@ -1140,11 +1147,7 @@ async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = N
                     role="intermediate" if intermediate else "final",
                     kind="video_segment" if intermediate else "video_final",
                     label=(production.title if production else asset.name),
-                    caption=(
-                        segment.script_text
-                        if segment
-                        else ((production.brief or production.title) if production else None)
-                    ),
+                    caption=caption,
                     ordinal=(
                         segment.ordinal
                         if segment
@@ -1502,7 +1505,8 @@ def _provider_video_url(data: dict[str, Any], route: Any = None) -> str:
     return ""
 
 
-async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None, soundtrack=None) -> int:
+async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None, soundtrack=None,
+                                      on_soundtrack_fallback=None) -> int:
     import httpx
 
     put_url = None if soundtrack else oss.presign_put(key, "video/mp4", expires_sec=3600)
@@ -1540,7 +1544,8 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
                 from light.motion_soundtrack import apply_stream
 
                 return await apply_stream(oss, chunks(), original_key=soundtrack.original_key,
-                                          start_sec=soundtrack.start_sec, output_key=key, max_bytes=max_bytes)
+                                          start_sec=soundtrack.start_sec, output_key=key, max_bytes=max_bytes,
+                                          on_fallback=on_soundtrack_fallback)
 
             headers = {"Content-Type": "video/mp4"}
             if declared:
@@ -1645,10 +1650,21 @@ async def _finalize_segment(
         watermark = asset.watermark
         output_key = watermark["original_key"] if watermark else asset.oss_key
         postprocess = {}
-        if (stored.request_data or {}).get("motion_soundtrack"):
-            from light.motion_soundtrack import for_job
+        if (stored.request_data or {}).get("motion_soundtrack") and not result_data.get("soundtrack_fallback"):
+            from light.motion_soundtrack import UnavailableSoundtrack, for_job
 
-            postprocess["soundtrack"] = await for_job(stored, ctx)
+            async def record_soundtrack_fallback():
+                if persist_guard is not None:
+                    await persist_guard()
+                result_data["soundtrack_fallback"] = True
+                await _update_job(job.id, result_data=result_data)
+
+            try:
+                postprocess["soundtrack"] = await for_job(stored, ctx)
+            except UnavailableSoundtrack:
+                await record_soundtrack_fallback()
+            else:
+                postprocess["on_soundtrack_fallback"] = record_soundtrack_fallback
         size = await _copy_provider_video_to_oss(
             source_url, oss, output_key, settings.max_provider_output_bytes,
             **({"route": route} if private_comfyui else {}),
@@ -1782,6 +1798,10 @@ def _job_lines(
 
         lines.append(f"credits={credits}")
         lines += billing_status_lines()
+    if (getattr(job, "result_data", None) or {}).get("soundtrack_fallback"):
+        from light.motion_soundtrack import fallback_notice
+
+        lines.append(f"delivery_notice={fallback_notice()}")
     if message := motion_render.failure_feedback(job) or job.error:
         lines.append(f"error={message}")
     if getattr(job, "kind", None) == "segment" and job.status == "completed" and production_id and segment_id:
@@ -3364,6 +3384,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
             if job.status == "completed":
                 attached = await _attach_completed(job, ctx)
                 receipt["asset_id"] = job.output_asset_id
+                if (job.result_data or {}).get("soundtrack_fallback"):
+                    from light.motion_soundtrack import fallback_notice
+
+                    receipt["delivery_notice"] = fallback_notice()
                 if attached and (job.request_data or {}).get("motion_approval_hash"):
                     receipt["delivered_as"] = "final"
                 if job.id in reviews:
@@ -3536,7 +3560,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
                 "generate_audio": generate_audio,
                 "watermark": watermark,
                 **h3_options,
-                **({"motion_approval_hash": motion_hash, "motion_dialogue_check": True} if motion_hash else {}),
+                **({"motion_approval_hash": motion_hash,
+                    "motion_dialogue_check": not pinned_motion["motion_spec"].get("use_original_soundtrack", False)}
+                   if motion_hash else {}),
                 **({"motion_batch": args.idempotency_key.rsplit(":", 3)[0]} if grouped_motion else {}),
                 **({"motion_workshop": True} if workshop_take else {}),
                 **({"motion_soundtrack": soundtrack} if soundtrack else {}),

@@ -331,6 +331,7 @@ function SampleReview({
   sample,
   enabled,
   showImageError,
+  originalSoundtrack,
   plan,
   run,
   running,
@@ -338,6 +339,7 @@ function SampleReview({
   sample?: Sample
   enabled: boolean
   showImageError: boolean
+  originalSoundtrack: boolean
   plan: SamplePlan
   run: (action: Action) => void
   running: StageProps["running"]
@@ -350,9 +352,10 @@ function SampleReview({
   const sampleId = plan.id
   const lines = plan.segments?.flatMap((part) => part.spoken_lines) ?? plan.spoken_lines
   const silent = plan.segments ? plan.segments.every((part) => part.no_speech) : plan.no_speech
-  const mismatch = sample?.dialogue_matches === false
+  const mismatch = !originalSoundtrack && sample?.dialogue_matches === false
   const canOverride = mismatch && sample.status === "completed" && !sample.transcription_error
-  const unchecked = !!sample?.media_url && !sample.approved && sample.dialogue_matches == null
+  const unchecked =
+    !originalSoundtrack && !!sample?.media_url && !sample.approved && sample.dialogue_matches == null
   const blocked = unchecked
     ? "approveNeedsCheck"
     : mismatch && !sample?.approved
@@ -385,12 +388,19 @@ function SampleReview({
           ))}
         </dl>
       )}
-      {sample?.transcription_error && (
+      {originalSoundtrack && sample?.media_url && (
+        <p className={sample.soundtrack_fallback ? "text-dangerink text-sm" : "text-n600 text-sm"}>
+          {t(
+            sample.soundtrack_fallback ? "originalSoundtrack.unavailable" : "originalSoundtrack.sampleReview",
+          )}
+        </p>
+      )}
+      {!originalSoundtrack && sample?.transcription_error && (
         <p role="alert" className="text-dangerink text-sm">
           {sample.transcription_error}
         </p>
       )}
-      {sample?.dialogue_matches != null && (
+      {!originalSoundtrack && sample?.dialogue_matches != null && (
         <div className="border-hair rounded-lg border p-3 text-sm">
           <p className="font-medium">{t(sample.dialogue_matches ? "dialogueMatches" : "dialogueMismatch")}</p>
           {mismatch ? (
@@ -411,7 +421,9 @@ function SampleReview({
           )}
         </div>
       )}
-      {sample?.dialogue_override && <DialogueOverrideDetails override={sample.dialogue_override} />}
+      {!originalSoundtrack && sample?.dialogue_override && (
+        <DialogueOverrideDetails override={sample.dialogue_override} />
+      )}
       {canOverride && enabled && !sample.approved && (
         <TextField name={t("overrideReason")} value={reason} onChange={setReason} rows={2} maxLength={1000} />
       )}
@@ -445,16 +457,18 @@ function SampleReview({
         </button>
         {sample?.media_url && (
           <>
-            <button
-              type="button"
-              className={unchecked ? `${button} ${action}` : button}
-              disabled={!enabled || sample.approved}
-              onClick={() => run({ action: "transcribe_sample", sample_id: sampleId })}
-            >
-              <Busy on={doing(running, "transcribe_sample")} text={t("waitSubmitting")}>
-                {t("transcribeSample")}
-              </Busy>
-            </button>
+            {!originalSoundtrack && (
+              <button
+                type="button"
+                className={unchecked ? `${button} ${action}` : button}
+                disabled={!enabled || sample.approved}
+                onClick={() => run({ action: "transcribe_sample", sample_id: sampleId })}
+              >
+                <Busy on={doing(running, "transcribe_sample")} text={t("waitSubmitting")}>
+                  {t("transcribeSample")}
+                </Busy>
+              </button>
+            )}
             <button
               type="button"
               className={button}
@@ -472,7 +486,9 @@ function SampleReview({
                 !enabled ||
                 sample.approved ||
                 !watched ||
-                (sample.dialogue_matches !== true && !(canOverride && reason.trim()))
+                (originalSoundtrack
+                  ? sample.soundtrack_fallback === true
+                  : sample.dialogue_matches !== true && !(canOverride && reason.trim()))
               }
               onClick={() =>
                 run({
@@ -693,6 +709,7 @@ export function SamplesStage({
                       }
                       enabled={editing && !changed}
                       showImageError={draft.step_image_error?.sample_id !== plan.id}
+                      originalSoundtrack={draft.use_original_soundtrack === true}
                     />
                   </Block>
                 }

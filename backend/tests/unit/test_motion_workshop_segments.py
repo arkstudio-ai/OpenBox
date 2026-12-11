@@ -11,7 +11,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
-from light import media_templates, motion_voice, motion_workshop_media as media
+from light import media_templates, motion_soundtrack, motion_voice, motion_workshop_media as media
 from light.mode import LightError
 from light.motion_soundtrack import Soundtrack
 from tests.unit.test_motion_workshop import BASE, FACTS, RULES, act, client, client_get, patch, setup  # noqa: F401
@@ -62,18 +62,26 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
         {"status": "completed", "asset_id": box_a}, {"status": "completed", "asset_id": box_b},
     ])
     monkeypatch.setattr(media, "validate_source_segments", source)
-    monkeypatch.setattr(media, "source_info", AsyncMock(return_value={"has_audio": True, "duration_sec": 40}))
+    probe = AsyncMock()
+    monkeypatch.setattr(motion_soundtrack, "validate_source", probe)
     monkeypatch.setattr(media, "start_whitebox", start)
     monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(
         side_effect=lambda *_args, retain_source_audio: {**FACTS, "has_audio": retain_source_audio},
     ))
-    monkeypatch.setattr(media, "transcribe", AsyncMock(
-        return_value={"status": "completed", "text": "" if soundtrack else "看我进店。"},
-    ))
+    transcribe = AsyncMock(return_value={"status": "completed", "text": "看我进店。"})
+    monkeypatch.setattr(media, "transcribe", transcribe)
     assembly = AsyncMock(side_effect=[SimpleNamespace(id=joined), SimpleNamespace(id=other_joined)])
     monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(assemble=assembly), raising=False)
+    starts = [2, 17] if soundtrack else [2, 18.7]
+    if soundtrack:
+        wrong = await client.patch(f"{BASE}/{draft['id']}", json={
+            "revision": draft["revision"], "source_asset_id": original, "duration_sec": 30,
+            "start_sec": 2, "segment_starts": [2, 18.7], "use_original_soundtrack": True,
+        })
+        assert wrong.status_code == 422 and "MOTION_WORKSHOP_SOUNDTRACK_CONTIGUOUS" in wrong.text
+        probe.assert_not_awaited()
     draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="保密白模提示词",
-                        scene="story", duration_sec=30, start_sec=2, segment_starts=[2, 18.7],
+                        scene="story", duration_sec=30, start_sec=2, segment_starts=starts,
                         retain_source_audio=True, use_original_soundtrack=soundtrack,
                         voice_reference=None if soundtrack else {"kind": "upload", "asset_id": voice})
     await act(client, draft, "start_whitebox", expected=422)
@@ -83,10 +91,10 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     draft = await act(client, draft, "start_whitebox", segment=2)
     draft = await act(client, draft, "review_whitebox", segment=2, approved=True)
     assert [entry["asset_id"] for entry in draft["whiteboxes"]] == [box_a, box_b]
-    assert [call.kwargs["start_sec"] for call in start.await_args_list] == [2, 18.7]
+    assert [call.kwargs["start_sec"] for call in start.await_args_list] == starts
     assert [call.args[3] for call in start.await_args_list] == [15, 15]
     assert all(call.kwargs["retain_source_audio"] is True for call in start.await_args_list)
-    assert all(call.args[2] == [2, 18.7] for call in source.await_args_list)
+    assert all(call.args[2] == starts for call in source.await_args_list)
 
     def plan(sample_id, idea):
         return {"id": sample_id, "idea": idea, "hero_image_id": hero, "product_image_id": product,
@@ -161,11 +169,12 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     draft = await act(client, draft, "transcribe_sample", sample_id="two")
     draft = await act(client, draft, "review_sample", sample_id="two", approved=True)
     pending = await act(client, draft, "submit")
+    assert transcribe.await_count == (0 if soundtrack else 2)
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, pending["edition_id"])
         assert edition.video_spec["duration_sec"] == 30
         assert edition.video_spec["shot_spans"] == [[0.0, 15.0], [15.0, 30.0]]
-        assert edition.motion_spec["source"]["segment_starts"] == [2, 18.7]
+        assert edition.motion_spec["source"]["segment_starts"] == starts
         assert edition.motion_spec["source"].get("soundtrack_start_sec") == (2 if soundtrack else None)
         assert len({segment["whitebox_key"] for segment in edition.motion_spec["segments"]}) == 2
         pin = await media_templates.pin(db, edition, "video")

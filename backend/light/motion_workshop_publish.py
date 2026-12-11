@@ -39,14 +39,18 @@ async def submit(db, row, data) -> str:
     plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
     sample_prompts = {plan.id: plan.check_prompt_dialogue() for plan in plans}
     samples = data.get("samples", {})
+    original_soundtrack = bool(data.get("use_original_soundtrack"))
     if not 2 <= len(plans) <= 3 or any(
-        not samples.get(plan.id, {}).get("approved") or not workshop.dialogue_passed(plan, samples[plan.id])
+        not samples.get(plan.id, {}).get("approved")
+        or not workshop.dialogue_passed(plan, samples[plan.id], original_soundtrack=original_soundtrack)
         for plan in plans
     ):
         raise workshop._error("提交前需有 2–3 条不同立意的样片通过台词核对和人工检查。")
     plans = [plan.model_copy(update={"prompt": samples[plan.id].get("prompt") or sample_prompts[plan.id]})
              for plan in plans]
     draft_spec = workshop.specification(data, plans)
+    if original_soundtrack:
+        await workshop._inspect_soundtrack(await workshop._ctx(db, row), data)
     await taxonomy.lock_edit(db)
     known = await taxonomy.for_write(db)
     scene = data.get("scene")
@@ -104,7 +108,7 @@ async def submit(db, row, data) -> str:
     for plan, sample in zip(plans, spec.samples, strict=True):
         record = samples[plan.id]
         sample.workshop_image_sources = record.get("image_sources", {})
-        if override := record.get("dialogue_override"):
+        if not original_soundtrack and (override := record.get("dialogue_override")):
             sample.workshop_review = WorkshopSampleReview(
                 sample_id=plan.id, idea=plan.idea, expected_dialogue=plan.expected_dialogue(),
                 transcript=record["transcript"], dialogue_override=override,

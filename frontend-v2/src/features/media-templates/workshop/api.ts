@@ -106,6 +106,7 @@ export interface Sample extends Job {
   image_error?: SampleImageError
   transcript?: string | null
   transcription_error?: string | null
+  soundtrack_fallback?: boolean
   dialogue_matches?: boolean | null
   dialogue_override?: DialogueOverride | null
 }

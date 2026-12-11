@@ -440,6 +440,8 @@
         "transcribe_sample": "Đang chép lời video mẫu"
       },
       "originalSoundtrack": {
+        "sampleReview": "Hãy xem video mẫu và kiểm tra rằng không ai nói. Hệ thống bỏ qua việc chép lời thoại tự động.",
+        "unavailable": "Chưa thể thay âm thanh cho video mẫu này. Hãy kiểm tra khoảng thời gian đã chọn và tạo lại.",
         "label": "Dùng âm thanh gốc trong video thành phẩm",
         "hint": "Chỉ áp dụng cho mẫu không có lời thoại. Âm thanh gốc có thể chứa nhạc có bản quyền hoặc giọng nói của người khác. Hãy xác nhận quyền sử dụng thương mại.",
         "clearSamples": "Đổi tùy chọn âm thanh gốc sẽ xóa các mẫu đã tạo. Hãy tạo và kiểm tra lại.",

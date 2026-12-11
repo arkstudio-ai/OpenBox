@@ -677,6 +677,30 @@
     "trialResult": "试做成品",
     "noEvidence": "这条历史记录没有试做资料。",
     "authorDidNotTrial": "作者未试做。",
+    "clipReview": {
+      "title": "片段人工核验",
+      "shot": "第 {{shot}} 段",
+      "task": "原任务",
+      "noPreview": "暂时无法预览原片，仍可依据已有证据裁定。",
+      "alreadyHandled": "该片段已处理，请返回列表查看最新结果。",
+      "confirm": "提交裁定",
+      "empty": "当前没有片段核验记录。",
+      "open": "查看片段",
+      "status": {
+        "pending": "待人工核验",
+        "retry_requested": "已请求重新核验",
+        "bad": "已确认坏片"
+      },
+      "decision": {
+        "bad": "确认坏片",
+        "retry": "重新核验原片"
+      },
+      "reason": {
+        "retry_limit": "原片自动核验已达到上限。",
+        "source_url_expired": "原片下载地址已失效。",
+        "provider_output_unavailable": "视频服务暂时无法提供原片。"
+      }
+    },
     "adminTrial": "管理员试做",
     "startAdminTrial": "试做本版本",
     "retryAdminTrial": "重新试做本版本",

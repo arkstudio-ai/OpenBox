@@ -6,6 +6,7 @@ import { http } from "@/shared/api/http"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { cn } from "@/shared/lib/cn"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
+import { AdminMotionClipReviews } from "./AdminMotionClipReviews"
 import {
   MEDIA,
   ENTRIES,
@@ -509,7 +510,42 @@ interface AdminMediaLibraryProps {
   TaxonomyEditor: ComponentType<EditorActions & { open: boolean }>
 }
 
-export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: AdminMediaLibraryProps) {
+export function AdminMediaLibrary(props: AdminMediaLibraryProps) {
+  const { tx: t } = useMediaText()
+  const [params, setParams] = useSearchParams()
+  const isClipView = params.get("view") === "clip-reviews"
+  const switchView = (showClips: boolean) => {
+    const next = new URLSearchParams(params)
+    if (showClips) next.set("view", "clip-reviews")
+    else next.delete("view")
+    setParams(next)
+  }
+  return (
+    <div className="grid min-w-0 gap-4">
+      <nav aria-label={t("review")} className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className={isClipView ? button : primary}
+          aria-pressed={!isClipView}
+          onClick={() => switchView(false)}
+        >
+          {t("review")}
+        </button>
+        <button
+          type="button"
+          className={isClipView ? primary : button}
+          aria-pressed={isClipView}
+          onClick={() => switchView(true)}
+        >
+          {t("clipReview.title")}
+        </button>
+      </nav>
+      {isClipView ? <AdminMotionClipReviews /> : <AdminTemplateReviews {...props} />}
+    </div>
+  )
+}
+
+function AdminTemplateReviews({ LegacyExampleEditor, TaxonomyEditor }: AdminMediaLibraryProps) {
   const { tx: t } = useMediaText()
   const errorMessage = useApiErrorMessage()
   const scope = useMediaScope()

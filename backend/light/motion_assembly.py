@@ -74,7 +74,12 @@ def _confirmed_invalid(data: bytes, stderr: bytes, returncode: int, check: str) 
             return json.loads(data)["error"]["code"] == _INVALID_DATA
         except (KeyError, TypeError, ValueError):
             return False
-    return check == "decode" and returncode == (_INVALID_DATA & 0xff) and _invalid_nal(stderr)
+    if check != "decode" or returncode != (_INVALID_DATA & 0xff):
+        return False
+    # The demuxer reports this for a packet cut off inside a fully read MP4.
+    corrupt_packet = (b"corrupt input packet in stream " in stderr
+                      and b"invalid data found when processing input" in stderr)
+    return corrupt_packet or _invalid_nal(stderr)
 
 
 def _invalid_nal(stderr: bytes) -> bool:

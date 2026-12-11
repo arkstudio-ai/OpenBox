@@ -153,9 +153,9 @@ async def test_assembly_refuses_clips_too_short_to_fill_their_take(motion, tmp_p
     ctx, oss, add = motion
     short = await _clip(tmp_path / "short.mp4", "red", 24, None, duration=1)
     assets = [await add(short), await add(short)]
-    with pytest.raises(LightError) as error:
+    with pytest.raises(assembly.BadSegment) as error:
         await assembly.assemble(ctx, assets, identity="short", duration=30, ratio="16:9", private=True)
-    assert error.value.code == "MOTION_ASSEMBLY_MEDIA"
+    assert error.value.number == 1
     assert not oss.writes
 
 
@@ -310,3 +310,75 @@ async def test_permanent_soundtrack_failure_keeps_and_marks_the_assembled_native
     replay = await assembly.assemble(ctx, parts, **options)
     assert replay.id == result.id
     mix.assert_awaited_once()
+
+
+async def test_native_fallback_does_not_reuse_a_mixed_upload_without_a_committed_asset(motion, stub_join, monkeypatch):
+    from light.motion_soundtrack import Soundtrack, UnavailableSoundtrack
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+    options = dict(identity="interrupted-mix", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1))
+
+    async def apply(_objects, picture, _track, output):
+        output.write_bytes(picture.read_bytes() + b"|soundtrack")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(assembly, "apply_file", apply)
+        interrupted.setattr(assembly, "_published", AsyncMock(side_effect=[None, RuntimeError("lost before DB commit")]))
+        with pytest.raises(RuntimeError, match="lost before DB commit"):
+            await assembly.assemble(ctx, parts, **options)
+    [mixed_key] = oss.writes
+    assert oss.files[mixed_key] == b"one|two|soundtrack"
+
+    monkeypatch.setattr(assembly, "apply_file", AsyncMock(side_effect=UnavailableSoundtrack("missing")))
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.meta["soundtrack_fallback"] is True
+    assert result.oss_key != mixed_key
+    assert oss.files[result.oss_key] == b"one|two"
+
+
+@pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="Requires local FFmpeg and ffprobe")
+async def test_assembly_fills_a_14_8_second_clip_and_handles_unavailable_start_time(motion, tmp_path, monkeypatch):
+    ctx, oss, add = motion
+    short = await add(await _clip(tmp_path / "short.mp4", "red", 25, 220, duration=14.8))
+    full = await add(await _clip(tmp_path / "full.mp4", "lime", 25, 300))
+    streams = assembly._streams
+
+    async def unavailable_start_time(path):
+        video, audio = await streams(path)
+        if path.name == "segment-0.mp4":
+            video = {**video, "start_time": "N/A", "duration": "N/A"}
+        return video, audio
+
+    monkeypatch.setattr(assembly, "_streams", unavailable_start_time)
+    result = await assembly.assemble(ctx, [short, full], identity="14.8", duration=30, ratio="16:9", private=True)
+    output = tmp_path / "joined.mp4"
+    output.write_bytes(oss.files[result.oss_key])
+    facts, _ = await streams(output)
+    assert facts["nb_frames"] == "900" and facts["duration"] == "30.000000"
+
+
+async def test_assembly_allows_other_session_writes_while_oss_upload_is_pending(motion, monkeypatch, stub_join):
+    ctx, oss, add = motion
+    assets = [await add(b"one"), await add(b"two")]
+    started, release = asyncio.Event(), asyncio.Event()
+    store = oss.put_object_file
+
+    async def blocked_upload(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await store(*args, **kwargs)
+
+    monkeypatch.setattr(oss, "put_object_file", blocked_upload)
+    task = asyncio.create_task(assembly.assemble(ctx, assets, identity="slow", duration=30, ratio="16:9", private=True))
+    await asyncio.wait_for(started.wait(), 2.0)
+    try:
+        async def write_during_oss():
+            async with get_db_session() as db:
+                await assembly._session(db, ctx)
+
+        await asyncio.wait_for(write_during_oss(), 2.0)
+    finally:
+        release.set()
+        await task

@@ -95,6 +95,95 @@ async def test_delete_private_workshop_draft_requires_its_author_or_live_admin(c
         assert archived.deleted_at and archived.session_id == draft["session_id"]
 
 
+async def test_voice_crop_rechecks_revision_when_another_edit_finishes_first(client, scenario, monkeypatch):
+    from light import motion_voice
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    original = await asset(scenario, session, "video/mp4")
+    cropped = await asset(scenario, session, "audio/wav")
+    draft = await patch(client, draft, source_asset_id=original)
+
+    async def extract(ctx, source_id, start, duration):
+        assert ctx.session_id == session.id and source_id == original
+        # The media probe has no draft write lock, so a separate request can
+        # finish first. The older edit must not overwrite that new revision.
+        changed = await patch(client, draft, title="别的编辑已经保存")
+        assert changed["revision"] > draft["revision"]
+        return cropped, {"mime": "audio/wav", "extension": "wav", "duration_sec": duration}
+
+    monkeypatch.setattr(motion_voice, "extract", AsyncMock(side_effect=extract))
+    response = await client.patch(f"{BASE}/{draft['id']}", json={
+        "revision": draft["revision"], "voice_reference": {"kind": "source", "start_sec": 3, "duration_sec": 5},
+    })
+    assert response.status_code == 409
+    latest = await client_get(client, draft)
+    assert latest["title"] == "别的编辑已经保存" and not latest.get("voice_reference")
+
+
+@pytest.mark.parametrize("variant", ["valid", "changed", "silent"])
+async def test_workshop_rechecks_voice_bytes_before_edition_publish(client, scenario, monkeypatch, variant):
+    from light import motion_voice
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    original, whitebox, sample_a, sample_b = [await asset(scenario, session, "video/mp4") for _ in range(4)]
+    uploaded = await asset(scenario, session, "audio/wav", source="user")
+    current_tag = "owner-checked"
+    async def head(key):
+        size = scenario.objects.keys.get(key)
+        return {"size": size, "etag": current_tag} if size else None
+    monkeypatch.setattr(scenario.objects, "head_object_info", head)
+    monkeypatch.setattr(scenario.objects, "presign_get", lambda key, **kwargs: f"https://fixture.invalid/{key}")
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: scenario.objects)
+    facts = {"duration_sec": 5.0, "mime": "audio/wav", "extension": "wav"}
+    probe = AsyncMock(return_value=facts)
+    monkeypatch.setattr(motion_voice, "_audio_facts", probe)
+    draft = await patch(client, draft, source_asset_id=original, scene="story",
+                        voice_reference={"kind": "upload", "asset_id": uploaded})
+    plans = [
+        {"id": "one", "idea": "有对白", "prompt": "托盘举起。", "mapping": {"carried": "托盘"},
+         "spoken_lines": [{"speaker": "hero", "text": "请品尝。"}]},
+        {"id": "two", "idea": "无对白", "prompt": "The hero waves silently.", "mapping": {"carried": "招牌"},
+         "no_speech": True},
+    ]
+    if variant == "silent":
+        plans[0] = {**plans[0], "prompt": "The hero waves silently.", "spoken_lines": [], "no_speech": True}
+    monkeypatch.setattr(media, "start_whitebox", AsyncMock(
+        return_value={"job_id": "wan", "status": "completed", "asset_id": whitebox}))
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
+    samples = AsyncMock(side_effect=[
+        {"job_id": "h3-one", "status": "completed", "asset_id": sample_a},
+        {"job_id": "h3-two", "status": "completed", "asset_id": sample_b},
+    ])
+    monkeypatch.setattr(media, "start_sample", samples)
+    monkeypatch.setattr(media, "transcribe", AsyncMock(side_effect=[
+        {"status": "completed", "text": "" if variant == "silent" else "请品尝。"},
+        {"status": "completed", "text": ""},
+    ]))
+    draft = await act(client, draft, "start_whitebox")
+    draft = await act(client, draft, "review_whitebox", approved=True)
+    draft = await patch(client, draft, rules=RULES, sample_plans=plans)
+    for sample_id in ("one", "two"):
+        draft = await act(client, draft, "start_sample", sample_id=sample_id)
+        draft = await act(client, draft, "transcribe_sample", sample_id=sample_id)
+        draft = await act(client, draft, "review_sample", sample_id=sample_id, approved=True)
+    assert samples.await_args_list[0].kwargs.get("voice_asset_id") == (None if variant == "silent" else uploaded)
+    assert "voice_asset_id" not in samples.await_args_list[1].kwargs
+    if variant == "changed":
+        current_tag = "overwritten-same-size"
+        rejected = await act(client, draft, "submit", expected=409)
+        assert rejected["detail"]["code"] == "MOTION_WORKSHOP_VOICE_CHANGED"
+    elif variant == "silent":
+        rejected = await act(client, draft, "submit", expected=422)
+        assert rejected["detail"]["code"] == "MOTION_WORKSHOP_VOICE_DIALOGUE_REQUIRED"
+    else:
+        pending = await act(client, draft, "submit")
+        assert pending["status"] == "pending"
+        async with get_db_session() as db:
+            edition = await db.get(MediaTemplateEdition, pending["edition_id"])
+            assert edition.motion_spec["voice_reference"]["key"].endswith(".wav")
+        assert any("/voice/" in call.args[0] for call in probe.await_args_list)
+
+
 async def test_delete_rejected_motion_template_hides_both_workshop_and_library(client, scenario, monkeypatch):
     draft, session = await setup(client, scenario, monkeypatch)
     source = await asset(scenario, session, "video/mp4")
@@ -857,7 +946,7 @@ async def test_chat_reads_the_whole_page_and_watches_clips_on_request(client, sc
 async def test_original_soundtrack_validates_source_and_dialogue_then_archives_only_safe_review_details(
     client, scenario, monkeypatch,
 ):
-    from light import motion_soundtrack
+    from light import motion_soundtrack, motion_voice
 
     draft, session, video = await _sample_draft(client, scenario, monkeypatch)
     assert not draft.get("use_original_soundtrack")
@@ -876,7 +965,7 @@ async def test_original_soundtrack_validates_source_and_dialogue_then_archives_o
     voice = await asset(scenario, session, "audio/wav", source="user")
     with monkeypatch.context() as scoped:
         inspect = AsyncMock(side_effect=AssertionError("original soundtrack must reject before probing audio"))
-        scoped.setattr(motion_workshop, "_voice_change", inspect)
+        scoped.setattr(motion_voice, "workshop_voice_facts", inspect)
         refused = await client.patch(url, json={"revision": draft["revision"],
                                                "voice_reference": {"kind": "upload", "asset_id": voice}})
         assert refused.status_code == 422 and "MOTION_WORKSHOP_SOUNDTRACK_VOICE" in refused.text

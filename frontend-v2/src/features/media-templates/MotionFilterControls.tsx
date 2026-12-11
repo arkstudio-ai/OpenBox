@@ -89,8 +89,12 @@ export function MotionFilterControls({
     apply({ ...draft, tags: values })
   }
 
-  const options: Record<Exclude<Scalar, "duration_sec">, Options> = {
+  const options: Record<Scalar, Options> = {
     aspect_ratio: MOTION_RATIOS.map((value) => ({ value, label: value })),
+    duration_sec: [...Array.from({ length: 12 }, (_, index) => index + 4), 30, 45, 60].map((seconds) => ({
+      value: String(seconds),
+      label: t("motion.filters.durationLabel", { seconds }),
+    })),
     has_dialogue: [
       { value: "true", label: t("motion.filters.dialogueYes") },
       { value: "false", label: t("motion.filters.dialogueNo") },
@@ -116,18 +120,6 @@ export function MotionFilterControls({
           change={change}
         />
       ))}
-      <label className={label}>
-        {t("motion.filters.duration_sec")}
-        <input
-          className={field}
-          type="number"
-          min={4}
-          max={15}
-          step={1}
-          value={draft.duration_sec ?? ""}
-          onChange={(event) => change("duration_sec", event.target.value)}
-        />
-      </label>
       <label className={`${label} sm:col-span-2 lg:col-span-3`}>
         {t("motion.filters.tags")}
         <input

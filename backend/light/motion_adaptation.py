@@ -99,8 +99,7 @@ def instruction(form: dict) -> str:
     original_soundtrack = spec.get("use_original_soundtrack")
     voice_instruction = (
         "" if original_soundtrack else
-        "When the motion form includes a voice recording, or the merchant asks to use their uploaded recording as the "
-        "hero's voice, pass its asset ID as voice_audio_id. Otherwise the server uses any template voice. "
+        "For dialogue, the server chooses the voice from the current production form or template. "
     )
     if multi and (idea := current.get("idea")):
         step = (

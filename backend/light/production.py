@@ -53,9 +53,12 @@ def _not_found():
     return LightError("LIGHT_PRODUCTION_NOT_FOUND", "Production not found", 404)
 
 
-async def _lock(db, session_id: str, user_id: str, workspace_id: str, *, run_fence=None):
+async def _lock(db, session_id: str, user_id: str, workspace_id: str, *, run_fence=None, write_started=False):
     try:
-        row = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=run_fence)
+        row = await prepare_agent_event_write(
+            db, session_id=session_id, user_id=user_id, run_fence=run_fence,
+            **({"write_started": True} if write_started else {}),
+        )
     except LookupError as exc:
         raise _not_found() from exc
     return _require_form(row, workspace_id)
@@ -235,12 +238,12 @@ async def _validate_fields(db, row: Session, changes: dict) -> None:
         assets = (await db.scalars(owned_ready_query(row.user_id, row.workspace_id)
                                    .where(FileAsset.id.in_(changes["asset_ids"])))).all()
         voice_assets = [asset for asset in assets if asset.mime.startswith("audio/")]
-        if voice_assets and row.light_entry == "video" and motion_adaptation.pinned(_form(row)):
-            from light.motion_voice import asset_format
+        if voice_assets and row.light_entry == "video" and motion_adaptation.after_edit(_form(row), changes):
+            from light.motion_voice import check_merchant_upload
 
             if len(voice_assets) != 1 or voice_assets[0].source != "user":
-                raise LightError("LIGHT_PRODUCTION_ASSET", "请选择一份自己上传的音色参考。", 422)
-            asset_format(voice_assets[0])
+                raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
+            await check_merchant_upload(voice_assets[0])
             assets = [asset for asset in assets if asset not in voice_assets]
         else:
             voice_assets = []

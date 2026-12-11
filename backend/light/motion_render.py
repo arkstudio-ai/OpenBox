@@ -42,6 +42,8 @@ FAILURE_MESSAGES = {
     "workspace": "视频服务的账户权限、额度或余额暂时无法支持这次生成。",
     "safety_service": "视频服务的内容检查暂时不可用，本次没有生成视频。",
     "provider": "视频服务报告本次生成失败，未给出可显示的具体原因。",
+    "not_sent": "此片段未发送到视频服务。请确认后只重做这一段。",
+    "bad_segment": "这段视频不完整。请确认后只重做这一段。",
     "cancelled": "本次动作模板生成已取消。",
     "submission_unknown": "暂未确认视频服务是否已受理本次生成。请先核对旧任务，避免重复提交。",
 }
@@ -99,7 +101,12 @@ def failure_reason(job) -> str | None:
     if reason := data.get("motion_failure"):
         return reason if isinstance(reason, str) and reason in FAILURE_MESSAGES else "provider"
     if rejection := data.get("submit_error"):
+        if rejection.get("submission_outcome") == "not_sent":
+            return "not_sent"
         return provider_failure_reason(rejection=rejection)
+    if (not job.provider_task_id and (job.request_data or {}).get("motion_dispatch_fence") is True
+            and not data.get("provider_send_started")):
+        return "not_sent"
     return "provider" if job.provider_task_id else "submission_unknown"
 
 
@@ -338,6 +345,8 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     audio_count = requested_roles.count("reference_audio")
     if audio_count > 1 or audio_count != roles.count("reference_audio"):
         raise VideoRequestError("每条动作模板镜头最多使用一段音色参考。")
+    if args.no_speech and audio_count:
+        raise VideoRequestError("无对白的镜头无需音色参考。")
     async with get_db_session() as db:
         spec, key = await _sealed_spec(db, pinned, args.shot or 1)
     if pinned["motion_spec"].get("use_original_soundtrack"):
@@ -362,7 +371,7 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     if (len(images) != len(image_roles) or requested_roles.count("reference_image") != len(images)
             or {row.id for row in images} != set(image_roles.values())):
         raise VideoRequestError("motion_image_roles 必须用模板的参考图位标记各自的参考图片 ID，且每个图位单独一张。")
-    if audio_count or spec.get("voice_reference"):
+    if not args.no_speech and (audio_count or spec.get("voice_reference")):
         from light import motion_voice
 
         audio = inputs[roles.index("reference_audio")] if audio_count else None

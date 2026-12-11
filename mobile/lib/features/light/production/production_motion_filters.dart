@@ -110,7 +110,12 @@ class _MotionFilterSheetState extends ConsumerState<_MotionFilterSheet> {
                 ratio: ratio,
             }, (value) => _aspectRatio = value),
             _field('duration', _durationSec, {
-              for (var seconds = 4; seconds <= 15; seconds++)
+              for (final seconds in [
+                for (var legacy = 4; legacy <= 15; legacy++) legacy,
+                30,
+                45,
+                60,
+              ])
                 seconds: _t('seconds', vars: {'seconds': seconds}),
             }, (value) => _durationSec = value),
             _field('dialogue', _hasDialogue, {

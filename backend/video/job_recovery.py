@@ -161,6 +161,9 @@ async def sweep() -> int:
                 _failed_once.add(job.id)
                 if len(_failed_once) > 500:
                     _failed_once.clear()
+    from light import motion_batch
+    for parent in await motion_batch.recover_stale_admissions():
+        await resume_conversation(parent, MOTION_BATCH_RESUME_PROMPT)
     await resume_unattached_completions()
     try:
         await first_video.sweep_unfinished()
@@ -191,7 +194,11 @@ async def resume_unattached_completions() -> None:
             and_(VideoJob.kind == "render", type_coerce(VideoJob.request_data, JSON)["motion_batch"].as_string().is_not(None))),
         VideoJob.status.in_(("completed", "failed")),
         type_coerce(VideoJob.result_data, JSON)["completion_delivery_pending"].as_boolean().is_(True),
-        VideoJob.output_asset_id.isnot(None), VideoJob.attached_message_id.is_(None),
+        or_(VideoJob.output_asset_id.isnot(None), and_(
+            VideoJob.kind == "render", VideoJob.status == "failed",
+            type_coerce(VideoJob.request_data, JSON)["motion_batch"].as_string().is_not(None),
+        )),
+        VideoJob.attached_message_id.is_(None),
         # First videos are delivered by light/first_video.py, never by waking the agent.
         ~VideoJob.idempotency_key.like(first_video.KEY_PREFIX + "%"),
         VideoJob.completed_at >= now - timedelta(days=LOOKBACK_DAYS),
@@ -405,7 +412,7 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
                 return False
             prompt = MOTION_BATCH_RESUME_PROMPT
         elif (getattr(job, "request_data", None) or {}).get("motion_batch"):
-            prompt = MOTION_BATCH_FINAL_PROMPT
+            prompt = MOTION_BATCH_RESUME_PROMPT if job.status == "failed" else MOTION_BATCH_FINAL_PROMPT
         if video_ready.managed(job) and await _session_busy(session_id):
             # An active agent consumes this receipt in await_ready. The durable
             # pending flag is swept again if that turn exits before delivery.

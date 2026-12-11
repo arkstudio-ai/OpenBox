@@ -664,6 +664,7 @@
     "script": "Nội dung",
     "referenceCopy": "Ý tưởng tham chiếu",
     "motionVoiceHint": "Để dùng giọng của bạn cho nhân vật chính, hãy thêm một bản ghi WAV, MP3 hoặc M4A dài 2–15 giây.",
+    "motionVoiceRights": "Hãy bảo đảm bạn được phép sử dụng giọng nói trong bản ghi.",
     "materials": "Tệp nguồn",
     "dishes": "Món ăn và giá",
     "name": "Tên",

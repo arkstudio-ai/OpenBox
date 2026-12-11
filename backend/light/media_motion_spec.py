@@ -240,6 +240,14 @@ class MotionSpec(_Spec):
             raise ValueError("public directions must not contain platform keys or the private whitebox prompt")
         return self
 
+    @property
+    def duration_sec(self) -> int:
+        return sum(segment.duration_sec for segment in self.segments)
+
+    @property
+    def has_dialogue(self) -> bool:
+        return any(segment.speech for segment in self.segments)
+
     def video_spec(self) -> dict:
         segment = self.segments[0]
         offset = 0

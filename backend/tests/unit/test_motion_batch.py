@@ -1,9 +1,10 @@
 """Exercise the merchant confirmation, provider fan-out, retry and final card."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -163,6 +164,7 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     old_first, old_second, retry = await _children(motion)
     assert (old_first.id, old_second.id) == (children[0].id, children[1].id)
     assert retry.idempotency_key.endswith(":motion:2:2")
+    assert draft["continuity"] in motion.provider.await_args.args[2]["content"][0]["text"]
     await _settle(retry, "completed")
 
     now = datetime.now(timezone.utc)
@@ -255,3 +257,192 @@ async def test_cancelled_parent_will_not_submit_its_saved_approval_again(motion,
     children = await _children(motion)
     assert len(children) == motion.provider.await_count == cancel.await_count == 2
     assert all(job.status == "cancelled" for job in children)
+
+
+async def _confirmed_two(motion, monkeypatch):
+    await _extend(motion)
+    draft = {
+        "continuity": "Baker, green apron, street.",
+        "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
+        "segments": [
+            {"shot": 1, "prompt": "Baker stops.", "mapping": {"speech": "baker", "ending": "door"}, "no_speech": True},
+            {"shot": 2, "prompt": "Baker waves.", "mapping": {"speech": "baker"}, "no_speech": True},
+        ],
+    }
+    offer = await _offer(draft, motion, monkeypatch)
+    await _answer(motion, offer)
+    return draft, offer["payload"]
+
+
+async def test_unusably_short_provider_segment_is_failed_before_payment(motion, monkeypatch):
+    from billing import media
+
+    await _confirmed_two(motion, monkeypatch)
+    await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    first, second = await _children(motion)
+    settle = AsyncMock()
+    monkeypatch.setattr(media, "settle_generation", settle)
+    monkeypatch.setattr(video, "_copy_provider_video_to_oss", AsyncMock(return_value=500))
+    probe = AsyncMock(side_effect=motion_assembly.BadSegment(2))
+    monkeypatch.setattr(motion_assembly, "probe_clip", probe)
+    stored = await video._finalize_segment(second, {"video_url": "https://fixture.invalid/clip.mp4"}, motion.ctx,
+                                           SimpleNamespace(max_provider_output_bytes=10_000))
+    assert stored.status == "failed" and motion_render.failure_reason(stored) == "bad_segment"
+    assert stored.result_data["completion_delivery_pending"] and probe.await_args.kwargs["number"] == 2
+    settle.assert_not_awaited()
+    assert (await _children(motion))[0].id == first.id
+
+
+async def test_legacy_bad_completed_clip_allows_explicit_retry_without_redispatching_good_clip(motion, monkeypatch):
+    draft, _ = await _confirmed_two(motion, monkeypatch)
+    command = video.VideoGenerateArgs(action="submit_motion")
+    submitted = await video.execute_generate(command, motion.ctx)
+    first, second = await _children(motion)
+    await _settle(first, "completed")
+    await _settle(second, "completed")
+    monkeypatch.setattr(motion_assembly, "assemble", AsyncMock(side_effect=motion_assembly.BadSegment(2)))
+    waited = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=submitted.metadata["job_id"]), motion.ctx)
+    assert waited.metadata["segments"][0]["shot"] == 2
+    retry = await _offer({"segments": [draft["segments"][1]]}, motion, monkeypatch)
+    assert retry["payload"]["request"]["pending"] == [2]
+    await _answer(motion, retry)
+    await video.execute_generate(command, motion.ctx)
+    assert motion.provider.await_count == 3 and len(await _children(motion)) == 3
+
+
+@pytest.mark.parametrize("cancelled_by_old_release", [False, True])
+async def test_complete_clips_still_assemble_after_cancel(motion, monkeypatch, cancelled_by_old_release):
+    await _confirmed_two(motion, monkeypatch)
+    submitted = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = submitted.metadata["job_id"]
+    jobs = await _children(motion)
+    for job in jobs:
+        await _settle(job, "completed")
+    async with get_db_session() as db:
+        asset = FileAsset(id=uuid4().hex, user_id=motion.ctx.user_id, workspace_id=motion.ctx.workspace_id,
+                          session_id=motion.ctx.session_id, name="final.mp4", mime="video/mp4", oss_key="test/final",
+                          size=500, status="ready", created_at=datetime.now(timezone.utc))
+        db.add(asset)
+        if cancelled_by_old_release:
+            (await db.get(VideoJob, parent_id)).status = "cancelled"
+    monkeypatch.setattr(motion_assembly, "assemble", AsyncMock(return_value=asset))
+    action = "await_ready" if cancelled_by_old_release else "cancel"
+    returned = await video.execute_generate(video.VideoGenerateArgs(action=action, job_id=parent_id), motion.ctx)
+    assert returned.metadata["asset_id"] == asset.id and returned.metadata["delivered_as"] == "final"
+    assert motion.provider.await_count == 2
+
+
+async def test_failed_local_payload_is_retryable_but_cancel_waits_for_unknown_provider_receipt(motion, monkeypatch):
+    from tool import video_providers
+
+    draft, _ = await _confirmed_two(motion, monkeypatch)
+    build = video_providers.build_payload
+
+    def fail_one(*args, **kwargs):
+        if "Baker waves." in kwargs["prompt"]:
+            raise ValueError("simulated local payload failure")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(video_providers, "build_payload", fail_one)
+    command = video.VideoGenerateArgs(action="submit_motion")
+    submitted = await video.execute_generate(command, motion.ctx)
+    first, second = await _children(motion)
+    assert motion.provider.await_count == 1 and motion_render.failure_reason(second) == "not_sent"
+    assert second.result_data.get("provider_send_started") is None
+    # Model a durable before-POST marker without a provider receipt.
+    async with get_db_session() as db:
+        running = await db.get(VideoJob, first.id)
+        running.status, running.provider_task_id = "submitting", None
+    cancelled = await video.execute_generate(video.VideoGenerateArgs(action="cancel", job_id=submitted.metadata["job_id"]), motion.ctx)
+    assert cancelled.metadata["failure_code"] == "motion_cancel_pending"
+    await _settle(first, "completed")
+    await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=submitted.metadata["job_id"]), motion.ctx)
+    retry = await _offer({"segments": [draft["segments"][1]]}, motion, monkeypatch)
+    assert retry["payload"]["request"]["pending"] == [2]
+
+
+async def test_whole_batch_balance_accounts_for_existing_holds_and_never_partially_sends(motion, monkeypatch):
+    from billing import media
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+
+    _, payload = await _confirmed_two(motion, monkeypatch)
+    total = Decimal(payload["credits"])
+    held = total / 2
+    key = uuid4().hex
+    now = datetime.now(timezone.utc)
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    async with get_db_session() as db:
+        account = await lock_balance(db, motion.ctx.workspace_id)
+        await ensure_period_allowance(db, account, now)
+        account.balance = total
+        db.add(VideoJob(id=key, user_id=motion.ctx.user_id, session_id=motion.ctx.session_id,
+                        kind="segment", model="m", idempotency_key=key, status="queued", result_data={},
+                        request_data={"balance_hold": str(held), "billing_quote": {"snapshot": {
+                            "credits_per_cny": str(media.video_ratio()),
+                        }}}, created_at=now, updated_at=now))
+    command = video.VideoGenerateArgs(action="submit_motion")
+    refused = await video.execute_generate(command, motion.ctx)
+    assert refused.metadata["failure_code"] == "INSUFFICIENT_CREDITS"
+    motion.provider.assert_not_awaited()
+    async with get_db_session() as db:
+        assert await motion_batch.parent_for(db, motion.ctx.session_id, motion.ctx.user_id, motion.prefix) is None
+        (await lock_balance(db, motion.ctx.workspace_id)).balance = total + held
+
+    prices_at_send = []
+
+    async def provider(*_, **__):
+        async with get_db_session() as db:
+            prices_at_send.append(await media.workspace_in_flight(db, motion.ctx.workspace_id))
+        return {"task_id": "stub", "status": "processing"}
+
+    motion.provider.side_effect = provider
+    accepted = await video.execute_generate(command, motion.ctx)
+    assert accepted.metadata["job_id"] and motion.provider.await_count == 2
+    assert prices_at_send == [total + held, total + held]
+
+
+async def test_recovery_records_missing_part_after_restart_without_sending_anything(motion, monkeypatch):
+    from video import job_recovery
+
+    draft, _ = await _confirmed_two(motion, monkeypatch)
+    execute = video.execute_generate
+    first_sent = asyncio.Event()
+
+    async def interrupted(args, ctx, **options):
+        if isinstance(args, video.MotionTake) and args.action == "submit":
+            if args.shot == 2:
+                await first_sent.wait()
+                raise asyncio.CancelledError
+            try:
+                return await execute(args, ctx, **options)
+            finally:
+                first_sent.set()
+        return await execute(args, ctx, **options)
+
+    command = video.VideoGenerateArgs(action="submit_motion")
+    with monkeypatch.context() as patch:
+        patch.setattr(video, "execute_generate", interrupted)
+        # The interruption targets only the second send. The first receipt
+        # remains durable and stands in for a successful take before restart.
+        with pytest.raises(asyncio.CancelledError):
+            await execute(command, motion.ctx)
+    [child] = await _children(motion)
+    await _settle(child, "completed")
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        parent = await motion_batch.parent_for(db, motion.ctx.session_id, motion.ctx.user_id, motion.prefix)
+        parent.updated_at = now - timedelta(minutes=4)
+        parent_id = parent.id
+    wake = AsyncMock()
+    monkeypatch.setattr(job_recovery, "resume_conversation", wake)
+    await job_recovery.sweep()
+    assert any(call.args[0].id == parent_id for call in wake.await_args_list)
+    assert motion.provider.await_count == 1
+    assert (await execute(command, motion.ctx)).metadata["status"] == "failed"
+    waited = await execute(video.VideoGenerateArgs(action="await_ready", job_id=parent_id), motion.ctx)
+    assert waited.metadata["segments"] == [{"shot": 2, "reason": motion_batch._NOT_DISPATCHED, "submission_unknown": False}]
+    offer = await _offer({"segments": [draft["segments"][1]]}, motion, monkeypatch)
+    await _answer(motion, offer)
+    await execute(command, motion.ctx)
+    assert motion.provider.await_count == 2

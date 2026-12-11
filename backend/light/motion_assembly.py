@@ -3,7 +3,7 @@ import asyncio
 import hashlib
 import json
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,12 +19,27 @@ from tool.tool import ToolContext
 from tool.video_jusuanhub import RATIOS
 
 _SECONDS = 15
+_MIN_SECONDS = 14
 _FPS = 30
 _SAMPLE_RATE = 48_000
 _MAX_PROCESSING_SEC = 300
 _ENCODERS = asyncio.Semaphore(2)
 # H3 outputs MP4. Restrict the demuxer so a forged input cannot open a playlist.
 _LOCAL_VIDEO = ("-protocol_whitelist", "file", "-format_whitelist", "mov")
+
+
+class BadSegment(LightError):
+    def __init__(self, number: int):
+        super().__init__("MOTION_ASSEMBLY_BAD_SEGMENT", f"第 {number} 段视频不完整，请重新生成这一段。", 422)
+        self.number = number
+
+
+def _decimal(value) -> Decimal | None:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return number if number.is_finite() else None
 
 
 def _bad_media() -> LightError:
@@ -58,7 +73,10 @@ async def _streams(path: Path) -> tuple[dict, bool]:
         "ffprobe", "-v", "error", *_LOCAL_VIDEO, "-show_entries",
         "stream=codec_type,width,height,start_time,duration,nb_frames:stream_side_data=rotation", "-of", "json", str(path),
     )
-    tracks = json.loads(data).get("streams", [])
+    try:
+        tracks = json.loads(data).get("streams", [])
+    except (AttributeError, ValueError) as exc:
+        raise _bad_media() from exc
     video = next((stream for stream in tracks if stream.get("codec_type") == "video"), None)
     if not video or not video.get("width") or not video.get("height"):
         raise _bad_media()
@@ -77,9 +95,56 @@ async def _download(oss, key: str, target: Path, max_bytes: int) -> None:
         raise _bad_media()
 
 
+async def _segment_streams(path: Path, number: int) -> tuple[dict, bool]:
+    try:
+        video, has_audio = await _streams(path)
+        duration = _decimal(video.get("duration"))
+        if duration is None:
+            # The container may omit a per-stream duration. Derive it from
+            # video packet timestamps so a longer audio stream cannot hide a short picture.
+            data = await _exec(
+                "ffprobe", "-v", "error", *_LOCAL_VIDEO, "-select_streams", "v:0",
+                "-show_entries", "packet=pts_time,duration_time", "-of", "json", str(path),
+            )
+            starts, ends = [], []
+            for packet in json.loads(data).get("packets", []):
+                start = _decimal(packet.get("pts_time"))
+                if start is not None:
+                    starts.append(start)
+                    ends.append(start + (_decimal(packet.get("duration_time")) or Decimal(0)))
+            duration = max(ends) - min(starts) if starts else None
+        if duration is None or duration < _MIN_SECONDS:
+            raise BadSegment(number)
+        return video, has_audio
+    except LightError as exc:
+        if exc.code == "MOTION_ASSEMBLY_MEDIA":
+            raise BadSegment(number) from exc
+        raise
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise BadSegment(number) from exc
+
+
+async def probe_clip(oss, key: str, max_bytes: int, *, number: int) -> None:
+    """Reject unusably short or corrupt merchant clips before customer settlement."""
+    async with _ENCODERS, asyncio.timeout(_MAX_PROCESSING_SEC):
+        with TemporaryDirectory(prefix="motion-segment-") as directory:
+            path = Path(directory) / "segment.mp4"
+            try:
+                await _download(oss, key, path, max_bytes)
+                await _segment_streams(path, number)
+                await _exec(
+                    "ffmpeg", "-nostdin", "-v", "error", "-xerror", *_LOCAL_VIDEO,
+                    "-threads", "2", "-i", str(path), "-map", "0:v:0", "-t", str(_SECONDS), "-f", "null", "-",
+                )
+            except LightError as exc:
+                if exc.code == "MOTION_ASSEMBLY_MEDIA":
+                    raise BadSegment(number) from exc
+                raise
+
+
 async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
     """Encode continuous frame/sample clocks. Each take owns exactly 450 frames."""
-    tracks = [await _streams(source) for source in sources]
+    tracks = [await _segment_streams(source, number) for number, source in enumerate(sources, 1)]
     first = tracks[0][0]
     width, height = first["width"], first["height"]
     if any(abs(item.get("rotation", 0)) % 180 == 90 for item in first.get("side_data_list", [])):
@@ -99,9 +164,9 @@ async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
         filters.append(
             f"[{index}:v:0]setpts=PTS-STARTPTS,fps={_FPS},"
             f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,"
-            f"tpad=stop=1:stop_mode=clone,trim=end_frame={frames},setpts=N/({_FPS}*TB)[v{index}]"
+            f"tpad=stop={frames}:stop_mode=clone,trim=end_frame={frames},setpts=N/({_FPS}*TB)[v{index}]"
         )
-        start = Decimal(video.get("start_time", "0"))
+        start = _decimal(video.get("start_time")) or Decimal(0)
         # Preserve offset against the first displayed video frame, including a delayed audio track.
         audio = f"[{index}:a:0]asetpts=PTS-({start:f})/TB" if has_audio else "anullsrc=r=48000:cl=stereo"
         filters.append(
@@ -121,8 +186,8 @@ async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
         "-c:a", "aac", "-ar", str(_SAMPLE_RATE), "-map_metadata", "-1", "-movflags", "+faststart", str(output),
     )
     video, has_audio = await _streams(output)
-    if (not has_audio or int(video.get("nb_frames", 0)) != frames * count
-            or Decimal(video.get("duration", "0")) != _SECONDS * count):
+    if (not has_audio or _decimal(video.get("nb_frames")) != frames * count
+            or _decimal(video.get("duration")) != _SECONDS * count):
         raise _bad_media()
     return {"width": width, "height": height, "duration_sec": _SECONDS * count, "has_audio": True}
 
@@ -209,6 +274,12 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                     except RuntimeError as exc:
                         raise LightError("MOTION_ASSEMBLY_WATERMARK", "无法添加成片水印，可以重试。", 503) from exc
                 await ctx.assert_run_current()
+                # The deterministic object names are immutable and include the
+                # manifest. Recheck ownership again before publishing the DB row.
+                if needs_mark:
+                    await _publish(oss, link["original_key"], final, max_bytes)
+                    key = link["preview_key"]
+                size = await _publish(oss, key, preview if needs_mark else final, max_bytes)
                 async with get_db_session() as db:
                     session = await _session(db, ctx)
                     ready = await _published(db, ctx, asset_id, manifest, private)
@@ -216,10 +287,6 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                         return ready
                     if source_keys != await _inputs(db, ctx, asset_ids):
                         raise LightError("MOTION_ASSEMBLY_CONFLICT", "拼接素材已变化，请重新发起成片。", 409)
-                    if needs_mark:
-                        await _publish(oss, link["original_key"], final, max_bytes)
-                        key = link["preview_key"]
-                    size = await _publish(oss, key, preview if needs_mark else final, max_bytes)
                     ready = FileAsset(
                         id=asset_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id, session_id=ctx.session_id,
                         project_id=session.project_id, name=final.name, mime="video/mp4", size=size, oss_key=key,

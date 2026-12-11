@@ -53,9 +53,12 @@ def _not_found():
     return LightError("LIGHT_PRODUCTION_NOT_FOUND", "Production not found", 404)
 
 
-async def _lock(db, session_id: str, user_id: str, workspace_id: str, *, run_fence=None):
+async def _lock(db, session_id: str, user_id: str, workspace_id: str, *, run_fence=None, write_started=False):
     try:
-        row = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=run_fence)
+        row = await prepare_agent_event_write(
+            db, session_id=session_id, user_id=user_id, run_fence=run_fence,
+            **({"write_started": True} if write_started else {}),
+        )
     except LookupError as exc:
         raise _not_found() from exc
     return _require_form(row, workspace_id)

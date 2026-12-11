@@ -42,6 +42,8 @@ FAILURE_MESSAGES = {
     "workspace": "视频服务的账户权限、额度或余额暂时无法支持这次生成。",
     "safety_service": "视频服务的内容检查暂时不可用，本次没有生成视频。",
     "provider": "视频服务报告本次生成失败，未给出可显示的具体原因。",
+    "not_sent": "此片段未发送到视频服务。请确认后只重做这一段。",
+    "bad_segment": "这段视频不完整。请确认后只重做这一段。",
     "cancelled": "本次动作模板生成已取消。",
     "submission_unknown": "暂未确认视频服务是否已受理本次生成。请先核对旧任务，避免重复提交。",
 }
@@ -99,7 +101,12 @@ def failure_reason(job) -> str | None:
     if reason := data.get("motion_failure"):
         return reason if isinstance(reason, str) and reason in FAILURE_MESSAGES else "provider"
     if rejection := data.get("submit_error"):
+        if rejection.get("submission_outcome") == "not_sent":
+            return "not_sent"
         return provider_failure_reason(rejection=rejection)
+    if (not job.provider_task_id and (job.request_data or {}).get("motion_dispatch_fence") is True
+            and not data.get("provider_send_started")):
+        return "not_sent"
     return "provider" if job.provider_task_id else "submission_unknown"
 
 

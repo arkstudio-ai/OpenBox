@@ -438,6 +438,7 @@ async def prepare_agent_event_write(
     session_id: str,
     user_id: str,
     run_fence: RunFence | None,
+    write_started: bool = False,
 ) -> Session:
     """Acquire the sequence/read-model transaction fence.
 
@@ -445,7 +446,8 @@ async def prepare_agent_event_write(
     write transaction before its first read. If this is an Agent-owned write,
     the existing Driver exact fence is held until this transaction commits.
     """
-    await begin_session_write(db)
+    if not write_started:
+        await begin_session_write(db)
     if run_fence is not None:
         fence_session_id, run_id, generation = run_fence
         if fence_session_id != session_id:

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -511,9 +512,10 @@ async def _workspace_lock(workspace_id: str) -> AsyncIterator[None]:
 
 
 @asynccontextmanager
-async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, step: str,
+async def hold_for_submit(session_id: str | None, *,
+                          credits: Decimal | None | Callable[[Any], Awaitable[Decimal]], step: str,
                           exclude_job_id: str | None = None, already_admitted: bool = False,
-                          workspace_id: str | None = None) -> AsyncIterator[None]:
+                          workspace_id: str | None = None) -> AsyncIterator[Any | None]:
     """Admit one paid submit only if the balance still covers it after everything in flight.
 
     Enforce mode only. Holds the workspace's balance row lock until the body
@@ -522,6 +524,7 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
     the jobs admitted before it. ``credits`` None (no price known up front)
     only requires a positive balance, the old rule. ``already_admitted`` is
     an idempotent re-submit of an existing job: nothing new is bought.
+    Batch callers may write their aggregate hold in the yielded transaction.
     """
     if billing_mode() != "enforce" or already_admitted:
         yield
@@ -541,11 +544,18 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
         account = await lock_balance(db, workspace_id)
         from billing.subscriptions import ensure_period_allowance
         await ensure_period_allowance(db, account, datetime.now(timezone.utc), legacy_partner_weekly=legacy_partner_weekly)
+        if callable(credits):
+            # Batch callers compute only new reservations under the same lock as
+            # single submits. A replay with zero new work needs no balance.
+            credits = await credits(db)
+            if credits == 0:
+                yield db
+                return
         need = Decimal(credits) if credits is not None and credits > 0 else Decimal(0)
         in_flight = await workspace_in_flight(db, workspace_id, exclude_job_id=exclude_job_id)
         from billing.creative_team import is_creative_team
         if await is_creative_team(db, workspace_id):
-            yield
+            yield db
             return
         if account.balance <= 0 or account.balance - in_flight < need:
             from billing.partner import is_partner_session
@@ -553,7 +563,7 @@ async def hold_for_submit(session_id: str | None, *, credits: Decimal | None, st
             ratio = video_ratio() if await is_partner_session(db, session_id, workspace_id=workspace_id) else Decimal(1)
             raise InsufficientMediaCredits(step=step, credits=credits / ratio if credits is not None else None,
                                            balance=account.balance / ratio, in_flight=in_flight / ratio)
-        yield
+        yield db
 
 
 async def settle_compose(job, asset, *, width: int, height: int, duration_sec: float | None) -> Decimal | None:

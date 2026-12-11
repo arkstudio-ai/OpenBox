@@ -86,7 +86,7 @@ export interface UsageEntry {
   }
   total_tokens?: number
   credits: string | null
-  status: "charged" | "shadow" | "historical" | "unpriced" | "pending" | "unreported"
+  status: "charged" | "reversed" | "shadow" | "historical" | "unpriced" | "pending" | "unreported"
   created_at: string
   pricing_version: string
 }

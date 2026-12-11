@@ -562,7 +562,7 @@ describe("media usage rows", () => {
       if (path.endsWith("/providers")) return { items: [] }
       if (path.startsWith("/api/billing/orders?")) return { items: [], page: 1, total: 0, total_pages: 1 }
       return {
-        total: 1, total_pages: 1, page: 1, page_size: 20,
+        total: 3, total_pages: 1, page: 1, page_size: 20,
         items: [{
           id: "e1", session_id: "s1", session_title: "口播成片", session_available: true,
           model_id: "ims-compose-720p", kind: "video_compose",
@@ -575,6 +575,12 @@ describe("media usage rows", () => {
           tokens: { images: 2 },
           total_tokens: 0, credits: "0.6", status: "shadow",
           created_at: "2026-09-09T10:59:17Z", pricing_version: "2026-09-05.2",
+        }, {
+          id: "e3", session_id: "s2", session_title: "分段动作模板", session_available: true,
+          model_id: "video-gen:Metaso-MiniMax-H3:720p", kind: "video_generate",
+          tokens: { duration_sec: 15, seconds_billed: 15 },
+          total_tokens: 0, credits: "0.000000000000", status: "reversed",
+          created_at: "2026-09-09T11:00:17Z", pricing_version: "2026-09-05.2",
         }],
       }
     })
@@ -586,6 +592,9 @@ describe("media usage rows", () => {
     expect(screen.getByText(/视频合成 · 已统计/)).toBeDefined()
     expect(screen.getByText("2 张")).toBeDefined()
     expect(screen.getByText(/图片生成 · 已统计/)).toBeDefined()
+    const reversed = screen.getByRole("link", { name: "分段动作模板" }).closest("li")!
+    expect(within(reversed).getByText("0 积分")).toBeDefined()
+    expect(within(reversed).getByText("视频生成 · 积分已退回")).toBeDefined()
     expect(screen.queryByText(/输入/)).toBeNull()
     expect(screen.queryByText("累计词元")).toBeNull()
   })

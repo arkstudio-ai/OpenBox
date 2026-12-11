@@ -136,6 +136,7 @@
     },
     "status": {
       "charged": "Đã trừ điểm",
+      "reversed": "Đã hoàn điểm",
       "shadow": "Đã thống kê",
       "historical": "Ước tính lịch sử",
       "unpriced": "Chờ định giá",

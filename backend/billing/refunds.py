@@ -76,6 +76,9 @@ async def _video_grant_and_spend(
     ))
     used = await db.scalar(select(func.coalesce(-func.sum(native_amount), 0)).where(
         *in_term, CreditLedger.kind == "usage",
+        # Exclude the original debit from its term even when the reversal posted in a later term.
+        ~select(UsageEvent.id).where(UsageEvent.id == CreditLedger.reference_id,
+                                    UsageEvent.status == "reversed").exists(),
     ))
     return Decimal(granted), Decimal(used)
 

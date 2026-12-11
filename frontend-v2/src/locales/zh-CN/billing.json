@@ -151,6 +151,7 @@
     },
     "status": {
       "charged": "已扣积分",
+      "reversed": "积分已退回",
       "shadow": "已统计",
       "historical": "历史估算",
       "unpriced": "待定价",

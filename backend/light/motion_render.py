@@ -44,6 +44,7 @@ FAILURE_MESSAGES = {
     "provider": "视频服务报告本次生成失败，未给出可显示的具体原因。",
     "not_sent": "本次生成请求没有发送，请检查素材后重新确认。",
     "bad_segment": "这段视频不完整。请确认后只重做这一段。",
+    "clip_check_unavailable": "视频服务已生成这一段，但暂时无法核验交付。请处理原任务，避免再次付费生成。",
     "recording_unavailable": "暂时无法读取你上传的录音，本次生成请求没有发送。请稍后重新确认。",
     "cancelled": "本次动作模板生成已取消。",
     "submission_unknown": "暂未确认视频服务是否已受理本次生成。请先核对旧任务，避免重复提交。",

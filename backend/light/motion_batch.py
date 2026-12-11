@@ -73,7 +73,7 @@ def is_child(job: VideoJob) -> bool:
 def withhold_retry(job: VideoJob) -> bool:
     from light import motion_render
 
-    return motion_render.failure_reason(job) == "submission_unknown"
+    return motion_render.failure_reason(job) in {"submission_unknown", "clip_check_unavailable"}
 
 
 def _missing_takes(approved: dict, prefix: str, jobs: dict, parent: VideoJob | None) -> list[dict]:
@@ -371,6 +371,7 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
         failures = []
         ordered_assets = []
         for number, take in enumerate(takes, 1):
+            retry_blocked = False
             key = take_key(prefix, take)
             job = jobs.get(key)
             if job and job.status == "completed":
@@ -382,12 +383,15 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
                 continue
             if job:
                 reason = motion_render.failure_feedback(job) or job.error or motion_render.FAILURE_MESSAGES["submission_unknown"]
-                unknown = withhold_retry(job) or job.status not in TERMINAL
+                failure_reason = motion_render.failure_reason(job)
+                unknown = failure_reason == "submission_unknown" or job.status not in TERMINAL
+                retry_blocked = failure_reason == "clip_check_unavailable"
             else:
                 recorded = (parent.result_data or {}).get("admission_errors", {})
                 reason = recorded.get(key) or "这一段尚未提交。可继续提交已确认的制作。"
                 unknown = False
-            failures.append({"shot": number, "reason": reason, "submission_unknown": unknown})
+            failures.append({"shot": number, "reason": reason, "submission_unknown": unknown,
+                             **({"retry_blocked": True} if retry_blocked else {})})
         if failures:
             await _finish(ctx, parent, approved, jobs, failures=failures)
             message = "\n".join(f"第 {item['shot']} 段：{item['reason']}" for item in failures)

@@ -1507,8 +1507,8 @@ def _provider_video_url(data: dict[str, Any], route: Any = None) -> str:
     return ""
 
 
-async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None, soundtrack=None,
-                                      soundtrack_window=None, on_soundtrack_failure=None) -> int:
+async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None, verify_size: bool = False,
+                                      soundtrack=None, soundtrack_window=None, on_soundtrack_failure=None) -> int:
     import httpx
 
     put_url = None if soundtrack else oss.presign_put(key, "video/mp4", expires_sec=3600)
@@ -1561,6 +1561,8 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
     head = await oss.head(key)
     if not head:
         raise RuntimeError("video is missing from OSS after upload")
+    if verify_size and (head["size"] != total or (declared and declared != total)):
+        raise RuntimeError("provider download and saved video sizes do not match")
     return head["size"] or total
 
 
@@ -1571,6 +1573,9 @@ async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
 
     result_data = dict(job.result_data or {})
     job.status, job.error, job.completed_at, job.updated_at = "failed", transfer.LIMIT_MESSAGE, now, now
+    if (job.request_data or {}).get("motion_batch"):
+        result_data["motion_failure"] = "clip_check_unavailable"
+        job.error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
     job.result_data = {**result_data, "transfer": {
         **transfer.state(result_data), "stopped": True, "reason": "retry_limit", "next_retry_at": None}}
     if video_ready.managed(job):
@@ -1643,6 +1648,9 @@ async def _finalize_segment(
             asset.watermark = None
         attempt = transfer.begin(result_data, now)
         result_data = {**result_data, "provider_status": data.get("status"), "transfer": attempt}
+        motion_clip = bool((stored.request_data or {}).get("motion_batch"))
+        if motion_clip:
+            result_data["motion_failure"] = "clip_check_unavailable"
         stored.status, stored.result_data, stored.updated_at = "finalizing", result_data, now
         # The claim and attempt counter commit before any network I/O. A restart
         # cannot reset the budget, and a concurrent poll cannot bypass backoff.
@@ -1676,11 +1684,12 @@ async def _finalize_segment(
         size = await _copy_provider_video_to_oss(
             source_url, oss, output_key, settings.max_provider_output_bytes,
             **({"route": route} if private_comfyui else {}),
+            **({"verify_size": True} if motion_clip else {}),
             **postprocess,
         )
-        if (stored.request_data or {}).get("motion_batch"):
+        if motion_clip:
             await motion_assembly.probe_clip(oss, output_key, settings.max_provider_output_bytes,
-                                             number=stored.request_data["shot"])
+                                             number=stored.request_data["shot"], expected_size=size)
         if watermark:
             size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
     except motion_assembly.BadSegment as exc:
@@ -1698,16 +1707,21 @@ async def _finalize_segment(
         failed_at = datetime.now(timezone.utc)
         recovery = transfer.failed(attempt, exc, failed_at)
         stopped = recovery["stopped"]
+        error = transfer.LIMIT_MESSAGE if recovery["reason"] == "retry_limit" else _public_error(exc)
+        if motion_clip and stopped:
+            error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
         await _update_job(
             job.id,
             status="failed" if stopped else "transfer_failed",
-            error=transfer.LIMIT_MESSAGE if recovery["reason"] == "retry_limit" else _public_error(exc),
+            error=error,
             result_data={**result_data, "transfer": recovery,
                          **({"completion_delivery_pending": True} if stopped and video_ready.managed(job) else {})},
             completed_at=failed_at if stopped else None,
         )
         await _mark_asset(job.output_asset_id, status="failed" if stopped else "pending")
         return await _owned_job(job.id, ctx, "segment")
+    if motion_clip:
+        result_data.pop("motion_failure", None)
     if persist_guard is not None:
         await persist_guard()
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}

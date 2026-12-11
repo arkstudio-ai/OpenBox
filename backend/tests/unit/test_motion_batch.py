@@ -504,6 +504,55 @@ async def test_unusably_short_provider_segment_is_failed_before_payment(motion, 
     assert (await _children(motion))[0].id == first.id
 
 
+@pytest.mark.parametrize("case", ["retry", "last_attempt", "already_exhausted"])
+async def test_unavailable_clip_check_never_opens_another_paid_take(motion, monkeypatch, case):
+    from billing import media
+    from video import transfer
+
+    await _confirmed_two(motion, monkeypatch)
+    submitted = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    first, second = await _children(motion)
+    parent_id = submitted.metadata["job_id"]
+    await _settle(first, "completed")
+    settle = AsyncMock(return_value=None)
+    monkeypatch.setattr(media, "settle_generation", settle)
+    monkeypatch.setattr(video, "_copy_provider_video_to_oss", AsyncMock(return_value=500))
+    probe = AsyncMock(side_effect=[motion_assembly._media_unavailable(), None])
+    monkeypatch.setattr(motion_assembly, "probe_clip", probe)
+    if case != "retry":
+        monkeypatch.setattr(transfer, "MAX_ATTEMPTS", 1)
+    if case == "already_exhausted":
+        async with get_db_session() as db:
+            row = await db.get(VideoJob, second.id)
+            row.status = "transfer_failed"
+            row.result_data = {**(row.result_data or {}), "transfer": {"attempts": 1}}
+    response = {"video_url": "https://fixture.invalid/clip.mp4"}
+    settings = SimpleNamespace(max_provider_output_bytes=10_000)
+    stored = await video._finalize_segment(second, response, motion.ctx, settings)
+    assert stored.id == second.id and stored.provider_task_id == second.provider_task_id
+    assert stored.result_data["motion_failure"] == "clip_check_unavailable"
+    settle.assert_not_awaited()
+    if case == "retry":
+        assert stored.status == "transfer_failed"
+        async with get_db_session() as db:
+            row = await db.get(VideoJob, second.id)
+            row.result_data = {**row.result_data, "transfer": {**row.result_data["transfer"], "next_retry_at": None}}
+        stored = await video._finalize_segment(stored, response, motion.ctx, settings)
+        assert stored.status == "completed" and "motion_failure" not in stored.result_data
+        settle.assert_awaited_once()
+    else:
+        assert stored.status == "failed"
+        result = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=parent_id), motion.ctx)
+        assert result.metadata["segments"] == [{
+            "shot": 2, "reason": motion_render.FAILURE_MESSAGES["clip_check_unavailable"],
+            "submission_unknown": False, "retry_blocked": True,
+        }]
+        async with get_db_session() as db:
+            parent = await db.get(VideoJob, parent_id)
+            assert not motion_batch._can_retry(stored, parent)
+    assert motion.provider.await_count == 2
+
+
 @pytest.mark.parametrize("historical_debit", [False, True])
 async def test_bad_completed_clip_reverses_only_its_debit(motion, monkeypatch, historical_debit, request):
     from api import billing as billing_api
@@ -553,10 +602,20 @@ async def test_bad_completed_clip_reverses_only_its_debit(motion, monkeypatch, h
     for module in (denomination, billing_api, refunds):
         monkeypatch.setattr(module, "video_ratio", lambda: current_ratio)
 
-    assemble = AsyncMock(side_effect=motion_assembly.BadSegment(2))
+    assemble = AsyncMock(side_effect=[motion_assembly._media_unavailable(), motion_assembly.BadSegment(2)])
     monkeypatch.setattr(motion_assembly, "assemble", assemble)
     parent_id = submitted.metadata["job_id"]
-    result = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=parent_id), motion.ctx)
+    command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    transient = await video.execute_generate(command, motion.ctx)
+    assert transient.metadata["retry_assembly"] is True
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        assert not parent.result_data.get("bad_clip_ids")
+        account = await db.get(CreditBalance, (workspace_id, "video"))
+        assert account.balance == (initial - sum(charges.values())) * multiplier
+    result = await video.execute_generate(command, motion.ctx)
+    assert assemble.await_args_list[0] == assemble.await_args_list[1]
+    assert motion.provider.await_count == 2
     assert result.metadata["segments"][0]["shot"] == 2
     async with get_db_session() as db:
         parent = await db.get(VideoJob, parent_id)

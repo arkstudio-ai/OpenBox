@@ -1,8 +1,10 @@
 """Frame/audio boundaries and the local, immutable motion delivery path."""
 import asyncio
+import json
 from array import array
 from datetime import datetime, timezone
 from shutil import which
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -157,6 +159,82 @@ async def test_assembly_refuses_clips_too_short_to_fill_their_take(motion, tmp_p
         await assembly.assemble(ctx, assets, identity="short", duration=30, ratio="16:9", private=True)
     assert error.value.number == 1
     assert not oss.writes
+
+
+@pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="Requires local FFmpeg and ffprobe")
+async def test_real_clip_probe_accepts_full_video_and_identifies_bad_bytes(motion, tmp_path):
+    ctx, oss, add = motion
+    path = tmp_path / "full.mp4"
+    full = await _clip(path, "red", 24, None)
+    short = await _clip(tmp_path / "short.mp4", "blue", 24, None, duration=1)
+    packet = json.loads(await assembly._exec(
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pos", "-of", "json", str(path),
+    ))["packets"][0]
+    start = int(packet["pos"])
+    corrupt = bytearray(full)
+    corrupt[start:start + 4] = (2**31 - 1).to_bytes(4, "big")
+    good = await add(full)
+    await assembly.probe_clip(oss, f"source/{good}.mp4", max_bytes=10**7, number=1)
+    for bad_bytes in (short, b"complete object with invalid container data", bytes(corrupt)):
+        bad = await add(bad_bytes)
+        with pytest.raises(assembly.BadSegment, match="第 2 段"):
+            await assembly.probe_clip(oss, f"source/{bad}.mp4", max_bytes=10**7, number=2)
+    # The same corruption in a previously completed clip is located by take at join time.
+    bad = await add(bytes(corrupt))
+    with pytest.raises(assembly.BadSegment, match="第 2 段"):
+        await assembly.assemble(ctx, [good, bad], identity="late-corrupt", duration=30, ratio="16:9", private=True)
+
+
+@pytest.mark.parametrize(("returncode", "stderr", "stdout", "timeout"), [
+    (-9, b"", b"", False),
+    (137, b"Killed", b"", False),
+    (1, b"No space left on device", b'{"error":{"code":-1094995529}}', False),
+    (1, b"Input/output error", b'{"error":{"code":-1094995529}}', False),
+    (1, b"unrecognized diagnostic", b"", False),
+    (0, b"unexpected demux error", b'{"streams":[]}', False),
+    (0, b"", b'{"streams":[null]}', False),
+    (0, b"", b'{"streams":[{"codec_type":"video","width":160,"height":90,"side_data_list":[null]}]}', False),
+    (0, b"", b"", True),
+])
+async def test_probe_failure_does_not_identify_a_bad_clip(motion, monkeypatch, returncode, stderr, stdout, timeout):
+    _, oss, add = motion
+    asset = await add(b"complete test object")
+    communicate = AsyncMock(side_effect=TimeoutError if timeout else None, return_value=(stdout, stderr))
+    process = SimpleNamespace(returncode=returncode, communicate=communicate)
+    monkeypatch.setattr(assembly.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    with pytest.raises(LightError) as error:
+        await assembly.probe_clip(oss, f"source/{asset}.mp4", max_bytes=10**7, number=1)
+    assert not isinstance(error.value, assembly.BadSegment)
+    assert error.value.status == (504 if timeout else 503)
+
+
+async def test_zero_duration_uses_the_packet_clock(motion, monkeypatch):
+    _, oss, add = motion
+    asset = await add(b"complete test object")
+    process = SimpleNamespace(returncode=0, communicate=AsyncMock(side_effect=[
+        (b'{"streams":[{"codec_type":"video","width":160,"height":90,"duration":"0"}]}', b""),
+        (b'{"packets":[{"pts_time":"0","duration_time":"15"}]}', b""),
+        (b"", b""),
+    ]))
+    monkeypatch.setattr(assembly.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    await assembly.probe_clip(oss, f"source/{asset}.mp4", max_bytes=10**7, number=1)
+    assert process.communicate.await_count == 3
+
+
+async def test_incomplete_oss_read_never_reaches_bad_clip_validation(motion, monkeypatch):
+    ctx, oss, add = motion
+    first, second = await add(b"first clip bytes"), await add(b"second clip bytes")
+    key = f"source/{second}.mp4"
+    expected = len(oss.files[key])
+    oss.files[key] = b"short"
+    process = AsyncMock()
+    monkeypatch.setattr(assembly.asyncio, "create_subprocess_exec", process)
+    with pytest.raises(LightError, match="可以重试") as probe:
+        await assembly.probe_clip(oss, key, max_bytes=10**7, number=2, expected_size=expected)
+    with pytest.raises(LightError, match="可以重试") as join:
+        await assembly.assemble(ctx, [first, second], identity="read-retry", duration=30, ratio="16:9", private=True)
+    assert probe.value.code == join.value.code == "MOTION_ASSEMBLY_STORAGE"
+    process.assert_not_awaited()
 
 
 @pytest.fixture

@@ -16,6 +16,7 @@ from core.config import get_config
 from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import MOTION_CLIP_ID_PREFIX, FileAsset, public_motion_asset_filter
+from light.media_motion_spec import MOTION_OSS_PREFIX
 from light.mode import LightError
 from light.motion_soundtrack import RETRY_MESSAGE, Soundtrack, SoundtrackError, UnavailableSoundtrack, apply_file
 from session.agent_event_log import prepare_agent_event_write
@@ -332,7 +333,8 @@ async def _publish(oss, key: str, path: Path, max_bytes: int) -> int:
 
 async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, duration: int, ratio: str,
                    private: bool, soundtrack: Soundtrack | None = None, soundtrack_fallback: bool = False,
-                   on_soundtrack_failure: Callable[[SoundtrackError], Awaitable[bool]] | None = None) -> FileAsset:
+                   on_soundtrack_failure: Callable[[SoundtrackError], Awaitable[bool]] | None = None,
+                   assert_current: Callable[[], Awaitable[None]] | None = None) -> FileAsset:
     """Return the same final asset after retries. This function never attaches it to chat."""
     asset_ids = list(asset_ids)
     if (not identity or len(asset_ids) not in (2, 3, 4) or len(set(asset_ids)) != len(asset_ids)
@@ -352,9 +354,15 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
         needs_mark = not private and await watermark.requires_delivery_watermark(db, ctx.workspace_id, ctx.session_id)
 
     max_bytes = get_config().video_generation.max_provider_output_bytes
+    # Dedicated private objects, with no chat or FileAsset row, can be reused
+    # across hosts only for the same ordered clip sources and sealed request.
+    base_key = (f"{MOTION_OSS_PREFIX}assembly-cache/{asset_id}/{_digest((manifest, source_keys))}.mp4"
+                if soundtrack and on_soundtrack_failure else None)
     try:
         oss = get_oss()
         async with _ENCODERS:
+            if assert_current:
+                await assert_current()
             with TemporaryDirectory(prefix="motion-assembly-") as directory:
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + _MAX_PROCESSING_SEC
@@ -362,9 +370,18 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                 inputs = [folder / f"segment-{i}.mp4" for i in range(len(asset_ids))]
                 final, preview = folder / "motion.mp4", folder / "preview.mp4"
                 async with asyncio.timeout_at(deadline):
-                    for (source, size), path in zip(source_keys, inputs, strict=True):
-                        await _download(oss, source, path, max_bytes, expected_size=size)
-                    facts = await _join(inputs, final, ratio)
+                    cached = await oss.head(base_key) if base_key else None
+                    if cached:
+                        await _download(oss, base_key, final, max_bytes, expected_size=cached["size"])
+                        picture, has_audio = await _streams(final)
+                        if not has_audio or _decimal(picture.get("duration")) != duration:
+                            raise _storage_unavailable()
+                        facts = {"width": picture["width"], "height": picture["height"],
+                                 "duration_sec": duration, "has_audio": True}
+                    else:
+                        for (source, size), path in zip(source_keys, inputs, strict=True):
+                            await _download(oss, source, path, max_bytes, expected_size=size)
+                        facts = await _join(inputs, final, ratio)
                 if soundtrack and not soundtrack_fallback:
                     started = loop.time()
                     mixed = folder / "mixed.mp4"
@@ -378,6 +395,14 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                         soundtrack_fallback = (await on_soundtrack_failure(error) if on_soundtrack_failure
                                                else isinstance(error, UnavailableSoundtrack))
                         if not soundtrack_fallback:
+                            if base_key and not cached:
+                                if assert_current:
+                                    await assert_current()
+                                # The same OSS outage may prevent preserving the base.
+                                # Keep the durable mix retry even if that happens.
+                                with suppress(TimeoutError, LightError, OSError, OssError, OssNotConfigured):
+                                    async with asyncio.timeout(_MAX_PROCESSING_SEC):
+                                        await _publish(oss, base_key, final, max_bytes)
                             raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503) from exc
                     deadline += loop.time() - started
                 async with asyncio.timeout_at(deadline):
@@ -387,6 +412,8 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                         except RuntimeError as exc:
                             raise LightError("MOTION_ASSEMBLY_WATERMARK", "无法添加成片水印，可以重试。", 503) from exc
                     await ctx.assert_run_current()
+                    if assert_current:
+                        await assert_current()
                     # An interrupted mixed delivery and a native fallback use
                     # separate immutable keys under the same request manifest.
                     variant = manifest[:16] + ("-native" if soundtrack_fallback else "")
@@ -415,6 +442,9 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                         created_at=datetime.now(timezone.utc),
                     )
                     db.add(ready)
+                if cached:
+                    with suppress(OssError, OssNotConfigured, OSError):
+                        await oss.delete_object_key(base_key, internal=True)
                 return ready
     except TimeoutError as exc:
         raise LightError("MOTION_ASSEMBLY_TIMEOUT", "拼接视频超时，可以重试。", 504) from exc

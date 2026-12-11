@@ -765,11 +765,17 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
 
 
 async def _inspect_soundtrack(ctx, data) -> None:
-    from core.oss import OssError, OssNotConfigured
-    from light import motion_soundtrack, motion_workshop_media as media
+    from light import motion_workshop_media as media
 
     asset = await media._asset(ctx, data["source_asset_id"], "video")
-    track = motion_soundtrack.Soundtrack(asset.oss_key, segment_starts(data)[0])
+    await _check_soundtrack_asset(asset.oss_key, data)
+
+
+async def _check_soundtrack_asset(oss_key, data) -> None:
+    from core.oss import OssError, OssNotConfigured
+    from light import motion_soundtrack
+
+    track = motion_soundtrack.Soundtrack(oss_key, segment_starts(data)[0])
     try:
         await motion_soundtrack.validate_source(get_oss(), track, data["duration_sec"])
     except motion_soundtrack.UnavailableSoundtrack as exc:
@@ -1147,6 +1153,7 @@ def _part_fingerprint(data, plan, operation, number, spec):
 
 async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cancel):
     from light import motion_assembly, motion_soundtrack, motion_workshop_media as media
+    from session.internal_parts import begin_session_write
 
     sample_id = operation["sample_id"]
     plan = _plan(data, sample_id)
@@ -1215,23 +1222,53 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
         attempts = dict(operation.get("soundtrack_processing") or {})
         if not attempts and prior.get("identity") == identity and prior.get("parts") == parts:
             attempts = dict(prior.get("soundtrack_processing") or {})
+        if cancel and attempts:
+            attempts.pop("lease", None)
+            attempts.pop("lease_until", None)
+            histories[sample_id] = {"identity": identity, "parts": parts, "soundtrack_processing": attempts}
+            data["sample_segment_attempts"] = histories
+            _result(data, operation, {**result, "status": "cancelled"})
+            _finish(data, operation["request_id"])
+            _save(row, data)
+            return
+        if not motion_soundtrack.retry_due(attempts):
+            return
+
+        lease = None
+        if data.get("use_original_soundtrack"):
+            now = datetime.now(timezone.utc)
+            lease = uuid4().hex
+            attempts.update(lease=lease, lease_until=(now + motion_soundtrack.MIX_LEASE).isoformat())
+            operation = {**operation, "parts": parts, "soundtrack_processing": attempts}
+            _result(data, operation, {**result, "status": "in_progress"})
+            _save(row, data)
+            await db.commit()
+
+        def matches(current):
+            return (current.get("key") == operation["key"]
+                    and (current.get("soundtrack_processing") or {}).get("lease") == lease)
+
+        async def assert_current():
+            async with get_db_session() as current_db:
+                current = await _owned(current_db, ctx.user_id, ctx.workspace_id, row.id)
+                if not matches(current.data.get("active") or {}):
+                    raise _error("当前样片操作已变化，请刷新。")
 
         async def record_failure(error):
-            attempts["use_native"] = motion_soundtrack.record_mix_failure(attempts, error)
-            return attempts["use_native"]
+            return motion_soundtrack.schedule_mix_retry(attempts, error, datetime.now(timezone.utc))
 
         try:
             track = {}
             if data.get("use_original_soundtrack"):
                 source = await media._asset(ctx, data["source_asset_id"], "video")
                 track = {"soundtrack": motion_soundtrack.Soundtrack(source.oss_key, segment_starts(data)[0]),
-                         "on_soundtrack_failure": record_failure, "soundtrack_fallback": attempts.get("use_native", False)}
+                         "on_soundtrack_failure": record_failure, "soundtrack_fallback": attempts.get("use_native", False),
+                         "assert_current": assert_current}
             asset = await motion_assembly.assemble(ctx, [part["asset_id"] for part in parts],
                                                    identity=operation["key"], duration=data["duration_sec"],
                                                    ratio=data["aspect_ratio"], private=True, **track)
         except LightError as exc:
             if exc.code == "MOTION_ASSEMBLY_SOUNDTRACK":
-                operation = {**operation, "soundtrack_processing": attempts}
                 result.update(status="in_progress", error=str(exc))
             else:
                 result.update(status="failed", error=str(exc), failure_code=exc.code)
@@ -1241,6 +1278,14 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
             result["asset_id"] = asset.id
             if (getattr(asset, "meta", None) or {}).get("soundtrack_fallback"):
                 result["soundtrack_fallback"] = True
+        if lease:
+            await begin_session_write(db)
+            await db.refresh(row, with_for_update=True)
+            if row.deleted_at or not matches(row.data.get("active") or {}):
+                return
+            data = dict(row.data)
+            attempts.pop("lease", None)
+            attempts.pop("lease_until", None)
     if result["status"] in TERMINAL:
         if result["status"] == "completed":
             histories.pop(sample_id, None)
@@ -1413,11 +1458,12 @@ def _prepare(row, data, body):
 
 
 async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
-    voice_archive = None
+    voice_archive, soundtrack_check = None, None
     if body.action == "submit":
-        from light.motion_workshop_publish import prepare_voice_archive
+        from light.motion_workshop_publish import prepare_soundtrack_check, prepare_voice_archive
 
         voice_archive = await prepare_voice_archive(user_id, workspace_id, draft_id, body)
+        soundtrack_check = await prepare_soundtrack_check(user_id, workspace_id, draft_id, body)
     # Reserve an operation before contacting a provider. A crash between its
     # receipt and the draft write can resume the same persisted idempotency key.
     async with get_db_session() as db:
@@ -1543,7 +1589,7 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         elif name == "submit":
             from light.motion_workshop_publish import submit
 
-            row.edition_id = await submit(db, row, data, voice_archive=voice_archive)
+            row.edition_id = await submit(db, row, data, voice_archive=voice_archive, soundtrack_check=soundtrack_check)
             data.pop("reopened", None)
             _finish(data, body.request_id)
         else:
@@ -1567,6 +1613,10 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         dispatch = True
 
     async with get_db_session() as db:
+        if current["action"] == "start_sample":
+            from session.internal_parts import begin_session_write
+
+            await begin_session_write(db)
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         if row.data.get("active") == current:
             try:

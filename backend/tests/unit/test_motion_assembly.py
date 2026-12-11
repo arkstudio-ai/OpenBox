@@ -37,6 +37,10 @@ class Objects:
     async def head(self, key):
         return {"size": len(self.files[key])} if key in self.files else None
 
+    async def delete_object_key(self, key, *, internal):
+        assert internal
+        self.files.pop(key, None)
+
     async def put_object_file(self, key, path, *, content_type, forbid_overwrite, internal):
         assert (content_type, forbid_overwrite, internal) == ("video/mp4", True, True)
         assert key not in self.files
@@ -420,6 +424,7 @@ async def test_assembly_counts_only_soundtrack_timeouts_and_delivers_the_native_
                    soundtrack=Soundtrack("private-source", 1), on_soundtrack_failure=failure)
     encode = AsyncMock(side_effect=TimeoutError)
     monkeypatch.setattr(assembly, "apply_file", encode)
+    monkeypatch.setattr(assembly, "_streams", AsyncMock(return_value=({"width": 1280, "height": 720, "duration": "30"}, True)))
 
     with monkeypatch.context() as patch:
         patch.setattr(assembly, "_download", AsyncMock(side_effect=TimeoutError))
@@ -430,12 +435,16 @@ async def test_assembly_counts_only_soundtrack_timeouts_and_delivers_the_native_
         with pytest.raises(LightError) as error:
             await assembly.assemble(ctx, parts, **options)
         assert error.value.code == "MOTION_ASSEMBLY_SOUNDTRACK"
-        assert attempts["soundtrack_failures"] == count and not oss.writes
+        assert attempts["soundtrack_failures"] == count
+        [cache_key] = oss.writes
+        assert cache_key.startswith("media-templates/motion/assembly-cache/")
 
     result = await assembly.assemble(ctx, parts, **options)
     assert result.meta["soundtrack_fallback"] and oss.files[result.oss_key] == b"one|two"
     assert (await assembly.assemble(ctx, parts, **options, soundtrack_fallback=True)).id == result.id
-    assert oss.writes == [result.oss_key] and encode.await_count == MAX_MIX_FAILURES
+    assert oss.writes == [cache_key, result.oss_key] and encode.await_count == MAX_MIX_FAILURES
+    assert oss.reads == [f"source/{part}.mp4" for part in parts] + [cache_key, cache_key]
+    assert cache_key not in oss.files and cache_key not in str(result.meta)
 
 
 async def test_permanent_soundtrack_failure_keeps_and_marks_the_assembled_native_track(motion, stub_join, monkeypatch):

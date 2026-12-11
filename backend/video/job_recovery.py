@@ -163,6 +163,10 @@ async def sweep() -> int:
                     _failed_once.clear()
     from light import motion_batch
     try:
+        await motion_batch.recover_soundtracks()
+    except Exception as exc:
+        log.warning(f"Motion batch soundtrack recovery sweep failed: {type(exc).__name__}")
+    try:
         parents = await motion_batch.recover_stale_admissions()
     except Exception as exc:
         log.warning(f"Motion batch admission recovery sweep failed: {type(exc).__name__}")

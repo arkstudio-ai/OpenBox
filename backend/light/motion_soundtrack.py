@@ -8,6 +8,7 @@ import subprocess
 import sys
 from array import array
 from collections.abc import AsyncIterable, Awaitable, Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
@@ -29,6 +30,8 @@ RETRY_MESSAGE = "声音处理暂未完成，可以重试。"
 SILENT_PERFORMANCE = "Keep all characters from speaking or moving their lips as if speaking."
 PROCESSING_SECONDS = 240
 MAX_MIX_FAILURES = 3
+MIX_RETRY_DELAYS = (120, 300)
+MIX_LEASE = timedelta(minutes=16)
 _LOCAL_INPUT = ("-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,avi")
 _MAX_SOURCE_BYTES = 1024 ** 3
 _SAMPLE_RATE = 8_000
@@ -64,6 +67,19 @@ def record_mix_failure(state: dict, error: SoundtrackError, *, last_attempt: boo
     failures = state.get("soundtrack_failures", 0) + 1
     state["soundtrack_failures"] = failures
     return last_attempt or failures >= MAX_MIX_FAILURES
+
+
+def schedule_mix_retry(state: dict, error: SoundtrackError, now: datetime) -> bool:
+    fallback = record_mix_failure(state, error)
+    state["use_native"] = fallback
+    state["next_retry_at"] = (now if fallback else
+                             now + timedelta(seconds=MIX_RETRY_DELAYS[state["soundtrack_failures"] - 1])).isoformat()
+    return fallback
+
+
+def retry_due(state: dict, now: datetime | None = None) -> bool:
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
+    return (state.get("next_retry_at") or "") <= stamp and (state.get("lease_until") or "") <= stamp
 
 
 def fallback_notice(locale: str | None = None) -> str:

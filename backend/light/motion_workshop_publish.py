@@ -133,16 +133,43 @@ async def prepare_voice_archive(user_id, workspace_id, draft_id, body) -> dict |
             "reference": {"key": key, "mime": checked["mime"], "duration_sec": checked["duration_sec"]}}
 
 
-async def submit(db, row, data, *, voice_archive: dict | None = None) -> str:
+def _soundtrack_selection(row, asset) -> tuple:
+    data = row.data
+    return (row.revision, row.session_id, asset.id, asset.oss_key, asset.mime, asset.size,
+            tuple(workshop.segment_starts(data)), data["duration_sec"])
+
+
+async def prepare_soundtrack_check(user_id, workspace_id, draft_id, body) -> tuple | None:
+    async with get_db_session() as db:
+        row = await workshop._owned(db, user_id, workspace_id, draft_id)
+        data = row.data
+        if (not data.get("use_original_soundtrack")
+                or body.request_id in {data.get("last_request"), (data.get("active") or {}).get("request_id")}
+                or body.request_id in data.get("sample_image_attempts", {})):
+            return None
+        await workshop._require_editable(db, row, body.revision)
+        await workshop._ctx(db, row)
+        _, src_id, _, _, _ = _submission_assets(data)
+        asset = (await workshop._assets(db, row, {src_id: "video"}))[src_id]
+        checked = _soundtrack_selection(row, asset)
+        oss_key = asset.oss_key
+    await workshop._check_soundtrack_asset(oss_key, data)
+    return checked
+
+
+async def submit(db, row, data, *, voice_archive: dict | None = None,
+                 soundtrack_check: tuple | None = None) -> str:
     plans, src_id, whitebox_ids, sample_ids, requested = _submission_assets(data)
     samples = data["samples"]
     original_soundtrack = bool(data.get("use_original_soundtrack"))
     if original_soundtrack:
-        await workshop._inspect_soundtrack(await workshop._ctx(db, row), data)
+        await workshop._ctx(db, row)
     await taxonomy.lock_edit(db)
     filed, typed = await _classification(db, data, plans)
     data = {**data, "rules": {**data["rules"], "scope": filed[0] if len(filed) == 1 else "general"}}
     owned = await workshop._assets(db, row, requested, lock=True)
+    if original_soundtrack and soundtrack_check != _soundtrack_selection(row, owned[src_id]):
+        raise workshop._error("原片或音轨选区已变化，请刷新草稿后再提交。", 409)
     family_id, family, version = await _target(db, row, lock=True)
     if family is None:
         db.add(MediaTemplate(id=family_id, owner_id=row.owner_id, workspace_id=row.workspace_id, entry_id="video"))

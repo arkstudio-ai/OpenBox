@@ -1,5 +1,7 @@
 """A multi-segment workshop take uses the same assets throughout and recovers each segment separately."""
 import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -11,7 +13,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
-from light import media_templates, motion_soundtrack, motion_voice, motion_workshop_media as media
+from light import media_templates, motion_soundtrack, motion_voice, motion_workshop_media as media, motion_workshop_publish
 from light.mode import LightError
 from light.motion_soundtrack import Soundtrack
 from tests.unit.test_motion_workshop import BASE, FACTS, RULES, act, client, client_get, patch, setup  # noqa: F401
@@ -43,7 +45,7 @@ async def test_short_legacy_draft_survives_but_new_custom_duration_is_rejected(c
     assert invalid_starts.status_code == 422
 
 
-@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "timeout"])
+@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "timeout", "revision_changed", "asset_changed", "selection_changed"])
 async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_only_failed_segment(
     client, scenario, monkeypatch, soundtrack_mode,
 ):
@@ -176,7 +178,12 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     updated_plans[0]["segments"][1]["prompt"] = "Set the basket beside the register."
     retry = await patch(client, failed, sample_plans=updated_plans)
     if soundtrack_mode == "timeout":
+        mix_started, finish_mix = asyncio.Event(), asyncio.Event()
+
         async def time_out(*_args, on_soundtrack_failure, **_kwargs):
+            if assembly.await_count == 2:
+                mix_started.set()
+                await asyncio.wait_for(finish_mix.wait(), timeout=5)
             error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
             if not await on_soundtrack_failure(error):
                 raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
@@ -185,12 +192,30 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
         assembly.side_effect = time_out
         draft = await act(client, retry, "start_sample", sample_id="one")
         for failures in range(1, motion_soundtrack.MAX_MIX_FAILURES):
-            async with get_db_session() as db:
-                active = (await db.get(MotionWorkshop, draft["id"])).data["active"]
-                assert active["soundtrack_processing"]["soundtrack_failures"] == failures
             reloaded = await client_get(client, draft)
             assert reloaded["active"]["status"] == "in_progress"
-            draft = await act(client, reloaded, "refresh")
+            await act(client, reloaded, "refresh")
+            assert assembly.await_count == failures
+            async with get_db_session() as db:
+                row = await db.get(MotionWorkshop, draft["id"])
+                active = row.data["active"]
+                processing = active["soundtrack_processing"]
+                assert processing["soundtrack_failures"] == failures
+                now = datetime.now(timezone.utc)
+                assert datetime.fromisoformat(processing["next_retry_at"]) - now > timedelta(
+                    seconds=motion_soundtrack.MIX_RETRY_DELAYS[failures - 1] - 10,
+                )
+                row.data = {**row.data, "active": {**active, "soundtrack_processing": {
+                    **processing, "next_retry_at": (now - timedelta(seconds=1)).isoformat(),
+                }}}
+            pending = asyncio.create_task(act(client, reloaded, "refresh"))
+            if failures == 1:
+                await asyncio.wait_for(mix_started.wait(), timeout=5)
+                current = await client_get(client, draft)
+                repeated = await act(client, current, "refresh")
+                assert repeated["active"]["status"] == "in_progress" and assembly.await_count == 2
+                finish_mix.set()
+            draft = await pending
         assert draft["active"] is None and draft["samples"][0]["soundtrack_fallback"]
         assert draft["samples"][0]["asset_id"] == joined and started == [1, 2, 2]
         refused = await act(client, draft, "review_sample", sample_id="one", approved=True, expected=422)
@@ -211,6 +236,34 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     draft = await act(client, draft, "start_sample", sample_id="two")
     draft = await act(client, draft, "transcribe_sample", sample_id="two")
     draft = await act(client, draft, "review_sample", sample_id="two", approved=True)
+    if soundtrack:
+        open_preflight = False
+
+        @asynccontextmanager
+        async def read_snapshot():
+            nonlocal open_preflight
+            async with get_db_session() as checked_db:
+                open_preflight = True
+                yield checked_db
+            open_preflight = False
+
+        async def check_source(_oss, track, seconds):
+            assert not open_preflight and (track, seconds) == (Soundtrack(source_key, 2), 30)
+            async with get_db_session() as db:
+                row = await db.get(MotionWorkshop, draft["id"], with_for_update=True)
+                if soundtrack_mode == "revision_changed":
+                    row.revision += 1
+                if soundtrack_mode == "asset_changed":
+                    (await db.get(FileAsset, original, with_for_update=True)).oss_key += ".new"
+                if soundtrack_mode == "selection_changed":
+                    row.data = {**row.data, "start_sec": 3, "segment_starts": [3, 18]}
+
+        monkeypatch.setattr(motion_workshop_publish, "get_db_session", read_snapshot)
+        probe.side_effect = check_source
+        if soundtrack_mode.endswith("_changed"):
+            await act(client, draft, "submit", expected=409)
+            assert (await client_get(client, draft))["status"] == "draft"
+            return
     pending = await act(client, draft, "submit")
     assert transcribe.await_count == (0 if soundtrack else 2)
     async with get_db_session() as db:

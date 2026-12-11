@@ -89,10 +89,11 @@ async def _settle(job, state):
         asset.status, asset.size = ("ready", 500) if state == "completed" else ("failed", 0)
 
 
-@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "timeout"])
+@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "recovered", "timeout"])
 async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, monkeypatch, soundtrack_mode):
     soundtrack = soundtrack_mode != "off"
     fallback = soundtrack_mode == "timeout"
+    retries = motion_soundtrack.MAX_MIX_FAILURES - 1 if fallback else 1 if soundtrack_mode == "recovered" else 0
     monkeypatch.setattr(motion.objects, "head_object_info", motion.objects.head, raising=False)
     monkeypatch.setattr(motion_voice, "get_oss", lambda: motion.objects)
     pin = await _extend(motion, voice=not soundtrack, soundtrack=soundtrack)
@@ -220,12 +221,18 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     async with get_db_session() as db:
         db.add(asset)
 
+    mix_started, finish_mix = asyncio.Event(), asyncio.Event()
+
     async def assemble_result(_ctx, _assets, **options):
-        if fallback:
-            error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
-            if not await options["on_soundtrack_failure"](error):
-                raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
-            asset.meta = {"soundtrack_fallback": True}
+        if retries:
+            if assemble.await_count == 2:
+                mix_started.set()
+                await asyncio.wait_for(finish_mix.wait(), timeout=5)
+            if fallback or assemble.await_count == 1:
+                error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
+                if not await options["on_soundtrack_failure"](error):
+                    raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
+                asset.meta = {"soundtrack_fallback": True}
         return asset
 
     assemble = AsyncMock(side_effect=assemble_result)
@@ -234,19 +241,39 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assistant = await create_assistant_message(motion.ctx.session_id, human.id, model_id=None, agent="build",
                                                user_id=motion.ctx.user_id)
     motion.ctx.message_id = assistant.id
-    if fallback:
-        for failures in range(1, motion_soundtrack.MAX_MIX_FAILURES):
-            interim = await video.execute_generate(await_command, motion.ctx)
-            assert interim.metadata["retry_assembly"] and interim.metadata["failure_code"] == "MOTION_ASSEMBLY_SOUNDTRACK"
+    if retries:
+        interim = await video.execute_generate(await_command, motion.ctx)
+        assert interim.metadata["still_running"]
+        for failures in range(1, retries + 1):
+            assert (await video.execute_generate(await_command, motion.ctx)).metadata["still_running"]
+            await motion_batch.recover_soundtracks()
+            assert not motion_batch._soundtrack_recoveries and assemble.await_count == failures
             async with get_db_session() as db:
                 parent = await db.get(VideoJob, first.metadata["job_id"])
                 processing = parent.result_data["soundtrack_processing"]
                 assert processing["soundtrack_failures"] == failures and not processing["use_native"]
-                assert not parent.output_asset_id
-    with monkeypatch.context() as patch:
-        patch.setattr(video, "_attach_completed", AsyncMock(side_effect=RuntimeError("lost after assembly")))
-        with pytest.raises(RuntimeError, match="lost after assembly"):
-            await video.execute_generate(await_command, motion.ctx)
+                assert not parent.output_asset_id and parent.status == "in_progress"
+                now = datetime.now(timezone.utc)
+                scheduled = datetime.fromisoformat(processing["next_retry_at"])
+                assert scheduled - now > timedelta(seconds=motion_soundtrack.MIX_RETRY_DELAYS[failures - 1] - 10)
+                parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                    **processing, "next_retry_at": (now - timedelta(seconds=1)).isoformat(),
+                }}
+            await motion_batch.recover_soundtracks()
+            [background] = motion_batch._soundtrack_recoveries.values()
+            if failures == 1:
+                await asyncio.wait_for(mix_started.wait(), timeout=5)
+                # A separate direct request uses the same database lease,
+                # rather than the recovery task's in-process registry.
+                assert (await video.execute_generate(await_command, motion.ctx)).metadata["still_running"]
+                assert assemble.await_count == 2
+                finish_mix.set()
+            await background
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(video, "_attach_completed", AsyncMock(side_effect=RuntimeError("lost after assembly")))
+            with pytest.raises(RuntimeError, match="lost after assembly"):
+                await video.execute_generate(await_command, motion.ctx)
     async with get_db_session() as db:
         parent = await db.get(VideoJob, first.metadata["job_id"])
         assert parent.status == "completed" and parent.result_data["completion_delivery_pending"]
@@ -258,7 +285,7 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert assemble.await_args.kwargs["duration"] == 30
     assert assemble.await_args.kwargs.get("soundtrack") == (Soundtrack(motion.original, 3) if soundtrack else None)
     assert (await video.execute_generate(await_command, motion.ctx)).metadata["asset_id"] == asset.id
-    assert assemble.await_count == (motion_soundtrack.MAX_MIX_FAILURES if fallback else 1)
+    assert assemble.await_count == retries + 1
     assert motion.provider.await_count == 3
     async with get_db_session() as db:
         all_parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))

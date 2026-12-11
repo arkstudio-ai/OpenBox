@@ -109,10 +109,11 @@ async def _has_take(db, session_id: str, form: dict) -> bool:
     from db.models.video_job import VideoJob
 
     prefix = form["run"]["job_prefix"]
-    key = (VideoJob.idempotency_key.startswith(prefix + ":motion:", autoescape=True)
-           if motion_batch.is_batch(motion.pinned(form)) else VideoJob.idempotency_key == prefix + motion.SUFFIX)
+    batch = motion_batch.is_batch(motion.pinned(form))
+    key = motion_batch.final_key(prefix) if batch else prefix + motion.SUFFIX
     return await db.scalar(select(VideoJob.id).where(
-        VideoJob.session_id == session_id, VideoJob.kind == "segment", key,
+        VideoJob.session_id == session_id, VideoJob.kind == ("render" if batch else "segment"),
+        VideoJob.idempotency_key == key,
     ).limit(1)) is not None
 
 

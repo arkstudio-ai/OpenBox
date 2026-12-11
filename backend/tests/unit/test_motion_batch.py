@@ -125,6 +125,18 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
 
     await _settle(children[0], "completed")
     assert await motion_batch.recovery_child(children[0]) is None
+    from api.assets import _owned_asset
+    from fastapi import HTTPException
+    async with get_db_session() as db:
+        with pytest.raises(HTTPException) as blocked:
+            await _owned_asset(db, children[0].output_asset_id, motion.ctx.user_id, motion.ctx.workspace_id)
+        assert blocked.value.status_code == 404
+    invisible = await video.execute_generate(video.VideoGenerateArgs(action="status"), motion.ctx)
+    assert children[0].output_asset_id not in invisible.output and children[0].id not in invisible.output
+    attach = await video.execute_generate(video.VideoGenerateArgs(action="attach", job_id=children[0].id), motion.ctx)
+    assert attach.metadata.get("error")
+    parent_status = await video.execute_generate(video.VideoGenerateArgs(action="status", job_id=first.metadata["job_id"]), motion.ctx)
+    assert parent_status.metadata["status"] == "in_progress"
     await _settle(children[1], "failed")
     wake = await motion_batch.recovery_child(children[0])
     assert wake.id == children[1].id
@@ -156,6 +168,14 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assistant = await create_assistant_message(motion.ctx.session_id, human.id, model_id=None, agent="build",
                                                user_id=motion.ctx.user_id)
     motion.ctx.message_id = assistant.id
+    with monkeypatch.context() as patch:
+        patch.setattr(video, "_attach_completed", AsyncMock(side_effect=RuntimeError("lost after assembly")))
+        with pytest.raises(RuntimeError, match="lost after assembly"):
+            await video.execute_generate(await_command, motion.ctx)
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, first.metadata["job_id"])
+        assert parent.status == "completed" and parent.result_data["completion_delivery_pending"]
+        assert parent.attached_message_id is None
     result = await video.execute_generate(await_command, motion.ctx)
     assert result.metadata["delivered_as"] == "final"
     assert assemble.await_args.args[1] == [old_first.output_asset_id, retry.output_asset_id]
@@ -175,3 +195,28 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert await motion_dialogue.sweep() == 0
     assert read.await_args.args[0].id == first.metadata["job_id"]
     assert read.await_args.args[1].id == asset.id
+
+
+async def test_only_pending_segments_can_use_current_approval(motion, monkeypatch):
+    await _extend(motion)
+    offer = await _offer({
+        "continuity": "Baker, green apron, street.",
+        "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
+        "segments": [
+            {"shot": 1, "prompt": "Baker stops.", "mapping": {"speech": "baker", "ending": "door"}, "no_speech": True},
+            {"shot": 2, "prompt": "Baker waves.", "mapping": {"speech": "baker"}, "no_speech": True},
+        ],
+    }, motion, monkeypatch)
+    # The current card approves only segment 2; segment 1 has an earlier
+    # saved request but has no provider receipt.
+    offer["payload"]["request"]["pending"] = [2]
+    offer["payload"]["credits"] = offer["payload"]["request"]["takes"][1]["credits"]
+    await _answer(motion, offer)
+    async with get_db_session() as db:
+        form = (await db.get(Session, motion.ctx.session_id)).light_production
+    assert motion_batch.approved_take(form, motion.prefix + ":motion:1:1") is None
+    result = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    assert result.metadata.get("job_id")
+    [job] = await _children(motion)
+    assert job.idempotency_key.endswith(":motion:2:1")
+    assert motion.provider.await_count == 1

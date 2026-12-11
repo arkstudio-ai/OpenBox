@@ -187,7 +187,9 @@ async def resume_unattached_completions() -> None:
 
     now = datetime.now(timezone.utc)
     conditions = [
-        VideoJob.kind.in_(("segment", "compose")), VideoJob.status.in_(("completed", "failed")),
+        or_(VideoJob.kind.in_(("segment", "compose")),
+            and_(VideoJob.kind == "render", type_coerce(VideoJob.request_data, JSON)["motion_batch"].as_string().is_not(None))),
+        VideoJob.status.in_(("completed", "failed")),
         type_coerce(VideoJob.result_data, JSON)["completion_delivery_pending"].as_boolean().is_(True),
         VideoJob.output_asset_id.isnot(None), VideoJob.attached_message_id.is_(None),
         # First videos are delivered by light/first_video.py, never by waking the agent.
@@ -339,6 +341,10 @@ MOTION_RESUME_PROMPT = (
     '系统提示：动作模板成片 {job_id} 已完成。调用 video_generate(action="status", job_id="{job_id}")，'
     '取回成片并自动挂到对话里，然后简短交付。'
 )
+MOTION_BATCH_FINAL_PROMPT = (
+    '系统提示：动作模板整条成片已完成。调用 video_generate(action="status", job_id="{job_id}") '
+    '挂载完整成片并简短交付。'
+)
 MOTION_BATCH_RESUME_PROMPT = (
     '系统提示：已确认的动作模板片段有了结果。调用 video_generate(action="await_ready", job_id="{job_id}")，'
     '服务端会交付完成的整条视频，或返回具体失败的片段。请按结果简短告知用户。'
@@ -398,6 +404,8 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
             if job is None:
                 return False
             prompt = MOTION_BATCH_RESUME_PROMPT
+        elif (getattr(job, "request_data", None) or {}).get("motion_batch"):
+            prompt = MOTION_BATCH_FINAL_PROMPT
         if video_ready.managed(job) and await _session_busy(session_id):
             # An active agent consumes this receipt in await_ready. The durable
             # pending flag is swept again if that turn exits before delivery.
@@ -421,7 +429,7 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
         reference = await _resume_reference(job)
         if reference is MOVED_ON:
             # Made for a goal the task has since left: no turn may take it up, yet it is paid for.
-            return await deliver_superseded(job) if prompt in (RESUME_PROMPT, MOTION_RESUME_PROMPT, REVIEW_RESUME_PROMPT) else False
+            return await deliver_superseded(job) if prompt in (RESUME_PROMPT, MOTION_RESUME_PROMPT, REVIEW_RESUME_PROMPT, MOTION_BATCH_FINAL_PROMPT) else False
         if reference is None:
             return False
         instruction = prompt.format(job_id=job.id)

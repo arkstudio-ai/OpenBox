@@ -34,7 +34,9 @@ def final_key(prefix: str) -> str:
 def approved_take(form: dict, key: str | None) -> dict | None:
     prefix = (form.get("run") or {}).get("job_prefix")
     approved = motion.state(form).get("approved_request") or {}
-    return next((take for take in approved.get("takes", []) if take_key(prefix, take) == key), None)
+    pending = approved.get("pending", [])
+    return next((take for take in approved.get("takes", [])
+                 if take["request"]["shot"] in pending and take_key(prefix, take) == key), None)
 
 
 async def jobs_for(db, session_id: str, user_id: str, prefix: str, takes: list[dict]) -> dict[str, VideoJob]:
@@ -54,7 +56,7 @@ async def parent_for(db, session_id: str, user_id: str, prefix: str) -> VideoJob
 
 
 def is_child(job: VideoJob) -> bool:
-    return bool((getattr(job, "request_data", None) or {}).get("motion_batch"))
+    return getattr(job, "kind", None) == "segment" and bool((getattr(job, "request_data", None) or {}).get("motion_batch"))
 
 
 def withhold_retry(job: VideoJob) -> bool:
@@ -81,9 +83,17 @@ async def submit(ctx, form: dict) -> ToolResult:
             raise motion_render.ApprovalRequired("改编已更改，请在当前会话确认后再提交。")
         parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix)
         jobs = await jobs_for(db, ctx.session_id, ctx.user_id, prefix, takes)
-        if parent and parent.status == "completed":
+        if parent and (parent.status == "completed" or (
+            parent.status == "cancelled" and (parent.result_data or {}).get("cancelled_approval") == video.content_hash(approved)
+        )):
             return _receipt(parent)
-    missing = [take for take in takes if take_key(prefix, take) not in jobs]
+    missing = [take for take in takes if take["request"]["shot"] in approved["pending"]
+               and take_key(prefix, take) not in jobs]
+    # The remaining budget applies to the whole fan-out, not each parallel observer.
+    remaining = await video.remaining_daily_submits(ctx) if missing else None
+    if remaining is not None and len(missing) > remaining:
+        return ToolResult.failure("今日视频额度不足", f"本次需生成 {len(missing)} 段，今日剩余 {remaining} 次。",
+                                  "motion_daily_limit")
     # Check the whole unsubmitted portion before dispatching any part of it.
     for take in missing:
         validated = await video.validate_motion(video.MotionTake(**take["request"]), ctx)
@@ -104,9 +114,12 @@ async def submit(ctx, form: dict) -> ToolResult:
             parent = VideoJob(id=ascending("vjob"), user_id=ctx.user_id, session_id=ctx.session_id,
                               project_id=ctx.project_id or None, kind="render", idempotency_key=final_key(prefix),
                               model=takes[0]["request"]["model"], status="in_progress", result_data={},
-                              created_at=now, updated_at=now, request_data={"motion_batch": prefix})
+                              created_at=now, updated_at=now,
+                              request_data={"motion_batch": prefix, "submit_run_id": ctx.run_id})
             db.add(parent)
-        elif parent.status == "completed":
+        elif parent.status == "completed" or (
+            parent.status == "cancelled" and (parent.result_data or {}).get("cancelled_approval") == video.content_hash(approved)
+        ):
             return _receipt(parent)
         if missing:
             parent.status, parent.error, parent.completed_at = "in_progress", None, None
@@ -118,7 +131,7 @@ async def submit(ctx, form: dict) -> ToolResult:
     async def dispatch(take):
         key = take_key(prefix, take)
         result = await video.execute_generate(video.MotionTake(action="submit", idempotency_key=key, **take["request"]), child_ctx)
-        return key, None if (result.metadata or {}).get("job_id") else result.output
+        return key, result.output
 
     errors = dict(await asyncio.gather(*(dispatch(take) for take in missing)))
     async with get_db_session() as db:
@@ -168,9 +181,13 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
         form = (row.light_production or {}) if row else {}
         if (form.get("run") or {}).get("job_prefix") != prefix or not is_batch(motion.pinned(form)):
             return ToolResult.failure("动作模板已变更", "请继续当前制作。", "motion_batch_stale")
-        approved = motion.state(form)["approved_request"]
-        takes = approved["takes"]
+        approved = motion.state(form).get("approved_request") or {}
+        takes = approved.get("takes")
+        if not takes:
+            return ToolResult.failure("动作模板已变更", "请继续当前制作。", "motion_batch_stale")
         jobs = await jobs_for(db, ctx.session_id, ctx.user_id, prefix, takes)
+    if parent.status == "cancelled":
+        return _receipt(parent)
     if parent.status != "completed":
         active = [job.id for job in jobs.values() if job.status not in TERMINAL]
         if active:
@@ -210,6 +227,8 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
             return ToolResult.failure("成片暂未拼接完成", str(exc), exc.code, job_id=parent.id,
                                       retry_assembly=True)
         parent = await _finish(ctx, parent, approved, jobs, asset=asset)
+        if parent.status == "cancelled":
+            return _receipt(parent)
     await video._attach_completed(parent, ctx)
     return ToolResult(title="动作模板成片已完成", output="已拼接并交付整条视频。",
                       metadata={"job_id": parent.id, "asset_id": parent.output_asset_id, "delivered_as": "final"})
@@ -224,7 +243,7 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
         if motion.state(session.light_production).get("approved_request") != approved:
             raise LightError("MOTION_BATCH_STALE", "制作已变更，请继续当前制作。", 409)
         locked = await db.get(VideoJob, parent.id, with_for_update=True)
-        if locked.status == "completed":
+        if locked.status in {"completed", "cancelled"}:
             return locked
         now = datetime.now(timezone.utc)
         locked.updated_at = now
@@ -241,12 +260,44 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
                                         for line in take["request"]["spoken_lines"]],
                 "output_language": (session.light_production.get("run") or {}).get("output_language"),
             }
-            locked.result_data = {**locked.result_data, "duration_sec": len(approved["takes"]) * 15}
+            locked.result_data = {**locked.result_data, "duration_sec": len(approved["takes"]) * 15,
+                                  "completion_delivery_pending": True}
         for job in jobs.values():
             current = await db.get(VideoJob, job.id, with_for_update=True)
             if current and (current.result_data or {}).get("completion_delivery_pending"):
                 current.result_data = {**current.result_data, "completion_delivery_pending": False}
         return locked
+
+
+async def control(ctx, parent: VideoJob, *, cancel: bool = False) -> ToolResult:
+    """Report aggregate status or stop the current approval's remaining work."""
+    from light import production
+    from tool import video_production as video
+
+    if not cancel:
+        if parent.status == "completed":
+            await video._attach_completed(parent, ctx)
+        return _receipt(parent)
+
+    prefix = parent.request_data["motion_batch"]
+    async with get_db_session() as db:
+        session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
+        form = session.light_production
+        approved = motion.state(form).get("approved_request") or {}
+        if (form.get("run") or {}).get("job_prefix") != prefix or not approved.get("takes"):
+            return ToolResult.failure("动作模板已变更", "请继续当前制作。", "motion_batch_stale")
+        locked = await db.get(VideoJob, parent.id, with_for_update=True)
+        if locked.status in {"completed", "cancelled"}:
+            return _receipt(locked)
+        jobs = await jobs_for(db, ctx.session_id, ctx.user_id, prefix, approved["takes"])
+        now = datetime.now(timezone.utc)
+        locked.status, locked.updated_at, locked.completed_at = "cancelled", now, now
+        locked.result_data = {**(locked.result_data or {}), "cancelled_approval": video.content_hash(approved)}
+        parent = locked
+    for job in jobs.values():
+        if job.status not in TERMINAL and (job.provider_task_id or job.status == "queued"):
+            await video.execute_generate(video.VideoGenerateArgs(action="cancel", job_id=job.id), ctx, batch_cancel=True)
+    return _receipt(parent)
 
 
 def _segment_prompt(segment: dict, item, continuity: str, *, has_voice: bool) -> str:
@@ -281,7 +332,7 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
         takes = [dict(take) for take in previous_takes]
         pending = [take["request"]["shot"] for take in takes if take_key(prefix, take) not in jobs]
         continuity = previous["continuity"]
-    elif parent and parent.status == "failed":
+    elif parent and parent.status in {"failed", "cancelled"}:
         if (not previous or not proposed or args.continuity or args.hero_image_id or args.product_image_id
                 or args.images or args.voice_audio_id):
             raise motion_render.ApprovalRequired("请只修正失败的片段，沿用已确认的人物、服装、场景和参考图片。")
@@ -381,7 +432,8 @@ async def recovery_child(trigger: VideoJob) -> VideoJob | None:
         form = (row.light_production or {}) if row and not row.is_deleted else {}
         if (form.get("run") or {}).get("job_prefix") != prefix:
             return None
-        takes = (motion.state(form).get("approved_request") or {}).get("takes", [])
+        approved = motion.state(form).get("approved_request") or {}
+        takes = approved.get("takes", [])
         if not takes:
             return None
         parent = await parent_for(db, row.id, row.user_id, prefix)
@@ -392,7 +444,7 @@ async def recovery_child(trigger: VideoJob) -> VideoJob | None:
         for take in takes:
             key = take_key(prefix, take)
             job = jobs.get(key)
-            if job is None and key not in errors:
+            if job is None and key not in errors and take["request"]["shot"] in approved["pending"]:
                 return None
             if job and job.status not in TERMINAL:
                 if job.status != "submitting" or job.provider_task_id or not job.error:

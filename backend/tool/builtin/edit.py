@@ -5,13 +5,14 @@ Implements progressive replacer strategies after opencode's replacer.ts:
 2. LineTrimmedReplacer - right-trim lines
 3. BlockAnchorReplacer - Levenshtein similarity on line blocks
 4. WhitespaceNormalizedReplacer - collapse whitespace
-5. IndentationFlexibleReplacer - strip common indentation
-6. EscapeNormalizedReplacer - unescape \n \t etc
-7. TrimmedBoundaryReplacer - trim leading/trailing whitespace
-8. ContextAwareReplacer - match by first/last line anchors
+5. EscapeNormalizedReplacer - unescape \n \t etc
+6. TrimmedBoundaryReplacer - trim leading/trailing whitespace
+7. ContextAwareReplacer - match by first/last line anchors
 opencode's MultiOccurrenceReplacer only yields old_string again, which the
-exact match has already tried, so it is left out. Strategies 2-8 share one
-work budget (FUZZY_MATCH_BUDGET).
+exact match has already tried, so it is left out. So is its
+IndentationFlexibleReplacer: a block that matches once common indentation is
+removed also matches line by line once trimmed, so LineTrimmedReplacer has
+already tried it. Strategies 2-7 share one work budget (FUZZY_MATCH_BUDGET).
 """
 import asyncio
 import bisect
@@ -321,39 +322,8 @@ def whitespace_normalized_replacer(content: str, find: str, budget: _Budget) -> 
                 yield "\n".join(block)
 
 
-def indentation_flexible_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 5: strip common leading indentation before comparing."""
-    def remove_indent(text: str) -> str:
-        text_lines = text.split("\n")
-        non_empty = [l for l in text_lines if l.strip()]
-        if not non_empty:
-            return text
-        min_indent = min(len(l) - len(l.lstrip()) for l in non_empty)
-        return "\n".join(
-            l if not l.strip() else l[min_indent:]
-            for l in text_lines
-        )
-
-    normalized_find = remove_indent(find)
-    content_lines = content.split("\n")
-    offsets = _line_offsets(content_lines)
-    find_lines = find.split("\n")
-    # Removing indentation never changes a line's text, so each line of a match
-    # has the text of old_string's line: check the first of them that has any.
-    at = next((k for k, line in enumerate(find_lines) if line.strip()), 0)
-    text = find_lines[at].strip()
-
-    for i in range(len(content_lines) - len(find_lines) + 1):
-        if content_lines[i + at].strip() != text:
-            continue
-        budget.lines(offsets, i, len(find_lines))
-        block = "\n".join(content_lines[i:i + len(find_lines)])
-        if remove_indent(block) == normalized_find:
-            yield block
-
-
 def escape_normalized_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 6: unescape common escape sequences before comparing."""
+    """Strategy 5: unescape common escape sequences before comparing."""
     _escape_map = {
         "n": "\n", "t": "\t", "r": "\r",
         "'": "'", '"': '"', "`": "`",
@@ -396,7 +366,7 @@ def escape_normalized_replacer(content: str, find: str, budget: _Budget) -> Repl
 
 
 def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 7: trim leading/trailing whitespace from find."""
+    """Strategy 6: trim leading/trailing whitespace from find."""
     trimmed = find.strip()
     if trimmed == find:
         return  # Already trimmed, skip
@@ -423,7 +393,7 @@ def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Repla
 
 
 def context_aware_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 8: use first/last lines as anchors, fuzzy-match middle."""
+    """Strategy 7: use first/last lines as anchors, fuzzy-match middle."""
     find_lines = find.split("\n")
     if len(find_lines) < 3:
         return
@@ -464,7 +434,6 @@ ALL_REPLACERS = [
     line_trimmed_replacer,
     block_anchor_replacer,
     whitespace_normalized_replacer,
-    indentation_flexible_replacer,
     escape_normalized_replacer,
     trimmed_boundary_replacer,
     context_aware_replacer,

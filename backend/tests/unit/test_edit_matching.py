@@ -278,7 +278,7 @@ def test_an_ordinary_miss_spends_a_small_part_of_the_budget():
     budget = _Counting(edit.FUZZY_MATCH_BUDGET)
     for strategy in edit.ALL_REPLACERS:
         assert list(strategy(content, old_string, budget)) == []
-    assert budget.spent == 26_540  # 0.02 % of FUZZY_MATCH_BUDGET
+    assert budget.spent == 19_242  # 0.01 % of FUZZY_MATCH_BUDGET
 
 
 @pytest.mark.parametrize("tool, args", [
@@ -366,7 +366,7 @@ async def test_a_long_block_that_differs_only_in_spacing_is_still_replaced(lines
 async def test_a_long_block_with_a_few_stale_lines_is_still_replaced_between_its_anchors():
     """Only context_aware matches: 17 of the block's lines call a renamed function. The strategies
     before it compared a window at every blank line of the 1.3 MB file and spent its budget
-    (indentation_flexible 325 M units, escape_normalized and trimmed_boundary 127 M each)."""
+    (escape_normalized and trimmed_boundary 127 M units each, a strategy since removed 325 M)."""
     content, block = _module_with_block(40_000)
     old_string = "\n".join(line.replace("compute_", "calculate_") if k % 30 == 4 else line
                            for k, line in enumerate(block.split("\n")))
@@ -402,3 +402,37 @@ def test_a_one_line_old_string_with_other_spacing_replaces_those_words_of_the_li
     result = call(edit_tool, files, {"file_path": "f.py", "old_string": old_string, "new_string": "NEW"})
     assert not result.metadata.get("error"), result.output
     assert files.contents["/workspace/f.py"] == expected
+
+
+# ─── Review 9: the budget reaches the strategy that matches (W1) ───
+
+def _brace_module(functions=1500, block=500):
+    """A brace-style module without blank lines, one line in seven a "}", and its ``block`` lines
+    from a "}" line in the middle."""
+    lines = []
+    for i in range(functions):
+        lines += [f"function f_{i}(arg) {{",
+                  f"  const value = arg * {i};  // scale the argument by this function's factor",
+                  "  if (value > 10) {",
+                  f"    return compute_{i}(value, \"fast\", {{ retries: 3 }});",
+                  "  }",
+                  "  return value;",
+                  "}"]
+    start = (len(lines) // 2) // 7 * 7 + 6
+    return "\n".join(lines) + "\n", "\n".join(lines[start:start + block])
+
+
+@pytest.mark.parametrize("copy, replaced", [
+    # From the end of the line before, its quotes escaped as in a JSON string: escape_normalized.
+    pytest.param(lambda block: "\n" + block.replace('"', '\\"'), lambda block: "\n" + block, id="escaped"),
+    # With blank lines in front that the file does not have there: trimmed_boundary.
+    pytest.param(lambda block: "\n\n" + block, lambda block: block, id="blank-lines-in-front"),
+])
+def test_a_long_block_starting_at_a_common_line_reaches_the_strategy_that_matches_it(copy, replaced):
+    """W1: a strategy before these examined every 501-line block whose first line with text was "}",
+    3,000 of them in this 0.29 MB file, and spent the budget they needed."""
+    content, block = _brace_module()
+    files = Files({"/workspace/module.js": content})
+    result = call(edit_tool, files, {"file_path": "module.js", "old_string": copy(block), "new_string": "NEW"})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/module.js"] == content.replace(replaced(block), "NEW")

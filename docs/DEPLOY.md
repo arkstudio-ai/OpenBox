@@ -1951,16 +1951,50 @@ curl -s https://ai.bossipai.com.cn/api/auth/logto/config | jq
 
 #### 动作模板规格兼容性
 
-发布音色、分段或保留原声功能前，准备一个能读写新版动作模板规格的回退镜像。
-例如基于待发布版本撤回故障改动，保留模板读取、会话恢复和在途任务处理所需的代码。
-旧版（如 `6dc6231d`）会拒绝新增规格字段和多段规格。一条不兼容的版本就能使作者列表和审核列表
-返回 409。公开目录会跳过该版本，已选用该版本的会话恢复也会失败。单纯下架无法解决列表和会话读取。
+**只要带音色、多段或保留原声的版本已入库，就不能回到旧镜像。** 这个限制适用于已下架版本。
+旧版（如 `6dc6231d`）会拒绝新版规格，作者列表、审核列表和已选模板会话可能返回 409。
+旧版还缺少私有音色的按名下发、托管缓存恢复和直接对象键读取保护。
+清空规格或下架模板都无法撤销已保存的会话、任务和私有素材。
 
-需要回退时，先暂停模板发布和相关任务的发起，使用兼容版本对账排队、已受理和受理不明的任务。
-保存数据库快照，包含 `media_template_editions` 的规格、状态和版本关系，
-以及 `sessions.light_production` 保存的模板版本和进行中的请求。
-在隔离的 PostgreSQL 副本中导出所有动作版本（包含未发布和已下架的版本），同时盘点引用这些版本的会话。
-导出文件含私有素材路径，放在权限受限的目录中。
+##### 准备兼容回退镜像
+
+在发布前从候选版本建立兼容回退提交。回退故障改动时保持新版规格和草稿解析、提交和任务恢复、
+私有素材过滤以及已应用的迁移链。还需保留待核验片段的管理员处理入口。
+从干净的 checkout 构建并记录镜像 ID、源码提交和导出文件校验和。
+
+```bash
+set -e
+rollback_sha="$(git rev-parse HEAD)"
+test -z "$(git status --porcelain)"
+rollback_image="openbox-backend:motion-rollback-$(git rev-parse --short HEAD)"
+docker build --platform linux/amd64 \
+  --label "org.opencontainers.image.revision=$rollback_sha" \
+  -f backend/Dockerfile -t "$rollback_image" .
+docker image inspect --format '{{.Id}} {{.Config.Labels}}' "$rollback_image"
+docker save "$rollback_image" -o motion-rollback.tar
+sha256sum motion-rollback.tar
+```
+
+用独立的 Compose 项目、PostgreSQL 副本、Redis 和隔离的 OSS 测试对象演练兼容回退。
+在副本运行镜像中的 `alembic heads`、`alembic current` 和启动过程的 `alembic upgrade head`。
+确认单头、已有修订均能识别、`md04a2b3c4d5` 在迁移链上，且两个软删除列和数据仍在。
+禁止对正式库运行 downgrade 来迁就旧镜像。该迁移降级会删掉两张表的 `deleted_at` 并丢失软删除记录。
+同时核对 `/health`、作者与审核列表、含三类新规格的详情、已有草稿和会话、在途任务恢复及人工核验。
+以桩验证待派发和原任务恢复的调用次数，并用普通工作区走按名下发、缓存和合成请求，确认私有音色拒绝读取。
+演练使用与发布一致的排队及缓存开关。保留能显示人工核验入口的兼容前端。
+
+##### 暂停入口并盘点现有数据
+
+使用已批准的维护窗口。先从网关或负载均衡摘除该实例的公开 HTTP 和 WebSocket 入口。
+gw2 使用 `/opt/openbox` 的 Compose 时，执行 `docker compose stop frontend` 停止公开代理，
+并确认其他网关入口也不可发起新会话、发布或视频任务。用外部探针分别验证 API 与 WebSocket，
+用宿主机环回口继续检查兼容 backend 的 `/health`。如果 backend 端口对外可达，先撤掉直达路由。
+保留当前兼容 backend 的队列和恢复工作进程对账既有任务，禁止开启另一套消费者并行处理同一队列。
+核对已受理、待发送和受理不明的任务后，执行 `docker compose stop backend trajectory-worker`。
+若当前配置还有独立业务或派发进程，同步停掉对应服务。确认只剩数据库等存储后再做最终备份和镜像切换。
+
+保存数据库快照，并在隔离副本中盘点动作版本、草稿、会话和任务。导出文件可能含私有素材路径，
+放在权限受限的目录中。以下查询使用副本连接。
 
 ```bash
 umask 077
@@ -1971,10 +2005,34 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
   "SELECT s.id, e.id, s.status FROM sessions s
    JOIN media_template_editions e ON e.id = s.light_production->'media_template'->>'id'
    WHERE e.video_spec->>'mode' = 'motion' AND NOT s.is_deleted" > motion-session-pins.tsv
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'edition_id', edition_id, 'revision', revision,
+                            'deleted_at', deleted_at, 'data', data)
+   FROM motion_workshops ORDER BY id" > motion-workshops.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'session_id', session_id, 'status', status,
+                            'provider_task_id', provider_task_id, 'output_asset_id', output_asset_id,
+                            'request_data', request_data, 'result_data', result_data)
+   FROM video_jobs
+   WHERE request_data::jsonb ?| ARRAY['motion_batch','motion_queue_approval','motion_soundtrack','motion_approval_hash']
+      OR result_data::jsonb ?| ARRAY['motion_failure','soundtrack_processing','clip_review']
+      OR session_id IN (SELECT session_id FROM motion_workshops)
+      OR session_id IN (SELECT id FROM sessions WHERE light_production->'media_template'->'video_spec'->>'mode' = 'motion')
+   ORDER BY id" > motion-jobs.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
+  "SELECT version_num FROM alembic_version;
+   SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'
+     AND table_name IN ('motion_workshops','media_templates') AND column_name = 'deleted_at';
+   SELECT 'deleted_templates', count(*) FROM media_templates WHERE deleted_at IS NOT NULL;
+   SELECT 'deleted_drafts', count(*) FROM motion_workshops WHERE deleted_at IS NOT NULL;
+   SELECT 'private_motion_assets', count(*) FROM file_assets
+     WHERE starts_with(id, 'asset_motion_voice_') OR starts_with(id, 'asset_motion_clip_');" > motion-schema.tsv
 ```
 
-用拟回退镜像的后端依赖和源码，在其 `backend/` 目录运行下方校验。传入导出文件的绝对路径。
-输出只有不兼容的版本编号，不包含规格或素材内容。
+在副本用计划回退的兼容镜像读取盘点中的所有草稿和会话原数据。
+逐项检查分段进度、音色引用、原声区间、退避时间、受理快照、人工裁定、父子任务和重试状态。
+暂停写入前后比较版本数、软删除数、在途任务 ID、已扣费用和 OSS 引用，确认状态可继续处理。
+下列探针只验证版本规格，用拟回退镜像的源码和依赖在 `backend/` 目录运行，传入导出文件的绝对路径。
 
 ```bash
 python - /path/to/motion-editions.jsonl <<'PY'
@@ -2001,11 +2059,10 @@ sys.exit(bool(incompatible))
 PY
 ```
 
-校验发现不兼容版本、仍有新版任务待对账，或旧镜像无法读取副本中的会话时，使用准备好的兼容回退镜像。
-如果只能回到旧镜像，先审批单独的数据处理方案，在副本上演练后再执行。
-保留原版本和引用以便恢复，逐条处置已钉住的会话，核对在途受理与账单。
-更换镜像前，在副本上复验作者列表、审核列表、公开目录、模板详情和已选模板会话的恢复。
-保留快照和恢复步骤，以便反向恢复处理过的版本与会话。
+如果兼容镜像验收失败，保持维护并准备另一份兼容镜像。已写入新版数据后的回退选项始终是兼容版本。
+验证通过后在 gw2 的 Compose override 中固定兼容的 backend、trajectory-worker 和前端镜像。
+先启动 backend 和相应 worker，复核健康、迁移和原任务恢复，再启动 frontend 并重新接入网关。
+保留快照、镜像、校验和和验收记录。
 
 #### 常规镜像回滚
 

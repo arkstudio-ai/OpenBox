@@ -67,8 +67,8 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
         size = scenario.objects.keys.get(key)
         return {"size": size, "etag": "stable-voice"} if size else None
 
-    async def chunks(key, *, internal, timeout):
-        assert key == voice and internal and timeout == 12
+    async def chunks(key, *, internal, timeout, if_match):
+        assert key == voice and internal and timeout == 12 and if_match == "stable-voice"
         yield bytes(scenario.objects.keys[key])
 
     async def put(key, data, *, content_type, forbid_overwrite, internal):

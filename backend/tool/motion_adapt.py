@@ -7,8 +7,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from light import motion_adaptation as motion
-from light.motion_render import MotionSpokenLine
+from light.media_motion_spec import whitebox_prompt_with_rhythm
 from light.mode import LightError
+from light.motion_render import MotionSpokenLine
 from question.cards import CardKind, CardOption, ask_card, register
 from tool.tool import ToolContext, ToolResult, define_tool
 
@@ -174,7 +175,9 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
                                                           ("product_image", args.product_image_id),
                                                           *args.images.items()) if asset}
             voice_id = await motion_voice.ensure(ctx, edition, args.voice_audio_id)
-            prompt = motion_voice.with_voice_prompt(args.prompt, no_speech=args.no_speech) if voice_id else args.prompt
+            prompt = whitebox_prompt_with_rhythm(args.prompt, has_audio=segment.get("has_audio", False))
+            if voice_id:
+                prompt = motion_voice.with_voice_prompt(prompt, no_speech=args.no_speech)
             inputs = [{"asset_id": whitebox_id, "role": "reference_video"},
                       *({"asset_id": asset, "role": "reference_image"} for asset in image_roles.values())]
             if voice_id:

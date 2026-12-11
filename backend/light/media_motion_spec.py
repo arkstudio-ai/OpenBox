@@ -12,6 +12,7 @@ from light.video_templates import _portable
 from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
 
 MOTION_OSS_PREFIX = "media-templates/motion/"
+WHITEBOX_AUDIO_GUIDANCE = "<Video 1> audio is for rhythm only. Do not repeat its speech or reproduce its soundtrack."
 
 ObjectKey = Annotated[str, Field(
     max_length=512, pattern=r"^media-templates/motion/(?:[a-zA-Z0-9][a-zA-Z0-9._-]*/)*[a-zA-Z0-9][a-zA-Z0-9._-]*$",
@@ -21,6 +22,12 @@ SkeletonKey = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA
 ImageRequirement = Literal["optional", "required"]
 HandheldShape = Literal["none", "compact", "long", "wide", "other"]
 SampleImageRole = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")]
+
+
+def whitebox_prompt_with_rhythm(prompt: str, *, has_audio: bool) -> str:
+    if has_audio and WHITEBOX_AUDIO_GUIDANCE not in prompt:
+        return f"{WHITEBOX_AUDIO_GUIDANCE}\n{prompt}"
+    return prompt
 
 
 class _Spec(BaseModel):
@@ -39,6 +46,7 @@ class Segment(_Spec):
     duration_sec: int = Field(strict=True, ge=LIMITS[METASO_MODEL]["480p"][0], le=15)
     aspect_ratio: str
     action: DirectionText
+    has_audio: bool = Field(default=False, exclude_if=lambda value: not value)
     speech: list[SpeechWindow] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")

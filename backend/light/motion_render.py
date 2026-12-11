@@ -19,7 +19,7 @@ from db.models.media_template import MediaTemplateEdition
 from light.media_motion_spec import MOTION_OSS_PREFIX
 from light.motion_adaptation import SUFFIX, pinned as pin, state
 from tool.video_providers import VideoRequestError
-from video.minimax_h3 import dialogue
+from video.minimax_h3 import _words, dialogue
 
 
 class MotionSpokenLine(BaseModel):
@@ -197,7 +197,7 @@ async def ensure_whitebox(ctx, pinned: dict) -> str:
         current = pin(session.light_production)
         if session.workspace_id != ctx.workspace_id or not current or current["id"] != pinned["id"]:
             raise VideoRequestError("会话选用的动作模板已变更，请重新准备改编。")
-        _, key = await _sealed_spec(db, current)
+        spec, key = await _sealed_spec(db, current)
         asset_id = whitebox_id(ctx, current["id"], key)
         row = await db.get(FileAsset, asset_id)
         if row and _matches_whitebox(ctx, row, asset_id):
@@ -222,7 +222,8 @@ async def ensure_whitebox(ctx, pinned: dict) -> str:
         row.size = copied["size"]
         row.is_deleted = False
         row.deleted_at = None
-        row.meta = {"duration_sec": segment(current)["duration_sec"], "has_audio": False}
+        row.meta = {"duration_sec": segment(current)["duration_sec"],
+                    "has_audio": spec["segments"][0].get("has_audio", False)}
         return asset_id
 
 
@@ -237,7 +238,7 @@ def request_payload(args) -> dict:
     return args.model_dump(mode="json", include=_APPROVAL_FIELDS, exclude_none=True)
 
 
-def validate_parameters(args, pinned: dict) -> None:
+def validate_parameters(args, pinned: dict, *, ignore_dialogue_case: bool = False) -> None:
     take = segment(pinned)
     if args.model != model(pinned):
         raise VideoRequestError(f"该动作模板固定使用 {model(pinned)}，请使用模板模型。")
@@ -251,8 +252,10 @@ def validate_parameters(args, pinned: dict) -> None:
     if args.spoken_line or bool(args.spoken_lines) == args.no_speech:
         raise VideoRequestError("请填写主角的逐句 spoken_lines，或设置 no_speech=true，两者只能选一个。")
     text = [line.text for line in args.spoken_lines]
-    if dialogue(args.prompt or "") != text:
-        raise VideoRequestError("提示词中的 H3 <d>[Language] 台词</d> 必须与逐句 spoken_lines 内容和顺序完全一致。")
+    tagged = dialogue(args.prompt or "")
+    if ([_words(line, ignore_case=ignore_dialogue_case) for line in tagged]
+            != [_words(line, ignore_case=ignore_dialogue_case) for line in text]):
+        raise VideoRequestError("提示词中的 H3 <d>[Language] 台词</d> 须与逐句 spoken_lines 内容和顺序一致（忽略标点和空格）。")
     speech = [line.get("chars") for line in take.get("speech", [])]
     limit = next((item["max_chars"] for item in pinned["motion_spec"]["skeleton"]
                   if item["key"] == "speech" and item.get("max_chars") is not None), None)

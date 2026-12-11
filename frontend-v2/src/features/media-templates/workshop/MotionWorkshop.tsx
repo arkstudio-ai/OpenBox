@@ -10,6 +10,7 @@ import { paths } from "@/shared/router/paths"
 import { Dialog } from "@/shared/ui/Dialog"
 import { button, field, Preview, primary, useMediaText } from "../shared"
 import { useMediaScope } from "../api"
+import { TemplateDeleteButton } from "../TemplateDeleteButton"
 import {
   WORKSHOP,
   useWorkshopDraft,
@@ -410,11 +411,13 @@ function DraftStages({
   select,
   upload,
   close,
+  onRemoved,
 }: {
   draft: Draft
   select: (id: string) => void
   upload: UploadWorkshopAsset
   close: () => void
+  onRemoved: () => void
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
@@ -456,14 +459,23 @@ function DraftStages({
               {tx(`states.${draft.status}`)}
             </span>
           </div>
-          <button
-            type="button"
-            className="text-n700 hover:bg-hairsoft -m-1.5 rounded-full p-1.5"
-            aria-label={t("closeWorkshop")}
-            onClick={close}
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <TemplateDeleteButton
+              path={workshopPath(draft.id)}
+              title={draft.title}
+              status={draft.status}
+              disabled={props.busy || Boolean(draft.active)}
+              onRemoved={onRemoved}
+            />
+            <button
+              type="button"
+              className="text-n700 hover:bg-hairsoft -m-1.5 rounded-full p-1.5"
+              aria-label={t("closeWorkshop")}
+              onClick={close}
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
+          </div>
         </div>
         <nav className="flex flex-wrap items-center gap-x-1 gap-y-2" aria-label={t("steps.label")}>
           {steps.map((value, index) => (
@@ -527,6 +539,7 @@ function DraftStages({
                   key={JSON.stringify([
                     draft.source_asset_id,
                     draft.whitebox_prompt,
+                    draft.retain_source_audio,
                     draft.start_sec,
                     draft.duration_sec,
                     draft.aspect_ratio,
@@ -628,7 +641,12 @@ export function MotionWorkshop({
   })
   const navigate = useNavigate()
   const close = () => void navigate(paths.mediaWorkshop())
+  const removed = () => {
+    close()
+    cache.removeQueries({ queryKey: [...scope, id], exact: true })
+  }
   const forbidden = list.error instanceof ApiError && list.error.status === 403
+  const missing = detail.error instanceof ApiError && detail.error.status === 404
   const error = detail.error || create.error || list.error
 
   return (
@@ -685,13 +703,14 @@ export function MotionWorkshop({
               explicitClose
               panelClassName="h-[92dvh] w-[104rem] overflow-hidden"
             >
-              {detail.data ? (
+              {detail.data && !missing ? (
                 <DraftStages
                   key={detail.data.id}
                   draft={detail.data}
                   select={select}
                   upload={upload}
                   close={close}
+                  onRemoved={removed}
                 />
               ) : (
                 <div className="grid flex-1 place-items-center gap-3 p-8">

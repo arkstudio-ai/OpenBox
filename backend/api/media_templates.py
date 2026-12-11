@@ -149,6 +149,11 @@ async def reopen(edition_id: str, user=Depends(get_current_user)):
     return await checked(library.reopen(*_scope(user), edition_id))
 
 
+@author.delete("/{edition_id}", status_code=204)
+async def delete(edition_id: str, user=Depends(get_current_user)):
+    await checked(library.delete_edition(edition_id, owner=_scope(user)))
+
+
 @admin.get("")
 async def queue(entry_id: EntryId | None = None, scene: str | None = Query(None, max_length=32),
                 industry: str | None = Query(None, max_length=32, pattern=taxonomy.ID),
@@ -163,6 +168,11 @@ async def detail(edition_id: str, user=Depends(live_admin)):
     if edition_id.startswith(library.video_templates.PREFIX):
         return await checked(library.legacy_detail(edition_id))
     return await checked(library.review_detail(edition_id, *_scope(user)))
+
+
+@admin.delete("/{edition_id}", status_code=204)
+async def delete_as_admin(edition_id: str):
+    await checked(library.delete_edition(edition_id))
 
 
 @admin.post("/{edition_id}/trial", status_code=201, dependencies=[Depends(get_workspace)])

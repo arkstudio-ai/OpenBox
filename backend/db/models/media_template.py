@@ -20,6 +20,7 @@ class MediaTemplate(Base):
     owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     entry_id: Mapped[str] = mapped_column(String(32))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MediaTemplateEdition(Base):

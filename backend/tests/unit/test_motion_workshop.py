@@ -11,9 +11,10 @@ import pytest
 from api.motion_workshop import router
 from db.base import get_db_session
 from db.models.billing import CreativeTeamWorkspace
-from db.models.media_template import MediaTemplateEdition
+from db.models.media_template import MediaTemplate, MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
 from light import media_templates, taxonomy, motion_workshop, motion_workshop_images as images, motion_workshop_media as media, motion_workshop_publish
+from light.media_motion_spec import MotionSpec
 from light.mode import LightError
 from tests.unit.test_media_template_library import asset, isolated_media_db, scenario  # noqa: F401
 
@@ -78,14 +79,71 @@ async def act(client, draft, name, *, expected=200, request_id=None, advance=Tru
     return result
 
 
-async def test_workshop_reviews_and_versions_real_drafts_without_revealing_source(client, scenario, monkeypatch):
+@pytest.mark.parametrize("actor", ["author", "admin"])
+async def test_delete_private_workshop_draft_requires_its_author_or_live_admin(client, scenario, monkeypatch, actor):
+    draft, _ = await setup(client, scenario, monkeypatch)
+    path = f"{BASE}/{draft['id']}"
+    assert (await client.delete(path, headers={"X-Test-User": scenario.other})).status_code == 403
+    assert (await client_get(client, draft))["status"] == "draft"
+    headers = {"X-Test-User": getattr(scenario, actor)}
+    assert (await client.delete(path, headers=headers)).status_code == 204
+    assert (await client.delete(path, headers=headers)).status_code == 204
+    assert (await client.get(path)).status_code == 404
+    assert (await client.get(BASE)).json()["items"] == []
+    async with get_db_session() as db:
+        archived = await db.get(MotionWorkshop, draft["id"])
+        assert archived.deleted_at and archived.session_id == draft["session_id"]
+
+
+async def test_delete_rejected_motion_template_hides_both_workshop_and_library(client, scenario, monkeypatch):
+    draft, session = await setup(client, scenario, monkeypatch)
+    source = await asset(scenario, session, "video/mp4")
+    family_id = f"mf_{draft['id']}"
+    edition_id = "mt_delete_rejected"
+    spec = MotionSpec.model_validate({
+        "segments": [{"whitebox_key": "media-templates/motion/delete/whitebox.mp4", "duration_sec": 15,
+                      "aspect_ratio": "16:9", "action": RULES["action"]}],
+        "skeleton": RULES["skeleton"], "core": RULES["core"],
+        "samples": [{"output_key": "media-templates/motion/delete/sample.mp4", "model": "Metaso-MiniMax-H3",
+                     "prompt": "主角扛着托盘逃跑", "mapping": {"carried": "托盘"}}],
+    })
+    async with get_db_session() as db:
+        db.add(MediaTemplate(id=family_id, owner_id=session.user_id, workspace_id=session.workspace_id, entry_id="video"))
+        await db.flush()
+        db.add(MediaTemplateEdition(id=edition_id, template_id=family_id, version=1, source_session_id=session.id,
+                                    source_asset_id=source, title=draft["title"], recipe="照抄动作",
+                                    status="rejected", video_spec=spec.video_spec(), motion_spec=spec.model_dump(mode="json"),
+                                    created_at=datetime.now(timezone.utc)))
+        await db.flush()
+        (await db.get(MotionWorkshop, draft["id"])).edition_id = edition_id
+    author_url = f"/api/media-templates/{edition_id}"
+    admin_url = f"/api/media-templates/admin/{edition_id}"
+    admin = {"X-Test-User": scenario.admin}
+    assert (await client.delete(author_url, headers={"X-Test-User": scenario.other})).status_code == 404
+    assert (await client_get(client, draft))["status"] == "rejected"
+    assert (await client.get(admin_url, headers=admin)).status_code == 200
+    mine = "/api/media-templates/mine"
+    assert edition_id in {item["id"] for item in (await client.get(mine)).json()["items"]}
+    assert (await client.delete(author_url)).status_code == 204
+    assert (await client.get(admin_url, headers=admin)).status_code == 404
+    assert (await client.get(f"{BASE}/{draft['id']}")).status_code == 404
+    assert (await client.get(BASE)).json()["items"] == []
+    assert edition_id not in {item["id"] for item in (await client.get(mine)).json()["items"]}
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, edition_id)
+        assert edition.status == "rejected" and edition.source_asset_id == source
+
+
+@pytest.mark.parametrize("retain_audio", [False, True])
+async def test_workshop_reviews_and_versions_real_drafts_without_revealing_source(client, scenario, monkeypatch, retain_audio):
     draft, session = await setup(client, scenario, monkeypatch)
     original, whitebox, one, two, retake = [await asset(scenario, session, "video/mp4") for _ in range(5)]
     start = AsyncMock(return_value={"job_id": "wan-1", "status": "queued"})
     poll = AsyncMock(return_value={"job_id": "wan-1", "status": "completed", "asset_id": whitebox})
     monkeypatch.setattr(media, "start_whitebox", start)
     monkeypatch.setattr(media, "status", poll)
-    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
+    inspect = AsyncMock(return_value={**FACTS, "has_audio": retain_audio})
+    monkeypatch.setattr(media, "inspect_whitebox", inspect)
     monkeypatch.setattr(media, "draft_rules", AsyncMock(return_value=RULES))
     monkeypatch.setattr(media, "start_sample", AsyncMock(side_effect=[
         {"job_id": "h3-1", "status": "completed", "asset_id": one},
@@ -99,15 +157,20 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
         {"status": "completed", "text": "还是不相符"},
     ]))
 
+    assert draft["retain_source_audio"] is False
     draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="私有白模提示词",
-                        scene="story", tags=["追逐"], handheld_shape="long")
+                        scene="story", tags=["追逐"], handheld_shape="long", retain_source_audio=retain_audio)
     identity = uuid4().hex
     queued = await act(client, draft, "start_whitebox", request_id=identity)
     assert (await act(client, draft, "start_whitebox", request_id=identity))["revision"] == queued["revision"]
     start.assert_awaited_once()
+    assert start.await_args.kwargs["retain_source_audio"] is retain_audio
     assert (await client.get(f"{BASE}/{draft['id']}")).json()["active"]["job_id"] == "wan-1"
     poll.assert_not_awaited()
     draft = await act(client, queued, "refresh")
+    assert inspect.await_args.kwargs["retain_source_audio"] is retain_audio
+    assert draft["whitebox"]["facts"]["has_audio"] is retain_audio
+    assert draft["whitebox"]["retain_source_audio"] is retain_audio
     draft = await act(client, draft, "review_whitebox", approved=True)
     draft = await act(client, draft, "draft_rules")
     draft = await patch(client, draft, sample_plans=[
@@ -130,7 +193,7 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     unchanged = await patch(client, draft, rules=RULES)
     assert unchanged["samples"] == draft["samples"] and unchanged["revision"] == draft["revision"]
     unchanged = await patch(client, unchanged, source_asset_id=original, whitebox_prompt="私有白模提示词",
-                            start_sec=0, duration_sec=15, aspect_ratio="16:9")
+                            start_sec=0, duration_sec=15, aspect_ratio="16:9", retain_source_audio=retain_audio)
     assert unchanged["samples"] == draft["samples"] and unchanged["revision"] == draft["revision"]
     redrafted = await act(client, unchanged, "draft_rules")
     assert redrafted["samples"] == draft["samples"]
@@ -159,6 +222,8 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     pending = await act(client, draft, "submit")
     assert pending["status"] == "pending"
     edition_id = pending["edition_id"]
+    deletion = await client.delete(f"{BASE}/{draft['id']}")
+    assert deletion.status_code == 409 and deletion.json()["detail"]["code"] == "MEDIA_TEMPLATE_DELETE_PENDING"
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, edition_id)
         assert edition.industries == [known[0], known[2]] and edition.tags == ["追逐"]
@@ -168,6 +233,8 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
         assert edition.scene == edition.scenes[0]
         assert edition.motion_spec["handheld_shape"] == "long"
         pin = await media_templates.pin(db, edition, "video")
+        assert edition.motion_spec["segments"][0].get("has_audio", False) is retain_audio
+        assert pin["motion_spec"]["segments"][0].get("has_audio", False) is retain_audio
         assert len(pin["motion_spec"]["samples"]) == 2
         assert "私有白模提示词" not in str(pin) and "original_key" not in str(pin)
         assert "私有白模提示词" == edition.motion_spec["source"]["whitebox_prompt"]
@@ -215,6 +282,24 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     assert public.status_code == 200
     assert published_id in {item["id"] for item in public.json()["items"]}
     assert pending["edition_id"] not in {item["id"] for item in public.json()["items"]}
+    deletion = await client.delete(revision_url)
+    assert deletion.status_code == 409 and deletion.json()["detail"]["code"] == "MEDIA_TEMPLATE_DELETE_LISTED"
+    withdrawn_old = await client.post(
+        f"/api/media-templates/admin/{published_id}/decision",
+        headers={"X-Test-User": scenario.admin},
+        json={"decision": "withdrawn", "reason": "下架旧版本"},
+    )
+    assert withdrawn_old.status_code == 200, withdrawn_old.text
+    # An old edition's archive button cannot archive a concurrently opened version.
+    stale = await client.delete(f"/api/media-templates/{published_id}")
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "MEDIA_TEMPLATE_DELETE_STATE"
+    assert (await client.delete(f"/api/media-templates/{pending['edition_id']}")).status_code == 204
+    assert (await client.get(revision_url)).status_code == 404
+    async with get_db_session() as db:
+        assert (await db.get(MediaTemplate, f"mf_{draft['id']}")).deleted_at
+        assert (await db.get(MotionWorkshop, draft["id"])).deleted_at
+        assert (await db.get(MediaTemplateEdition, published_id)).status == "withdrawn"
+        assert (await db.get(MediaTemplateEdition, pending["edition_id"])).status == "withdrawn"
 
 
 async def test_rejected_whitebox_cancel_and_changed_source(client, scenario, monkeypatch):
@@ -276,6 +361,8 @@ async def test_cancel_keeps_an_unknown_dispatch_reserved(client, scenario, monke
     draft = await patch(client, draft, source_asset_id=source)
     pending = await act(client, draft, "start_whitebox")
     assert pending["active"]["status"] == "outcome_unknown"
+    deletion = await client.delete(f"{BASE}/{draft['id']}")
+    assert deletion.status_code == 409 and deletion.json()["detail"]["code"] == "MOTION_WORKSHOP_DELETE_ACTIVE"
     cancelled = await act(client, pending, "cancel")
     assert cancelled["active"] == pending["active"]
     checked = await act(client, cancelled, "refresh")
@@ -308,16 +395,24 @@ async def test_partial_dialogue_matches_require_auditable_override_on_submission
     draft = await act(client, draft, "start_whitebox")
     draft = await act(client, draft, "review_whitebox", approved=True)
     plans = [
-        {"id": "one", "idea": "新口味", "prompt": "Actor says <d>[Chinese] 欢迎品尝。</d>",
+        {"id": "one", "idea": "新口味", "prompt": "主角举起托盘，在结尾邀请客人品尝。",
          "mapping": {"carried": "托盘"}, "spoken_lines": [{"speaker": "hero", "text": "欢迎品尝。"}]},
         {"id": "two", "idea": "老招牌", "prompt": "Silent take.", "mapping": {"carried": "灯笼"}, "no_speech": True},
     ]
     mismatch = await client.patch(f"{BASE}/{draft['id']}", json={
-        "revision": draft["revision"], "sample_plans": [{**plans[0], "prompt": "No tags."}],
+        "revision": draft["revision"], "sample_plans": [{
+            **plans[0], "prompt": "Private scene notes. <d>[Chinese] 欢迎 品尝！</d><d>[English] Goodbye.</d>",
+            "spoken_lines": [*plans[0]["spoken_lines"], {"speaker": "hero", "text": "Come again."}],
+        }],
     })
     assert mismatch.status_code == 422
-    assert mismatch.json()["detail"]["code"] == "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH"
+    detail = mismatch.json()["detail"]
+    assert detail["code"] == "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH"
+    assert (detail["line_number"], detail["prompt_line"], detail["script_line"]) == (2, "Goodbye.", "Come again.")
+    assert "Private scene notes" not in detail["message"]
+    assert "Goodbye." in detail["message"] and "Come again." in detail["message"]
     draft = await patch(client, draft, rules=RULES, sample_plans=plans)
+    assert draft["sample_plans"][0]["prompt"] == plans[0]["prompt"]
 
     for sample_id, reason in (("one", "人工试听确认同音字误识。"), ("two", "确认只有环境声。")):
         draft = await act(client, draft, "start_sample", sample_id=sample_id)
@@ -346,6 +441,18 @@ async def test_partial_dialogue_matches_require_auditable_override_on_submission
         edition = await db.get(MediaTemplateEdition, pending["edition_id"])
         pinned = await media_templates.pin(db, edition, "video")
     assert all("workshop_review" not in sample for sample in pinned["motion_spec"]["samples"])
+    assert "<d>[Chinese] 欢迎品尝。</d>" in pinned["motion_spec"]["samples"][0]["prompt"]
+
+
+@pytest.mark.parametrize("prompt,lines,expected_code", [
+    ("<d>[English] Hello.</d>", [], "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH"),
+    ("<D>[English] Hello.</D>", ["Hello."], "MOTION_WORKSHOP_DIALOGUE_TAG_FORMAT"),
+    ("The hero speaks.", ["<d>Hi</d>"], "MOTION_WORKSHOP_DIALOGUE_LINE_FORMAT"),
+])
+def test_sample_dialogue_rejects_malformed_tags_or_dialogue_in_silent_take(prompt, lines, expected_code):
+    with pytest.raises(LightError) as caught:
+        motion_workshop.sample_dialogue_prompt(prompt, lines)
+    assert caught.value.code == expected_code
 
 
 async def _sample_draft(client, scenario, monkeypatch, **plan_fields):

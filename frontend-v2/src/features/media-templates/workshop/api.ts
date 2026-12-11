@@ -64,6 +64,7 @@ export interface Job {
 }
 
 export interface Whitebox extends Job {
+  retain_source_audio?: boolean
   facts?: {
     duration_sec?: number
     duration_matches?: boolean
@@ -139,6 +140,7 @@ export interface Draft extends DraftSummary {
   source_asset_id?: string | null
   source_media_url?: string | null
   whitebox_prompt?: string | null
+  retain_source_audio?: boolean
   start_sec?: number | null
   duration_sec?: number | null
   aspect_ratio?: string | null
@@ -174,6 +176,7 @@ export type DraftPatch = Partial<
     | "title"
     | "source_asset_id"
     | "whitebox_prompt"
+    | "retain_source_audio"
     | "start_sec"
     | "duration_sec"
     | "aspect_ratio"

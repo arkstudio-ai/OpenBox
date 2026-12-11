@@ -21,7 +21,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light.media_motion_spec import MAX_REFERENCE_IMAGES, MotionSpec
+from light.media_motion_spec import MAX_REFERENCE_IMAGES, MotionSpec, whitebox_prompt_with_rhythm
 from light.mode import LightError
 from light.motion_render import FAILURE_MESSAGES, MotionSpokenLine, validate_parameters
 from tool.tool import ToolContext, ToolResult
@@ -36,7 +36,7 @@ _ASPECT_TOLERANCE = 0.02
 _VIDEO_CONTAINERS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,avi"
 _WAN_PROMPT = (
     "将参考视频转换成灰模预演。所有人物换成无脸纯白人偶。保持镜头、切镜、动作时间、运镜、构图、"
-    "道具轮廓与空间结构完全一致。去掉原片字幕、水印、标志及画面中的文字，保持全程无声。"
+    "道具轮廓与空间结构完全一致。去掉原片字幕、水印、标志及画面中的文字"
 )
 
 
@@ -110,7 +110,7 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
     roles = [ref.role for ref in args.input_assets]
     if key.startswith(prefix + "whitebox:"):
         model, channel = WAN_MODEL, "dashscope"
-        valid = args.resolution == "480p" and args.generate_audio is False and roles == ["reference_video"]
+        valid = args.resolution == "480p" and args.generate_audio is not None and roles == ["reference_video"]
     else:
         model, channel = METASO_MODEL, "jusuanhub"
         picture_roles = roles[1:-1] if roles and roles[-1] == "reference_audio" else roles[1:]
@@ -268,11 +268,16 @@ def _check_cut(facts: dict, duration_sec: int, ratio: str, start_sec: float) -> 
         raise LightError("MOTION_WORKSHOP_ASPECT", "请选择与原片一致且模型支持的画幅。", 422)
 
 
-async def _prepare(ctx: ToolContext, source: FileAsset, duration_sec: int, ratio: str, start_sec: float) -> str:
-    """Create a stable, silent source clip without touching the uploaded original."""
-    digest = hashlib.sha256(f"{ctx.session_id}:{source.id}:{source.oss_key}:{start_sec:.6f}:{duration_sec}:{ratio}".encode()).hexdigest()
+async def _prepare(ctx: ToolContext, source: FileAsset, duration_sec: int, ratio: str, start_sec: float,
+                   *, retain_source_audio: bool = False) -> str:
+    """Create a stable source clip without modifying the uploaded original."""
+    identity = f"{ctx.session_id}:{source.id}:{source.oss_key}:{start_sec:.6f}:{duration_sec}:{ratio}"
+    if retain_source_audio:
+        identity += ":with-source-audio"
+    digest = hashlib.sha256(identity.encode()).hexdigest()
     asset_id = "asset_workshop_" + digest[:36]
-    key = f"assets/{ctx.user_id}/{asset_id}/silent-source.mp4"
+    filename = "source-with-audio.mp4" if retain_source_audio else "silent-source.mp4"
+    key = f"assets/{ctx.user_id}/{asset_id}/{filename}"
     async with get_db_session() as db:
         row = await db.get(FileAsset, asset_id)
         if row and not row.is_deleted and row.status == "ready" and row.oss_key == key:
@@ -281,21 +286,24 @@ async def _prepare(ctx: ToolContext, source: FileAsset, duration_sec: int, ratio
     source_url = _url(source)
     facts = await _probe(source_url)
     _check_cut(facts, duration_sec, ratio, start_sec)
+    if retain_source_audio and not facts["has_audio"]:
+        raise LightError("MOTION_WORKSHOP_SOURCE_AUDIO_REQUIRED", "原片没有音轨，请关闭保留原片声音或上传有声原片。", 422)
     left, right = (int(x) for x in ratio.split(":"))
     scale = max(1, min(1280, max(facts["width"], facts["height"])) // (2 * max(left, right)))
     resize = f"scale={2 * scale * left}:{2 * scale * right},setsar=1"
+    audio_args = ("-map", "0:a:0", "-c:a", "aac") if retain_source_audio else ("-an",)
     with tempfile.TemporaryDirectory(prefix="motion-workshop-") as folder:
-        output = Path(folder) / "silent-source.mp4"
+        output = Path(folder) / filename
         await _run("ffmpeg", "-nostdin", "-v", "error", "-rw_timeout", "12000000", "-format_whitelist", _VIDEO_CONTAINERS,
                    "-ss", str(start_sec),
-                   "-i", source_url, "-t", str(duration_sec), "-map", "0:v:0", "-an", "-sn", "-dn",
+                   "-i", source_url, "-t", str(duration_sec), "-map", "0:v:0", *audio_args, "-sn", "-dn",
                    "-map_metadata", "-1", "-vf", resize,
                    "-c:v", "libx264", "-preset", "fast", "-crf", "24", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                    str(output), timeout=120)
         facts = await _probe(str(output))
-        if (facts["has_audio"] or facts["has_subtitles"] or facts["aspect_ratio"] != ratio
+        if (facts["has_audio"] is not retain_source_audio or facts["has_subtitles"] or facts["aspect_ratio"] != ratio
                 or abs(facts["duration_sec"] - duration_sec) > _DURATION_TOLERANCE):
-            raise LightError("MOTION_WORKSHOP_TRIM", "裁剪结果未达到请求的静音规格，请检查原片。", 422)
+            raise LightError("MOTION_WORKSHOP_TRIM", "裁剪结果的时长、画幅或音轨不符合设置，请检查原片。", 422)
         size = output.stat().st_size
         async with get_db_session() as db:
             session = await db.get(Session, ctx.session_id, with_for_update=True)
@@ -364,13 +372,15 @@ async def _submit(ctx: ToolContext, args) -> dict:
 
 
 async def start_whitebox(ctx: ToolContext, source_asset_id: str, prompt: str, duration_sec: int,
-                         ratio: str, request_key: str, *, start_sec: float = 0) -> dict:
+                         ratio: str, request_key: str, *, start_sec: float = 0, retain_source_audio: bool = False) -> dict:
     from core.config import get_config
     from tool.video_production import VideoInputRef, WorkshopTake
 
     await _scope(ctx)
     prompt = prompt.strip()
-    if not prompt or len(prompt) + len(_WAN_PROMPT) + 1 > 20_000:
+    audio_instruction = "。保留参考视频的声音和节奏。" if retain_source_audio else "，保持全程无声。"
+    wan_prompt = f"{_WAN_PROMPT}{audio_instruction}\n{prompt}"
+    if not prompt or len(wan_prompt) > 20_000:
         raise LightError("MOTION_WORKSHOP_PROMPT", "请填写符合 Wan 3.0 长度要求的具体动作转换提示词。", 422)
     key = _key(ctx, "whitebox", request_key)
     await _require_no_unresolved_take(ctx, key)
@@ -379,9 +389,9 @@ async def start_whitebox(ctx: ToolContext, source_asset_id: str, prompt: str, du
         _require_route(WAN_MODEL, "dashscope", get_config())
     except VideoRequestError as exc:
         raise LightError("MOTION_WORKSHOP_VIDEO_REFUSED", str(exc), 409) from exc
-    prepared = await _prepare(ctx, source, duration_sec, ratio, start_sec)
-    return await _submit(ctx, WorkshopTake(action="submit", idempotency_key=key, prompt=f"{_WAN_PROMPT}\n{prompt}",
-        model=WAN_MODEL, resolution="480p", ratio=ratio, duration=duration_sec, generate_audio=False,
+    prepared = await _prepare(ctx, source, duration_sec, ratio, start_sec, retain_source_audio=retain_source_audio)
+    return await _submit(ctx, WorkshopTake(action="submit", idempotency_key=key, prompt=wan_prompt,
+        model=WAN_MODEL, resolution="480p", ratio=ratio, duration=duration_sec, generate_audio=retain_source_audio,
         no_speech=True, watermark=False, input_assets=[VideoInputRef(asset_id=prepared, role="reference_video")]))
 
 
@@ -389,6 +399,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
                           mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
                           request_key: str, *, no_speech: bool, resolution: str, voice_asset_id: str | None = None) -> str:
     from core.config import get_config
+    from light.motion_workshop import sample_dialogue_prompt
     from tool.video_production import MotionTake
 
     await _scope(ctx)
@@ -410,6 +421,8 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
                     for index, key in enumerate(sent, start=1)
                     if image_inputs[key]["source"] == "generated" or key not in SAMPLE_IMAGE_ROLES]
     prompt = "\n".join([*descriptions, prompt])
+    prompt = sample_dialogue_prompt(prompt, [line.text for line in spoken_lines])
+    prompt = whitebox_prompt_with_rhythm(prompt, has_audio=take.has_audio)
     if voice_asset_id:
         from light import motion_voice
 
@@ -424,7 +437,7 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
         validated = MotionTake(model=METASO_MODEL, duration=take.duration_sec, ratio=take.aspect_ratio,
                                resolution=resolution, prompt=prompt, shot=1, spoken_lines=spoken_lines,
                                motion_mapping=mapping, no_speech=no_speech, generate_audio=True)
-        validate_parameters(validated, {"motion_spec": spec.public_spec()})
+        validate_parameters(validated, {"motion_spec": spec.public_spec()}, ignore_dialogue_case=True)
     except ValueError as exc:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "样片提示词、台词或改编对应表无效。", 422) from exc
     except VideoRequestError as exc:
@@ -546,7 +559,8 @@ async def _analyze(ctx: ToolContext, asset_id: str, *, text_only: bool) -> ToolR
                                           source=asset_id, transcribe=False), _private_context(ctx))
 
 
-async def inspect_whitebox(ctx: ToolContext, asset_id: str, duration_sec: int, ratio: str) -> dict:
+async def inspect_whitebox(ctx: ToolContext, asset_id: str, duration_sec: int, ratio: str,
+                           *, retain_source_audio: bool = False) -> dict:
     await _scope(ctx)
     asset = await _generated_whitebox(ctx, asset_id)
     facts = await _probe(_url(asset))
@@ -555,7 +569,8 @@ async def inspect_whitebox(ctx: ToolContext, asset_id: str, duration_sec: int, r
     ratio_matches = facts["aspect_ratio"] == ratio
     findings = [label for matches, label in (
         (duration_matches, "时长与所选原片片段不一致"), (ratio_matches, "画幅不一致"),
-        (not facts["has_audio"], "白模含音轨"), (not facts["has_subtitles"], "白模含字幕轨"),
+        (facts["has_audio"] is retain_source_audio, "白模缺少音轨" if retain_source_audio else "白模含音轨"),
+        (not facts["has_subtitles"], "白模含字幕轨"),
     ) if not matches]
     has_text, vision_job_id, text_items = None, None, []
     if not findings:

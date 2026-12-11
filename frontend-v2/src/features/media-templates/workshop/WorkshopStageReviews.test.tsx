@@ -292,6 +292,107 @@ describe("Workshop review and existing results", () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ whitebox_prompt: "Use plain models" }))
   })
 
+  it("defaults to quiet motion references and confirms before changing the source audio setting", () => {
+    const save = vi.fn().mockResolvedValue(true)
+    mount(
+      <SourceStage
+        part="source"
+        draft={draft}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={vi.fn()}
+        upload={vi.fn()}
+      />,
+    )
+    const keepAudio = screen.getByRole("checkbox", { name: "Keep original audio" })
+    expect(keepAudio).not.toBeChecked()
+    expect(keepAudio).toHaveAccessibleDescription(/cause a bystander to say a line/)
+    fireEvent.click(keepAudio)
+    expect(screen.getByRole("button", { name: /regenerate/i })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Save source settings" }))
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ retain_source_audio: true }))
+  })
+
+  it.each([false, true])(
+    "checks the expected audio track when reviewing a reference (audio=%s)",
+    (hasAudio) => {
+      const run = vi.fn()
+      mount(
+        <SourceStage
+          part="whitebox"
+          draft={{
+            ...draft,
+            retain_source_audio: true,
+            whitebox: {
+              asset_id: "whitebox",
+              status: "completed",
+              media_url: "https://media.invalid/whitebox.mp4",
+              retain_source_audio: true,
+              facts: {
+                duration_sec: 15,
+                duration_matches: true,
+                ratio_matches: true,
+                has_audio: hasAudio,
+                has_subtitles: false,
+                has_text: false,
+              },
+            },
+          }}
+          busy={false}
+          commit={vi.fn()}
+          current
+          save={vi.fn()}
+          run={run}
+          upload={vi.fn()}
+        />,
+      )
+      const reviewed = screen.getByRole("checkbox", { name: /I reviewed the reference/ })
+      const approve = screen.getByRole("button", { name: "Approve" })
+      expect(approve).toBeDisabled()
+      if (hasAudio) {
+        expect(screen.getByText(/audio track present/i)).toBeVisible()
+        fireEvent.click(reviewed)
+        fireEvent.click(approve)
+        expect(run).toHaveBeenCalledWith({ action: "review_whitebox", approved: true })
+      } else {
+        expect(screen.getByRole("alert")).toHaveTextContent(/check duration/i)
+        expect(reviewed).toBeDisabled()
+        expect(run).not.toHaveBeenCalled()
+      }
+    },
+  )
+
+  it("shows how to proceed if retaining audio fails because the original has no track", () => {
+    mount(
+      <SourceStage
+        part="whitebox"
+        draft={{
+          ...draft,
+          retain_source_audio: true,
+          whitebox: {
+            status: "failed",
+            error: "原片没有音轨，请关闭保留原片声音或上传有声原片。",
+          },
+        }}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={vi.fn()}
+        run={vi.fn()}
+        upload={vi.fn()}
+      />,
+    )
+    expect(
+      screen.getByText(
+        "The source has no audio track. Turn off Keep original audio or upload a source with sound.",
+      ),
+    ).toBeVisible()
+  })
+
   it.each([
     { index: 0, expected: "Meet me by the sea", actual: "Meet me by the see" },
     { index: 1, expected: "No dialogue", actual: "Background noise" },

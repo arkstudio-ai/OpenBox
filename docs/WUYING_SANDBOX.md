@@ -337,6 +337,22 @@ module backup workflow. `--force-media-bundle` is not a supported option in the
 current script. For the latency/video preparation release, use the bounded
 procedure below instead of re-running bootstrap or the default deploy mode.
 
+### Action Server 2026.12.11-skill-aliases-yield-to-installs（v2 第九次审查修复）
+
+`/alive` 返回的 `version` 从 `2026.12.10-serial-skill-installs-fixed-mcp-deadline` 升到
+`2026.12.11-skill-aliases-yield-to-installs`。这个版本含下面四节的全部改动，另加
+[第九次审查修复计划](plans/v2-review9-fixes.md) E1、E2 两项的容器改动，同样只在 v2 上合入，
+**尚未发布到任何桌面**。
+
+技能包里 `SKILL.md` 的名字和安装目录不同时，Action Server 在 `/data/skills/` 下建一个同名软链接（别名），指向包里那个 Skill，方便从 `/workspace/skills/<名字>/` 引用。下表的「别名」都指这种链接。
+
+| 改动 | 来源 | 旧桌面上的后端行为 |
+|---|---|---|
+| 建别名时跳过隐藏目录和软链接。启动时删除上次停止时留下的暂存目录 `.<名字>.<12 位十六进制>.incoming`，再删除悬空的别名。原来安装进行到一半时服务重启，启动时会把 `foo` 链到暂存目录，此后每次安装 `foo` 都报 `NotADirectoryError`，直到卸载；另一个 Skill 在 `foo` 克隆期间装完，也会建出这样的链接，`foo` 的安装随即失败并留下悬空链接 | E1 | 后端不需要改动。旧服务上，这两种情况仍会让同名 Skill 装不上 |
+| 三种安装（粘贴内容、上传压缩包、git 地址）的名字若是别名，先删掉别名，再装成独立目录，原来的包不变；卸载这个独立目录后，别名恢复。原来粘贴的内容会顺着别名写进另一个包、覆盖它的 `SKILL.md`，持有的却是别名的锁；上传和克隆则在对链接执行 `rmtree` 时出错，安装失败 | E1、E2 | 后端不需要改动。旧服务上，粘贴的内容仍会写进别的包，上传和克隆仍会失败 |
+
+发布方式见下文 `2026.12.08-exact-read-cancel-kill` 一节，更新后用 `/alive` 确认 `version`。
+
 ### Action Server 2026.12.10-serial-skill-installs-fixed-mcp-deadline（v2 第八次审查修复）
 
 `/alive` 返回的 `version` 从 `2026.12.10-bounded-installs-mcp-deadline` 升到

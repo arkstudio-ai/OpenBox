@@ -613,6 +613,107 @@ async def test_a_create_waits_for_a_clone_of_the_same_skill(server, tmp_path, mo
     assert (server["_test_skills_dir"] / "dup" / "version.txt").read_text() == "cloned\n"
 
 
+# --- name aliases and staging directories ------------------------------------
+
+def _skill_zip(name: str, body: str = "body") -> bytes:
+    return _zip({f"{name}/SKILL.md": f"---\nname: {name}\ndescription: d\n---\n{body}\n"})
+
+
+async def _restart(server) -> None:
+    """What a restarted Action Server does before it serves its first request."""
+    async with server["lifespan"](server["app"]):
+        pass
+
+
+@pytest.mark.parametrize("old_alias", [False, True], ids=["staging-left", "alias-left-by-old-server"])
+@pytest.mark.asyncio
+async def test_a_skill_whose_install_a_restart_cut_off_installs_again(server, old_alias):
+    """Startup aliased foo to the staging directory, then every install of foo failed (review 9, E1)."""
+    from fastapi import UploadFile
+
+    skills = server["_test_skills_dir"]
+    stale = skills / ".foo.0123456789ab.incoming"  # the cut-off install's staging directory
+    stale.mkdir()
+    (stale / "SKILL.md").write_text("---\nname: foo\ndescription: d\n---\nhalf\n")
+    if old_alias:  # a desktop that already restarted on the previous version
+        (skills / "foo").symlink_to(stale)
+
+    await _restart(server)
+    assert not list(skills.iterdir())
+    installed = await server["upload_skill_archive"](
+        file=UploadFile(io.BytesIO(_skill_zip("foo")), filename="foo.zip"), name="foo")
+
+    assert installed["install_dir"] == "foo"
+    assert [(path.name, path.is_symlink()) for path in skills.iterdir()] == [("foo", False)]
+
+
+@pytest.mark.asyncio
+async def test_an_install_finishing_during_a_clone_does_not_alias_the_clone(server, tmp_path, monkeypatch):
+    """bar's install linked foo to foo's staging directory, and foo's swap failed on the link (review 9, E1)."""
+    import asyncio
+
+    from fastapi import UploadFile
+
+    log = tmp_path / "log"
+    _stub_git(tmp_path, monkeypatch, (
+        'mkdir -p "$dest"\n'
+        "printf -- '---\\nname: foo\\ndescription: d\\n---\\nbody\\n' > \"$dest/SKILL.md\"\n"
+        f"echo clone >> {log}\nsleep 0.5\n"
+    ))
+    install = asyncio.create_task(
+        server["install_skill"](server["InstallSkillRequest"](url="https://example.invalid/foo.git")))
+    await _until_logged(log, "clone")  # foo's staging directory already holds its SKILL.md
+
+    await server["upload_skill_archive"](
+        file=UploadFile(io.BytesIO(_skill_zip("bar")), filename="bar.zip"), name="bar")
+    installed = await asyncio.wait_for(install, timeout=20)
+
+    assert installed["install_dir"] == "foo"
+    assert sorted((path.name, path.is_symlink()) for path in server["_test_skills_dir"].iterdir()) == [
+        ("bar", False), ("foo", False)]
+
+
+@pytest.mark.parametrize("route", ["content", "upload", "url"])
+@pytest.mark.asyncio
+async def test_an_install_under_an_alias_name_gets_its_own_directory(server, tmp_path, monkeypatch, route):
+    """Pasted content went through the alias into the other pack under the alias's lock (review 9, E2);
+    an upload or clone failed on the link (E1)."""
+    from fastapi import UploadFile
+
+    skills = server["_test_skills_dir"]
+    inner = skills / "ui-pack-skill" / ".claude" / "skills" / "ui-pack"
+    inner.mkdir(parents=True)
+    original = "---\nname: ui-pack\ndescription: original\n---\noriginal body\n"
+    (inner / "SKILL.md").write_text(original)
+    await _restart(server)
+    own = skills / "ui-pack"
+    assert own.is_symlink() and own.resolve() == inner.resolve()
+
+    pasted = "---\nname: ui-pack\ndescription: pasted\n---\npasted body\n"
+    if route == "content":
+        installed = await server["install_skill"](server["InstallSkillRequest"](content=pasted))
+    elif route == "upload":
+        installed = await server["upload_skill_archive"](
+            file=UploadFile(io.BytesIO(_zip({"ui-pack/SKILL.md": pasted})), filename="ui-pack.zip"),
+            name="ui-pack")
+    else:
+        _stub_git(tmp_path, monkeypatch, (
+            'mkdir -p "$dest"\n'
+            "printf -- '---\\nname: ui-pack\\ndescription: pasted\\n---\\npasted body\\n' > \"$dest/SKILL.md\"\n"
+        ))
+        installed = await server["install_skill"](
+            server["InstallSkillRequest"](url="https://example.invalid/ui-pack.git"))
+
+    assert installed["install_dir"] == "ui-pack"
+    assert not own.is_symlink() and (own / "SKILL.md").read_text() == pasted
+    assert (inner / "SKILL.md").read_text() == original
+
+    # The pack's alias comes back once the name's own install is gone.
+    assert (await server["uninstall_skill"]("ui-pack"))["ok"]
+    assert own.is_symlink() and own.resolve() == inner.resolve()
+    assert (inner / "SKILL.md").read_text() == original
+
+
 def _running(pid: int) -> bool:
     try:
         os.kill(pid, 0)

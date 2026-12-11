@@ -82,7 +82,7 @@ _cache_store = configured_store(executor_identity(execution_user()) if execution
 
 # --- 启动时间记录 ---
 START_TIME = time.time()
-ACTION_SERVER_VERSION = "2026.12.10-serial-skill-installs-fixed-mcp-deadline"
+ACTION_SERVER_VERSION = "2026.12.11-skill-aliases-yield-to-installs"
 CATALOGUE_PROTOCOL_VERSION = 1
 _ACTION_SERVER_BOOT_ID = hashlib.sha256(
     f"{platform.node()}:{START_TIME:.9f}".encode("utf-8")
@@ -291,8 +291,14 @@ def _initialize_skill_paths():
             skills_link.symlink_to(SKILLS_DIR)
         except OSError:
             pass
-    # Create name-based symlinks for user-installed skills (skill packs, etc.)
-    _ensure_skill_symlinks()
+    # This runs before the first request, so no install is in flight and every
+    # staging directory was left by an install a stop cut off. An alias that a
+    # previous version linked to one dangles once it goes, and is dropped with
+    # the other dangling aliases.
+    for leftover in _leftover_skill_staging():
+        shutil.rmtree(leftover, ignore_errors=True)
+    # Name-based symlinks for user-installed skills (skill packs, etc.)
+    _refresh_skill_aliases()
 
 
 # --- Lifespan ---
@@ -1855,17 +1861,46 @@ def _skill_install_lock(skill_name: str) -> asyncio.Lock:
     return _skill_install_locks.setdefault(skill_name, asyncio.Lock())
 
 
+def _leftover_skill_staging(skill_name: str | None = None) -> list[Path]:
+    """Staging directories of ``skill_name`` (every name if None) found in SKILLS_DIR."""
+    name = _re.escape(skill_name) if skill_name is not None else ".+"
+    staging = _re.compile(rf"\.{name}\.[0-9a-f]{{12}}\.incoming")
+    return [
+        entry for entry in SKILLS_DIR.iterdir()
+        if staging.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink()
+    ]
+
+
 def _skill_staging(skill_name: str) -> Path:
     """A new staging directory beside the skill's install directory.
 
-    The caller holds the skill's install lock, so an older staging directory of
-    this name was left by an Action Server that stopped mid-install, and goes.
+    The caller holds the skill's install lock, so no install of this name is
+    running and an older staging directory of this name is a leftover, and goes.
+    Startup clears the leftovers of every name (_initialize_skill_paths).
     """
-    leftover = _re.compile(rf"\.{_re.escape(skill_name)}\.[0-9a-f]{{12}}\.incoming")
-    for entry in SKILLS_DIR.iterdir():
-        if leftover.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry, ignore_errors=True)
+    for leftover in _leftover_skill_staging(skill_name):
+        shutil.rmtree(leftover, ignore_errors=True)
     return SKILLS_DIR / f".{skill_name}.{secrets.token_hex(6)}.incoming"
+
+
+def _unlink_alias(target: Path) -> None:
+    """Remove a name alias standing where an install of that name goes.
+
+    An alias (see _ensure_skill_symlinks) is a link into another install,
+    made only where no install holds the name, so an install of the name takes
+    it back. Following the link would write into the other install under this
+    name's lock; rmtree refuses it, and rename cannot put a directory over it.
+    """
+    if target.is_symlink():
+        target.unlink()
+
+
+def _replace_install(staging: Path, target: Path) -> None:
+    """Swap a finished staging directory in as ``target``; the caller holds the skill's install lock."""
+    _unlink_alias(target)
+    if target.exists():
+        shutil.rmtree(target)
+    staging.replace(target)
 
 
 async def _run_skill_install_script(target: Path) -> str:
@@ -2147,6 +2182,20 @@ def _parse_skill_frontmatter(md_content: str) -> dict:
     }
 
 
+def _install_dirs(skills_dir: Path) -> list[Path]:
+    """The install directories in ``skills_dir``, by name.
+
+    Symlinks are the aliases _ensure_skill_symlinks makes, not installs.
+    Dot-directories are bookkeeping: an install in flight stages into
+    ``.<name>.<hex>.incoming`` and must not surface as a half-written skill,
+    nor lend its name to an alias, while it is being swapped in.
+    """
+    return [
+        entry for entry in sorted(skills_dir.iterdir())
+        if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")
+    ]
+
+
 def _ensure_skill_symlinks() -> None:
     """Create name-based symlinks for skills whose frontmatter name differs from the install directory.
 
@@ -2155,12 +2204,12 @@ def _ensure_skill_symlinks() -> None:
       /data/skills/ui-ux-pro-max -> /data/skills/ui-ux-pro-max-skill/.claude/skills/ui-ux-pro-max/
 
     This makes paths like "skills/ui-ux-pro-max/scripts/search.py" work from /workspace/.
+    A name an install already holds gets no alias, and an install of an
+    aliased name replaces the alias (_unlink_alias).
     """
     if not SKILLS_DIR.exists():
         return
-    for skill_dir in SKILLS_DIR.iterdir():
-        if not skill_dir.is_dir():
-            continue
+    for skill_dir in _install_dirs(SKILLS_DIR):
         for skill_md in _find_skill_mds(skill_dir):
             skill_data_dir = skill_md.parent
             meta = _parse_skill_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
@@ -2244,20 +2293,11 @@ def _find_skill_mds(skill_dir: Path) -> list[Path]:
 
 
 def _scan_skills_in_dir(skills_dir: Path, source: str) -> list[dict]:
-    """Scan a single directory for skills. Skips symlinks to avoid duplicates."""
+    """Scan a single directory for skills, one install directory at a time."""
     skills = []
     if not skills_dir.exists():
         return skills
-    for skill_dir in sorted(skills_dir.iterdir()):
-        # Skip symlinks (they are aliases created by _ensure_skill_symlinks,
-        # the real skills are found via _find_skill_mds on actual directories)
-        if not skill_dir.is_dir() or skill_dir.is_symlink():
-            continue
-        # Dot-directories are bookkeeping, not skills — an install in flight
-        # stages into `.<name>.incoming` and must not surface as a half-written
-        # skill while it is being swapped in.
-        if skill_dir.name.startswith("."):
-            continue
+    for skill_dir in _install_dirs(skills_dir):
         skill_mds = _find_skill_mds(skill_dir)
         if not skill_mds:
             continue
@@ -2732,9 +2772,7 @@ async def _clone_skill(url: str, skill_name: str, target: Path) -> None:
         if not _find_skill_mds(staging):
             raise HTTPException(status_code=400, detail="No SKILL.md found after install")
         _require_catalogue_names(staging, skill_name)
-        if target.exists():
-            shutil.rmtree(target)
-        staging.replace(target)
+        _replace_install(staging, target)
     except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail="git clone timed out")
     finally:
@@ -2779,6 +2817,7 @@ async def install_skill(req: InstallSkillRequest):
             # the same skill work as a zip and fail from git.
             install_log = await _run_skill_install_script(target)
         else:
+            _unlink_alias(target)
             target.mkdir(parents=True, exist_ok=True)
             (target / "SKILL.md").write_text(req.content, encoding="utf-8")
 
@@ -2925,9 +2964,7 @@ async def _install_skill_archive(skill_name: str, archive_type: str, content_byt
         target = SKILLS_DIR / skill_name
         staging = _skill_staging(skill_name)
         shutil.move(str(extract_root), str(staging))
-        if target.exists():
-            shutil.rmtree(target)
-        staging.replace(target)
+        _replace_install(staging, target)
 
     finally:
         if tmp_dir.exists():
@@ -2991,8 +3028,7 @@ async def uninstall_skill(name: str):
         target = SKILLS_DIR / name
         if target.exists() and not target.is_symlink():
             shutil.rmtree(target)
-            # Also remove any symlinks that pointed into this directory
-            _cleanup_broken_symlinks()
+            _refresh_skill_aliases()
             return {"ok": True, "message": f"Skill '{name}' uninstalled"}
 
         # If it's a symlink (alias), remove the symlink
@@ -3010,18 +3046,23 @@ async def uninstall_skill(name: str):
                     t = SKILLS_DIR / install_dir
                     if t.exists():
                         shutil.rmtree(t)
-                        _cleanup_broken_symlinks()
+                        _refresh_skill_aliases()
                         return {"ok": True, "message": f"Skill '{name}' uninstalled"}
     raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
 
 
-def _cleanup_broken_symlinks():
-    """Remove broken symlinks in SKILLS_DIR after a skill directory is deleted."""
+def _refresh_skill_aliases() -> None:
+    """Drop aliases whose install is gone, then alias the names no install holds.
+
+    Run after an install directory goes. A pack's alias that an install of the
+    same name replaced (_unlink_alias) comes back once that install is removed.
+    """
     if not SKILLS_DIR.exists():
         return
     for entry in SKILLS_DIR.iterdir():
         if entry.is_symlink() and not entry.exists():
             entry.unlink()
+    _ensure_skill_symlinks()
 
 
 # ============================================================

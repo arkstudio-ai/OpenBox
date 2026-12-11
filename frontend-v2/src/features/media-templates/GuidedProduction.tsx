@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link } from "react-router"
 import { completeAsset, createAsset, putToOss } from "@/features/chat"
 import { http } from "@/shared/api/http"
-import { useAssetUrl } from "@/shared/api/assets"
+import { discardTicketOnFailure, useAssetUrl } from "@/shared/api/assets"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { paths } from "@/shared/router/paths"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
@@ -73,8 +73,10 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
       const ids = [...inputs.assetIds]
       for (const file of files) {
         const ticket = await createAsset(file.name, file.type, file.size, task.session_id)
-        await putToOss(ticket, file, () => {})
-        ids.push((await completeAsset(ticket.id)).id)
+        ids.push((await discardTicketOnFailure(ticket.id, async () => {
+          await putToOss(ticket, file, () => {})
+          return completeAsset(ticket.id)
+        })).id)
       }
       const saved = await http.patch<Production>(url, {
         revision: current.revision,

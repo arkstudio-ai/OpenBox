@@ -257,6 +257,7 @@
   "attachUnavailable": "Uploads are currently unavailable in this chat",
   "attachUploading": "Uploading…",
   "attachFailed": "Upload failed",
+  "attachFailedHint": "Some attachments failed to upload. Remove them to send, and add them again if you need them.",
   "attachTooLarge": "File exceeds 1 GB",
   "trace": {
     "groupTitle": "Processing steps",

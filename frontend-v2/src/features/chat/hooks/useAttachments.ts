@@ -5,6 +5,7 @@
 // into the sandbox. Either way the sent message carries sandbox paths.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { env } from "@/shared/config/env"
+import { discardTicketOnFailure, inUploadSlot } from "@/shared/api/assets"
 import { ApiError } from "@/shared/api/http"
 import { useAuthStore } from "@/shared/api/auth-store"
 import { completeAsset, createAsset, putToOss } from "../api/assets"
@@ -24,6 +25,8 @@ export interface PendingAttachment {
   path?: string
   /** file_assets id when the OSS route was used. */
   assetId?: string
+  /** Why the upload failed; an ApiError carries the server's reason. */
+  error?: unknown
 }
 
 let seq = 0
@@ -69,6 +72,8 @@ export function useAttachments(containerId: string | null, sessionId?: string | 
   enabled = true, allowSandboxFallback = true,
 }: UploadOptions = {}) {
   const [items, setItems] = useState<PendingAttachment[]>([])
+  // Removed while waiting for an upload slot: never opened.
+  const withdrawn = useRef(new Set<string>())
   const itemsRef = useRef(items)
   useEffect(() => {
     itemsRef.current = items
@@ -117,15 +122,17 @@ export function useAttachments(containerId: string | null, sessionId?: string | 
         const patch = (update: Partial<PendingAttachment>) =>
           setItems((list) => list.map((a) => (a.id === id ? { ...a, ...update } : a)))
 
-        void (async () => {
+        // A file waiting for its slot shows 0%.
+        void inUploadSlot(async () => {
+          if (withdrawn.current.has(id)) return
           try {
+            if (!isCurrent()) throw new Error("Composer changed")
             const ticket = await createAsset(file.name, mime, file.size, sessionId)
-            if (!isCurrent()) {
-              patch({ status: "error" })
-              return
-            }
-            await putToOss(ticket, file, (fraction) => patch({ progress: fraction }))
-            const info = await completeAsset(ticket.id)
+            const info = await discardTicketOnFailure(ticket.id, async () => {
+              if (!isCurrent()) throw new Error("Composer changed")
+              await putToOss(ticket, file, (fraction) => patch({ progress: fraction }))
+              return completeAsset(ticket.id)
+            })
             patch({ status: "done", progress: 1, path: info.sandboxPath, assetId: info.id, name: info.name })
           } catch (err) {
             // 503 = OSS transfer not configured → legacy sandbox upload.
@@ -139,9 +146,9 @@ export function useAttachments(containerId: string | null, sessionId?: string | 
                 // fall through to the error state
               }
             }
-            patch({ status: "error" })
+            patch({ status: "error", error: err })
           }
-        })()
+        })
       }
     },
     [sessionId, enabled, allowSandboxFallback],
@@ -172,6 +179,7 @@ export function useAttachments(containerId: string | null, sessionId?: string | 
   }, [])
 
   const remove = useCallback((id: string) => {
+    withdrawn.current.add(id)
     setItems((list) => list.filter((a) => a.id !== id))
   }, [])
 
@@ -196,5 +204,6 @@ export function useAttachments(containerId: string | null, sessionId?: string | 
   )
 
   const uploading = items.some((a) => a.status === "uploading")
-  return { items, addFiles, addResource, remove, clear, restore, decorate, assetIds, uploading }
+  const failed = items.some((a) => a.status === "error")
+  return { items, addFiles, addResource, remove, clear, restore, decorate, assetIds, uploading, failed }
 }

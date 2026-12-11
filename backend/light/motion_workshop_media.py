@@ -116,6 +116,8 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
         valid = (key.startswith(prefix + "sample:") and args.generate_audio is True and args.resolution in LIMITS[METASO_MODEL]
                  and 0 <= len(roles) - 1 <= MAX_REFERENCE_IMAGES
                  and roles == ["reference_video", *(["reference_image"] * (len(roles) - 1))])
+    if args.soundtrack and (model != METASO_MODEL or not args.no_speech or "reference_audio" in roles):
+        raise VideoRequestError("成片使用原片声音仅适用于无对白、无音色参考的工坊样片。")
     if (not valid or args.model != model or args.watermark is not False
             or not 4 <= (args.duration or 0) <= 15 or args.ratio not in RATIOS):
         raise VideoRequestError("请从工坊按已配置的单段规格提交生成。")
@@ -432,7 +434,8 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
 
 async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
                        mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
-                       request_key: str, *, no_speech: bool = False, resolution: str = "768p") -> dict:
+                       request_key: str, *, no_speech: bool = False, resolution: str = "768p",
+                       soundtrack: dict | None = None) -> dict:
     from tool.video_production import VideoInputRef, WorkshopTake
 
     prompt = await validate_sample(ctx, whitebox_asset_id, spec, prompt, mapping, spoken_lines, image_inputs,
@@ -445,7 +448,7 @@ async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpe
                 for image in image_inputs.values() if image.get("asset_id"))
     result = await _submit(ctx, WorkshopTake(action="submit", idempotency_key=_key(ctx, "sample", request_key), prompt=prompt,
         model=METASO_MODEL, resolution=resolution, ratio=take.aspect_ratio, duration=take.duration_sec,
-        generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs))
+        generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs, soundtrack=soundtrack))
     return {**result, **{role.field: image_inputs.get(key, {}).get("asset_id") for key, role in SAMPLE_IMAGE_ROLES.items()},
             "image_sources": {key: source["source"] for key, source in image_inputs.items() if source.get("asset_id")},
             "prompt": prompt}

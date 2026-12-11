@@ -408,6 +408,12 @@
         "draft_rules": "正在起草规则",
         "transcribe_sample": "正在转写样片"
       },
+      "originalSoundtrack": {
+        "label": "成片使用原片声音",
+        "hint": "仅适用于无对白模板。原片声音可能含有版权音乐或他人声音，请确认有权商用。",
+        "clearSamples": "更改原片声音选项会清空已有样片，需重新生成并检查。",
+        "review": "样片使用原片声音。请在审核时核对版权音乐和声音的商用授权。"
+      },
       "clearArtifactsTitle": "确认清空已有产物",
       "clearSourceArtifacts": "保存原片设置会清空当前白模、改编规则和已生成的样片。",
       "clearRuleArtifacts": "改编规则变更后会清空已生成的样片，包括已通过检查的样片。",

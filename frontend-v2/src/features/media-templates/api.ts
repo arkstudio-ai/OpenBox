@@ -60,6 +60,7 @@ export interface Review extends Template {
   owner_id?: string
   original?: Media
   workshop_samples?: (Media & { image_sources?: Record<string, "generated" | "uploaded"> })[]
+  uses_original_soundtrack?: boolean
   workshop_sample_reviews?: {
     sample_id: string
     idea: string

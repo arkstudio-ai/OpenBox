@@ -101,6 +101,9 @@ def instruction(form: dict) -> str:
                 "ideas in the merchant's language. Call motion_adapt(action=ideas) so the merchant can choose. "
                 "Do not draft the full adaptation until a choice comes back from the card.")
         spec = {name: value for name, value in spec.items() if name != "samples"}
+    if spec.get("use_original_soundtrack"):
+        step += ("\nThis template uses its original soundtrack. Keep the hero and every person from speaking on camera. "
+                 "Set no_speech=true, leave spoken_lines empty and provide no voice reference.")
     if feedback := current.get("failure_feedback"):
         step += ("\nPrevious take feedback: " + feedback
                  + " Address the reason before presenting a new adaptation. Keep the fixed motion, timing and camera.")

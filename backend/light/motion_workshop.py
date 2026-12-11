@@ -132,6 +132,7 @@ class EditDraft(WorkshopFields):
     source_asset_id: AssetId | None = None
     whitebox_prompt: str | None = Field(default=None, max_length=12000)
     start_sec: float | None = Field(default=None, ge=0, le=3600)
+    use_original_soundtrack: bool | None = None
     duration_sec: int | None = Field(default=None, ge=5, le=15)
     aspect_ratio: Ratio | None = None
     rules: Rules | None = None
@@ -365,8 +366,28 @@ def dialogue_passed(plan: SamplePlan, record: dict) -> bool:
                 and override.get("created_at"))
 
 
+def _check_original_soundtrack(data, plans: list[SamplePlan]) -> bool:
+    from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR
+
+    if not data.get("use_original_soundtrack"):
+        return False
+    if data.get("voice_reference"):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_VOICE", VOICE_ERROR, 422)
+    if ((data.get("rules") or {}).get("speech")
+            or any(not plan.no_speech or plan.spoken_lines for plan in plans)):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_DIALOGUE", DIALOGUE_ERROR, 422)
+    if not data.get("source_asset_id"):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_SOURCE", SOURCE_ERROR, 422)
+    return True
+
+
 def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) -> MotionSpec:
     rules = _parse(Rules, data.get("rules"))
+    soundtrack = _check_original_soundtrack(data, plans)
+    source = dict((keys or {}).get("source") or {})
+    if soundtrack:
+        source.update(original_key=source.get("original_key", "media-templates/motion/workshop/source"),
+                      soundtrack_start_sec=data["start_sec"])
     keys = keys or {"whitebox": "media-templates/motion/workshop/whitebox.mp4",
                     "samples": {plan.id: f"media-templates/motion/workshop/sample-{plan.id}.mp4"
                                 for plan in plans}}
@@ -379,7 +400,8 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
                       "speech": [row.model_dump() for row in rules.speech]}],
         "samples": [{"output_key": keys["samples"][plan.id], "prompt": plan.prompt, "mapping": plan.mapping,
                      "model": METASO_MODEL} for plan in plans],
-        **({"source": keys["source"]} if "source" in keys else {}),
+        **({"source": source} if source else {}),
+        "use_original_soundtrack": soundtrack,
     })
 
 
@@ -400,14 +422,27 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
         data = {**row.data, **changes}
-        changed = {key for key, value in changes.items() if value != row.data.get(key)}
-        if data.get("whitebox_fallback") and changed & {"rules", "sample_plans"} and not changed & SOURCE_FIELDS:
+        if "source_asset_id" in changes and not data.get("source_asset_id") and "use_original_soundtrack" not in changes:
+            data["use_original_soundtrack"] = False
+        changed = {key for key in changes.keys() | {"use_original_soundtrack"} if data.get(key) != row.data.get(key)}
+        if data.get("use_original_soundtrack"):
+            plans = [_parse(SamplePlan, plan) for plan in data.get("sample_plans", [])]
+            _check_original_soundtrack(data, plans)
+            if changed & {"use_original_soundtrack", "source_asset_id", "start_sec", "duration_sec"}:
+                from light import motion_workshop_media as media
+                from light.motion_soundtrack import SOURCE_ERROR
+
+                ctx = await _ctx(db, row)
+                facts = await media.source_info(ctx, data["source_asset_id"])
+                if not facts["has_audio"] or data["start_sec"] >= facts["duration_sec"]:
+                    raise LightError("MOTION_WORKSHOP_SOUNDTRACK_SOURCE", SOURCE_ERROR, 422)
+        if data.get("whitebox_fallback") and changed & {"rules", "sample_plans", "use_original_soundtrack"} and not changed & SOURCE_FIELDS:
             raise _error("请先确认或拒绝新白模，再修改规则和样片。")
         if changed & SOURCE_FIELDS:
             data.update(whitebox=None, rules=None, samples={})
             data.pop("whitebox_fallback", None)
             data.pop("sample_fallbacks", None)
-        elif "rules" in changed:
+        elif changed & {"rules", "use_original_soundtrack"}:
             data["samples"] = {}
             data.pop("sample_fallbacks", None)
         elif "sample_plans" in changed:
@@ -757,8 +792,10 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                                                 start_sec=data["start_sec"])
         else:
             plan = _plan(data, sample_id)
+            soundtrack = {"soundtrack": {"asset_id": data["source_asset_id"], "start_sec": data["start_sec"]}} if (
+                data.get("use_original_soundtrack")) else {}
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
-                                              no_speech=plan.no_speech, resolution=plan.resolution)
+                                              no_speech=plan.no_speech, resolution=plan.resolution, **soundtrack)
         if name == "start_sample" and "image_tasks" in operation:
             tasks = operation["image_tasks"]
             result = {**result, **{f"{role}_id": tasks.get(role, {}).get("asset_id") for role in LEGACY_IMAGE_KEYS},
@@ -778,6 +815,9 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                 return
             current = data.get("rules") or {}
             suggested = {**suggested, **{key: current[key] for key in AUTHORED_RULE_FIELDS if key in current}}
+            if data.get("use_original_soundtrack"):
+                # A soundtrack draft expressly requires a new shot with no speaking.
+                suggested["speech"] = []
             _replace_rules(data, _parse(Rules, suggested).model_dump(mode="json"))
         _finish(data, operation["request_id"])
     elif name == "transcribe_sample":

@@ -155,6 +155,7 @@ def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict
     return {
         "step_on_screen": body.step, "current_sample_id": body.sample_id, "on_screen": _plain(body.on_screen),
         "can_watch": list(clips), "videos": videos,
+        **({"use_original_soundtrack": True} if data.get("use_original_soundtrack") else {}),
         "page": {"title": title, **_plain({key: value for key, value in data.items() if key not in _HIDDEN})},
         "duration_sec": data.get("duration_sec"), "aspect_ratio": data.get("aspect_ratio"),
         "industries": [tax.label(industry) for industry in data.get("industries") or tax.industry_ids()],

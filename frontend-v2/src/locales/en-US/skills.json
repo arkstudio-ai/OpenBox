@@ -408,6 +408,12 @@
         "draft_rules": "Drafting rules",
         "transcribe_sample": "Transcribing sample"
       },
+      "originalSoundtrack": {
+        "label": "Use original sound in the finished video",
+        "hint": "Only available for dialogue-free templates. The sound may include copyrighted music or other people's voices. Make sure you have commercial usage rights.",
+        "clearSamples": "Changing the original sound setting clears existing samples. Generate them again and review them.",
+        "review": "The samples use original sound. Verify commercial rights for the music and voices during review."
+      },
       "clearArtifactsTitle": "Clear existing results?",
       "clearSourceArtifacts": "Saving the source settings will clear this draft’s whitebox, adaptation rules, and generated samples.",
       "clearRuleArtifacts": "Changing the adaptation rules will clear all generated samples, including approved samples.",

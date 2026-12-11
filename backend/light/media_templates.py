@@ -785,6 +785,7 @@ async def review_detail(edition_id, reviewer_id, workspace_id):
                 "trial_result": display(evidence.get("result")),
                 **({"workshop_samples": [workshop_sample(sample, index)
                                           for index, sample in enumerate(motion.samples, 1)],
+                    "uses_original_soundtrack": motion.use_original_soundtrack,
                     "workshop_sample_reviews": [sample.workshop_review.model_dump(mode="json")
                                                 for sample in motion.samples if sample.workshop_review]}
                    if motion else {}),

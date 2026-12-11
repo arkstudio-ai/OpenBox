@@ -250,6 +250,13 @@ def validate_parameters(args, pinned: dict) -> None:
         raise VideoRequestError(f"对应表必须为每个骨架项填写非空内容，且只能包含这些键：{', '.join(sorted(expected))}。")
     if args.spoken_line or bool(args.spoken_lines) == args.no_speech:
         raise VideoRequestError("请填写主角的逐句 spoken_lines，或设置 no_speech=true，两者只能选一个。")
+    if pinned["motion_spec"].get("use_original_soundtrack"):
+        from light.motion_soundtrack import DIALOGUE_ERROR, VOICE_ERROR
+
+        if not args.no_speech:
+            raise VideoRequestError(DIALOGUE_ERROR)
+        if any(ref.role == "reference_audio" for ref in args.input_assets):
+            raise VideoRequestError(VOICE_ERROR)
     text = [line.text for line in args.spoken_lines]
     if dialogue(args.prompt or "") != text:
         raise VideoRequestError("提示词中的 H3 <d>[Language] 台词</d> 必须与逐句 spoken_lines 内容和顺序完全一致。")

@@ -429,3 +429,56 @@ async def test_motion_completion_attaches_once_as_a_final_video(motion, monkeypa
         [card] = [p.data for p in parts if p.data.get("asset_id") == output_id]
         assert card["relation"]["role"] == "final" and card["relation"]["kind"] == "video_final"
         assert (await db.get(VideoJob, job_id)).attached_message_id == assistant.id
+
+
+async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_ready(motion, monkeypatch):
+    from light import motion_soundtrack
+
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
+        edition.motion_spec = {**edition.motion_spec, "use_original_soundtrack": True,
+                               "source": {**edition.motion_spec["source"], "soundtrack_start_sec": 4}}
+        motion.pinned["motion_spec"]["use_original_soundtrack"] = True
+        session = await db.get(Session, motion.ctx.session_id)
+        session.light_production = motion.form
+    refused = await video.validate_motion(video.MotionTake(**motion.request), motion.ctx)
+    assert refused.metadata["valid"] is False and "无对白" in refused.output
+    motion.provider.assert_not_awaited()
+
+    args = video.MotionTake(**{**motion.request, "prompt": "A silent scene.", "spoken_lines": [], "no_speech": True})
+    validated = await video.validate_motion(args, motion.ctx)
+    assert validated.metadata["valid"], validated.output
+    await confirm(motion, args, validated.metadata["quote"]["credits"])
+    submit = video.VideoGenerateArgs(action="submit_motion")
+    receipt = await video.execute_generate(submit, motion.ctx)
+    assert receipt.metadata.get("status") in {"queued", "in_progress"}, receipt.output
+    _, _, payload = motion.provider.await_args.args
+    assert motion_soundtrack.SILENT_PERFORMANCE in payload["content"][0]["text"]
+    assert motion.original not in str(payload)
+    job_id = receipt.metadata["job_id"]
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        asset = await db.get(FileAsset, job.output_asset_id)
+        assert job.request_data["motion_soundtrack"] == {"edition_id": motion.pinned["id"]}
+    assert asset.status == "pending"
+
+    transfer = AsyncMock(return_value=144)
+    watermark = AsyncMock(return_value=144)
+    monkeypatch.setattr("assets.watermark.publish_video", watermark)
+    monkeypatch.setattr(video, "_copy_provider_video_to_oss", transfer)
+    monkeypatch.setattr(video, "_provider_video_url", lambda data, route: "https://video.invalid/finished.mp4")
+    settings = video._configured_target(METASO_MODEL)[1]
+    completed = await video._finalize_segment(job, {"status": "completed"}, motion.ctx, settings)
+    assert completed.status == "completed", completed.error
+    assert transfer.await_args.kwargs["soundtrack"] == motion_soundtrack.Soundtrack(motion.original, 4)
+    if asset.watermark:
+        assert transfer.await_args.args[2] == asset.watermark["original_key"]
+        assert watermark.await_args.args[1] == asset.watermark
+    else:
+        assert transfer.await_args.args[2] == asset.oss_key
+    async with get_db_session() as db:
+        asset = await db.get(FileAsset, job.output_asset_id)
+        assert asset.status == "ready" and asset.size == 144
+    replay = await video.execute_generate(submit, motion.ctx)
+    assert replay.metadata["idempotent_reuse"]
+    motion.provider.assert_awaited_once()

@@ -5,6 +5,7 @@ import { type ReactNode } from "react"
 import { I18nextProvider } from "react-i18next"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import i18n from "@/shared/i18n"
+import { OriginalSoundtrackSetting } from "./OriginalSoundtrackSetting"
 import { PublishStage } from "./PublishStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
@@ -400,5 +401,24 @@ describe("Workshop review and existing results", () => {
       needs: { image_1: "optional", image_2: "optional" },
       need_names: { image_1: "Pursuer", image_2: "Second drink" },
     })
+  })
+})
+
+describe("Original soundtrack", () => {
+  it("defaults off, shows commercial-use guidance and confirms before clearing samples", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    mount(<OriginalSoundtrackSetting draft={draft} busy={false} save={save} />)
+    const toggle = screen.getByRole("checkbox", { name: "Use original sound in the finished video" })
+    expect(toggle).not.toBeChecked()
+    expect(toggle).toHaveAccessibleDescription(/commercial usage rights/)
+    fireEvent.click(toggle)
+    expect(save).not.toHaveBeenCalled()
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent("Changing the original sound setting clears existing samples.")
+    fireEvent.click(within(dialog).getByRole("button", { name: /keep/i }))
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ use_original_soundtrack: true })
   })
 })

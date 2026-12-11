@@ -34,6 +34,7 @@ import {
 } from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
+import { OriginalSoundtrackSetting } from "./OriginalSoundtrackSetting"
 import { SamplesStage } from "./SamplesStage"
 import { PublishStage } from "./PublishStage"
 
@@ -536,6 +537,7 @@ function DraftStages({
               </div>
               <div hidden={currentStep !== "rules"}>
                 <RulesStage key={JSON.stringify(draft.rules)} {...stage(currentStep === "rules")} />
+                {currentStep === "rules" && <OriginalSoundtrackSetting {...stage(true)} />}
               </div>
               <div hidden={currentStep !== "samples"}>
                 <SamplesStage

@@ -119,6 +119,7 @@ class Source(_Spec):
     original_key: ObjectKey | None = None
     whitebox_prompt: str | None = Field(default=None, min_length=1, max_length=12000)
     whitebox_model: str | None = Field(default=None, min_length=1, max_length=120)
+    soundtrack_start_sec: float | None = Field(default=None, ge=0, le=3600, exclude_if=lambda value: value is None)
 
 
 class MotionSpec(_Spec):
@@ -133,10 +134,21 @@ class MotionSpec(_Spec):
     handheld_shape: HandheldShape | None = Field(default=None, exclude_if=lambda value: value is None)
     samples: list[Sample] = Field(min_length=1, max_length=16)
     source: Source | None = None
+    use_original_soundtrack: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def check_public_content(self):
         check_image_names(self.needs, self.need_names)
+        if self.use_original_soundtrack:
+            from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR
+            from video.minimax_h3 import dialogue
+
+            if getattr(self, "voice_reference", None):
+                raise ValueError(VOICE_ERROR)
+            if any(segment.speech for segment in self.segments) or any(dialogue(sample.prompt) for sample in self.samples):
+                raise ValueError(DIALOGUE_ERROR)
+            if not self.source or not self.source.original_key or self.source.soundtrack_start_sec is None:
+                raise ValueError(SOURCE_ERROR)
         keys = {item.key for item in self.skeleton}
         if len(keys) != len(self.skeleton):
             raise ValueError("skeleton keys must be unique")

@@ -408,6 +408,12 @@
         "draft_rules": "Đang soạn quy tắc",
         "transcribe_sample": "Đang chép lời video mẫu"
       },
+      "originalSoundtrack": {
+        "label": "Dùng âm thanh gốc trong video thành phẩm",
+        "hint": "Chỉ áp dụng cho mẫu không có lời thoại. Âm thanh gốc có thể chứa nhạc có bản quyền hoặc giọng nói của người khác. Hãy xác nhận quyền sử dụng thương mại.",
+        "clearSamples": "Đổi tùy chọn âm thanh gốc sẽ xóa các mẫu đã tạo. Hãy tạo và kiểm tra lại.",
+        "review": "Các mẫu dùng âm thanh gốc. Khi duyệt, hãy xác minh quyền sử dụng thương mại đối với nhạc và giọng nói."
+      },
       "clearArtifactsTitle": "Xóa kết quả hiện có?",
       "clearSourceArtifacts": "Lưu thiết lập video gốc sẽ xóa bản mô phỏng, quy tắc chuyển thể và các video mẫu đã tạo trong bản nháp này.",
       "clearRuleArtifacts": "Thay đổi quy tắc chuyển thể sẽ xóa toàn bộ video mẫu đã tạo, kể cả các mẫu đã được duyệt.",

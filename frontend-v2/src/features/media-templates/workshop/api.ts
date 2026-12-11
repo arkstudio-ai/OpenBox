@@ -131,6 +131,7 @@ export interface Draft extends DraftSummary {
   source_media_url?: string | null
   whitebox_prompt?: string | null
   start_sec?: number | null
+  use_original_soundtrack?: boolean
   duration_sec?: number | null
   aspect_ratio?: string | null
   rules?: Rules | null
@@ -166,6 +167,7 @@ export type DraftPatch = Partial<
     | "source_asset_id"
     | "whitebox_prompt"
     | "start_sec"
+    | "use_original_soundtrack"
     | "duration_sec"
     | "aspect_ratio"
     | "rules"

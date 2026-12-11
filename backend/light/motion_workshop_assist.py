@@ -172,6 +172,10 @@ async def _ask(ctx, instruction: str, material: dict, model: type[T], messages: 
     With ``messages`` the answer continues that conversation and the material is background."""
     from agent.llm import reasoning_profile, stream_llm
 
+    if material.get("use_original_soundtrack"):
+        from light.motion_soundtrack import SILENT_PERFORMANCE
+
+        instruction += f" This template keeps the original soundtrack. {SILENT_PERFORMANCE} Use no <d> tags."
     variants = reasoning_profile(PRODUCT_CHAT_MODEL).variants
     variant = next((value for value in ("none", "off", "low") if value in variants), None)
     content = json.dumps(material, ensure_ascii=False)
@@ -206,6 +210,7 @@ def _material(data: dict, body: Assist, base: dict | None) -> dict:
         "industries": [tax.label(industry) for industry in data.get("industries") or tax.industry_ids()],
         "motion_description": rules.get("action"),
         "speaking_windows": rules.get("speech", []),
+        **({"use_original_soundtrack": True} if data.get("use_original_soundtrack") else {}),
     }
     if body.target == "sample":
         material.update(

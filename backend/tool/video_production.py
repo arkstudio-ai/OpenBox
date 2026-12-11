@@ -237,11 +237,18 @@ class MotionTake(VideoGenerateArgs):
     motion_image_roles: dict[str, str] = Field(default_factory=dict, max_length=8)
 
 
+class WorkshopSoundtrack(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    asset_id: str = Field(min_length=1, max_length=64)
+    start_sec: float = Field(ge=0, le=3600)
+
+
 class WorkshopTake(VideoGenerateArgs):
     """Server-created take for a private creative-team workshop."""
 
     model_config = ConfigDict(extra="forbid")
     action: Literal["submit"] = "submit"
+    soundtrack: WorkshopSoundtrack | None = None
 
 
 class VideoTranscribeArgs(BaseModel):
@@ -1490,10 +1497,14 @@ def _provider_video_url(data: dict[str, Any], route: Any = None) -> str:
     return ""
 
 
-async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None) -> int:
+async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None, soundtrack=None) -> int:
     import httpx
 
-    put_url = oss.presign_put(key, "video/mp4", expires_sec=3600)
+    put_url = None if soundtrack else oss.presign_put(key, "video/mp4", expires_sec=3600)
+    if soundtrack:
+        existing = await oss.head_object_info(key, internal=True)
+        if existing and 0 < existing["size"] <= max_bytes:
+            return existing["size"]
     total = 0
     timeout = httpx.Timeout(120.0, read=1800.0)
     if route is not None:
@@ -1519,6 +1530,12 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
                     if total > max_bytes:
                         raise RuntimeError("provider video exceeds configured output size limit")
                     yield chunk
+
+            if soundtrack:
+                from light.motion_soundtrack import apply_stream
+
+                return await apply_stream(oss, chunks(), original_key=soundtrack.original_key,
+                                          start_sec=soundtrack.start_sec, output_key=key, max_bytes=max_bytes)
 
             headers = {"Content-Type": "video/mp4"}
             if declared:
@@ -1622,9 +1639,15 @@ async def _finalize_segment(
         oss = get_oss()
         watermark = asset.watermark
         output_key = watermark["original_key"] if watermark else asset.oss_key
+        postprocess = {}
+        if (stored.request_data or {}).get("motion_soundtrack"):
+            from light.motion_soundtrack import for_job
+
+            postprocess["soundtrack"] = await for_job(stored, ctx)
         size = await _copy_provider_video_to_oss(
             source_url, oss, output_key, settings.max_provider_output_bytes,
             **({"route": route} if private_comfyui else {}),
+            **postprocess,
         )
         if watermark:
             size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
@@ -2250,6 +2273,13 @@ async def _resolve_open_submission(
         generate_audio=bool(generate_audio), native_dialogue=native_h3,
         legacy_cloud=channel == "jusuanhub", output_language=output_language or "",
     )
+    if ((pinned_motion and pinned_motion["motion_spec"].get("use_original_soundtrack"))
+            or (isinstance(args, WorkshopTake) and args.soundtrack)):
+        from light.motion_soundtrack import SILENT_PERFORMANCE
+
+        prompt = f"{prompt}\n{SILENT_PERFORMANCE}"
+        if len(prompt) > 7000:
+            raise _RequestError("含无对白要求在内，秘塔 H3 提示词不得超过 7000 字。")
     if output_language and not native_h3:
         language_value = json.dumps(output_language, ensure_ascii=False)
         direction = f"Language of all visible copy and any spoken lines: {language_value}. "
@@ -3439,6 +3469,11 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             provider_content = _ark_reference_content(refs) if channel == "ark" else []
             h3_options = {key: approved[key] for key in ("h3_profile", "poster_motion_region")
                           if approved.get(key) is not None}
+            soundtrack = None
+            if workshop_take and args.soundtrack:
+                soundtrack = args.soundtrack.model_dump(mode="json")
+            elif pinned_motion and pinned_motion["motion_spec"].get("use_original_soundtrack"):
+                soundtrack = {"edition_id": pinned_motion["id"]}
             request_data = {
                 "submit_run_id": getattr(ctx, "run_id", ""),
                 "roles": list(roles),
@@ -3460,6 +3495,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 **h3_options,
                 **({"motion_approval_hash": motion_hash, "motion_dialogue_check": True} if motion_hash else {}),
                 **({"motion_workshop": True} if workshop_take else {}),
+                **({"motion_soundtrack": soundtrack} if soundtrack else {}),
             }
             if approved.get("spoken_line"):
                 # What the take must say, for the transcript comparison later.
@@ -3512,6 +3548,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             # different video; neither may collide in reuse.
                             "seed": seed,
                             "roles": list(roles),
+                            **({"motion_soundtrack": soundtrack} if soundtrack else {}),
                             **h3_options,
                         },
                     )

@@ -146,6 +146,9 @@ function ReviewEvidence({ item }: { item: Review }) {
       {!!item.workshop_samples?.length && (
         <section className="border-hair grid gap-2 rounded-xl border p-3">
           <h3 className="font-medium">{t("workshop.steps.samples")}</h3>
+          {item.uses_original_soundtrack && (
+            <p className="text-n700 text-sm">{t("workshop.originalSoundtrack.review")}</p>
+          )}
           <div className="grid gap-2 sm:grid-cols-3">
             {item.workshop_samples.map((sample, index) => (
               <div className="min-w-0" key={index}>

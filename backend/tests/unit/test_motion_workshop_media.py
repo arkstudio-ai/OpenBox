@@ -335,3 +335,21 @@ async def test_resolving_unknown_video_checks_original_receipt_under_lock(worksh
             assert current.result_data["outcome_resolution"] == resolution
         await media._require_no_unresolved_take(workshop.ctx, "future-explicit-user-request")
     workshop.sent.assert_awaited_once()
+
+
+async def test_soundtrack_job_keeps_source_server_side_and_sends_no_speaking_direction(workshop):
+    from light.motion_soundtrack import SILENT_PERFORMANCE, for_job
+
+    whitebox = await _complete((await _start(workshop))["job_id"])
+    soundtrack = {"asset_id": workshop.ids["source"], "start_sec": 2.5}
+    sample = await media.start_sample(workshop.ctx, whitebox, _spec(), "Silent scene.", {"ending": "展示包裹"},
+                                      [], {}, "soundtrack-sample", no_speech=True, soundtrack=soundtrack)
+    _, _, body = workshop.sent.await_args.args
+    assert SILENT_PERFORMANCE in body["content"][0]["text"]
+    assert [item["role"] for item in body["content"][1:]] == ["reference_video"]
+    assert workshop.ids["source"] not in str(body) and workshop.ids["source"] not in str(sample)
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, sample["job_id"])
+    assert job.request_data["motion_soundtrack"] == soundtrack
+    original = await for_job(job, workshop.ctx)
+    assert original.original_key == f"test/source.{workshop.ids['source']}" and original.start_sec == 2.5

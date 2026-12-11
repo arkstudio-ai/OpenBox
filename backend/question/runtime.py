@@ -702,9 +702,12 @@ async def settle_run_locked(db, session, ending: RunEnd, *, turn_epoch: int | No
     row's facts. An answer an interrupted run never acted on is redelivered;
     once the run made progress, the turn keeps the answers and an error.
     Returns the status the caller sets on the session and whether the run's end is told
-    (:func:`run_ended`, after commit), or None when the run serves no turn
-    any more: its session is deleted, or a newer turn superseded it and that
-    invalidation recorded the end.
+    (:func:`run_ended`, after commit): it is when the run closed its turn, in
+    error or idle (completed, stopped by the person, or with nothing in its
+    reply), not when it leaves the turn waiting for an answer or a shutdown
+    interrupted it. Returns None when the run serves no turn any more: its
+    session is deleted, or a newer turn superseded it and that invalidation
+    recorded the end.
     """
     ticket = ending.ticket
     if turn_epoch != ticket.generation or session.is_deleted:
@@ -747,13 +750,13 @@ async def settle_run_locked(db, session, ending: RunEnd, *, turn_epoch: int | No
                 and _claim_once(db, _finished_turns, str(context.turn_id))):
             await record("turn.finished", {"status": "completed"}, context=context, db=db,
                          event_id=f"turn_finish:{context.turn_id}")
-    return status, status == "error" or (status == "idle" and completed and not interrupted)
+    return status, status == "error" or (status == "idle" and not interrupted)
 
 
-async def run_ended(ticket: RunTicket, *, failed: bool) -> None:
+async def run_ended(ticket: RunTicket, *, failed: bool, completed: bool = False) -> None:
     """Tell the turn hooks a run's end once its settlement committed (``agent.extensions.RunFinished``)."""
     from agent.extensions import RunFinished, observe
-    await observe(RunFinished(ticket, failed=failed))
+    await observe(RunFinished(ticket, failed=failed, completed=completed))
 
 
 async def turn_closed(session_id: str, user_id: str) -> None:

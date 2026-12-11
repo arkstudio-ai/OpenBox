@@ -27,11 +27,12 @@ class PendingResults:
     the turn appends them, in queue order. The run that closes it appends
     them before the Session goes idle (``turn.stopping``), and what finished
     after that, while the run was finalizing, once its release committed
-    (``observe`` of ``RunFinished``). When no run holds the Session, the
-    cancel, expiry, failed answer or recovery that closed the turn appends
-    them once that committed (``observe`` of ``TurnClosed``). A run that ends
-    waiting for an answer leaves them queued, and so does its ``RunFinished``,
-    which is not told for it (cron/injector.py).
+    (``observe`` of ``RunFinished``, told also for a run the person stopped).
+    When no run holds the Session, the cancel, expiry, failed answer or
+    recovery that closed the turn appends them once that committed
+    (``observe`` of ``TurnClosed``). A run that ends waiting for an answer
+    leaves them queued, and so does its ``RunFinished``, which is not told
+    for it (cron/injector.py).
 
     Recovery tells ``RunFinished`` and then ``TurnClosed``, and a flush can
     race the executor's own ``try_inject_result``; none appends a result twice.

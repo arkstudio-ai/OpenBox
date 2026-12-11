@@ -1107,11 +1107,17 @@ class StoppedReply:
 
 @dataclass(frozen=True, slots=True)
 class RunFinished:
-    """A run ended in error or completed idle (the release of its Driver lease settled its turn),
-    or its recovery ended it in error; told once, after the transaction that ended it committed."""
+    """A run closed its turn (the release of its Driver lease settled it) in error or idle, or its
+    recovery ended it in error; told once, after the transaction that ended it committed.
+
+    ``completed``: it ended idle with its reply complete. An idle end that is not
+    (the person stopped it, or its reply had nothing in it) is told too. A run
+    that leaves its turn waiting for an answer, or that a shutdown interrupted, is not.
+    """
 
     ticket: Any
     failed: bool
+    completed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

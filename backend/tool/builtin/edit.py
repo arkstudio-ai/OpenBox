@@ -5,13 +5,14 @@ Implements progressive replacer strategies after opencode's replacer.ts:
 2. LineTrimmedReplacer - right-trim lines
 3. BlockAnchorReplacer - Levenshtein similarity on line blocks
 4. WhitespaceNormalizedReplacer - collapse whitespace
-5. IndentationFlexibleReplacer - strip common indentation
-6. EscapeNormalizedReplacer - unescape \n \t etc
-7. TrimmedBoundaryReplacer - trim leading/trailing whitespace
-8. ContextAwareReplacer - match by first/last line anchors
+5. EscapeNormalizedReplacer - unescape \n \t etc
+6. TrimmedBoundaryReplacer - trim leading/trailing whitespace
+7. ContextAwareReplacer - match by first/last line anchors
 opencode's MultiOccurrenceReplacer only yields old_string again, which the
-exact match has already tried, so it is left out. Strategies 2-8 share one
-work budget (FUZZY_MATCH_BUDGET).
+exact match has already tried, so it is left out. So is its
+IndentationFlexibleReplacer: a block that matches once common indentation is
+removed also matches line by line once trimmed, so LineTrimmedReplacer has
+already tried it. Strategies 2-7 share one work budget (FUZZY_MATCH_BUDGET).
 """
 import asyncio
 import bisect
@@ -111,15 +112,38 @@ def _line_offsets(lines: list[str]) -> list[int]:
 def _first_from(flags: list) -> list[int]:
     """For each index, the first index from it on whose flag is true, or len(flags) when none is.
 
-    Prefilters find with it the first line of a candidate that can tell it
-    apart, past blank lines or lines without a backslash: an old_string that
-    begins with a blank line would otherwise make each blank line of the file
-    a candidate, and spend the budget the later strategies need.
+    escape_normalized_replacer finds with it a candidate's first line with a
+    backslash: the lines before it must equal old_string's, which tells most
+    candidates apart without unescaping them.
     """
     found = [len(flags)] * (len(flags) + 1)
     for i in range(len(flags) - 1, -1, -1):
         found[i] = i if flags[i] else found[i + 1]
     return found
+
+
+def _text_candidates(texts: list[str], find: str, height: int, budget: _Budget) -> Generator[int, None, None]:
+    """The lines a block of ``height`` lines may start at to match ``find``, given ``texts``,
+    the lines trimmed or with their whitespace collapsed: the block's first line with text
+    begins ``find``, or, when ``find`` has no text, the block has none either.
+
+    The lines that begin ``find`` are found once, not again for each blank line above them,
+    and paid for first: comparisons of at most the characters of ``texts``.
+    """
+    budget.spend(sum(map(len, texts)))
+    if not find:
+        blank = 0  # The blank lines that end at this one.
+        for k, text in enumerate(texts):
+            blank = 0 if text else blank + 1
+            if blank >= height:
+                yield k - height + 1
+        return
+    last = len(texts) - height  # The last line a block can start at.
+    for j in [j for j, text in enumerate(texts) if text and find.startswith(text)]:
+        start = j  # Blocks from the blank lines above it also begin with it.
+        while start > max(j - height + 1, 0) and not texts[start - 1]:
+            start -= 1
+        yield from range(start, min(j, last) + 1)
 
 
 # ─── Levenshtein distance for BlockAnchorReplacer ───
@@ -309,51 +333,15 @@ def whitespace_normalized_replacer(content: str, find: str, budget: _Budget) -> 
     find_lines = find.split("\n")
     if len(find_lines) > 1:
         offsets = _line_offsets(lines)
-        text_from = _first_from(normalized_lines)
-        for i in range(len(lines) - len(find_lines) + 1):
-            # A block that matches begins with the text of its first line that has any.
-            j = text_from[i]
-            if j < i + len(find_lines) and not normalized_find.startswith(normalized_lines[j]):
-                continue
+        for i in _text_candidates(normalized_lines, normalized_find, len(find_lines), budget):
             budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
             block = lines[i:i + len(find_lines)]
             if normalize_ws("\n".join(block)) == normalized_find:
                 yield "\n".join(block)
 
 
-def indentation_flexible_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 5: strip common leading indentation before comparing."""
-    def remove_indent(text: str) -> str:
-        text_lines = text.split("\n")
-        non_empty = [l for l in text_lines if l.strip()]
-        if not non_empty:
-            return text
-        min_indent = min(len(l) - len(l.lstrip()) for l in non_empty)
-        return "\n".join(
-            l if not l.strip() else l[min_indent:]
-            for l in text_lines
-        )
-
-    normalized_find = remove_indent(find)
-    content_lines = content.split("\n")
-    offsets = _line_offsets(content_lines)
-    find_lines = find.split("\n")
-    # Removing indentation never changes a line's text, so each line of a match
-    # has the text of old_string's line: check the first of them that has any.
-    at = next((k for k, line in enumerate(find_lines) if line.strip()), 0)
-    text = find_lines[at].strip()
-
-    for i in range(len(content_lines) - len(find_lines) + 1):
-        if content_lines[i + at].strip() != text:
-            continue
-        budget.lines(offsets, i, len(find_lines))
-        block = "\n".join(content_lines[i:i + len(find_lines)])
-        if remove_indent(block) == normalized_find:
-            yield block
-
-
 def escape_normalized_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 6: unescape common escape sequences before comparing."""
+    """Strategy 5: unescape common escape sequences before comparing."""
     _escape_map = {
         "n": "\n", "t": "\t", "r": "\r",
         "'": "'", '"': '"', "`": "`",
@@ -396,7 +384,7 @@ def escape_normalized_replacer(content: str, find: str, budget: _Budget) -> Repl
 
 
 def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 7: trim leading/trailing whitespace from find."""
+    """Strategy 6: trim leading/trailing whitespace from find."""
     trimmed = find.strip()
     if trimmed == find:
         return  # Already trimmed, skip
@@ -408,14 +396,8 @@ def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Repla
     lines = content.split("\n")
     offsets = _line_offsets(lines)
     find_lines = find.split("\n")
-    texts = [line.strip() for line in lines]
-    text_from = _first_from(texts)
 
-    for i in range(len(lines) - len(find_lines) + 1):
-        # A block that matches begins with the text of its first line that has any.
-        j = text_from[i]
-        if j < i + len(find_lines) and not trimmed.startswith(texts[j]):
-            continue
+    for i in _text_candidates([line.strip() for line in lines], trimmed, len(find_lines), budget):
         budget.lines(offsets, i, len(find_lines), per_line=JOINED_LINE_UNITS)
         block = "\n".join(lines[i:i + len(find_lines)])
         if block.strip() == trimmed:
@@ -423,7 +405,7 @@ def trimmed_boundary_replacer(content: str, find: str, budget: _Budget) -> Repla
 
 
 def context_aware_replacer(content: str, find: str, budget: _Budget) -> Replacer:
-    """Strategy 8: use first/last lines as anchors, fuzzy-match middle."""
+    """Strategy 7: use first/last lines as anchors, fuzzy-match middle."""
     find_lines = find.split("\n")
     if len(find_lines) < 3:
         return
@@ -464,7 +446,6 @@ ALL_REPLACERS = [
     line_trimmed_replacer,
     block_anchor_replacer,
     whitespace_normalized_replacer,
-    indentation_flexible_replacer,
     escape_normalized_replacer,
     trimmed_boundary_replacer,
     context_aware_replacer,
@@ -500,6 +481,12 @@ def replace(content: str, old_string: str, new_string: str, replace_all: bool = 
                     # between every two characters.
                     continue
                 if replacer is not simple_replacer:
+                    if replace_all and len(search.split()) < 2:
+                        # A loosened match of one word, or of whitespace alone, has
+                        # lost what bounded it in old_string: replacing it everywhere
+                        # would also change it within longer words or runs of
+                        # whitespace (count in account, each line break).
+                        continue
                     budget.spend(CANDIDATE_UNITS + len(content) // 8)  # find and rfind scan the file.
                 idx = content.find(search)
                 if idx < 0:

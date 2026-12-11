@@ -278,7 +278,8 @@ def test_an_ordinary_miss_spends_a_small_part_of_the_budget():
     budget = _Counting(edit.FUZZY_MATCH_BUDGET)
     for strategy in edit.ALL_REPLACERS:
         assert list(strategy(content, old_string, budget)) == []
-    assert budget.spent == 26_540  # 0.02 % of FUZZY_MATCH_BUDGET
+    # 0.3 % of FUZZY_MATCH_BUDGET, nearly all of it two prefilters comparing each line's text once.
+    assert budget.spent == 428_468
 
 
 @pytest.mark.parametrize("tool, args", [
@@ -366,7 +367,7 @@ async def test_a_long_block_that_differs_only_in_spacing_is_still_replaced(lines
 async def test_a_long_block_with_a_few_stale_lines_is_still_replaced_between_its_anchors():
     """Only context_aware matches: 17 of the block's lines call a renamed function. The strategies
     before it compared a window at every blank line of the 1.3 MB file and spent its budget
-    (indentation_flexible 325 M units, escape_normalized and trimmed_boundary 127 M each)."""
+    (escape_normalized and trimmed_boundary 127 M units each, a strategy since removed 325 M)."""
     content, block = _module_with_block(40_000)
     old_string = "\n".join(line.replace("compute_", "calculate_") if k % 30 == 4 else line
                            for k, line in enumerate(block.split("\n")))
@@ -402,3 +403,96 @@ def test_a_one_line_old_string_with_other_spacing_replaces_those_words_of_the_li
     result = call(edit_tool, files, {"file_path": "f.py", "old_string": old_string, "new_string": "NEW"})
     assert not result.metadata.get("error"), result.output
     assert files.contents["/workspace/f.py"] == expected
+
+
+# ─── Review 9: the budget reaches the strategy that matches (W1, W2); replace_all and loosened words (W3) ───
+
+def _brace_module(functions=1500, block=500):
+    """A brace-style module without blank lines, one line in seven a "}", and its ``block`` lines
+    from a "}" line in the middle."""
+    lines = []
+    for i in range(functions):
+        lines += [f"function f_{i}(arg) {{",
+                  f"  const value = arg * {i};  // scale the argument by this function's factor",
+                  "  if (value > 10) {",
+                  f"    return compute_{i}(value, \"fast\", {{ retries: 3 }});",
+                  "  }",
+                  "  return value;",
+                  "}"]
+    start = (len(lines) // 2) // 7 * 7 + 6
+    return "\n".join(lines) + "\n", "\n".join(lines[start:start + block])
+
+
+@pytest.mark.parametrize("copy, replaced", [
+    # From the end of the line before, its quotes escaped as in a JSON string: escape_normalized.
+    pytest.param(lambda block: "\n" + block.replace('"', '\\"'), lambda block: "\n" + block, id="escaped"),
+    # With blank lines in front that the file does not have there: trimmed_boundary.
+    pytest.param(lambda block: "\n\n" + block, lambda block: block, id="blank-lines-in-front"),
+])
+def test_a_long_block_starting_at_a_common_line_reaches_the_strategy_that_matches_it(copy, replaced):
+    """W1: a strategy before these examined every 501-line block whose first line with text was "}",
+    3,000 of them in this 0.29 MB file, and spent the budget they needed."""
+    content, block = _brace_module()
+    files = Files({"/workspace/module.js": content})
+    result = call(edit_tool, files, {"file_path": "module.js", "old_string": copy(block), "new_string": "NEW"})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/module.js"] == content.replace(replaced(block), "NEW")
+
+
+def _blank_runs_before_long_lines(runs=40, blank=300, width=3000):
+    """Each long line follows a run of blank lines that old_string's height spans, and differs from
+    old_string's first line halfway along: no block passes the prefilters."""
+    line = "a" * (width // 2) + "c" + "a" * (width - width // 2)
+    content = ("\n" * blank + line + "\n") * runs
+    return content, " " + "a" * (width + 1) + "\n" + "x\n" * blank
+
+
+@pytest.mark.parametrize("strategy", [edit.whitespace_normalized_replacer, edit.trimmed_boundary_replacer])
+def test_prefilter_comparisons_are_paid_for_before_they_are_made(strategy):
+    """W2: these prefilters compared each long line with old_string again for every blank line above
+    it, unpaid, so neither the budget nor a cancelled call stopped them: 5.7 s on a 10 MB file."""
+    content, old_string = _blank_runs_before_long_lines()
+    with pytest.raises(edit._Exhausted):
+        list(strategy(content, old_string, _Counting(len(content) // 2)))
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(edit._Exhausted):
+        list(strategy(content, old_string, edit._Budget(edit.FUZZY_MATCH_BUDGET, stop)))
+
+    budget = _Counting(edit.FUZZY_MATCH_BUDGET)
+    assert list(strategy(content, old_string, budget)) == []
+    assert 0 < budget.spent <= len(content)  # Each line once, however many blank lines are above it.
+
+
+LEDGER = "count = 0\naccount = load()\ncount += discount(account)\nprint(counter)\n"
+
+
+@pytest.mark.parametrize("content, old_string", [
+    pytest.param(LEDGER, "count  ", id="whitespace_normalized"),  # Finds the word within longer ones.
+    pytest.param(LEDGER, "\ncount\n", id="trimmed_boundary"),  # So does trimmed_boundary.
+    pytest.param("count\naccount = 1\n", "  count", id="line_trimmed"),  # Yields the line, a single word.
+    # line_trimmed matches two blank lines and yields "\n": every line break of the file went.
+    pytest.param("def f():\n    a = 1\n\n\n    return a\n", " \n", id="no-words"),
+])
+def test_replace_all_never_uses_a_loosened_match_of_one_word_or_none(content, old_string):
+    """W3: replace_all replaced the loosened word everywhere, within account, discount and counter;
+    and the loosened line break everywhere."""
+    files = Files({"/workspace/ledger.py": content})
+    result = call(edit_tool, files, {"file_path": "ledger.py", "old_string": old_string, "new_string": "total",
+                                     "replace_all": True})
+    assert result.metadata.get("error") and "Could not find" in result.output
+    assert files.contents["/workspace/ledger.py"] == content
+
+
+@pytest.mark.parametrize("content, old_string, expected", [
+    # Exact text is replaced wherever it occurs, as asked.
+    pytest.param(LEDGER, "count", LEDGER.replace("count", "total"), id="exact"),
+    # A loosened match of several words is still used.
+    pytest.param("x = 1\nprint(x = 1)\n", "x  =  1", "total\nprint(total)\n", id="loosened-words"),
+])
+def test_replace_all_still_uses_exact_text_and_loosened_matches_of_several_words(content, old_string, expected):
+    files = Files({"/workspace/ledger.py": content})
+    result = call(edit_tool, files, {"file_path": "ledger.py", "old_string": old_string, "new_string": "total",
+                                     "replace_all": True})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/ledger.py"] == expected

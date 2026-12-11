@@ -120,18 +120,51 @@ async def test_voice_crop_rechecks_revision_when_another_edit_finishes_first(cli
     assert latest["title"] == "别的编辑已经保存" and not latest.get("voice_reference")
 
 
-@pytest.mark.parametrize("variant", ["valid", "changed", "silent"])
+@pytest.mark.parametrize("variant", ["valid", "changed", "silent", "outage", "stale"])
 async def test_workshop_rechecks_voice_bytes_before_edition_publish(client, scenario, monkeypatch, variant):
+    from core.oss import OssError
     from light import motion_voice
 
     draft, session = await setup(client, scenario, monkeypatch)
     original, whitebox, sample_a, sample_b = [await asset(scenario, session, "video/mp4") for _ in range(4)]
     uploaded = await asset(scenario, session, "audio/wav", source="user")
     current_tag = "owner-checked"
+    blobs = {uploaded: b"x" * 40}
+    events = []
+    original_owned = motion_workshop._owned
+
+    async def owned(*args, **kwargs):
+        if kwargs.get("lock"):
+            events.append("draft lock")
+        return await original_owned(*args, **kwargs)
+
+    monkeypatch.setattr(motion_workshop, "_owned", owned)
+    offline = False
+
     async def head(key):
+        if key == uploaded:
+            events.append("voice head")
+            if offline:
+                raise OssError(503, "ServiceUnavailable", "", "")
         size = scenario.objects.keys.get(key)
         return {"size": size, "etag": current_tag} if size else None
+
+    async def chunks(key, **_kwargs):
+        events.append("read voice")
+        yield blobs[key]
+
+    async def put(key, data, **_kwargs):
+        events.append("archive voice")
+        blobs[key] = data
+        if variant == "stale":
+            async with get_db_session() as db:
+                row = await db.get(MotionWorkshop, draft["id"])
+                row.revision += 1
+        return "archive-uses-another-etag"
+
     monkeypatch.setattr(scenario.objects, "head_object_info", head)
+    monkeypatch.setattr(scenario.objects, "get_object_chunks", chunks, raising=False)
+    monkeypatch.setattr(scenario.objects, "put_object", put, raising=False)
     monkeypatch.setattr(scenario.objects, "presign_get", lambda key, **kwargs: f"https://fixture.invalid/{key}")
     monkeypatch.setattr(motion_voice, "get_oss", lambda: scenario.objects)
     facts = {"duration_sec": 5.0, "mime": "audio/wav", "extension": "wav"}
@@ -168,20 +201,33 @@ async def test_workshop_rechecks_voice_bytes_before_edition_publish(client, scen
         draft = await act(client, draft, "review_sample", sample_id=sample_id, approved=True)
     assert samples.await_args_list[0].kwargs.get("voice_asset_id") == (None if variant == "silent" else uploaded)
     assert "voice_asset_id" not in samples.await_args_list[1].kwargs
+    events.clear()
     if variant == "changed":
-        current_tag = "overwritten-same-size"
+        blobs[uploaded] = b"y" * 40  # Same metadata and duration but different bytes.
         rejected = await act(client, draft, "submit", expected=409)
         assert rejected["detail"]["code"] == "MOTION_WORKSHOP_VOICE_CHANGED"
+        assert "archive voice" not in events
     elif variant == "silent":
         rejected = await act(client, draft, "submit", expected=422)
         assert rejected["detail"]["code"] == "MOTION_WORKSHOP_VOICE_DIALOGUE_REQUIRED"
+    elif variant == "outage":
+        offline = True
+        rejected = await act(client, draft, "submit", expected=503)
+        assert rejected["detail"]["code"] == "MOTION_WORKSHOP_VOICE_UNAVAILABLE"
+        assert events == ["voice head"]
+    elif variant == "stale":
+        await act(client, draft, "submit", expected=409)
+        assert (await client_get(client, draft))["status"] == "draft"
+        assert events == ["voice head", "read voice", "voice head", "archive voice", "draft lock"]
     else:
         pending = await act(client, draft, "submit")
         assert pending["status"] == "pending"
         async with get_db_session() as db:
             edition = await db.get(MediaTemplateEdition, pending["edition_id"])
-            assert edition.motion_spec["voice_reference"]["key"].endswith(".wav")
-        assert any("/voice/" in call.args[0] for call in probe.await_args_list)
+            key = edition.motion_spec["voice_reference"]["key"]
+            assert key.endswith(".wav") and blobs[key] == blobs[uploaded]
+        assert events == ["voice head", "read voice", "voice head", "archive voice", "draft lock"]
+        assert probe.await_count == 2
 
 
 async def test_delete_rejected_motion_template_hides_both_workshop_and_library(client, scenario, monkeypatch):

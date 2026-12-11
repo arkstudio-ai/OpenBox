@@ -70,6 +70,7 @@
   "LIGHT_PRODUCTION_VOICE_DURATION": "Your recording must be 2 to 15 seconds long.",
   "LIGHT_PRODUCTION_VOICE_FORMAT": "Upload a WAV, MP3, or M4A recording up to 15 MiB.",
   "LIGHT_PRODUCTION_VOICE_OWNER": "Choose one recording you uploaded for this production.",
+  "LIGHT_PRODUCTION_VOICE_UNAVAILABLE": "We couldn't read your recording right now. Try again shortly.",
   "MEDIA_TEMPLATE_DELETE_LISTED": "Unlist the template before deleting it.",
   "MEDIA_TEMPLATE_DELETE_PENDING": "Withdraw the template from review before deleting it.",
   "MEDIA_TEMPLATE_DELETE_STATE": "Delete the template from its latest draft, rejected, or withdrawn edition.",

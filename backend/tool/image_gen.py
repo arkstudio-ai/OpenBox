@@ -245,7 +245,7 @@ async def _find_owned_asset(ref: str, ctx: ToolContext):
     from sqlalchemy import select
 
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, public_motion_asset_filter
 
     value = ref.strip()
     if value.startswith("asset:"):
@@ -254,6 +254,7 @@ async def _find_owned_asset(ref: str, ctx: ToolContext):
         FileAsset.user_id == ctx.user_id,
         FileAsset.status == "ready",
         FileAsset.is_deleted.is_(False),
+        public_motion_asset_filter(FileAsset.id),
     )
     async with get_db_session() as db:
         row = (

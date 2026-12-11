@@ -8,7 +8,7 @@ and whether a person or the agent produced it, which is what the two-level
 """
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import JSON, BigInteger, Boolean, ForeignKey, Index, Integer, String, Text, and_, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base
@@ -16,6 +16,16 @@ from db.base import Base
 
 MOTION_REFERENCE_ID_PREFIX = "asset_motion_"
 MOTION_VOICE_REFERENCE_ID_PREFIX = MOTION_REFERENCE_ID_PREFIX + "voice_"
+PRIVATE_MOTION_ASSET_PREFIXES = (MOTION_VOICE_REFERENCE_ID_PREFIX,)
+
+
+def is_private_motion_asset(asset_id: str) -> bool:
+    return asset_id.startswith(PRIVATE_MOTION_ASSET_PREFIXES)
+
+
+def public_motion_asset_filter(asset_id_column):
+    return and_(*(~asset_id_column.startswith(prefix, autoescape=True)
+                  for prefix in PRIVATE_MOTION_ASSET_PREFIXES))
 
 
 class FileAsset(Base):

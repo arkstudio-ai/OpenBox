@@ -268,6 +268,7 @@
     "motionVoiceDurationError": "Your recording must be 2 to 15 seconds long.",
     "motionVoiceFormatError": "Upload a WAV, MP3, or M4A recording up to 15 MiB.",
     "motionVoiceOwnerError": "Choose one recording you uploaded for this production.",
+    "motionVoiceUnavailableError": "We couldn't read your recording right now. Try again shortly.",
     "motionVoiceSize": "Choose a recording up to 15 MiB.",
     "confirmTemplateTrial": "Confirm trial result",
     "renderOptions": {

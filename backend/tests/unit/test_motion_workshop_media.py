@@ -439,6 +439,7 @@ async def test_sample_sends_one_voice_reference_as_timbre(workshop, monkeypatch)
 
 
 async def test_voice_source_window_uses_owned_source_and_reuses_the_private_clip(workshop, monkeypatch):
+    import hashlib
     import json
 
     from light import motion_voice
@@ -455,7 +456,8 @@ async def test_voice_source_window_uses_owned_source_and_reuses_the_private_clip
     monkeypatch.setattr(workshop.oss, "head_object_info", AsyncMock(return_value=None), raising=False)
     monkeypatch.setattr(motion_voice, "get_oss", lambda: workshop.oss)
     asset_id, facts = await motion_voice.extract(workshop.ctx, workshop.ids["source"], 6.25, 3.5)
-    assert facts == {"mime": "audio/wav", "extension": "wav", "duration_sec": 3.5}
+    assert facts == {"mime": "audio/wav", "extension": "wav", "duration_sec": 3.5,
+                     "sha256": hashlib.sha256(b"test-wav").hexdigest()}
     args = encoder.await_args_list[0].args
     assert args[args.index("-ss") + 1] == "6.25"
     assert args[args.index("-t") + 1] == "3.5"

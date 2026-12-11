@@ -17,6 +17,7 @@ String productionErrorText(I18nState i18n, Object error) {
     'LIGHT_PRODUCTION_VOICE_DURATION' => 'motionVoiceDurationError',
     'LIGHT_PRODUCTION_VOICE_FORMAT' => 'motionVoiceFormatError',
     'LIGHT_PRODUCTION_VOICE_OWNER' => 'motionVoiceOwnerError',
+    'LIGHT_PRODUCTION_VOICE_UNAVAILABLE' => 'motionVoiceUnavailableError',
     _ => null,
   };
   if (motionVoiceKey != null) return i18n.t('light:production.$motionVoiceKey');

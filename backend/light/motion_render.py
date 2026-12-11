@@ -42,6 +42,8 @@ FAILURE_MESSAGES = {
     "workspace": "视频服务的账户权限、额度或余额暂时无法支持这次生成。",
     "safety_service": "视频服务的内容检查暂时不可用，本次没有生成视频。",
     "provider": "视频服务报告本次生成失败，未给出可显示的具体原因。",
+    "not_sent": "本次生成请求没有发送，请检查素材后重新确认。",
+    "recording_unavailable": "暂时无法读取你上传的录音，本次生成请求没有发送。请稍后重新确认。",
     "cancelled": "本次动作模板生成已取消。",
     "submission_unknown": "暂未确认视频服务是否已受理本次生成。请先核对旧任务，避免重复提交。",
 }
@@ -77,6 +79,8 @@ def provider_failure_reason(data: dict | None = None, *, rejection: dict | None 
     rejection = rejection or {}
     if rejection.get("submission_outcome") == "ambiguous":
         return "submission_unknown"
+    if rejection.get("submission_outcome") == "not_sent":
+        return "recording_unavailable" if rejection.get("code") == "motion_recording_unavailable" else "not_sent"
     data = data if isinstance(data, dict) else {}
     error = data.get("error")
     code = error.get("code") if isinstance(error, dict) else data.get("error_code")

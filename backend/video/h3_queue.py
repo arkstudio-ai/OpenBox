@@ -303,6 +303,7 @@ async def _dispatch(
     from uuid import UUID
 
     from agent.trajectory import service_scope
+    from light.motion_voice import UnavailableRecording
     from tool import video_production as vp
     from tool import video_providers
 
@@ -345,6 +346,12 @@ async def _dispatch(
 
     try:
         path, body, assets = await _payload(job, ctx, target, settings)
+    except UnavailableRecording as exc:
+        if attempt < 3:
+            return float(5 * attempt)
+        await _fail(job, message=str(exc), detail={"submission_outcome": "not_sent",
+                                                  "code": "motion_recording_unavailable"})
+        return "failed"
     except Exception as exc:  # noqa: BLE001 - Preparation cannot charge the provider.
         log.warning("H3 preparation failed job=%s error=%s", job.id, type(exc).__name__)
         await _fail(job, message=vp._public_error(exc))
@@ -442,7 +449,7 @@ async def generate(ctx: TaskContext, payload: Payload) -> dict:
         elif state == "legacy_pending":
             await DBOS.sleep_async(15)
         elif isinstance(state, float):
-            # The upstream safety check explicitly refused this request before admission.
+            # A preflight failed before POST or the upstream explicitly refused admission.
             await DBOS.sleep_async(state)
             attempt += 1
         else:

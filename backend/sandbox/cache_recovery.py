@@ -11,6 +11,7 @@ import httpx
 from sqlalchemy import select
 
 from core.log import create_logger
+from db.models.file_asset import is_private_motion_asset
 from sandbox.managed_cache import enabled
 
 log = create_logger("sandbox.cache_recovery")
@@ -109,7 +110,8 @@ async def recover_desktop(record):
                         result.raise_for_status()
         oss = get_oss()
         for pending in status.get("pending", [])[:32]:
-            if pending["state"] not in {"discovered", "pending", "uploading", "archived"}:
+            if (pending["state"] not in {"discovered", "pending", "uploading", "archived"}
+                    or is_private_motion_asset(pending["id"])):
                 continue
             async with get_db_session() as db:
                 if not await db.scalar(select(CloudDesktop.id).where(*conditions).with_for_update()):

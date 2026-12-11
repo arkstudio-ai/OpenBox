@@ -17,6 +17,7 @@ from tool.tool import ToolResult
 from video import ready
 
 TERMINAL = ready.TERMINAL
+PARENT_ID_PREFIX = "motion_batch_"
 
 
 def is_batch(edition: dict | None) -> bool:
@@ -111,7 +112,7 @@ async def submit(ctx, form: dict) -> ToolResult:
         parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix)
         now = datetime.now(timezone.utc)
         if parent is None:
-            parent = VideoJob(id=ascending("vjob"), user_id=ctx.user_id, session_id=ctx.session_id,
+            parent = VideoJob(id=ascending(PARENT_ID_PREFIX.rstrip("_")), user_id=ctx.user_id, session_id=ctx.session_id,
                               project_id=ctx.project_id or None, kind="render", idempotency_key=final_key(prefix),
                               model=takes[0]["request"]["model"], status="in_progress", result_data={},
                               created_at=now, updated_at=now,
@@ -151,6 +152,8 @@ def _receipt(parent: VideoJob) -> ToolResult:
 async def parent_for_wait(ctx, args) -> VideoJob | None:
     from db.models.session import Session
 
+    if not getattr(ctx, "session_id", None) or not getattr(ctx, "workspace_id", None):
+        return None
     async with get_db_session() as db:
         row = await db.get(Session, ctx.session_id)
         if row is None or row.is_deleted or (row.user_id, row.workspace_id) != (ctx.user_id, ctx.workspace_id):

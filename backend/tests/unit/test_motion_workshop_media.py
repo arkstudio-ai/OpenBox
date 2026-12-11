@@ -1,6 +1,7 @@
 """Workshop media uses private owned assets and ordinary durable video jobs."""
 from datetime import datetime, timezone
 from pathlib import Path
+from shutil import which
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -14,8 +15,9 @@ from db.models.billing import CreativeTeamWorkspace
 from db.models.file_asset import FileAsset
 from db.models.video_job import VideoJob
 from light import motion_workshop_media as media
-from light.media_motion_spec import MotionSpec
+from light.media_motion_spec import MotionSpec, WHITEBOX_AUDIO_GUIDANCE
 from light.mode import LightError
+from light.motion_workshop_media import _probe as probe_video, _run as run_media
 from session.session import create_session
 from tests.unit.test_v1_routes import seed_scope
 from tool import video_production as video, video_providers
@@ -136,6 +138,51 @@ async def test_whitebox_trims_and_mutes_before_issuing_one_wan_task(workshop, mo
     assert await video._daily_submit_count(workshop.ctx) == 0
 
 
+@pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="The audio round trip requires FFmpeg and FFprobe")
+async def test_whitebox_choice_changes_real_source_tracks_and_wan_request(workshop, monkeypatch, tmp_path):
+    # Restore the real encoder and probe hidden by the workshop's ordinary test stubs.
+    monkeypatch.setattr(media, "_run", run_media)
+    monkeypatch.setattr(media, "_probe", probe_video)
+    source = tmp_path / "source.mp4"
+    await run_media(
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=320x180:rate=24:duration=7",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=7",
+        "-c:v", "libx264", "-c:a", "aac", str(source), timeout=30,
+    )
+    monkeypatch.setattr(media, "_url", lambda _asset: str(source))
+
+    for retain in (False, True):
+        request = f"whitebox-real-{retain}"
+        submitted = await media.start_whitebox(workshop.ctx, workshop.ids["source"], "走三步。", 5, "16:9",
+                                               request, start_sec=1, retain_source_audio=retain)
+        assert submitted["status"] == "queued"
+        assert (await media.start_whitebox(workshop.ctx, workshop.ids["source"], "走三步。", 5, "16:9",
+                                           request, start_sec=1, retain_source_audio=retain))["job_id"] == submitted["job_id"]
+        key, clip, _ = workshop.oss.uploads[-1]
+        clipped = tmp_path / Path(key).name
+        clipped.write_bytes(clip)
+        measured = await probe_video(str(clipped))
+        assert measured["has_audio"] is retain
+        assert measured["duration_sec"] == pytest.approx(5, abs=0.15)
+        assert measured["aspect_ratio"] == "16:9" and not measured["has_subtitles"]
+        body = workshop.sent.await_args.args[2]
+        assert body["parameters"]["audio"] is retain
+        assert body["input"]["media"] == [{"type": "reference_video", "url": f"https://objects.invalid/{key}"}]
+
+    assert workshop.sent.await_count == len(workshop.oss.uploads) == 2
+    assert workshop.oss.uploads[0][0] != workshop.oss.uploads[1][0]
+
+
+async def test_retaining_audio_requires_an_audio_track_before_submit(workshop, monkeypatch):
+    monkeypatch.setattr(media, "_probe", AsyncMock(return_value=facts(seconds=22)))
+    with pytest.raises(LightError) as refused:
+        await media.start_whitebox(workshop.ctx, workshop.ids["source"], "走三步。", 5, "16:9",
+                                   "source-has-no-audio", retain_source_audio=True)
+    assert refused.value.code == "MOTION_WORKSHOP_SOURCE_AUDIO_REQUIRED"
+    workshop.encoder.assert_not_awaited()
+    workshop.sent.assert_not_awaited()
+
+
 async def test_workshop_rejects_other_session_and_foreign_asset_and_public_tool(workshop):
     with pytest.raises(LightError, match="所属创意团队"):
         await media.start_whitebox(workshop.other_ctx, workshop.ids["source"], "固定动作", 15, "16:9", "foreign-session")
@@ -153,10 +200,10 @@ async def test_workshop_rejects_other_session_and_foreign_asset_and_public_tool(
     workshop.encoder.assert_not_awaited()
 
 
-def _spec():
+def _spec(*, has_audio=False):
     return MotionSpec.model_validate({
         "segments": [{"whitebox_key": "media-templates/motion/test/whitebox.mp4", "duration_sec": 15,
-                      "aspect_ratio": "16:9", "action": "奔跑并展示商品"}],
+                      "aspect_ratio": "16:9", "action": "奔跑并展示商品", "has_audio": has_audio}],
         "skeleton": [{"key": "ending", "fact": "停下并展示手上的物品"}],
         "core": "引出一件出人意料的宝贝", "needs": {"hero_image": "required", "product_image": "required"},
         "samples": [{"model": METASO_MODEL, "output_key": "media-templates/motion/test/sample.mp4", "prompt": "演示",
@@ -164,9 +211,10 @@ def _spec():
     })
 
 
-async def test_workshop_sample_validates_without_images_and_dispatches_ready_references(workshop):
+@pytest.mark.parametrize("has_audio", [False, True])
+async def test_workshop_sample_validates_without_images_and_dispatches_ready_references(workshop, has_audio):
     whitebox = await _complete((await _start(workshop))["job_id"])
-    spec = _spec()
+    spec = _spec(has_audio=has_audio)
     prompt = "(S1) says <d>[Chinese] 等一下</d>"
     lines = [media.MotionSpokenLine(speaker="hero", text="等一下")]
     pending = {"hero_image": {"source": "generated"}, "product_image": {"source": "generated"}}
@@ -176,6 +224,7 @@ async def test_workshop_sample_validates_without_images_and_dispatches_ready_ref
     ready_prompt = await media.validate_sample(workshop.ctx, whitebox, spec, prompt, {"ending": "展示包裹"},
                                                lines, pending, "sample-1", no_speech=False, resolution="768p")
     assert "<Picture 1>" in ready_prompt and "<Picture 2>" in ready_prompt
+    assert (WHITEBOX_AUDIO_GUIDANCE in ready_prompt) is has_audio
     workshop.sent.assert_awaited_once()
     ready = {"hero_image": {"source": "generated", "asset_id": workshop.ids["hero"]},
              "product_image": {"source": "uploaded", "asset_id": workshop.ids["product"]}}
@@ -259,6 +308,22 @@ async def test_whitebox_report_has_real_physical_facts_and_text_evidence(worksho
     else:
         vision.assert_awaited_once_with(workshop.ctx, whitebox, text_only=True)
         assert checked["has_text"] == (report or {}).get("has_text"), case
+
+
+@pytest.mark.parametrize("has_audio", [False, True])
+async def test_whitebox_review_requires_the_requested_track(workshop, monkeypatch, has_audio):
+    whitebox = await _complete((await _start(workshop))["job_id"])
+    monkeypatch.setattr(media, "_probe", AsyncMock(return_value=facts(audio=has_audio)))
+    vision = AsyncMock(return_value=ToolResult(metadata={"status": "completed", "screen_text": {"has_text": False}}))
+    monkeypatch.setattr(media, "_analyze", vision)
+    checked = await media.inspect_whitebox(workshop.ctx, whitebox, 15, "16:9", retain_source_audio=True)
+    assert checked["passed"] is has_audio
+    assert checked["has_audio"] is has_audio
+    if has_audio:
+        vision.assert_awaited_once_with(workshop.ctx, whitebox, text_only=True)
+    else:
+        assert "白模缺少音轨" in checked["findings"]
+        vision.assert_not_awaited()
 
 
 async def test_original_transcription_and_visual_rule_draft_use_timed_evidence_once(workshop, monkeypatch):

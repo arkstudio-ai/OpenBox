@@ -7,8 +7,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from light import motion_adaptation as motion
-from light.motion_render import MotionSpokenLine
+from light.media_motion_spec import whitebox_prompt_with_rhythm
 from light.mode import LightError
+from light.motion_render import MotionSpokenLine
 from question.cards import CardKind, CardOption, ask_card, register
 from tool.tool import ToolContext, ToolResult, define_tool
 
@@ -173,7 +174,9 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
                                                           ("product_image", args.product_image_id),
                                                           *args.images.items()) if asset}
             request = MotionTake(
-                action="validate", prompt=args.prompt, model=model, resolution=resolution,
+                action="validate", prompt=whitebox_prompt_with_rhythm(
+                    args.prompt, has_audio=segment.get("has_audio", False),
+                ), model=model, resolution=resolution,
                 duration=segment["duration_sec"], ratio=segment["aspect_ratio"], generate_audio=True, shot=1,
                 no_speech=args.no_speech, spoken_lines=args.spoken_lines, motion_mapping=args.mapping,
                 motion_image_roles=image_roles,

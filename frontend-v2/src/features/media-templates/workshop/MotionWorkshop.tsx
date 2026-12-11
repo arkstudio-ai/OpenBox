@@ -526,6 +526,7 @@ function DraftStages({
                   key={JSON.stringify([
                     draft.source_asset_id,
                     draft.whitebox_prompt,
+                    draft.retain_source_audio,
                     draft.start_sec,
                     draft.duration_sec,
                     draft.aspect_ratio,

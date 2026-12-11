@@ -40,7 +40,7 @@ IMAGE_WAIT_SECONDS = 10 * 60
 IMAGE_POLL_LEASE_SECONDS = 60
 IMAGE_POLL_TIMEOUT_SECONDS = 45
 TERMINAL = {"completed", "failed", "cancelled"}
-SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
+SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "retain_source_audio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
 WHITEBOX_PROMPT = (
     "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
@@ -134,6 +134,7 @@ class EditDraft(WorkshopFields):
     start_sec: float | None = Field(default=None, ge=0, le=3600)
     duration_sec: int | None = Field(default=None, ge=5, le=15)
     aspect_ratio: Ratio | None = None
+    retain_source_audio: bool | None = None
     rules: Rules | None = None
     sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
     scene: Token | None = None
@@ -273,6 +274,7 @@ async def _show(db, row) -> dict:
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
         "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
+        "retain_source_audio": data.get("retain_source_audio", False),
         "whitebox": preview(whitebox) if whitebox else None,
         "samples": [sample_preview(key, record) for key, record in samples.items()],
         "active": _active_view(active) if active else None,
@@ -376,6 +378,7 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
         "handheld_shape": data.get("handheld_shape"),
         "segments": [{"whitebox_key": keys["whitebox"], "duration_sec": data["duration_sec"],
                       "aspect_ratio": data["aspect_ratio"], "action": rules.action or ACTION_FROM_WHITEBOX,
+                      "has_audio": ((data.get("whitebox") or {}).get("facts") or {}).get("has_audio") is True,
                       "speech": [row.model_dump() for row in rules.speech]}],
         "samples": [{"output_key": keys["samples"][plan.id], "prompt": plan.prompt, "mapping": plan.mapping,
                      "model": METASO_MODEL} for plan in plans],
@@ -397,6 +400,8 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
                 raise _error("请为所选字段提供有效值。", 422)
         if "rules" in changes and _rules_match(row.data.get("rules"), changes["rules"]):
             changes.pop("rules")
+        if changes.get("retain_source_audio") is False and "retain_source_audio" not in row.data:
+            changes.pop("retain_source_audio")
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
         data = {**row.data, **changes}
@@ -463,7 +468,7 @@ def _result(data, operation, result):
         return
     if name == "start_whitebox":
         if record["status"] == "completed" and previous.get("approved"):
-            if not _measured_ok(record.get("facts") or {}):
+            if not _measured_ok(record):
                 data["step_error"] = "新白模未通过检查，已保留此前确认的白模和样片。"
                 return
             data["whitebox_fallback"] = {key: data[key] for key in ("whitebox", "rules", "samples", "sample_fallbacks")
@@ -754,7 +759,8 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
         elif name == "start_whitebox":
             result = await media.start_whitebox(ctx, data["source_asset_id"], data["whitebox_prompt"],
                                                 data["duration_sec"], data["aspect_ratio"], key,
-                                                start_sec=data["start_sec"])
+                                                start_sec=data["start_sec"],
+                                                retain_source_audio=data.get("retain_source_audio", False))
         else:
             plan = _plan(data, sample_id)
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
@@ -765,8 +771,10 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                       "images": {role: task["asset_id"] for role, task in tasks.items() if task.get("asset_id")},
                       "image_sources": {role: task["source"] for role, task in tasks.items() if task.get("asset_id")}}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
-            result = {**result, "facts": await media.inspect_whitebox(ctx, result["asset_id"],
-                                                                      data["duration_sec"], data["aspect_ratio"])}
+            retain_source_audio = data.get("retain_source_audio", False)
+            facts = await media.inspect_whitebox(ctx, result["asset_id"], data["duration_sec"], data["aspect_ratio"],
+                                                 retain_source_audio=retain_source_audio)
+            result = {**result, "facts": facts, "retain_source_audio": retain_source_audio}
         _result(data, operation, result)
         if result["status"] in TERMINAL:
             _finish(data, operation["request_id"])
@@ -800,10 +808,12 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
     _save(row, data)
 
 
-def _measured_ok(facts) -> bool:
+def _measured_ok(record) -> bool:
     """Duration, ratio and tracks are measured from the file and cannot be waived."""
+    facts = record.get("facts") or {}
     return bool(facts.get("duration_matches") and facts.get("ratio_matches")
-                and facts.get("has_audio") is False and facts.get("has_subtitles") is False)
+                and facts.get("has_audio") is record.get("retain_source_audio", False)
+                and facts.get("has_subtitles") is False)
 
 
 def _text_override(record) -> bool:
@@ -814,7 +824,7 @@ def _text_override(record) -> bool:
 def _physical_ok(record) -> bool:
     """The frame text check is a model's reading, so an author may waive it with a recorded reason."""
     facts = record.get("facts") or {}
-    return _measured_ok(facts) and (facts.get("has_text") is not True or _text_override(record))
+    return _measured_ok(record) and (facts.get("has_text") is not True or _text_override(record))
 
 
 def _prepare(row, data, body):
@@ -905,8 +915,8 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
                 raise _error("请先等待白模并确认人工检查结果。")
             facts = record.get("facts") or {}
             record = {key: value for key, value in record.items() if key != "text_override"}
-            if body.approved and not _measured_ok(facts):
-                raise _error("白模未通过时长、画幅或静音检查，请重做。")
+            if body.approved and not _measured_ok(record):
+                raise _error("白模的时长、画幅、音轨或字幕轨与设置不符，请重做。")
             if body.approved and facts.get("has_text") is True:
                 if not (body.override_reason or "").strip():
                     raise LightError("MOTION_WORKSHOP_TEXT_OVERRIDE_REQUIRED", "请填写画面文字人工放行理由。", 409)

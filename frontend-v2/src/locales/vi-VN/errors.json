@@ -74,6 +74,7 @@
   "MOTION_WORKSHOP_MEDIA_TIMEOUT": "Xử lý video quá thời gian. Hãy kiểm tra video gốc rồi thử lại.",
   "MOTION_WORKSHOP_DURATION": "Chọn một đoạn từ 4 đến 15 giây cho mẫu chuyển động.",
   "MOTION_WORKSHOP_ASPECT": "Chọn tỷ lệ khớp với video gốc và được mô hình hỗ trợ.",
+  "MOTION_WORKSHOP_SOURCE_AUDIO_REQUIRED": "Video gốc không có rãnh âm thanh. Hãy tắt tùy chọn giữ âm thanh hoặc tải lên video có tiếng.",
   "MOTION_WORKSHOP_PROMPT": "Mô tả chuyển động cụ thể cần giữ và tuân thủ giới hạn độ dài câu lệnh của Wan 3.0.",
   "MOTION_WORKSHOP_HERO": "Ảnh tham chiếu nhân vật chính chưa sẵn sàng. Kiểm tra tác vụ hoặc cung cấp ảnh cho mẫu.",
   "MOTION_WORKSHOP_PRODUCT_IMAGE": "Mẫu này cần ảnh sản phẩm.",
@@ -92,6 +93,9 @@
   "MOTION_WORKSHOP_RULE_DRAFT": "{{detail}}",
   "MOTION_WORKSHOP_IMAGE_RESOLUTION_REQUIRED": "Hãy nhập lý do bỏ chờ ảnh mẫu.",
   "workshopDetails": {
+    "原片没有音轨，请关闭保留原片声音或上传有声原片。": "Video gốc không có rãnh âm thanh. Hãy tắt tùy chọn giữ âm thanh hoặc tải lên video có tiếng.",
+    "白模的时长、画幅、音轨或字幕轨与设置不符，请重做。": "Bản mô hình trắng không khớp với cài đặt về thời lượng, tỷ lệ khung hình, âm thanh hoặc phụ đề. Hãy tạo lại.",
+    "裁剪结果的时长、画幅或音轨不符合设置，请检查原片。": "Đoạn đã cắt không khớp với cài đặt về thời lượng, tỷ lệ khung hình hoặc âm thanh. Hãy kiểm tra video gốc.",
     "image_preflight_failed": "Không thể chuẩn bị yêu cầu tạo ảnh. Hãy kiểm tra video mẫu và thử lại.",
     "image_provider_response_incomplete": "Nhà cung cấp trả về kết quả tạo ảnh chưa đầy đủ.",
     "image_receipt_fenced_out": "Lần tạo ảnh này đã kết thúc trước khi có thể lưu kết quả.",

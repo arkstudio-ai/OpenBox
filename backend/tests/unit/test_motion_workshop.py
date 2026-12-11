@@ -78,14 +78,16 @@ async def act(client, draft, name, *, expected=200, request_id=None, advance=Tru
     return result
 
 
-async def test_workshop_reviews_and_versions_real_drafts_without_revealing_source(client, scenario, monkeypatch):
+@pytest.mark.parametrize("retain_audio", [False, True])
+async def test_workshop_reviews_and_versions_real_drafts_without_revealing_source(client, scenario, monkeypatch, retain_audio):
     draft, session = await setup(client, scenario, monkeypatch)
     original, whitebox, one, two, retake = [await asset(scenario, session, "video/mp4") for _ in range(5)]
     start = AsyncMock(return_value={"job_id": "wan-1", "status": "queued"})
     poll = AsyncMock(return_value={"job_id": "wan-1", "status": "completed", "asset_id": whitebox})
     monkeypatch.setattr(media, "start_whitebox", start)
     monkeypatch.setattr(media, "status", poll)
-    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
+    inspect = AsyncMock(return_value={**FACTS, "has_audio": retain_audio})
+    monkeypatch.setattr(media, "inspect_whitebox", inspect)
     monkeypatch.setattr(media, "draft_rules", AsyncMock(return_value=RULES))
     monkeypatch.setattr(media, "start_sample", AsyncMock(side_effect=[
         {"job_id": "h3-1", "status": "completed", "asset_id": one},
@@ -99,15 +101,20 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
         {"status": "completed", "text": "还是不相符"},
     ]))
 
+    assert draft["retain_source_audio"] is False
     draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="私有白模提示词",
-                        scene="story", tags=["追逐"], handheld_shape="long")
+                        scene="story", tags=["追逐"], handheld_shape="long", retain_source_audio=retain_audio)
     identity = uuid4().hex
     queued = await act(client, draft, "start_whitebox", request_id=identity)
     assert (await act(client, draft, "start_whitebox", request_id=identity))["revision"] == queued["revision"]
     start.assert_awaited_once()
+    assert start.await_args.kwargs["retain_source_audio"] is retain_audio
     assert (await client.get(f"{BASE}/{draft['id']}")).json()["active"]["job_id"] == "wan-1"
     poll.assert_not_awaited()
     draft = await act(client, queued, "refresh")
+    assert inspect.await_args.kwargs["retain_source_audio"] is retain_audio
+    assert draft["whitebox"]["facts"]["has_audio"] is retain_audio
+    assert draft["whitebox"]["retain_source_audio"] is retain_audio
     draft = await act(client, draft, "review_whitebox", approved=True)
     draft = await act(client, draft, "draft_rules")
     draft = await patch(client, draft, sample_plans=[
@@ -130,7 +137,7 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     unchanged = await patch(client, draft, rules=RULES)
     assert unchanged["samples"] == draft["samples"] and unchanged["revision"] == draft["revision"]
     unchanged = await patch(client, unchanged, source_asset_id=original, whitebox_prompt="私有白模提示词",
-                            start_sec=0, duration_sec=15, aspect_ratio="16:9")
+                            start_sec=0, duration_sec=15, aspect_ratio="16:9", retain_source_audio=retain_audio)
     assert unchanged["samples"] == draft["samples"] and unchanged["revision"] == draft["revision"]
     redrafted = await act(client, unchanged, "draft_rules")
     assert redrafted["samples"] == draft["samples"]
@@ -168,6 +175,8 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
         assert edition.scene == edition.scenes[0]
         assert edition.motion_spec["handheld_shape"] == "long"
         pin = await media_templates.pin(db, edition, "video")
+        assert edition.motion_spec["segments"][0].get("has_audio", False) is retain_audio
+        assert pin["motion_spec"]["segments"][0].get("has_audio", False) is retain_audio
         assert len(pin["motion_spec"]["samples"]) == 2
         assert "私有白模提示词" not in str(pin) and "original_key" not in str(pin)
         assert "私有白模提示词" == edition.motion_spec["source"]["whitebox_prompt"]

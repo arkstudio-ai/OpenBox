@@ -197,7 +197,7 @@ async def ensure_whitebox(ctx, pinned: dict) -> str:
         current = pin(session.light_production)
         if session.workspace_id != ctx.workspace_id or not current or current["id"] != pinned["id"]:
             raise VideoRequestError("会话选用的动作模板已变更，请重新准备改编。")
-        _, key = await _sealed_spec(db, current)
+        spec, key = await _sealed_spec(db, current)
         asset_id = whitebox_id(ctx, current["id"], key)
         row = await db.get(FileAsset, asset_id)
         if row and _matches_whitebox(ctx, row, asset_id):
@@ -222,7 +222,8 @@ async def ensure_whitebox(ctx, pinned: dict) -> str:
         row.size = copied["size"]
         row.is_deleted = False
         row.deleted_at = None
-        row.meta = {"duration_sec": segment(current)["duration_sec"], "has_audio": False}
+        row.meta = {"duration_sec": segment(current)["duration_sec"],
+                    "has_audio": spec["segments"][0].get("has_audio", False)}
         return asset_id
 
 

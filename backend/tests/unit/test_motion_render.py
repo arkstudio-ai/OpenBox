@@ -151,7 +151,8 @@ async def test_whitebox_copy_is_idempotent_and_read_only(motion):
     ("spoken_lines", [], "逐句"),
     ("no_speech", True, "只能选一个"),
     ("spoken_line", "别追了！", "逐句"),
-    ("prompt", "The pursuer says <d>[Chinese] 停下</d>", "完全一致"),
+    ("prompt", "The pursuer says <d>[Chinese] 停下</d>", "内容和顺序一致"),
+    ("prompt", "The hero speaks naturally.", "内容和顺序一致"),
     ("prompt", "original_key <d>[Chinese] 别追了！</d>", "制作资料"),
     ("prompt", "media-templates/motion/test/private-original.mp4 <d>[Chinese] 别追了！</d>", "制作资料"),
     ("prompt", "Retarget the original scene to gray mannequins. <d>[Chinese] 别追了！</d>", "制作资料"),
@@ -217,6 +218,11 @@ async def test_motion_speaker_and_length_rules(motion):
     args = video.MotionTake(**{**motion.request, "prompt": "Nobody speaks.", "spoken_lines": [], "no_speech": True})
     assert (await video.validate_motion(args, motion.ctx)).metadata["valid"] is True
 
+    args = video.MotionTake(**{**motion.request,
+        "prompt": "(S1) says <d>[English] Hi!</d>", "spoken_lines": [{"speaker": "hero", "text": "hi"}]})
+    result = await video.validate_motion(args, motion.ctx)
+    assert result.metadata["validation_failed"] and "内容和顺序一致" in result.output
+
 
 @pytest.mark.parametrize(("guided", "archived"), [(True, False), (False, False), (True, True)])
 async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_take(
@@ -227,7 +233,7 @@ async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_
         async with get_db_session() as db:
             (await db.get(MediaTemplateEdition, motion.pinned["id"])).status = "withdrawn"
         await media_templates.delete_edition(motion.pinned["id"])
-    take = video.MotionTake(**motion.request)
+    take = video.MotionTake(**{**motion.request, "prompt": "(S1) says <d>[Chinese] 别 追了。</d>"})
     validated = await video.validate_motion(take, motion.ctx)
     assert validated.metadata["valid"], validated.output
     estimate = validated.metadata["quote"]
@@ -274,6 +280,7 @@ async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_
     assert (route.model, path, payload["duration"], payload["ratio"], payload["resolution"]) == (
         METASO_MODEL, "/v2/video_generation", 15, "16:9", "768P")
     assert [part.get("role") for part in payload["content"]] == [None, "reference_video", "reference_image", "reference_image"]
+    assert "<d>[Chinese] 别 追了。</d>" in payload["content"][0]["text"]
     assert motion.whitebox in payload["content"][1]["video_url"]["url"]
     assert motion.key not in str(payload) and motion.original not in str(payload) and motion.conversion not in str(payload)
 

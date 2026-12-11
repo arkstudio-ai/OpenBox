@@ -164,11 +164,17 @@ def _spec():
     })
 
 
-async def test_workshop_sample_validates_without_images_and_dispatches_ready_references(workshop):
+@pytest.mark.parametrize("native_tags", [False, True])
+async def test_workshop_sample_validates_without_images_and_dispatches_ready_references(workshop, native_tags):
     whitebox = await _complete((await _start(workshop))["job_id"])
     spec = _spec()
-    prompt = "(S1) says <d>[Chinese] 等一下</d>"
-    lines = [media.MotionSpokenLine(speaker="hero", text="等一下")]
+    if native_tags:
+        prompt = "(S1) says <d>[English] HELLO, WORLD!</d> then <d>[Vietnamese] Xin chào bạn.</d>"
+        expected_lines = ["<d>[English] HELLO, WORLD!</d>", "<d>[Vietnamese] Xin chào bạn.</d>"]
+    else:
+        prompt = 'The main figure raises a parcel.\nSpoken line: old line.\noverall_soundscape: market sounds.'
+        expected_lines = ["<d>[English] hello world</d>", "<d>[Vietnamese] Xin chào bạn.</d>"]
+    lines = [media.MotionSpokenLine(speaker="hero", text=line) for line in ("hello world", "Xin chào bạn.")]
     pending = {"hero_image": {"source": "generated"}, "product_image": {"source": "generated"}}
     with pytest.raises(LightError, match="对应表"):
         await media.validate_sample(workshop.ctx, whitebox, spec, prompt, {}, lines, pending, "sample-1",
@@ -185,6 +191,13 @@ async def test_workshop_sample_validates_without_images_and_dispatches_ready_ref
     assert "<Picture 1>" in sample["prompt"] and "<Picture 2>" not in sample["prompt"]
     route, _, body = workshop.sent.await_args.args
     assert route.model == METASO_MODEL
+    provider_prompt = body["content"][0]["text"]
+    assert provider_prompt.count("<d>") == 2
+    assert provider_prompt.index(expected_lines[0]) < provider_prompt.index(expected_lines[1])
+    if not native_tags:
+        assert provider_prompt.index(expected_lines[1]) < provider_prompt.index("overall_soundscape:")
+        assert "The main figure raises a parcel." in provider_prompt
+        assert "old line" not in provider_prompt
     assert [item["role"] for item in body["content"][1:]] == ["reference_video", "reference_image", "reference_image"]
     output = await _complete(sample["job_id"])
     resumed = await media.existing(workshop.ctx, "sample-1")

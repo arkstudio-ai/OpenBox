@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
+from itertools import zip_longest
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
@@ -25,7 +27,8 @@ from light.media_motion_spec import (LEGACY_IMAGE_KEYS, Direction, HandheldShape
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
-from video.minimax_h3 import _words, dialogue
+from tool.video_providers import VideoRequestError
+from video.minimax_h3 import _words, dialogue, tag_workshop_dialogue
 
 ENTRY = "motion_workshop"
 AssetId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -42,6 +45,7 @@ IMAGE_POLL_TIMEOUT_SECONDS = 45
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
+_DIALOGUE_MARKER = re.compile(r"</?d(?:\s|>)", re.I)
 WHITEBOX_PROMPT = (
     "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
     "保留道具形状和街道结构。把人物全部换成无五官、无服装细节的纯白关节人偶，"
@@ -85,6 +89,34 @@ class Spoken(WorkshopFields):
     text: str = Field(min_length=1, max_length=500)
 
 
+def sample_dialogue_prompt(prompt: str, script: list[str]) -> str:
+    """Validate authored tags or prepare the provider prompt from the script fields."""
+    try:
+        tagged = dialogue(prompt)
+        if len(_DIALOGUE_MARKER.findall(prompt)) != 2 * len(tagged):
+            raise VideoRequestError("Malformed H3 dialogue tag")
+    except VideoRequestError:
+        raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_FORMAT",
+                         "提示词里的对白标签格式有误。可以删除标签，由系统按逐句台词补写。", 422) from None
+
+    if not tagged and script:
+        try:
+            return tag_workshop_dialogue(prompt, script)
+        except VideoRequestError:
+            raise LightError("MOTION_WORKSHOP_DIALOGUE_LINE_FORMAT",
+                             "请在逐句台词中填写原句和实际语言的文字，不要写标签或尖括号。", 422) from None
+
+    for number, (prompt_line, script_line) in enumerate(zip_longest(tagged, script), 1):
+        if prompt_line is None or script_line is None or _words(prompt_line) != _words(script_line):
+            raise LightError(
+                "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH",
+                f"第 {number} 句台词不一致。提示词中写的是「{prompt_line or '没有这句'}」，"
+                f"台词框中写的是「{script_line or '没有这句'}」。",
+                422, line_number=number, prompt_line=prompt_line, script_line=script_line,
+            )
+    return prompt
+
+
 ImageMode = Literal["upload", "generate", "model"]
 
 
@@ -121,9 +153,8 @@ class SamplePlan(WorkshopFields):
             raise ValueError("填写逐句台词或声明无对白。")
         return self
 
-    def check_prompt_dialogue(self):
-        if dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
-            raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH", "提示词的对白标签须与逐句台词相同。", 422)
+    def check_prompt_dialogue(self) -> str:
+        return sample_dialogue_prompt(self.prompt, [line.text for line in self.spoken_lines])
 
 
 class EditDraft(WorkshopFields):

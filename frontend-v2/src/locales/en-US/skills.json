@@ -372,6 +372,7 @@
       "sampleMapping": "How each detail appears in this sample",
       "sampleSilent": "No dialogue",
       "sampleLines": "Main character lines (one per line)",
+      "sampleLinesHint": "Enter the lines here. Dialogue tags are added when you generate the sample.",
       "resolution": "Resolution",
       "defaultResolution": "Model default",
       "samplePreview": "Play sample",

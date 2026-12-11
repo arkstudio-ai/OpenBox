@@ -180,21 +180,24 @@ function SampleEditor({
           {t("sampleSilent")}
         </label>
         {!plan.no_speech && (
-          <TextField
-            name={t("sampleLines")}
-            value={lines}
-            onChange={(value) => {
-              setLines(value)
-              update({
-                spoken_lines: value
-                  .split("\n")
-                  .filter((line) => line.trim())
-                  .map((text) => ({ speaker: "hero", text })),
-              })
-            }}
-            required
-            rows={3}
-          />
+          <div className="grid gap-2">
+            <TextField
+              name={t("sampleLines")}
+              value={lines}
+              onChange={(value) => {
+                setLines(value)
+                update({
+                  spoken_lines: value
+                    .split("\n")
+                    .filter((line) => line.trim())
+                    .map((text) => ({ speaker: "hero", text })),
+                })
+              }}
+              required
+              rows={3}
+            />
+            <p className="text-n600 text-sm">{t("sampleLinesHint")}</p>
+          </div>
         )}
         {rewrite}
       </Block>

@@ -372,6 +372,7 @@
       "sampleMapping": "每个要点在这条样片里怎么体现",
       "sampleSilent": "无对白",
       "sampleLines": "主角台词（每行一句）",
+      "sampleLinesHint": "直接填写台词，系统会在生成时补写对白标签。",
       "resolution": "清晰度",
       "defaultResolution": "模型默认",
       "samplePreview": "播放样片",

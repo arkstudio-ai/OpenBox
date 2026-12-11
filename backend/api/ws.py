@@ -266,15 +266,39 @@ ws_manager = WSConnectionManager()
 # Bus → WebSocket bridge
 # ---------------------------------------------------------------------------
 
+async def _connected_members(workspace_id: str | None) -> list[str]:
+    """The active members of a workspace who hold a socket in this process."""
+    if not workspace_id or not ws_manager._connections:
+        return []
+    from sqlalchemy import select
+
+    from db.base import get_db_session
+    from db.models.workspace import WorkspaceMember
+
+    async with get_db_session() as db:
+        members = await db.scalars(select(WorkspaceMember.user_id).where(
+            WorkspaceMember.workspace_id == workspace_id, WorkspaceMember.status == "active"))
+        return [user_id for user_id in members if ws_manager.has_connections(user_id)]
+
+
 async def _on_bus_event(event: dict):
-    """Forward bus events to the appropriate user's WebSocket connections."""
+    """Forward bus events to the appropriate user's WebSocket connections.
+
+    An event goes to the user named in ``data.userId``. ``session.deleted``
+    instead goes to every connected active member of its ``workspaceId``:
+    peers who could open the chat drop it from their sidebar too. Each send
+    loop still decides per reader (``session.public_events.public_event``).
+    """
     # Trace ownership is the executed user's identity, not a viewing grant.
     # Only the separate super-admin subscription endpoint consumes these.
     if event.get("type", "").startswith("trajectory."):
         return
     data = event.get("data", {})
     user_id = data.get("userId")
-    if user_id:
+    if event.get("type") == "session.deleted":
+        for member in await _connected_members(data.get("workspaceId")):
+            await ws_manager.send_to_user(member, event)
+    elif user_id:
         await ws_manager.send_to_user(user_id, event)
     else:
         event_type = event.get("type", "")

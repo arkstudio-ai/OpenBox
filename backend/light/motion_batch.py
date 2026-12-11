@@ -10,6 +10,8 @@ from sqlalchemy import select
 from db.base import get_db_session
 from db.models.video_job import VideoJob
 from light import motion_adaptation as motion
+from light import motion_voice
+from light.media_motion_spec import motion_segment_prompt, whitebox_prompt_with_rhythm
 from light.mode import LightError
 from tool.tool import ToolResult
 from video import ready
@@ -215,12 +217,15 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
 
 async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=None, asset=None):
     from light import production
+    from tool.video_production import content_hash
 
     async with get_db_session() as db:
         session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
         if motion.state(session.light_production).get("approved_request") != approved:
             raise LightError("MOTION_BATCH_STALE", "制作已变更，请继续当前制作。", 409)
         locked = await db.get(VideoJob, parent.id, with_for_update=True)
+        if locked.status == "completed":
+            return locked
         now = datetime.now(timezone.utc)
         locked.updated_at = now
         locked.completed_at = now
@@ -229,6 +234,13 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
         locked.result_data = {**(locked.result_data or {}), "failed_segments": failures or []}
         if asset:
             locked.output_asset_id = asset.id
+            locked.request_data = {
+                **locked.request_data, "motion_approval_hash": content_hash(approved),
+                "motion_dialogue_check": True,
+                "motion_spoken_lines": [line["text"] for take in approved["takes"]
+                                        for line in take["request"]["spoken_lines"]],
+                "output_language": (session.light_production.get("run") or {}).get("output_language"),
+            }
             locked.result_data = {**locked.result_data, "duration_sec": len(approved["takes"]) * 15}
         for job in jobs.values():
             current = await db.get(VideoJob, job.id, with_for_update=True)
@@ -237,12 +249,17 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
         return locked
 
 
+def _segment_prompt(segment: dict, item, continuity: str, *, has_voice: bool) -> str:
+    prompt = motion_segment_prompt(continuity, item.prompt)
+    prompt = whitebox_prompt_with_rhythm(prompt, has_audio=segment.get("has_audio", False))
+    return motion_voice.with_voice_prompt(prompt, no_speech=item.no_speech) if has_voice else prompt
+
+
 async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[dict, str]:
     from decimal import Decimal
 
     from core.config import get_config
     from light import motion_render
-    from light.media_motion_spec import motion_segment_prompt
     from tool import video_production as video
 
     previous = motion.state(form).get("approved_request")
@@ -265,7 +282,8 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
         pending = [take["request"]["shot"] for take in takes if take_key(prefix, take) not in jobs]
         continuity = previous["continuity"]
     elif parent and parent.status == "failed":
-        if not previous or not proposed or args.continuity or args.hero_image_id or args.product_image_id or args.images:
+        if (not previous or not proposed or args.continuity or args.hero_image_id or args.product_image_id
+                or args.images or args.voice_audio_id):
             raise motion_render.ApprovalRequired("请只修正失败的片段，沿用已确认的人物、服装、场景和参考图片。")
         takes = [dict(take) for take in previous_takes]
         pending = sorted(proposed)
@@ -278,8 +296,10 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
             if job and (job.status not in {"failed", "cancelled"} or withhold_retry(job)):
                 raise motion_render.ApprovalRequired(f"第 {number} 段已有结果或受理状态未明，无法重做。")
             item = proposed[number]
+            has_voice = any(value["role"] == "reference_audio" for value in old["request"]["input_assets"])
             request = {
-                **old["request"], "prompt": motion_segment_prompt(continuity, item.prompt),
+                **old["request"],
+                "prompt": _segment_prompt(motion_render.segment(edition, number), item, continuity, has_voice=has_voice),
                 "motion_mapping": item.mapping, "no_speech": item.no_speech,
                 "spoken_lines": [line.model_dump(mode="json") for line in item.spoken_lines],
             }
@@ -294,18 +314,22 @@ async def prepare_confirmation(args, ctx, form: dict, edition: dict) -> tuple[di
         model, resolution, _ = motion.settings(get_config(), edition, form.get("video_resolution"))
         image_roles = {role: asset for role, asset in (("hero_image", args.hero_image_id),
                                                       ("product_image", args.product_image_id), *args.images.items()) if asset}
+        voice_id = await motion_voice.ensure(ctx, edition, args.voice_audio_id)
         takes = []
         for number in pending:
             item = proposed[number]
             segment = motion_render.segment(edition, number)
             whitebox_id = await motion_render.ensure_whitebox(ctx, edition, number)
+            inputs = [{"asset_id": whitebox_id, "role": "reference_video"},
+                      *({"asset_id": asset, "role": "reference_image"} for asset in image_roles.values())]
+            if voice_id:
+                inputs.append({"asset_id": voice_id, "role": "reference_audio"})
             request = video.MotionTake(
-                prompt=motion_segment_prompt(continuity, item.prompt), model=model, resolution=resolution,
+                prompt=_segment_prompt(segment, item, continuity, has_voice=bool(voice_id)), model=model, resolution=resolution,
                 duration=segment["duration_sec"], ratio=segment["aspect_ratio"], generate_audio=True, shot=number,
                 no_speech=item.no_speech, spoken_lines=item.spoken_lines, motion_mapping=item.mapping,
                 motion_image_roles=image_roles,
-                input_assets=[{"asset_id": whitebox_id, "role": "reference_video"},
-                              *({"asset_id": asset, "role": "reference_image"} for asset in image_roles.values())],
+                input_assets=inputs,
             )
             takes.append({"attempt": 1, "request": motion_render.request_payload(request)})
     else:

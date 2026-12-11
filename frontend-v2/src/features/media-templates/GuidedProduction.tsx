@@ -283,7 +283,9 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           className={field}
           type="file"
           multiple={!gallery}
-          accept={menu || poster || gallery || motion ? "image/*" : "image/*,video/*"}
+          accept={
+            motion ? "image/*,.wav,.mp3,.m4a" : menu || poster || gallery ? "image/*" : "image/*,video/*"
+          }
           required={inputs.assetIds.length === 0 && (footage || gallery || requiresPlan)}
           onChange={(event) => {
             setFiles(Array.from(event.target.files ?? []))
@@ -291,6 +293,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           }}
         />
       </label>
+      {motion && <p className="text-n600 text-sm">{tx("motionVoiceHint")}</p>}
       {current.materials
         .filter((asset) => inputs.assetIds.includes(asset.id))
         .map((asset) => (

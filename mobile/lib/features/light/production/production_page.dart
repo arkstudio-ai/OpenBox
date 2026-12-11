@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
@@ -851,6 +852,29 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
     if (files.isNotEmpty && mounted) await _upload(files);
   });
 
+  Future<void> _pickVoiceReference() => _perform(() async {
+    if (_task?.motionTemplate != true || _task!.assets.length >= 10) return;
+    const formats = {
+      'wav': 'audio/wav',
+      'mp3': 'audio/mpeg',
+      'm4a': 'audio/mp4',
+    };
+    final selection = await FilePickerPlatform.instance.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: formats.keys.toList(),
+    );
+    if (selection.isEmpty || !mounted) return;
+    final file = selection.first;
+    final path = file.path;
+    final mime = formats[file.extension?.toLowerCase()];
+    if (path == null || mime == null) return;
+    if (file.size > 15 * 1024 * 1024) {
+      ref.read(toastProvider.notifier).error(_text('motionVoiceSize'));
+      return;
+    }
+    await _upload([XFile(path, name: file.name, mimeType: mime)]);
+  });
+
   Future<void> _upload(List<XFile> files) async {
     final ids = [..._task!.assets];
     final api = ref.read(lightApiProvider);
@@ -1221,6 +1245,16 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
             ),
           ],
         ),
+      if (task.motionTemplate &&
+          !task.materials.any((item) => item.mime.startsWith('audio/'))) ...[
+        const SizedBox(height: 10),
+        _materialSourceCard(
+          'motionVoiceUpload',
+          Icons.mic_none_outlined,
+          _pickVoiceReference,
+          detail: _text('motionVoiceHint'),
+        ),
+      ],
       const SizedBox(height: 16),
       if (_uploadProgress case final fraction?) ...[
         LinearProgressIndicator(value: fraction),

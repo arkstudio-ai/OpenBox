@@ -7,8 +7,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from light import motion_adaptation as motion
-from light.motion_render import MotionSpokenLine
+from light.media_motion_spec import whitebox_prompt_with_rhythm
 from light.mode import LightError
+from light.motion_render import MotionSpokenLine
 from question.cards import CardKind, CardOption, ask_card, register
 from tool.tool import ToolContext, ToolResult, define_tool
 
@@ -53,6 +54,7 @@ class Args(BaseModel):
     segments: list[SegmentDraft] = Field(default_factory=list, max_length=4)
     hero_image_id: AssetID | None = None
     product_image_id: AssetID | None = None
+    voice_audio_id: AssetID | None = Field(default=None, description="Merchant's uploaded voice recording, if requested.")
     images: dict[str, AssetID] = Field(
         default_factory=dict, max_length=8,
         description="Reference pictures for the template's other picture slots, keyed by the slot key listed in "
@@ -157,7 +159,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
     from core.config import get_config
     from core.ui_language import ui_language_for
     from db.base import get_db_session
-    from light import motion_batch, motion_render, production
+    from light import motion_batch, motion_render, motion_voice, production
     from tool.video_model_card import unattended
     from tool.video_production import MotionTake, content_hash, validate_motion
     from tool.video_providers import VideoRequestError
@@ -200,13 +202,20 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
             image_roles = {role: asset for role, asset in (("hero_image", args.hero_image_id),
                                                           ("product_image", args.product_image_id),
                                                           *args.images.items()) if asset}
+            voice_id = await motion_voice.ensure(ctx, edition, args.voice_audio_id)
+            prompt = whitebox_prompt_with_rhythm(args.prompt, has_audio=segment.get("has_audio", False))
+            if voice_id:
+                prompt = motion_voice.with_voice_prompt(prompt, no_speech=args.no_speech)
+            inputs = [{"asset_id": whitebox_id, "role": "reference_video"},
+                      *({"asset_id": asset, "role": "reference_image"} for asset in image_roles.values())]
+            if voice_id:
+                inputs.append({"asset_id": voice_id, "role": "reference_audio"})
             request = MotionTake(
-                action="validate", prompt=args.prompt, model=model, resolution=resolution,
+                action="validate", prompt=prompt, model=model, resolution=resolution,
                 duration=segment["duration_sec"], ratio=segment["aspect_ratio"], generate_audio=True, shot=1,
                 no_speech=args.no_speech, spoken_lines=args.spoken_lines, motion_mapping=args.mapping,
                 motion_image_roles=image_roles,
-                input_assets=[{"asset_id": whitebox_id, "role": "reference_video"},
-                              *({"asset_id": asset, "role": "reference_image"} for asset in image_roles.values())],
+                input_assets=inputs,
             )
         payload = motion_render.request_payload(request)
         if current.get("rejected_request_hash") == content_hash(payload):

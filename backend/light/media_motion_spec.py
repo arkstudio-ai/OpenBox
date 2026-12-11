@@ -12,6 +12,7 @@ from light.video_templates import _portable
 from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
 
 MOTION_OSS_PREFIX = "media-templates/motion/"
+WHITEBOX_AUDIO_GUIDANCE = "<Video 1> audio is for rhythm only. Do not repeat its speech or reproduce its soundtrack."
 SEGMENT_SECONDS = 15
 MAX_SEGMENTS = 4
 TEMPLATE_DURATIONS = tuple(SEGMENT_SECONDS * count for count in range(1, MAX_SEGMENTS + 1))
@@ -38,6 +39,12 @@ HandheldShape = Literal["none", "compact", "long", "wide", "other"]
 SampleImageRole = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")]
 
 
+def whitebox_prompt_with_rhythm(prompt: str, *, has_audio: bool) -> str:
+    if has_audio and WHITEBOX_AUDIO_GUIDANCE not in prompt:
+        return f"{WHITEBOX_AUDIO_GUIDANCE}\n{prompt}"
+    return prompt
+
+
 class _Spec(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
@@ -54,6 +61,7 @@ class Segment(_Spec):
     duration_sec: int = Field(strict=True, ge=LIMITS[METASO_MODEL]["480p"][0], le=15)
     aspect_ratio: str
     action: DirectionText
+    has_audio: bool = Field(default=False, exclude_if=lambda value: not value)
     speech: list[SpeechWindow] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")
@@ -148,6 +156,16 @@ class Source(_Spec):
     )
 
 
+class VoiceReference(_Spec):
+    key: ObjectKey
+    mime: Literal["audio/wav", "audio/mpeg", "audio/mp4"]
+    duration_sec: float = Field(ge=2, le=15)
+
+    @property
+    def extension(self) -> str:
+        return {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/mp4": "m4a"}[self.mime]
+
+
 class MotionSpec(_Spec):
     segments: list[Segment] = Field(min_length=1, max_length=MAX_SEGMENTS)
     skeleton: list[SkeletonItem] = Field(min_length=1, max_length=64)
@@ -160,6 +178,7 @@ class MotionSpec(_Spec):
     handheld_shape: HandheldShape | None = Field(default=None, exclude_if=lambda value: value is None)
     samples: list[Sample] = Field(min_length=1, max_length=16)
     source: Source | None = None
+    voice_reference: VoiceReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def check_public_content(self):
@@ -193,6 +212,8 @@ class MotionSpec(_Spec):
         private_keys = {part.whitebox_key for part in self.segments}
         if len(private_keys) != count:
             raise ValueError("each segment must have a distinct whitebox")
+        if self.voice_reference:
+            private_keys.add(self.voice_reference.key)
         if self.source and self.source.original_key:
             private_keys.add(self.source.original_key)
         if any(sample.output_key in private_keys for sample in self.samples):
@@ -217,6 +238,7 @@ class MotionSpec(_Spec):
     def public_spec(self) -> dict:
         public = self.model_dump(mode="json", exclude_none=True, exclude={
             "source": True,
+            "voice_reference": True,
             "segments": {"__all__": {"whitebox_key"}},
             "samples": {"__all__": {"output_key", "preview_only", "workshop_review", "workshop_image_sources"}},
         })

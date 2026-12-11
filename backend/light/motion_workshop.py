@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
+from itertools import zip_longest
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
@@ -27,7 +29,8 @@ from light.media_motion_spec import (LEGACY_IMAGE_KEYS, MAX_SEGMENTS, SEGMENT_SE
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
-from video.minimax_h3 import _words, dialogue
+from tool.video_providers import VideoRequestError
+from video.minimax_h3 import _words, dialogue, tag_workshop_dialogue
 
 ENTRY = "motion_workshop"
 AssetId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -42,8 +45,9 @@ IMAGE_WAIT_SECONDS = 10 * 60
 IMAGE_POLL_LEASE_SECONDS = 60
 IMAGE_POLL_TIMEOUT_SECONDS = 45
 TERMINAL = {"completed", "failed", "cancelled"}
-SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "segment_starts"}
+SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "segment_starts", "retain_source_audio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
+_DIALOGUE_MARKER = re.compile(r"</?d(?:\s|>)", re.I)
 WHITEBOX_PROMPT = (
     "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
     "保留道具形状和街道结构。把人物全部换成无五官、无服装细节的纯白关节人偶，"
@@ -93,6 +97,34 @@ class Spoken(WorkshopFields):
     text: str = Field(min_length=1, max_length=500)
 
 
+def sample_dialogue_prompt(prompt: str, script: list[str]) -> str:
+    """Validate authored tags or prepare the provider prompt from the script fields."""
+    try:
+        tagged = dialogue(prompt)
+        if len(_DIALOGUE_MARKER.findall(prompt)) != 2 * len(tagged):
+            raise VideoRequestError("Malformed H3 dialogue tag")
+    except VideoRequestError:
+        raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_FORMAT",
+                         "提示词里的对白标签格式有误。可以删除标签，由系统按逐句台词补写。", 422) from None
+
+    if not tagged and script:
+        try:
+            return tag_workshop_dialogue(prompt, script)
+        except VideoRequestError:
+            raise LightError("MOTION_WORKSHOP_DIALOGUE_LINE_FORMAT",
+                             "请在逐句台词中填写原句和实际语言的文字，不要写标签或尖括号。", 422) from None
+
+    for number, (prompt_line, script_line) in enumerate(zip_longest(tagged, script), 1):
+        if prompt_line is None or script_line is None or _words(prompt_line) != _words(script_line):
+            raise LightError(
+                "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH",
+                f"第 {number} 句台词不一致。提示词中写的是「{prompt_line or '没有这句'}」，"
+                f"台词框中写的是「{script_line or '没有这句'}」。",
+                422, line_number=number, prompt_line=prompt_line, script_line=script_line,
+            )
+    return prompt
+
+
 ImageMode = Literal["upload", "generate", "model"]
 
 
@@ -113,9 +145,8 @@ class SamplePart(WorkshopFields):
             raise ValueError("填写逐句台词或声明无对白。")
         return self
 
-    def check_prompt_dialogue(self):
-        if dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
-            raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH", "提示词的对白标签须与逐句台词相同。", 422)
+    def check_prompt_dialogue(self) -> str:
+        return sample_dialogue_prompt(self.prompt, [line.text for line in self.spoken_lines])
 
 
 class SamplePlan(WorkshopFields):
@@ -151,12 +182,11 @@ class SamplePlan(WorkshopFields):
             raise ValueError("填写样片提示词和对应表，再填写逐句台词或声明无对白。")
         return self
 
-    def check_prompt_dialogue(self):
+    def check_prompt_dialogue(self) -> str:
         if self.segments:
-            for part in self.segments:
-                part.check_prompt_dialogue()
-        elif dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
-            raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH", "提示词的对白标签须与逐句台词相同。", 422)
+            prepared = [part.check_prompt_dialogue() for part in self.segments]
+            return prepared[0]
+        return sample_dialogue_prompt(self.prompt, [line.text for line in self.spoken_lines])
 
     def expected_dialogue(self) -> str:
         lines = (line for part in self.segments for line in part.spoken_lines) if self.segments else self.spoken_lines
@@ -164,6 +194,17 @@ class SamplePlan(WorkshopFields):
 
     def is_silent(self) -> bool:
         return all(part.no_speech for part in self.segments) if self.segments else self.no_speech
+
+
+class VoiceUpload(WorkshopFields):
+    kind: Literal["upload"]
+    asset_id: AssetId
+
+
+class VoiceWindow(WorkshopFields):
+    kind: Literal["source"]
+    start_sec: float = Field(ge=0, le=3600)
+    duration_sec: float = Field(ge=2, le=15)
 
 
 class EditDraft(WorkshopFields):
@@ -175,7 +216,9 @@ class EditDraft(WorkshopFields):
     duration_sec: int | None = Field(default=None, strict=True, ge=4, le=TEMPLATE_DURATIONS[-1])
     segment_starts: list[Annotated[float, Field(ge=0, le=3600)]] | None = Field(default=None, max_length=MAX_SEGMENTS)
     aspect_ratio: Ratio | None = None
+    retain_source_audio: bool | None = None
     rules: Rules | None = None
+    voice_reference: Annotated[VoiceUpload | VoiceWindow, Field(discriminator="kind")] | None = None
     sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
     scene: Token | None = None
     #: Every type the template is filed under; ``scene`` is the first for older clients.
@@ -236,7 +279,7 @@ async def _permit(db, workspace_id: str) -> None:
 async def _owned(db, user_id: str, workspace_id: str, draft_id: str, *, lock=False) -> MotionWorkshop:
     await _permit(db, workspace_id)
     stmt = select(MotionWorkshop).where(MotionWorkshop.id == draft_id, MotionWorkshop.owner_id == user_id,
-                                       MotionWorkshop.workspace_id == workspace_id)
+                                       MotionWorkshop.workspace_id == workspace_id, MotionWorkshop.deleted_at.is_(None))
     row = await db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None:
         raise _error("找不到这个工坊草稿。", 404)
@@ -269,6 +312,7 @@ async def _show(db, row) -> dict:
     silent_samples = {plan["id"] for plan in data.get("sample_plans", [])
                       if plan.get("no_speech") or (plan.get("segments") and all(part.get("no_speech") for part in plan["segments"]))}
     source_id = data.get("source_asset_id")
+    voice_id = (data.get("voice_reference") or {}).get("asset_id")
     status = await _edition_status(db, row)
     rejection_reason = None
     if row.edition_id and (status == "rejected" or data.get("reopened")):
@@ -280,6 +324,8 @@ async def _show(db, row) -> dict:
     ids = {record["asset_id"] for record in [*boxes, *samples.values()] if record and record.get("asset_id")}
     if source_id:
         ids.add(source_id)
+    if voice_id:
+        ids.add(voice_id)
     signed = {}
     if ids:
         try:
@@ -318,6 +364,8 @@ async def _show(db, row) -> dict:
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
         "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
+        "voice_reference_media_url": signed.get(voice_id),
+        "retain_source_audio": data.get("retain_source_audio", False),
         "whitebox": preview(whitebox) if whitebox else None,
         **({"segment_starts": segment_starts(data), "whiteboxes": [preview(box) if box else None for box in boxes]}
            if len(boxes) > 1 else {}),
@@ -332,6 +380,7 @@ async def list_drafts(user_id: str, workspace_id: str) -> list[dict]:
         await _permit(db, workspace_id)
         rows = await db.scalars(select(MotionWorkshop).where(
             MotionWorkshop.owner_id == user_id, MotionWorkshop.workspace_id == workspace_id,
+            MotionWorkshop.deleted_at.is_(None),
         ).order_by(MotionWorkshop.updated_at.desc()).limit(50))
         return [{"id": row.id, "title": row.title, "revision": row.revision, "session_id": row.session_id,
                  "status": await _edition_status(db, row), "updated_at": _iso(row.updated_at)} for row in rows]
@@ -360,6 +409,30 @@ async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
 async def get(user_id, workspace_id, draft_id) -> dict:
     async with get_db_session() as db:
         return await _show(db, await _owned(db, user_id, workspace_id, draft_id))
+
+
+async def soft_delete_locked(db, row: MotionWorkshop, *, edition_id: str | None = None) -> None:
+    from light.media_templates import soft_delete_family
+
+    if row.deleted_at:
+        return
+    if row.data.get("active"):
+        raise LightError("MOTION_WORKSHOP_DELETE_ACTIVE", "请先完成或取消当前步骤，再删除草稿。", 409)
+    stamp = (await soft_delete_family(db, f"mf_{row.id}", edition_id or row.edition_id)
+             if row.edition_id else datetime.now(timezone.utc))
+    row.deleted_at = stamp
+
+
+async def delete(user: dict, workspace_id: str, draft_id: str) -> None:
+    from notifications.testing import check_admin
+
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft_id, with_for_update=True)
+        if row is None:
+            raise _error("找不到这个工坊草稿。", 404)
+        if (row.owner_id, row.workspace_id) != (user["user_id"], workspace_id):
+            await check_admin(db, user)
+        await soft_delete_locked(db, row)
 
 
 def _save(row, data):
@@ -458,9 +531,9 @@ def _active_duration(data) -> int:
 def _sample_spec(plan, key) -> dict:
     if plan.segments:
         all_mapping = {name: value for part in reversed(plan.segments) for name, value in part.mapping.items()}
-        return {"output_key": key, "prompt": plan.segments[0].prompt, "mapping": all_mapping, "model": METASO_MODEL,
+        return {"output_key": key, "prompt": plan.segments[0].check_prompt_dialogue(), "mapping": all_mapping, "model": METASO_MODEL,
                 "continuity": plan.continuity,
-                "segments": [{"prompt": part.prompt, "mapping": part.mapping} for part in plan.segments]}
+                "segments": [{"prompt": part.check_prompt_dialogue(), "mapping": part.mapping} for part in plan.segments]}
     return {"output_key": key, "prompt": plan.prompt, "mapping": plan.mapping, "model": METASO_MODEL}
 
 
@@ -482,12 +555,33 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
         "handheld_shape": data.get("handheld_shape"),
         "segments": [
             {"whitebox_key": key, "duration_sec": _active_duration(data), "aspect_ratio": data["aspect_ratio"],
+             "has_audio": ((_whitebox(data, number).get("facts") or {}).get("has_audio") is True),
              "action": notes.action or ACTION_FROM_WHITEBOX, "speech": [entry.model_dump() for entry in notes.speech]}
-            for key, notes in zip(whitebox_keys, rules.segments if count > 1 else [rules], strict=True)
+            for number, (key, notes) in enumerate(
+                zip(whitebox_keys, rules.segments if count > 1 else [rules], strict=True), 1,
+            )
         ],
         "samples": [_sample_spec(plan, keys["samples"][plan.id]) for plan in plans],
         **({"source": keys["source"]} if "source" in keys else {}),
+        **({"voice_reference": keys["voice_reference"]} if "voice_reference" in keys else {}),
     })
+
+
+async def _voice_change(db, row, selection: VoiceUpload | VoiceWindow, source_id: str | None) -> dict:
+    from light import motion_voice
+
+    if isinstance(selection, VoiceUpload):
+        asset = (await _assets(db, row, {selection.asset_id: "audio"}))[selection.asset_id]
+        if asset.source != "user":
+            raise LightError("MOTION_WORKSHOP_VOICE_FORMAT", "请选择自己上传的音频文件。", 422)
+        return {"kind": "upload", "asset_id": asset.id, **await motion_voice.describe(asset)}
+    if not source_id:
+        raise LightError("MOTION_WORKSHOP_VOICE_WINDOW", "请先选用带声音的原片。", 422)
+    asset_id, facts = await motion_voice.extract(
+        await _ctx(db, row), source_id, selection.start_sec, selection.duration_sec,
+    )
+    return {"kind": "source", "asset_id": asset_id, "source_asset_id": source_id,
+            "start_sec": selection.start_sec, "window_sec": selection.duration_sec, **facts}
 
 
 async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
@@ -499,13 +593,22 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         for plan in body.sample_plans or []:
             plan.check_prompt_dialogue()
         changes = body.model_dump(mode="json", exclude_unset=True, exclude={"revision", "title"})
-        for key in changes.keys() - {"source_asset_id", "rules", "scene", "handheld_shape"}:
+        for key in changes.keys() - {"source_asset_id", "rules", "scene", "handheld_shape", "voice_reference"}:
             if changes[key] is None:
                 raise _error("请为所选字段提供有效值。", 422)
         if "rules" in changes and _rules_match(row.data.get("rules"), changes["rules"]):
             changes.pop("rules")
+        if changes.get("retain_source_audio") is False and "retain_source_audio" not in row.data:
+            changes.pop("retain_source_audio")
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
+        source_id = changes.get("source_asset_id", row.data.get("source_asset_id"))
+        if body.voice_reference:
+            changes["voice_reference"] = await _voice_change(db, row, body.voice_reference, source_id)
+        elif "voice_reference" not in changes:
+            previous_voice = row.data.get("voice_reference") or {}
+            if previous_voice.get("kind") == "source" and previous_voice.get("source_asset_id") != source_id:
+                changes["voice_reference"] = None
         data = {**row.data, **changes}
         if data["duration_sec"] not in TEMPLATE_DURATIONS and data["duration_sec"] != row.data.get("duration_sec"):
             raise _error("新模板时长请选择 15、30、45 或 60 秒。", 422)
@@ -537,7 +640,8 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
                 if count == 1 and plan.segments:
                     raise _error("单段模板请仅填写一组规则和样片。", 422)
         changed = {key for key in set(data) | set(row.data) if data.get(key) != row.data.get(key)}
-        if (data.get("whitebox_fallback") or data.get("whitebox_fallbacks")) and changed & {"rules", "sample_plans"} and not changed & SOURCE_FIELDS:
+        pending_box_review = data.get("whitebox_fallback") or data.get("whitebox_fallbacks")
+        if pending_box_review and changed & {"rules", "sample_plans", "voice_reference"} and not changed & SOURCE_FIELDS:
             raise _error("请先确认或拒绝新白模，再修改规则和样片。")
         if changed & SOURCE_FIELDS:
             data.update(whitebox=None, rules=None, samples={})
@@ -546,7 +650,7 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             data.pop("whiteboxes", None)
             data.pop("sample_fallbacks", None)
             data.pop("sample_segment_attempts", None)
-        elif "rules" in changed:
+        elif changed & {"rules", "voice_reference"}:
             data["samples"] = {}
             data.pop("sample_fallbacks", None)
         elif "sample_plans" in changed:
@@ -609,7 +713,7 @@ def _result(data, operation, result):
         return
     if name == "start_whitebox":
         if record["status"] == "completed" and previous.get("approved"):
-            if not _measured_ok(record.get("facts") or {}):
+            if not _measured_ok(record):
                 data["step_error"] = "新白模未通过检查，已保留此前确认的白模和样片。"
                 return
             saved = {key: data[key] for key in ("rules", "samples", "sample_fallbacks") if key in data}
@@ -749,6 +853,11 @@ def _sample_kwargs(plan, operation, number=1):
     return options
 
 
+def _sample_voice(data):
+    voice = data.get("voice_reference")
+    return {"voice_asset_id": voice["asset_id"]} if voice else {}
+
+
 def _generated_image_ids(data):
     # Explicitly reusing a generated asset does not turn it into an upload.
     records = [entry["roles"] for entry in data.get("generated_sample_images", {}).values()]
@@ -791,7 +900,7 @@ async def _prepare_sample_images(db, row, data, operation):
     spec = specification(data, [plan])
     for number in range(1, segment_count(data) + 1):
         await media.validate_sample(ctx, *_video_sample_args(data, plan, operation, number, spec=spec),
-                                    **_sample_kwargs(plan, operation, number))
+                                    **_sample_kwargs(plan, operation, number), **_sample_voice(data))
     return operation
 
 
@@ -980,7 +1089,7 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
                 result = {"status": "cancelled"}
             elif dispatch:
                 result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation, number, spec=spec),
-                                                  **_sample_kwargs(plan, operation, number))
+                                                  **_sample_kwargs(plan, operation, number), **_sample_voice(data))
             elif _seconds_since(operation.get("reserved_at")) < GENERATION_RESERVATION_GRACE_SECONDS:
                 return part
             else:
@@ -1084,16 +1193,19 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                 await media.validate_source_segments(ctx, data["source_asset_id"], segment_starts(data), data["aspect_ratio"])
             result = await media.start_whitebox(ctx, data["source_asset_id"], data["whitebox_prompt"],
                                                 _active_duration(data), data["aspect_ratio"], key,
-                                                start_sec=segment_starts(data)[number - 1])
+                                                start_sec=segment_starts(data)[number - 1],
+                                                retain_source_audio=data.get("retain_source_audio", False))
         else:
             plan = _plan(data, sample_id)
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
-                                              no_speech=plan.no_speech, resolution=plan.resolution)
+                                              no_speech=plan.no_speech, resolution=plan.resolution, **_sample_voice(data))
         if name == "start_sample" and "image_tasks" in operation:
             result = {**result, **_sample_assets(operation)}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
-            result = {**result, "facts": await media.inspect_whitebox(ctx, result["asset_id"],
-                                                                      _active_duration(data), data["aspect_ratio"])}
+            retain_source_audio = data.get("retain_source_audio", False)
+            facts = await media.inspect_whitebox(ctx, result["asset_id"], _active_duration(data), data["aspect_ratio"],
+                                                 retain_source_audio=retain_source_audio)
+            result = {**result, "facts": facts, "retain_source_audio": retain_source_audio}
         _result(data, operation, result)
         if result["status"] in TERMINAL:
             _finish(data, operation["request_id"])
@@ -1127,10 +1239,12 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
     _save(row, data)
 
 
-def _measured_ok(facts) -> bool:
+def _measured_ok(record) -> bool:
     """Duration, ratio and tracks are measured from the file and cannot be waived."""
+    facts = record.get("facts") or {}
     return bool(facts.get("duration_matches") and facts.get("ratio_matches")
-                and facts.get("has_audio") is False and facts.get("has_subtitles") is False)
+                and facts.get("has_audio") is record.get("retain_source_audio", False)
+                and facts.get("has_subtitles") is False)
 
 
 def _text_override(record) -> bool:
@@ -1141,7 +1255,7 @@ def _text_override(record) -> bool:
 def _physical_ok(record) -> bool:
     """The frame text check is a model's reading, so an author may waive it with a recorded reason."""
     facts = record.get("facts") or {}
-    return _measured_ok(facts) and (facts.get("has_text") is not True or _text_override(record))
+    return _measured_ok(record) and (facts.get("has_text") is not True or _text_override(record))
 
 
 def _prepare(row, data, body):
@@ -1243,8 +1357,8 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
                 raise _error("请先等待白模并确认人工检查结果。")
             facts = record.get("facts") or {}
             record = {key: value for key, value in record.items() if key != "text_override"}
-            if body.approved and not _measured_ok(facts):
-                raise _error("白模未通过时长、画幅或静音检查，请重做。")
+            if body.approved and not _measured_ok(record):
+                raise _error("白模的时长、画幅、音轨或字幕轨与设置不符，请重做。")
             if body.approved and facts.get("has_text") is True:
                 if not (body.override_reason or "").strip():
                     raise LightError("MOTION_WORKSHOP_TEXT_OVERRIDE_REQUIRED", "请填写画面文字人工放行理由。", 409)

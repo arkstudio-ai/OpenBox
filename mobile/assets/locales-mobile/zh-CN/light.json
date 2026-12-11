@@ -260,6 +260,9 @@
     "yesterday": "昨天 {{time}}"
   },
   "production": {
+    "motionVoiceUpload": "上传音色参考",
+    "motionVoiceHint": "可用一段自己的录音替换主角音色。支持 2–15 秒的 WAV、MP3、M4A。",
+    "motionVoiceSize": "音色参考最大为 15 MiB。",
     "confirmTemplateTrial": "确认试做成品",
     "renderOptions": {
       "title": "制作设置",

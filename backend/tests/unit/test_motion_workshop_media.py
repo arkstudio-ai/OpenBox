@@ -1,6 +1,7 @@
 """Workshop media uses private owned assets and ordinary durable video jobs."""
 from datetime import datetime, timezone
 from pathlib import Path
+from shutil import which
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -14,8 +15,9 @@ from db.models.billing import CreativeTeamWorkspace
 from db.models.file_asset import FileAsset
 from db.models.video_job import VideoJob
 from light import motion_workshop_media as media
-from light.media_motion_spec import MotionSpec
+from light.media_motion_spec import MotionSpec, WHITEBOX_AUDIO_GUIDANCE
 from light.mode import LightError
+from light.motion_workshop_media import _probe as probe_video, _run as run_media
 from session.session import create_session
 from tests.unit.test_v1_routes import seed_scope
 from tool import video_production as video, video_providers
@@ -136,6 +138,51 @@ async def test_whitebox_trims_and_mutes_before_issuing_one_wan_task(workshop, mo
     assert await video._daily_submit_count(workshop.ctx) == 0
 
 
+@pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="The audio round trip requires FFmpeg and FFprobe")
+async def test_whitebox_choice_changes_real_source_tracks_and_wan_request(workshop, monkeypatch, tmp_path):
+    # Restore the real encoder and probe hidden by the workshop's ordinary test stubs.
+    monkeypatch.setattr(media, "_run", run_media)
+    monkeypatch.setattr(media, "_probe", probe_video)
+    source = tmp_path / "source.mp4"
+    await run_media(
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=320x180:rate=24:duration=7",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=7",
+        "-c:v", "libx264", "-c:a", "aac", str(source), timeout=30,
+    )
+    monkeypatch.setattr(media, "_url", lambda _asset: str(source))
+
+    for retain in (False, True):
+        request = f"whitebox-real-{retain}"
+        submitted = await media.start_whitebox(workshop.ctx, workshop.ids["source"], "走三步。", 5, "16:9",
+                                               request, start_sec=1, retain_source_audio=retain)
+        assert submitted["status"] == "queued"
+        assert (await media.start_whitebox(workshop.ctx, workshop.ids["source"], "走三步。", 5, "16:9",
+                                           request, start_sec=1, retain_source_audio=retain))["job_id"] == submitted["job_id"]
+        key, clip, _ = workshop.oss.uploads[-1]
+        clipped = tmp_path / Path(key).name
+        clipped.write_bytes(clip)
+        measured = await probe_video(str(clipped))
+        assert measured["has_audio"] is retain
+        assert measured["duration_sec"] == pytest.approx(5, abs=0.15)
+        assert measured["aspect_ratio"] == "16:9" and not measured["has_subtitles"]
+        body = workshop.sent.await_args.args[2]
+        assert body["parameters"]["audio"] is retain
+        assert body["input"]["media"] == [{"type": "reference_video", "url": f"https://objects.invalid/{key}"}]
+
+    assert workshop.sent.await_count == len(workshop.oss.uploads) == 2
+    assert workshop.oss.uploads[0][0] != workshop.oss.uploads[1][0]
+
+
+async def test_retaining_audio_requires_an_audio_track_before_submit(workshop, monkeypatch):
+    monkeypatch.setattr(media, "_probe", AsyncMock(return_value=facts(seconds=22)))
+    with pytest.raises(LightError) as refused:
+        await media.start_whitebox(workshop.ctx, workshop.ids["source"], "走三步。", 5, "16:9",
+                                   "source-has-no-audio", retain_source_audio=True)
+    assert refused.value.code == "MOTION_WORKSHOP_SOURCE_AUDIO_REQUIRED"
+    workshop.encoder.assert_not_awaited()
+    workshop.sent.assert_not_awaited()
+
+
 async def test_workshop_rejects_other_session_and_foreign_asset_and_public_tool(workshop):
     with pytest.raises(LightError, match="所属创意团队"):
         await media.start_whitebox(workshop.other_ctx, workshop.ids["source"], "固定动作", 15, "16:9", "foreign-session")
@@ -153,10 +200,10 @@ async def test_workshop_rejects_other_session_and_foreign_asset_and_public_tool(
     workshop.encoder.assert_not_awaited()
 
 
-def _spec():
+def _spec(*, has_audio=False):
     return MotionSpec.model_validate({
         "segments": [{"whitebox_key": "media-templates/motion/test/whitebox.mp4", "duration_sec": 15,
-                      "aspect_ratio": "16:9", "action": "奔跑并展示商品"}],
+                      "aspect_ratio": "16:9", "action": "奔跑并展示商品", "has_audio": has_audio}],
         "skeleton": [{"key": "ending", "fact": "停下并展示手上的物品"}],
         "core": "引出一件出人意料的宝贝", "needs": {"hero_image": "required", "product_image": "required"},
         "samples": [{"model": METASO_MODEL, "output_key": "media-templates/motion/test/sample.mp4", "prompt": "演示",
@@ -164,11 +211,18 @@ def _spec():
     })
 
 
-async def test_workshop_sample_validates_without_images_and_dispatches_ready_references(workshop):
+@pytest.mark.parametrize("has_audio", [False, True])
+@pytest.mark.parametrize("native_tags", [False, True])
+async def test_workshop_sample_validates_without_images_and_dispatches_ready_references(workshop, native_tags, has_audio):
     whitebox = await _complete((await _start(workshop))["job_id"])
-    spec = _spec()
-    prompt = "(S1) says <d>[Chinese] 等一下</d>"
-    lines = [media.MotionSpokenLine(speaker="hero", text="等一下")]
+    spec = _spec(has_audio=has_audio)
+    if native_tags:
+        prompt = "(S1) says <d>[English] HELLO, WORLD!</d> then <d>[Vietnamese] Xin chào bạn.</d>"
+        expected_lines = ["<d>[English] HELLO, WORLD!</d>", "<d>[Vietnamese] Xin chào bạn.</d>"]
+    else:
+        prompt = 'The main figure raises a parcel.\nSpoken line: old line.\noverall_soundscape: market sounds.'
+        expected_lines = ["<d>[English] hello world</d>", "<d>[Vietnamese] Xin chào bạn.</d>"]
+    lines = [media.MotionSpokenLine(speaker="hero", text=line) for line in ("hello world", "Xin chào bạn.")]
     pending = {"hero_image": {"source": "generated"}, "product_image": {"source": "generated"}}
     with pytest.raises(LightError, match="对应表"):
         await media.validate_sample(workshop.ctx, whitebox, spec, prompt, {}, lines, pending, "sample-1",
@@ -176,6 +230,7 @@ async def test_workshop_sample_validates_without_images_and_dispatches_ready_ref
     ready_prompt = await media.validate_sample(workshop.ctx, whitebox, spec, prompt, {"ending": "展示包裹"},
                                                lines, pending, "sample-1", no_speech=False, resolution="768p")
     assert "<Picture 1>" in ready_prompt and "<Picture 2>" in ready_prompt
+    assert (WHITEBOX_AUDIO_GUIDANCE in ready_prompt) is has_audio
     workshop.sent.assert_awaited_once()
     ready = {"hero_image": {"source": "generated", "asset_id": workshop.ids["hero"]},
              "product_image": {"source": "uploaded", "asset_id": workshop.ids["product"]}}
@@ -185,6 +240,14 @@ async def test_workshop_sample_validates_without_images_and_dispatches_ready_ref
     assert "<Picture 1>" in sample["prompt"] and "<Picture 2>" not in sample["prompt"]
     route, _, body = workshop.sent.await_args.args
     assert route.model == METASO_MODEL
+    provider_prompt = body["content"][0]["text"]
+    assert (WHITEBOX_AUDIO_GUIDANCE in provider_prompt) is has_audio
+    assert provider_prompt.count("<d>") == 2
+    assert provider_prompt.index(expected_lines[0]) < provider_prompt.index(expected_lines[1])
+    if not native_tags:
+        assert provider_prompt.index(expected_lines[1]) < provider_prompt.index("overall_soundscape:")
+        assert "The main figure raises a parcel." in provider_prompt
+        assert "old line" not in provider_prompt
     assert [item["role"] for item in body["content"][1:]] == ["reference_video", "reference_image", "reference_image"]
     output = await _complete(sample["job_id"])
     resumed = await media.existing(workshop.ctx, "sample-1")
@@ -261,6 +324,22 @@ async def test_whitebox_report_has_real_physical_facts_and_text_evidence(worksho
         assert checked["has_text"] == (report or {}).get("has_text"), case
 
 
+@pytest.mark.parametrize("has_audio", [False, True])
+async def test_whitebox_review_requires_the_requested_track(workshop, monkeypatch, has_audio):
+    whitebox = await _complete((await _start(workshop))["job_id"])
+    monkeypatch.setattr(media, "_probe", AsyncMock(return_value=facts(audio=has_audio)))
+    vision = AsyncMock(return_value=ToolResult(metadata={"status": "completed", "screen_text": {"has_text": False}}))
+    monkeypatch.setattr(media, "_analyze", vision)
+    checked = await media.inspect_whitebox(workshop.ctx, whitebox, 15, "16:9", retain_source_audio=True)
+    assert checked["passed"] is has_audio
+    assert checked["has_audio"] is has_audio
+    if has_audio:
+        vision.assert_awaited_once_with(workshop.ctx, whitebox, text_only=True)
+    else:
+        assert "白模缺少音轨" in checked["findings"]
+        vision.assert_not_awaited()
+
+
 async def test_original_transcription_and_visual_rule_draft_use_timed_evidence_once(workshop, monkeypatch):
     whitebox = await _complete((await _start(workshop))["job_id"])
     transcript = {"text": "跑快点。停一下。", "duration_ms": 22_000,
@@ -335,3 +414,57 @@ async def test_resolving_unknown_video_checks_original_receipt_under_lock(worksh
             assert current.result_data["outcome_resolution"] == resolution
         await media._require_no_unresolved_take(workshop.ctx, "future-explicit-user-request")
     workshop.sent.assert_awaited_once()
+
+
+async def test_sample_sends_one_voice_reference_as_timbre(workshop, monkeypatch):
+    from light import motion_voice
+
+    whitebox = await _complete((await _start(workshop))["job_id"])
+    audio = "voice-" + uuid4().hex
+    async with get_db_session() as db:
+        db.add(FileAsset(id=audio, user_id=workshop.ctx.user_id, workspace_id=workshop.ctx.workspace_id,
+                         name="character.wav", mime="audio/wav", size=400, status="ready",
+                         oss_key="test/character.wav", created_at=datetime.now(timezone.utc), source="user"))
+    probe = AsyncMock(return_value={"duration_sec": 4, "mime": "audio/wav", "extension": "wav"})
+    monkeypatch.setattr(motion_voice, "describe", probe)
+    lines = [media.MotionSpokenLine(speaker="hero", text="等一下")]
+    await media.start_sample(workshop.ctx, whitebox, _spec(), "(S1) says <d>[Chinese] 等一下</d>",
+                             {"ending": "展示包裹"}, lines, {}, "voice", voice_asset_id=audio)
+    probe.assert_awaited_once()
+    body = workshop.sent.await_args.args[2]
+    assert "<Audio 1>" in body["content"][0]["text"]
+    assert "vocal timbre only" in body["content"][0]["text"]
+    assert "Speak only the supplied dialogue" in body["content"][0]["text"]
+    assert [item["role"] for item in body["content"][1:]] == ["reference_video", "reference_audio"]
+
+
+async def test_voice_source_window_uses_owned_source_and_reuses_the_private_clip(workshop, monkeypatch):
+    import json
+
+    from light import motion_voice
+
+    async def work(*argv, **kwargs):
+        if argv[0] == "ffprobe":
+            return json.dumps({"streams": [{"codec_type": "audio"}],
+                               "format": {"format_name": "wav", "duration": "3.5"}}).encode()
+        Path(argv[-1]).write_bytes(b"test-wav")
+        return b""
+
+    encoder = AsyncMock(side_effect=work)
+    monkeypatch.setattr(media, "_run", encoder)
+    monkeypatch.setattr(workshop.oss, "head_object_info", AsyncMock(return_value=None), raising=False)
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: workshop.oss)
+    asset_id, facts = await motion_voice.extract(workshop.ctx, workshop.ids["source"], 6.25, 3.5)
+    assert facts == {"mime": "audio/wav", "extension": "wav", "duration_sec": 3.5}
+    args = encoder.await_args_list[0].args
+    assert args[args.index("-ss") + 1] == "6.25"
+    assert args[args.index("-t") + 1] == "3.5"
+    assert args[args.index("-map") + 1] == "0:a:0"
+    assert "-vn" in args
+    assert (await motion_voice.extract(workshop.ctx, workshop.ids["source"], 6.25, 3.5))[0] == asset_id
+    assert len(workshop.oss.uploads) == 1
+    assert encoder.await_count == 2
+    with pytest.raises(LightError, match="有效区间"):
+        await motion_voice.extract(workshop.ctx, workshop.ids["source"], 20, 3.5)
+    with pytest.raises(LightError, match="素材不存在"):
+        await motion_voice.extract(workshop.ctx, workshop.ids["foreign"], 0, 3.5)

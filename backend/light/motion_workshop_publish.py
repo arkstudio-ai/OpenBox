@@ -37,15 +37,15 @@ async def submit(db, row, data) -> str:
     if not all(record and record.get("approved") and workshop._physical_ok(record) for record in whiteboxes):
         raise workshop._error("请先通过白模过检。")
     plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
-    for plan in plans:
-        plan.check_prompt_dialogue()
+    sample_prompts = {plan.id: plan.check_prompt_dialogue() for plan in plans}
     samples = data.get("samples", {})
     if not 2 <= len(plans) <= 3 or any(
         not samples.get(plan.id, {}).get("approved") or not workshop.dialogue_passed(plan, samples[plan.id])
         for plan in plans
     ):
         raise workshop._error("提交前需有 2–3 条不同立意的样片通过台词核对和人工检查。")
-    plans = [plan.model_copy(update={"prompt": samples[plan.id].get("prompt") or plan.prompt}) for plan in plans]
+    plans = [plan.model_copy(update={"prompt": samples[plan.id].get("prompt") or sample_prompts[plan.id]})
+             for plan in plans]
     draft_spec = workshop.specification(data, plans)
     await taxonomy.lock_edit(db)
     known = await taxonomy.for_write(db)
@@ -65,7 +65,11 @@ async def submit(db, row, data) -> str:
     asset_ids = [src_id, *whitebox_ids, *sample_ids.values()]
     if not src_id or len(set(asset_ids)) != len(asset_ids):
         raise workshop._error("原片、白模和各条样片必须是不同的素材。")
-    owned = await workshop._assets(db, row, {key: "video" for key in asset_ids}, lock=True)
+    voice = data.get("voice_reference")
+    requested = {key: "video" for key in asset_ids}
+    if voice:
+        requested[voice["asset_id"]] = "audio"
+    owned = await workshop._assets(db, row, requested, lock=True)
     family_id = f"mf_{row.id}"
     family = await db.get(MediaTemplate, family_id, with_for_update=True)
     if family is None:
@@ -89,6 +93,12 @@ async def submit(db, row, data) -> str:
         source["segment_starts"] = workshop.segment_starts(data)
     keys = {"whiteboxes": [f"{prefix}/whitebox/{asset_id}.mp4" for asset_id in whitebox_ids], "source": source,
             "samples": {plan_id: f"{prefix}/samples/{asset_id}.mp4" for plan_id, asset_id in sample_ids.items()}}
+    if voice:
+        keys["voice_reference"] = {
+            "key": f"{prefix}/voice/{voice['asset_id']}.{voice['extension']}",
+            "mime": voice["mime"],
+            "duration_sec": voice["duration_sec"],
+        }
     # Validate the final public/private projection before writing any OSS bytes.
     spec = workshop.specification(data, plans, keys=keys)
     for plan, sample in zip(plans, spec.samples, strict=True):
@@ -105,6 +115,9 @@ async def submit(db, row, data) -> str:
         await _copy(oss, owned[asset_id], key)
     for plan_id, asset_id in sample_ids.items():
         await _copy(oss, owned[asset_id], keys["samples"][plan_id])
+
+    if voice:
+        await _copy(oss, owned[voice["asset_id"]], keys["voice_reference"]["key"])
 
     first = plans[0]
     stamp = datetime.now(timezone.utc)

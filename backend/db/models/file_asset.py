@@ -15,6 +15,7 @@ from db.base import Base
 
 
 MOTION_REFERENCE_ID_PREFIX = "asset_motion_"
+MOTION_VOICE_REFERENCE_ID_PREFIX = MOTION_REFERENCE_ID_PREFIX + "voice_"
 
 
 class FileAsset(Base):

@@ -13,7 +13,7 @@ from db.models.media_template import MediaTemplateEdition
 from db.models.part import Part
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light import motion_adaptation, motion_assembly, motion_batch, motion_render
+from light import motion_assembly, motion_batch, motion_render, motion_voice
 from light.media_motion_spec import MotionSpec
 from question.question import QuestionSuspended
 from session.session import create_assistant_message, create_user_message
@@ -21,7 +21,7 @@ from tests.unit.test_motion_render import motion  # noqa: F401
 from tool import motion_adapt, video_production as video
 
 
-async def _extend(motion):
+async def _extend(motion, *, voice=False):
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
         raw = edition.motion_spec
@@ -32,8 +32,12 @@ async def _extend(motion):
         sample = {**raw["samples"][0], "continuity": "Same person, apron and street.",
                   "segments": [{"prompt": prompt, "mapping": mapping},
                                {"prompt": prompt, "mapping": {"speech": mapping["speech"]}}]}
+        if voice:
+            voice_key = "media-templates/motion/test/voice.wav"
+            raw = {**raw, "voice_reference": {"key": voice_key, "mime": "audio/wav", "duration_sec": 5}}
+            motion.objects.objects[voice_key] = {"size": 500}
         spec = MotionSpec.model_validate({
-            **raw, "segments": [raw["segments"][0], {**raw["segments"][0], "whitebox_key": second_key}],
+            **raw, "segments": [raw["segments"][0], {**raw["segments"][0], "whitebox_key": second_key, "has_audio": True}],
             "skeleton": [raw["skeleton"][0], {**raw["skeleton"][1], "segment": 1}], "samples": [sample],
         })
         edition.motion_spec, edition.video_spec = spec.model_dump(mode="json"), spec.video_spec()
@@ -80,7 +84,9 @@ async def _settle(job, state):
 
 
 async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, monkeypatch):
-    pin = await _extend(motion)
+    monkeypatch.setattr(motion.objects, "head_object_info", motion.objects.head, raising=False)
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: motion.objects)
+    pin = await _extend(motion, voice=True)
     draft = {
         "continuity": "Same baker wearing a green apron in the same street.",
         "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
@@ -108,8 +114,14 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert sum(Decimal(job.request_data["billing_quote"]["credits"]) for job in children) == total
     assert all(job.request_data["billing_quote"]["snapshot"]["inputs"]["video_seconds"] == 15 for job in children)
     request_prompts = [call.args[2]["content"][0]["text"] for call in motion.provider.await_args_list]
-    assert all(draft["continuity"] in prompt for prompt in request_prompts)
+    assert all(draft["continuity"] in prompt and "<Audio 1>" in prompt for prompt in request_prompts)
     assert all(motion.original not in prompt and motion.conversion not in prompt for prompt in request_prompts)
+    from light.media_motion_spec import WHITEBOX_AUDIO_GUIDANCE
+    asserts = [WHITEBOX_AUDIO_GUIDANCE in prompt for prompt in request_prompts]
+    assert asserts.count(True) == 1
+    audio_ids = [job.request_data["input_asset_ids"][-1] for job in children]
+    assert audio_ids[0] == audio_ids[1]
+    assert [key for key, _ in motion.objects.copies].count("media-templates/motion/test/voice.wav") == 1
 
     await _settle(children[0], "completed")
     assert await motion_batch.recovery_child(children[0]) is None
@@ -154,3 +166,12 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
         all_parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))
         [card] = [part.data for part in all_parts if part.data.get("asset_id")]
         assert card["asset_id"] == asset.id and card["relation"]["role"] == "final"
+
+    from video import motion_dialogue
+
+    read = AsyncMock(return_value=("", "stub-asr", "stub-asr"))
+    monkeypatch.setattr(motion_dialogue, "_read", read)
+    assert await motion_dialogue.sweep() == 1
+    assert await motion_dialogue.sweep() == 0
+    assert read.await_args.args[0].id == first.metadata["job_id"]
+    assert read.await_args.args[1].id == asset.id

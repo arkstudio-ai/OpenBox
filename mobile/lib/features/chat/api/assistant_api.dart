@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../shared/api/providers.dart';
+import '../../../shared/api/upload_ticket.dart';
 import '../../../shared/api/workspace_scope.dart';
 import '../../../shared/models/json.dart';
 import '../../../shared/models/message.dart';
@@ -100,9 +101,13 @@ class AssistantSnapshot {
 /// Every request freezes both actor and workspace, including token-refresh
 /// replay. This API never discovers, creates or restores a desktop.
 class AssistantApi {
-  AssistantApi(this.dio, this.scope);
+  /// [uploader] carries a voice message to object storage: a bare client, so
+  /// the user's API bearer never goes to the bucket.
+  AssistantApi(this.dio, this.scope, {Dio? uploader})
+    : _uploader = uploader ?? Dio();
   final Dio dio;
   final AssistantScope scope;
+  final Dio _uploader;
 
   Options get options => Options(
     headers: {'X-Workspace-Id': scope.workspaceId},
@@ -222,9 +227,10 @@ class AssistantApi {
       'size': bytes.length,
       'session_id': ?sessionId,
     });
-    final upload = Dio(); // Never send the user's API bearer to object storage.
-    try {
-      await upload.put<dynamic>(
+    final id = ticket['id'] as String;
+    // A retry opens a new ticket, so this one is given back if it is not confirmed.
+    await discardTicketOnFailure(dio, id, () async {
+      await _uploader.put<dynamic>(
         ticket['putUrl'] as String,
         data: Stream.fromIterable([bytes]),
         options: Options(
@@ -236,11 +242,8 @@ class AssistantApi {
           receiveTimeout: const Duration(seconds: 45),
         ),
       );
-    } finally {
-      upload.close();
-    }
-    final id = ticket['id'] as String;
-    await _post('/api/assets/$id/complete', {});
+      await _post('/api/assets/$id/complete', {});
+    }, options: options);
     return id;
   }
 

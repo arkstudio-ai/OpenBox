@@ -681,7 +681,7 @@ export function SamplesStage({
                     hint={t(changed ? "blockSampleRunUnsaved" : "blockSampleRunHint")}
                   >
                     <SampleReview
-                      key={sample?.job_id ?? plan.id}
+                      key={sample?.job_id ?? sample?.asset_id ?? plan.id}
                       sample={sample}
                       plan={plan}
                       run={run}

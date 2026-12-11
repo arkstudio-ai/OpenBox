@@ -389,12 +389,43 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
                       metadata={"job_id": parent.id, "asset_id": parent.output_asset_id, "delivered_as": "final"})
 
 
+async def _lock_bad_clip_charge(db, ctx, job_id):
+    from billing.media import GENERATION_KIND
+    from billing.meter import VIDEO
+    from billing.service import lock_balance
+    from db.models.billing import CreditLedger, UsageEvent
+
+    debit = await db.scalar(select(CreditLedger).join(
+        UsageEvent, UsageEvent.id == CreditLedger.reference_id,
+    ).where(
+        UsageEvent.idempotency_key == f"generate:{job_id}", UsageEvent.kind == GENERATION_KIND,
+        UsageEvent.workspace_id == ctx.workspace_id, UsageEvent.user_id == ctx.user_id,
+        UsageEvent.session_id == ctx.session_id, UsageEvent.status == "charged", UsageEvent.meter == VIDEO,
+        CreditLedger.workspace_id == ctx.workspace_id, CreditLedger.meter == VIDEO,
+        CreditLedger.idempotency_key == "usage:" + UsageEvent.id, CreditLedger.kind == "usage",
+        CreditLedger.amount < 0,
+    ))
+    if debit is None:
+        return None
+    return debit, await lock_balance(db, ctx.workspace_id)
+
+
 async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=None, asset=None, rejected_clip=None):
+    from billing.denomination import video_ratio
+    from billing.service import post_ledger
+    from db.models.billing import UsageEvent
     from light import production
+    from session.internal_parts import begin_session_write
     from tool.video_production import content_hash
 
     async with get_db_session() as db:
-        session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
+        charge = None
+        if rejected_clip:
+            # Submission uses the same balance → session → parent lock order.
+            await begin_session_write(db)
+            charge = await _lock_bad_clip_charge(db, ctx, rejected_clip)
+        session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence,
+                                         write_started=bool(rejected_clip))
         if motion.state(session.light_production).get("approved_request") != approved:
             raise LightError("MOTION_BATCH_STALE", "制作已变更，请继续当前制作。", 409)
         locked = await db.get(VideoJob, parent.id, with_for_update=True)
@@ -410,6 +441,17 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
         _set_holds(locked, {})
         if rejected_clip:
             locked.result_data = {**locked.result_data, "bad_clip_ids": [rejected_clip]}
+        charge_reversed = False
+        if charge:
+            debit, account = charge
+            event = await db.get(UsageEvent, debit.reference_id)
+            # Another caller can reverse the charge while this one waits for the balance lock.
+            if event.status == "charged":
+                ratio = video_ratio()
+                post_ledger(db, account, amount=-debit.amount * ratio / debit.credits_per_cny,
+                            kind="usage_reversal", reference_id=event.id, key=f"usage-reversal:{event.id}", ratio=ratio)
+                event.status, event.credits = "reversed", Decimal(0)
+                charge_reversed = True
         if asset:
             locked.output_asset_id = asset.id
             locked.request_data = {
@@ -423,8 +465,14 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
                                   "completion_delivery_pending": True}
         for job in jobs.values():
             current = await db.get(VideoJob, job.id, with_for_update=True)
-            if current and (current.result_data or {}).get("completion_delivery_pending"):
-                current.result_data = {**current.result_data, "completion_delivery_pending": False}
+            if current:
+                result = dict(current.result_data or {})
+                if result.get("completion_delivery_pending"):
+                    result["completion_delivery_pending"] = False
+                if charge_reversed and current.id == rejected_clip:
+                    result["credits"] = "0"
+                if result != (current.result_data or {}):
+                    current.result_data = result
         return locked
 
 

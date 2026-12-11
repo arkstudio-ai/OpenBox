@@ -436,6 +436,104 @@ async def test_unusably_short_provider_segment_is_failed_before_payment(motion, 
     assert (await _children(motion))[0].id == first.id
 
 
+@pytest.mark.parametrize("historical_debit", [False, True])
+async def test_bad_completed_clip_reverses_only_its_debit(motion, monkeypatch, historical_debit, request):
+    from api import billing as billing_api
+    from billing import denomination, pricing_admin, refunds
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.billing import CreditBalance, CreditLedger, UsageEvent
+
+    if historical_debit:
+        request.getfixturevalue("legacy_credit_denomination")
+    await _confirmed_two(motion, monkeypatch)
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
+    workspace_id = motion.ctx.workspace_id
+    initial = Decimal(100_000)
+    started_at = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        account = await lock_balance(db, workspace_id)
+        await ensure_period_allowance(db, account, started_at)
+        account.balance = initial
+    submitted = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    first, second = await _children(motion)
+    monkeypatch.setattr(video, "_copy_provider_video_to_oss", AsyncMock(return_value=500))
+    monkeypatch.setattr(motion_assembly, "probe_clip", AsyncMock())
+    for child in (first, second):
+        stored = await video._finalize_segment(child, {"video_url": "https://fixture.invalid/clip.mp4"}, motion.ctx,
+                                               SimpleNamespace(max_provider_output_bytes=10_000))
+        assert stored.status == "completed"
+
+    async with get_db_session() as db:
+        charges = {}
+        costs = {}
+        for child in (first, second):
+            event = await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"generate:{child.id}"))
+            debit = await db.scalar(select(CreditLedger).where(CreditLedger.idempotency_key == f"usage:{event.id}"))
+            assert event.status == "charged" and debit.amount == -event.credits < 0
+            charges[child.id] = -debit.amount
+            costs[child.id] = event.cost_credits
+            if historical_debit and child.id == second.id:
+                debit.created_at = started_at - timedelta(days=32)
+        account = await db.get(CreditBalance, (workspace_id, "video"))
+        assert account.balance == initial - sum(charges.values())
+        multiplier = Decimal(300) if historical_debit else Decimal(1)
+        account.balance *= multiplier
+        original_ratio = denomination.video_ratio()
+    current_ratio = original_ratio * multiplier
+    for module in (denomination, billing_api, refunds):
+        monkeypatch.setattr(module, "video_ratio", lambda: current_ratio)
+
+    assemble = AsyncMock(side_effect=motion_assembly.BadSegment(2))
+    monkeypatch.setattr(motion_assembly, "assemble", assemble)
+    parent_id = submitted.metadata["job_id"]
+    result = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=parent_id), motion.ctx)
+    assert result.metadata["segments"][0]["shot"] == 2
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        row = await db.get(Session, motion.ctx.session_id)
+        approved = row.light_production["motion_adaptation"]["approved_request"]
+    assert parent.result_data["bad_clip_ids"] == [second.id]
+    # Another waiter might reach the same decision before it reads the first caller's result.
+    jobs = {job.idempotency_key: job for job in (first, second)}
+    await motion_batch._finish(motion.ctx, parent, approved, jobs, failures=result.metadata["segments"],
+                               rejected_clip=second.id)
+
+    async with get_db_session() as db:
+        account = await db.get(CreditBalance, (workspace_id, "video"))
+        assert account.balance == (initial - charges[first.id]) * multiplier
+        events = {child.id: await db.scalar(select(UsageEvent).where(UsageEvent.idempotency_key == f"generate:{child.id}"))
+                  for child in (first, second)}
+        good, bad = events[first.id], events[second.id]
+        assert good.status == "charged" and good.credits == charges[first.id]
+        assert bad.status == "reversed" and bad.credits == 0 and bad.cost_credits == costs[second.id]
+        assert (await db.get(VideoJob, second.id)).result_data["credits"] == "0"
+        [reversal] = (await db.scalars(select(CreditLedger).where(CreditLedger.workspace_id == workspace_id,
+                                                                CreditLedger.kind == "usage_reversal"))).all()
+        assert reversal.reference_id == bad.id and reversal.amount == charges[second.id] * multiplier
+        assert reversal.credits_per_cny == current_ratio
+        assert (await db.scalar(select(CreditLedger.amount).where(
+            CreditLedger.idempotency_key == f"usage:{bad.id}",
+        ))) == -charges[second.id]
+        term = SimpleNamespace(id="current", workspace_id=workspace_id, starts_at=started_at,
+                               ends_at=started_at + timedelta(days=30), cancelled_at=None)
+        at = datetime.now(timezone.utc)
+        _, used = await refunds._video_grant_and_spend(db, term, at)
+        assert used == charges[first.id] * multiplier
+        if historical_debit:
+            previous = SimpleNamespace(id="previous", workspace_id=workspace_id, cancelled_at=None,
+                                       starts_at=started_at - timedelta(days=40), ends_at=started_at)
+            assert (await refunds._video_grant_and_spend(db, previous, at))[1] == 0
+        price_key = pricing_admin.ItemKey.for_usage(good.kind, good.model_id).key
+        totals = (await pricing_admin._usage_by_key(db, started_at))[price_key]
+        assert totals["cost_credits"] == sum((cost or Decimal(0) for cost in costs.values()))
+        assert totals["charged_events"] == 1
+    summary = await billing_api.summary({"id": workspace_id}, billing_api.UsageDateRange(None, None),
+                                        kind="video_generate", user={"user_id": motion.ctx.user_id})
+    assert Decimal(summary["total_credits"]) == Decimal(summary["charged_credits"]) == charges[first.id] * multiplier
+
+
 async def test_legacy_bad_completed_clip_allows_explicit_retry_without_redispatching_good_clip(motion, monkeypatch):
     draft, _ = await _confirmed_two(motion, monkeypatch)
     command = video.VideoGenerateArgs(action="submit_motion")

@@ -70,6 +70,7 @@
   "LIGHT_PRODUCTION_VOICE_DURATION": "你上传的录音必须为 2 到 15 秒。",
   "LIGHT_PRODUCTION_VOICE_FORMAT": "你上传的录音必须为 WAV、MP3 或 M4A，且不超过 15 MiB。",
   "LIGHT_PRODUCTION_VOICE_OWNER": "请在本次制作里选择一份自己上传的录音。",
+  "LIGHT_PRODUCTION_VOICE_UNAVAILABLE": "暂时无法读取你上传的录音，请稍后重试。",
   "MEDIA_TEMPLATE_DELETE_LISTED": "请先下架模板，再删除。",
   "MEDIA_TEMPLATE_DELETE_PENDING": "请先撤回审核，再删除模板。",
   "MEDIA_TEMPLATE_DELETE_STATE": "请从最新的草稿、已驳回或已下架版本删除模板。",

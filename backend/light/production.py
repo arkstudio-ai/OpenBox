@@ -179,7 +179,7 @@ async def _require_reference(db, entry_id: str, example_id: str):
         raise LightError("LIGHT_PRODUCTION_EXAMPLE_UNAVAILABLE", "This reference example is unavailable.", 409)
 
 
-async def _validate_fields(db, row: Session, changes: dict) -> None:
+async def _validate_fields(db, row: Session, changes: dict, *, checked_recording: dict | None = None) -> None:
     if row.light_production.get("media_template_trial") and {"template", "reference_example_id"} & changes.keys():
         raise LightError("MEDIA_TEMPLATE_STATE", "试做必须使用已选定的模板版本。", 409)
     if {"perfect_film", "video_duration"} & changes.keys() and row.light_entry != "video":
@@ -239,11 +239,21 @@ async def _validate_fields(db, row: Session, changes: dict) -> None:
                                    .where(FileAsset.id.in_(changes["asset_ids"])))).all()
         voice_assets = [asset for asset in assets if asset.mime.startswith("audio/")]
         if voice_assets and row.light_entry == "video" and motion_adaptation.after_edit(_form(row), changes):
-            from light.motion_voice import check_merchant_upload
+            from light import motion_voice
 
             if len(voice_assets) != 1 or voice_assets[0].source != "user":
                 raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
-            await check_merchant_upload(voice_assets[0])
+            recording = voice_assets[0]
+            if checked_recording:
+                current = await db.get(FileAsset, recording.id, with_for_update=True, populate_existing=True)
+                if (not current or current.is_deleted or current.status != "ready" or current.source != "user"
+                        or (current.user_id, current.workspace_id) != (row.user_id, row.workspace_id)
+                        or motion_voice.asset_signature(current) != checked_recording["asset"]):
+                    raise LightError("LIGHT_PRODUCTION_CHANGED", "The production changed. Reload its latest draft.", 409)
+                current.meta = {**(current.meta or {}), motion_voice.MERCHANT_FACTS: checked_recording}
+            elif (recording.id not in _form(row).get("asset_ids", [])
+                  and not motion_voice.has_merchant_facts(recording)):
+                raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
             assets = [asset for asset in assets if asset not in voice_assets]
         else:
             voice_assets = []
@@ -683,8 +693,37 @@ async def history(user_id: str, workspace_id: str, limit: int, offset: int, *, e
         return {"items": await _views(db, rows[:limit]), "has_more": len(rows) > limit}
 
 
+async def _preflight_recording(user_id, workspace_id, session_id, body: forms.EditForm) -> dict | None:
+    from light import motion_voice
+
+    if not body.asset_ids:
+        return None
+    async with get_db_session() as db:
+        row = await db.scalar(_owned(user_id, workspace_id).where(Session.id == session_id))
+        if not row:
+            raise _not_found()
+        _check_revision(row.light_production, body.revision)
+        if row.light_entry != "video":
+            return None
+        form = _form(row)
+        changes = body.model_dump(exclude_none=True, include={"reference_example_id", "template"})
+        reference = changes.get("reference_example_id") or ""
+        if reference.startswith(media_templates.PREFIX):
+            edition = await _require_reference(db, row.light_entry, reference)
+            changes["media_template"] = await media_templates.pin(db, edition, row.light_entry)
+        if not motion_adaptation.after_edit(form, changes):
+            return None
+        recording = await motion_voice.selected_upload(
+            db, user_id=user_id, workspace_id=workspace_id, form={"asset_ids": body.asset_ids})
+        if (not recording or recording.id in form.get("asset_ids", [])
+                or motion_voice.has_merchant_facts(recording)):
+            return None
+    return await motion_voice.check_merchant_upload(recording)
+
+
 async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.EditForm, *,
                draft_token: str | None = None) -> dict:
+    checked_recording = await _preflight_recording(user_id, workspace_id, session_id, body)
     async with get_db_session() as db:
         row = await _lock(db, session_id, user_id, workspace_id)
         previous_title = production_title(row)
@@ -787,7 +826,7 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
             changes.setdefault("reference_copy", remake_case.reference_copy(form))
             changes.setdefault("script", "")
             changes["remake_prepared_for"] = None
-        await _validate_fields(db, row, changes)
+        await _validate_fields(db, row, changes, checked_recording=checked_recording)
         row.light_production = _draft_checkpoint(row, row.light_production, draft_token)
         _apply(row, changes)
         title = production_title(row)

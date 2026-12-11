@@ -7,12 +7,13 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from sqlalchemy import or_, select
+
 from assets import watermark
-from assets.service import owned_ready_query
 from core.config import get_config
 from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
-from db.models.file_asset import FileAsset
+from db.models.file_asset import MOTION_CLIP_ID_PREFIX, FileAsset, public_motion_asset_filter
 from light.mode import LightError
 from session.agent_event_log import prepare_agent_event_write
 from tool.tool import ToolContext
@@ -200,8 +201,11 @@ async def _session(db, ctx: ToolContext):
 
 
 async def _inputs(db, ctx: ToolContext, asset_ids: list[str]) -> list[str]:
-    rows = await db.scalars(owned_ready_query(ctx.user_id, ctx.workspace_id).where(
-        FileAsset.id.in_(asset_ids), FileAsset.session_id == ctx.session_id, FileAsset.mime.startswith("video/"),
+    rows = await db.scalars(select(FileAsset).where(
+        FileAsset.id.in_(asset_ids), FileAsset.user_id == ctx.user_id, FileAsset.workspace_id == ctx.workspace_id,
+        FileAsset.session_id == ctx.session_id, FileAsset.status == "ready", FileAsset.is_deleted.is_(False),
+        FileAsset.mime.startswith("video/"),
+        or_(public_motion_asset_filter(FileAsset.id), FileAsset.id.startswith(MOTION_CLIP_ID_PREFIX, autoescape=True)),
     ))
     by_id = {row.id: row for row in rows}
     if len(by_id) != len(asset_ids):

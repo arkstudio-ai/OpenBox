@@ -1302,6 +1302,11 @@ def _prepare(row, data, body):
 
 
 async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
+    voice_archive = None
+    if body.action == "submit":
+        from light.motion_workshop_publish import prepare_voice_archive
+
+        voice_archive = await prepare_voice_archive(user_id, workspace_id, draft_id, body)
     # Reserve an operation before contacting a provider. A crash between its
     # receipt and the draft write can resume the same persisted idempotency key.
     async with get_db_session() as db:
@@ -1422,7 +1427,7 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         elif name == "submit":
             from light.motion_workshop_publish import submit
 
-            row.edition_id = await submit(db, row, data)
+            row.edition_id = await submit(db, row, data, voice_archive=voice_archive)
             data.pop("reopened", None)
             _finish(data, body.request_id)
         else:

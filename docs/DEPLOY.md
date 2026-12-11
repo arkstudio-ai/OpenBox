@@ -1949,6 +1949,66 @@ curl -s https://ai.bossipai.com.cn/api/auth/logto/config | jq
 
 ### 回滚
 
+#### 动作模板规格兼容性
+
+发布音色、分段或保留原声功能前，准备一个能读写新版动作模板规格的回退镜像。
+例如基于待发布版本撤回故障改动，保留模板读取、会话恢复和在途任务处理所需的代码。
+旧版（如 `6dc6231d`）会拒绝新增规格字段和多段规格。一条不兼容的版本就能使作者列表和审核列表
+返回 409。公开目录会跳过该版本，已选用该版本的会话恢复也会失败。单纯下架无法解决列表和会话读取。
+
+需要回退时，先暂停模板发布和相关任务的发起，使用兼容版本对账排队、已受理和受理不明的任务。
+保存数据库快照，包含 `media_template_editions` 的规格、状态和版本关系，
+以及 `sessions.light_production` 保存的模板版本和进行中的请求。
+在隔离的 PostgreSQL 副本中导出所有动作版本（包含未发布和已下架的版本），同时盘点引用这些版本的会话。
+导出文件含私有素材路径，放在权限受限的目录中。
+
+```bash
+umask 077
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'status', status, 'video_spec', video_spec, 'motion_spec', motion_spec)
+   FROM media_template_editions WHERE video_spec->>'mode' = 'motion' ORDER BY id" > motion-editions.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
+  "SELECT s.id, e.id, s.status FROM sessions s
+   JOIN media_template_editions e ON e.id = s.light_production->'media_template'->>'id'
+   WHERE e.video_spec->>'mode' = 'motion' AND NOT s.is_deleted" > motion-session-pins.tsv
+```
+
+用拟回退镜像的后端依赖和源码，在其 `backend/` 目录运行下方校验。传入导出文件的绝对路径。
+输出只有不兼容的版本编号，不包含规格或素材内容。
+
+```bash
+python - /path/to/motion-editions.jsonl <<'PY'
+import json
+import sys
+from types import SimpleNamespace
+
+from light.media_templates import _motion_spec
+from light.mode import LightError
+
+incompatible = []
+with open(sys.argv[1], encoding="utf-8") as snapshot:
+    for line in snapshot:
+        edition = SimpleNamespace(**json.loads(line))
+        try:
+            _motion_spec(edition)
+        except LightError as exc:
+            if exc.code != "MEDIA_MOTION_SPEC_INVALID":
+                raise
+            incompatible.append(edition.id)
+for edition_id in incompatible:
+    print(edition_id)
+sys.exit(bool(incompatible))
+PY
+```
+
+校验发现不兼容版本、仍有新版任务待对账，或旧镜像无法读取副本中的会话时，使用准备好的兼容回退镜像。
+如果只能回到旧镜像，先审批单独的数据处理方案，在副本上演练后再执行。
+保留原版本和引用以便恢复，逐条处置已钉住的会话，核对在途受理与账单。
+更换镜像前，在副本上复验作者列表、审核列表、公开目录、模板详情和已选模板会话的恢复。
+保留快照和恢复步骤，以便反向恢复处理过的版本与会话。
+
+#### 常规镜像回滚
+
 旧镜像会保留在机器上，回滚只需改回 tag：
 
 ```bash

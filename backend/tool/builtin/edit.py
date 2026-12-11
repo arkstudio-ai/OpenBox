@@ -481,6 +481,12 @@ def replace(content: str, old_string: str, new_string: str, replace_all: bool = 
                     # between every two characters.
                     continue
                 if replacer is not simple_replacer:
+                    if replace_all and len(search.split()) < 2:
+                        # A loosened match of one word, or of whitespace alone, has
+                        # lost what bounded it in old_string: replacing it everywhere
+                        # would also change it within longer words or runs of
+                        # whitespace (count in account, each line break).
+                        continue
                     budget.spend(CANDIDATE_UNITS + len(content) // 8)  # find and rfind scan the file.
                 idx = content.find(search)
                 if idx < 0:

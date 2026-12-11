@@ -405,7 +405,7 @@ def test_a_one_line_old_string_with_other_spacing_replaces_those_words_of_the_li
     assert files.contents["/workspace/f.py"] == expected
 
 
-# ─── Review 9: the budget reaches the strategy that matches (W1, W2) ───
+# ─── Review 9: the budget reaches the strategy that matches (W1, W2); replace_all and loosened words (W3) ───
 
 def _brace_module(functions=1500, block=500):
     """A brace-style module without blank lines, one line in seven a "}", and its ``block`` lines
@@ -462,3 +462,37 @@ def test_prefilter_comparisons_are_paid_for_before_they_are_made(strategy):
     budget = _Counting(edit.FUZZY_MATCH_BUDGET)
     assert list(strategy(content, old_string, budget)) == []
     assert 0 < budget.spent <= len(content)  # Each line once, however many blank lines are above it.
+
+
+LEDGER = "count = 0\naccount = load()\ncount += discount(account)\nprint(counter)\n"
+
+
+@pytest.mark.parametrize("content, old_string", [
+    pytest.param(LEDGER, "count  ", id="whitespace_normalized"),  # Finds the word within longer ones.
+    pytest.param(LEDGER, "\ncount\n", id="trimmed_boundary"),  # So does trimmed_boundary.
+    pytest.param("count\naccount = 1\n", "  count", id="line_trimmed"),  # Yields the line, a single word.
+    # line_trimmed matches two blank lines and yields "\n": every line break of the file went.
+    pytest.param("def f():\n    a = 1\n\n\n    return a\n", " \n", id="no-words"),
+])
+def test_replace_all_never_uses_a_loosened_match_of_one_word_or_none(content, old_string):
+    """W3: replace_all replaced the loosened word everywhere, within account, discount and counter;
+    and the loosened line break everywhere."""
+    files = Files({"/workspace/ledger.py": content})
+    result = call(edit_tool, files, {"file_path": "ledger.py", "old_string": old_string, "new_string": "total",
+                                     "replace_all": True})
+    assert result.metadata.get("error") and "Could not find" in result.output
+    assert files.contents["/workspace/ledger.py"] == content
+
+
+@pytest.mark.parametrize("content, old_string, expected", [
+    # Exact text is replaced wherever it occurs, as asked.
+    pytest.param(LEDGER, "count", LEDGER.replace("count", "total"), id="exact"),
+    # A loosened match of several words is still used.
+    pytest.param("x = 1\nprint(x = 1)\n", "x  =  1", "total\nprint(total)\n", id="loosened-words"),
+])
+def test_replace_all_still_uses_exact_text_and_loosened_matches_of_several_words(content, old_string, expected):
+    files = Files({"/workspace/ledger.py": content})
+    result = call(edit_tool, files, {"file_path": "ledger.py", "old_string": old_string, "new_string": "total",
+                                     "replace_all": True})
+    assert not result.metadata.get("error"), result.output
+    assert files.contents["/workspace/ledger.py"] == expected

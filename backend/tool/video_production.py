@@ -1566,7 +1566,7 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
     return head["size"] or total
 
 
-async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
+async def _stop_transfer_in_tx(db, job, now: datetime, *, reason: str = "retry_limit") -> None:
     """End an exhausted transfer while its job row is locked."""
     from db.models.file_asset import FileAsset
     from trajectory.jobs import record_job_in_tx
@@ -1574,10 +1574,12 @@ async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
     result_data = dict(job.result_data or {})
     job.status, job.error, job.completed_at, job.updated_at = "failed", transfer.LIMIT_MESSAGE, now, now
     if (job.request_data or {}).get("motion_batch"):
-        result_data["motion_failure"] = "clip_check_unavailable"
+        from light.motion_clip_review import pending_result
+
+        result_data = pending_result(result_data, now, reason=reason)
         job.error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
     job.result_data = {**result_data, "transfer": {
-        **transfer.state(result_data), "stopped": True, "reason": "retry_limit", "next_retry_at": None}}
+        **transfer.state(result_data), "stopped": True, "reason": reason, "next_retry_at": None}}
     if video_ready.managed(job):
         job.result_data = {**job.result_data, "completion_delivery_pending": True}
     asset = await db.get(FileAsset, job.output_asset_id) if job.output_asset_id else None
@@ -1586,7 +1588,7 @@ async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
     await record_job_in_tx(db, job)
 
 
-async def _stop_exhausted_transfer(job):
+async def _stop_exhausted_transfer(job, *, review_error: str | None = None):
     """The budget also ends recovery when provider status lookup is unavailable."""
     from db.base import get_db_session
     from db.models.video_job import VideoJob
@@ -1596,8 +1598,14 @@ async def _stop_exhausted_transfer(job):
             VideoJob.id == job.id, VideoJob.user_id == job.user_id,
         ).with_for_update())
         now = datetime.now(timezone.utc)
-        if stored and stored.status == "transfer_failed" and transfer.exhausted(stored.result_data, now):
-            await _stop_transfer_in_tx(db, stored, now)
+        if stored and stored.status == "transfer_failed":
+            if review_error is not None:
+                from light.motion_clip_review import KEY, retry_requested
+
+                if (retry_requested(stored) and (stored.result_data or {}).get(KEY) == (job.result_data or {}).get(KEY)):
+                    await _stop_transfer_in_tx(db, stored, now, reason=review_error)
+            elif transfer.exhausted(stored.result_data, now):
+                await _stop_transfer_in_tx(db, stored, now)
         return stored
 
 
@@ -1693,14 +1701,11 @@ async def _finalize_segment(
         if watermark:
             size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
     except motion_assembly.BadSegment as exc:
+        from light import motion_batch
+
         if persist_guard is not None:
             await persist_guard()
-        await _update_job(job.id, expected_statuses={"finalizing"}, status="failed", error=str(exc),
-                          result_data={**result_data, "motion_failure": "bad_segment", "failure_code": exc.code,
-                                       "completion_delivery_pending": True},
-                          completed_at=datetime.now(timezone.utc))
-        await _mark_asset(job.output_asset_id, status="failed")
-        return await _owned_job(job.id, ctx, "segment")
+        return await motion_batch.reject_bad_clip(stored, asset, reason=str(exc), code=exc.code, result=result_data)
     except Exception as exc:
         if persist_guard is not None:
             await persist_guard()
@@ -1709,6 +1714,9 @@ async def _finalize_segment(
         stopped = recovery["stopped"]
         error = transfer.LIMIT_MESSAGE if recovery["reason"] == "retry_limit" else _public_error(exc)
         if motion_clip and stopped:
+            from light.motion_clip_review import pending_result
+
+            result_data = pending_result(result_data, failed_at, reason=recovery["reason"])
             error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
         await _update_job(
             job.id,
@@ -1996,7 +2004,7 @@ async def _job_asset(job):
         ).scalar_one_or_none()
 
 
-async def _input_content_digests(inputs: list[Any], oss) -> list[dict[str, Any]] | None:
+async def _input_content_digests(inputs: list[Any], oss, *, provider_keys=None) -> list[dict[str, Any]] | None:
     """Content identity ("etag:size") per input, or None to skip dedupe.
 
     Any input without an ETag disables dedupe for the whole request: a miss
@@ -2006,7 +2014,7 @@ async def _input_content_digests(inputs: list[Any], oss) -> list[dict[str, Any]]
     digests: list[dict[str, Any]] = []
     for row in inputs:
         try:
-            head = await oss.head(row.oss_key)
+            head = await oss.head((provider_keys or {}).get(row.id, row.oss_key))
         except Exception:
             return None
         etag = (head or {}).get("etag") or ""
@@ -2730,8 +2738,9 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
     from db.models.file_asset import MOTION_REFERENCE_ID_PREFIX
     from tool import video_providers
 
+    provider_keys = {}
     if pinned_motion := approved.get("motion_pin"):
-        await motion_render.validate_inputs(ctx, approved["motion_args"], pinned_motion, inputs, roles)
+        provider_keys = await motion_render.validate_inputs(ctx, approved["motion_args"], pinned_motion, inputs, roles)
     elif any(row.id.startswith(MOTION_REFERENCE_ID_PREFIX) for row in inputs):
         raise motion_render.ApprovalRequired("动作模板白模只能用于其已确认的模板镜头。")
     workflow = None if pinned_motion else getattr(ctx, "production_template_workflow", None)
@@ -2777,7 +2786,8 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
     if getattr(target, "channel", "ark") == "runninghub" and inputs:
         from tool.video_runninghub import prepare_frame_assets
 
-        return await prepare_frame_assets(inputs, roles, user_id=ctx.user_id, save_copies=save_copies)
+        frames = await prepare_frame_assets(inputs, roles, user_id=ctx.user_id, save_copies=save_copies)
+        return {**frames, **provider_keys}
     if getattr(target, "channel", "ark") == "jusuanhub":
         from tool.video_jusuanhub import validate_sizes
 
@@ -2793,7 +2803,7 @@ async def _prepare_provider_inputs(target, approved, inputs, roles, ctx, *, save
             validate_poster_motion_region(approved["poster_motion_region"], approved.get("h3_profile"),
                                          extended_inputs(target),
                                          {role: row.oss_key for role, row in zip(roles, inputs, strict=True)})
-    return {}
+    return provider_keys
 
 
 async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
@@ -3570,7 +3580,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
             )
             if channel == "comfyui":
                 for ref, row in zip(refs, inputs, strict=True):
-                    ref.update(object_key=row.oss_key, mime=row.mime)
+                    ref.update(object_key=provider_image_keys.get(row.id, row.oss_key), mime=row.mime)
             provider_content = _ark_reference_content(refs) if channel == "ark" else []
             h3_options = {key: approved[key] for key in ("h3_profile", "poster_motion_region")
                           if approved.get(key) is not None}
@@ -3643,7 +3653,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
             )
             prompt_hash = None
             if not grouped_motion and getattr(settings, "dedupe", False):
-                input_digests = await _input_content_digests(inputs, get_oss())
+                input_digests = await _input_content_digests(
+                    inputs, get_oss(), **({"provider_keys": provider_image_keys} if pinned_motion else {}),
+                )
                 if input_digests is not None:
                     prompt_hash = video_providers.compute_prompt_hash(
                         prompt=prompt,
@@ -3829,7 +3841,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
                 asset_urls = {}
                 for ref, row in zip(refs, inputs):
                     url = ref["url"]
-                    if row.id in provider_image_keys:
+                    if row.id in provider_image_keys and not (pinned_motion and ref["kind"] == "audio"):
                         retained_media.update(await retain_derived_media_inputs(ctx, [url], row.id))
                     if url not in retained_media:
                         asset_urls[url] = row.id

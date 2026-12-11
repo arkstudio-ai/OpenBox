@@ -71,6 +71,7 @@
   "LIGHT_PRODUCTION_VOICE_FORMAT": "Tải lên bản ghi WAV, MP3 hoặc M4A tối đa 15 MiB.",
   "LIGHT_PRODUCTION_VOICE_OWNER": "Chọn một bản ghi bạn đã tải lên cho sản phẩm này.",
   "LIGHT_PRODUCTION_VOICE_UNAVAILABLE": "Tạm thời không đọc được bản ghi âm bạn đã tải lên. Vui lòng thử lại sau.",
+  "LIGHT_PRODUCTION_VOICE_CHANGED": "Bản ghi âm của bạn đã thay đổi. Hãy tải lại trước khi xác nhận.",
   "MEDIA_TEMPLATE_DELETE_LISTED": "Hãy gỡ mẫu khỏi thư viện trước khi xóa.",
   "MEDIA_TEMPLATE_DELETE_PENDING": "Hãy rút mẫu khỏi quy trình xét duyệt trước khi xóa.",
   "MEDIA_TEMPLATE_DELETE_STATE": "Hãy xóa mẫu từ phiên bản mới nhất đang ở trạng thái bản nháp, bị từ chối hoặc đã gỡ.",

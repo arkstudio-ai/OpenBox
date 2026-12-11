@@ -554,11 +554,54 @@ async def _lock_bad_clip_charge(db, ctx, job_id):
     return debit, await lock_balance(db, ctx.workspace_id)
 
 
-async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=None, asset=None, rejected_clip=None,
-                  soundtrack_lease=None):
+async def _reverse_bad_clip_charge(db, charge) -> bool:
     from billing.denomination import video_ratio
     from billing.service import post_ledger
     from db.models.billing import UsageEvent
+
+    if charge is None:
+        return False
+    debit, account = charge
+    event = await db.get(UsageEvent, debit.reference_id)
+    # Another caller can reverse the charge while this one waits for the balance lock.
+    if event.status != "charged":
+        return False
+    ratio = video_ratio()
+    post_ledger(db, account, amount=-debit.amount * ratio / debit.credits_per_cny,
+                kind="usage_reversal", reference_id=event.id, key=f"usage-reversal:{event.id}", ratio=ratio)
+    event.status, event.credits = "reversed", Decimal(0)
+    return True
+
+
+async def reject_bad_clip(job, asset, *, reason: str, code: str, result: dict):
+    """Settle a definitive inspection result, including a previously charged review retry."""
+    from db.models.file_asset import FileAsset
+    from session.internal_parts import begin_session_write
+    from tool.tool import ToolContext
+    from trajectory.jobs import record_job_in_tx
+
+    scope = ToolContext(session_id=job.session_id, user_id=job.user_id, workspace_id=asset.workspace_id)
+    async with get_db_session() as db:
+        await begin_session_write(db)
+        charge = await _lock_bad_clip_charge(db, scope, job.id)
+        current = await db.get(VideoJob, job.id, with_for_update=True)
+        if current is None or current.status != "finalizing":
+            return current
+        now = datetime.now(timezone.utc)
+        current.status, current.error, current.completed_at, current.updated_at = "failed", reason, now, now
+        current.result_data = {**result, "motion_failure": "bad_segment", "failure_code": code,
+                               "completion_delivery_pending": True}
+        if await _reverse_bad_clip_charge(db, charge):
+            current.result_data = {**current.result_data, "credits": "0"}
+        stored_asset = await db.get(FileAsset, current.output_asset_id)
+        if stored_asset is not None:
+            stored_asset.status = "failed"
+        await record_job_in_tx(db, current)
+        return current
+
+
+async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=None, asset=None, rejected_clip=None,
+                  soundtrack_lease=None):
     from light import production
     from session.internal_parts import begin_session_write
     from tool.video_production import content_hash
@@ -589,17 +632,7 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
         _set_holds(locked, {})
         if rejected_clip:
             locked.result_data = {**locked.result_data, "bad_clip_ids": [rejected_clip]}
-        charge_reversed = False
-        if charge:
-            debit, account = charge
-            event = await db.get(UsageEvent, debit.reference_id)
-            # Another caller can reverse the charge while this one waits for the balance lock.
-            if event.status == "charged":
-                ratio = video_ratio()
-                post_ledger(db, account, amount=-debit.amount * ratio / debit.credits_per_cny,
-                            kind="usage_reversal", reference_id=event.id, key=f"usage-reversal:{event.id}", ratio=ratio)
-                event.status, event.credits = "reversed", Decimal(0)
-                charge_reversed = True
+        charge_reversed = await _reverse_bad_clip_charge(db, charge)
         if asset:
             locked.output_asset_id = asset.id
             locked.request_data = {

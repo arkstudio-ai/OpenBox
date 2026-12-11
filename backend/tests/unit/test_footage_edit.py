@@ -558,24 +558,34 @@ def test_an_audio_bed_names_one_source():
         AudioClip.model_validate({"library_id": "https://example.com/song.mp3"})
 
 
-async def test_compose_fills_a_library_tracks_length_and_refuses_an_unknown_one():
+@pytest.fixture
+async def composition_shot():
+    from tool.tool import ToolContext
+
+    ctx = ToolContext(user_id="u", workspace_id="w", session_id="s")
+    async with get_db_session() as db:
+        db.add(FileAsset(id=f"asset_{uuid4().hex}", user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                         session_id=ctx.session_id, name="a.mp4", oss_key="assets/u/a.mp4",
+                         mime="video/mp4", source="user", status="ready", size=100,
+                         created_at=datetime.now(timezone.utc)))
+    return ctx
+
+
+async def test_compose_fills_a_library_tracks_length_and_refuses_an_unknown_one(composition_shot):
     from tool.video_compose import ComposeRefusal, _resolve_shot_assets
     from video.timeline import Timeline
-
-    class Ctx:
-        user_id = "u"
 
     class Oss:
         bucket, host = "bossip", "bossip.oss-cn-shanghai.aliyuncs.com"
 
     resolved = await _resolve_shot_assets(Timeline.model_validate({
         "shots": [{"asset": BASE + "a.mp4", "duration_sec": 5}], "audio": [{"library_id": BED}],
-    }), Ctx(), Oss())
+    }), composition_shot, Oss())
     assert resolved.audio[0].source_sec == 40.0 and resolved.audio[0].library_id == BED
     with pytest.raises(ComposeRefusal, match="not in the music library"):
         await _resolve_shot_assets(Timeline.model_validate({
             "shots": [{"asset": BASE + "a.mp4", "duration_sec": 5}], "audio": [{"library_id": "icepublic-0000"}],
-        }), Ctx(), Oss())
+        }), composition_shot, Oss())
 
 
 def test_the_footage_skill_puts_music_on_the_card_and_lets_it_go():
@@ -630,15 +640,12 @@ def test_the_footage_skill_offers_four_styles_and_writes_the_narration_only_on_r
 
 
 @pytest.mark.asyncio
-async def test_compose_passes_a_voiceover_through_asset_resolution():
+async def test_compose_passes_a_voiceover_through_asset_resolution(composition_shot):
     """2026-11-05 light-test: every timeline with a 旁白 failed submit with "operation failed" — the
     resolver read ``item.asset`` (None) of the voiceover as an OSS reference; the agent then dropped the
     narration the owner had just approved."""
     from tool.video_compose import _resolve_shot_assets
     from video.timeline import Timeline
-
-    class Ctx:
-        user_id = "u"
 
     class Oss:
         bucket, host = "bossip", "bossip.oss-cn-shanghai.aliyuncs.com"
@@ -647,7 +654,7 @@ async def test_compose_passes_a_voiceover_through_asset_resolution():
         "shots": [{"asset": BASE + "a.mp4", "duration_sec": 8}],
         "audio": [{"library_id": BED, "duck_under_voice": True},
                   {"voiceover": {"text": "轮毂多久没洗了？", "voice": "zhiyuan"}, "from_sec": 0.5, "to_sec": 3.5, "volume": 1}],
-    }), Ctx(), Oss())
+    }), composition_shot, Oss())
     assert resolved.audio[1].voiceover.text == "轮毂多久没洗了？" and resolved.audio[1].asset is None
     assert resolved.audio[0].source_sec == 40.0
 

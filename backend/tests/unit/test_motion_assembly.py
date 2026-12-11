@@ -189,6 +189,24 @@ async def test_real_clip_probe_accepts_full_video_and_identifies_bad_bytes(motio
         await assembly.assemble(ctx, [good, bad], identity="late-corrupt", duration=30, ratio="16:9", private=True)
 
 
+@pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="Requires local FFmpeg and ffprobe")
+async def test_truncation_inside_a_complete_object_fails_the_confirmed_segment(motion, tmp_path):
+    _, oss, add = motion
+    original, fast_start = tmp_path / "base.mp4", tmp_path / "fast-start.mp4"
+    await _clip(original, "red", 24, None)
+    await assembly._exec("ffmpeg", "-nostdin", "-v", "error", "-i", str(original), "-c", "copy",
+                         "-movflags", "+faststart", str(fast_start))
+    packets = json.loads(await assembly._exec(
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pos,size",
+        "-of", "json", str(fast_start),
+    ))["packets"]
+    packet = packets[len(packets) // 2]
+    truncated = fast_start.read_bytes()[:int(packet["pos"]) + int(packet["size"]) // 2]
+    asset = await add(truncated)
+    with pytest.raises(assembly.BadSegment, match="第 2 段"):
+        await assembly.probe_clip(oss, f"source/{asset}.mp4", max_bytes=10**7, number=2)
+
+
 @pytest.mark.parametrize(("returncode", "stderr", "stdout", "timeout"), [
     (-9, b"", b"", False),
     (137, b"Killed", b"", False),

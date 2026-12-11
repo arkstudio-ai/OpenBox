@@ -685,6 +685,30 @@
     "trialResult": "Thành phẩm thử",
     "noEvidence": "Mục cũ này không có tư liệu chạy thử.",
     "authorDidNotTrial": "Tác giả đã bỏ qua bước chạy thử.",
+    "clipReview": {
+      "title": "Kiểm tra đoạn video",
+      "shot": "Đoạn {{shot}}",
+      "task": "Tác vụ gốc",
+      "noPreview": "Không thể xem trước đoạn gốc. Bạn vẫn có thể quyết định dựa trên thông tin hiện có.",
+      "alreadyHandled": "Đoạn này đã được xử lý. Hãy trở lại danh sách để xem kết quả mới nhất.",
+      "confirm": "Gửi quyết định",
+      "empty": "Không có đoạn video nào ở trạng thái này.",
+      "open": "Xem đoạn video",
+      "status": {
+        "pending": "Chờ kiểm tra",
+        "retry_requested": "Đã yêu cầu kiểm tra lại",
+        "bad": "Đã xác nhận đoạn lỗi"
+      },
+      "decision": {
+        "bad": "Xác nhận đoạn lỗi",
+        "retry": "Kiểm tra lại đoạn gốc"
+      },
+      "reason": {
+        "retry_limit": "Đoạn gốc đã đạt giới hạn kiểm tra tự động.",
+        "source_url_expired": "Liên kết tải đoạn gốc đã hết hạn.",
+        "provider_output_unavailable": "Dịch vụ video không thể cung cấp đoạn gốc."
+      }
+    },
     "adminTrial": "Quản trị viên chạy thử",
     "startAdminTrial": "Thử phiên bản này",
     "retryAdminTrial": "Thử lại phiên bản này",

@@ -685,6 +685,30 @@
     "trialResult": "Trial result",
     "noEvidence": "This historical item has no trial evidence.",
     "authorDidNotTrial": "The author skipped the trial.",
+    "clipReview": {
+      "title": "Clip reviews",
+      "shot": "Segment {{shot}}",
+      "task": "Original job",
+      "noPreview": "The original clip could not be previewed. Use the evidence available for your decision.",
+      "alreadyHandled": "This clip has already been reviewed. Return to the list for the latest decision.",
+      "confirm": "Submit decision",
+      "empty": "There are no clip reviews with this status.",
+      "open": "View clip",
+      "status": {
+        "pending": "Awaiting review",
+        "retry_requested": "Recheck requested",
+        "bad": "Unusable clip confirmed"
+      },
+      "decision": {
+        "bad": "Confirm unusable clip",
+        "retry": "Recheck original clip"
+      },
+      "reason": {
+        "retry_limit": "The original clip reached the automatic check limit.",
+        "source_url_expired": "The original download link has expired.",
+        "provider_output_unavailable": "The video service could not provide the original clip."
+      }
+    },
     "adminTrial": "Admin trial",
     "startAdminTrial": "Test this version",
     "retryAdminTrial": "Retest this version",

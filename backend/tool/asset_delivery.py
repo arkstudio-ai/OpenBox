@@ -22,12 +22,12 @@ log = create_logger("tool.asset_delivery")
 
 async def find_owned_ready_asset(asset_id: str, ctx: ToolContext):
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
+    from db.models.file_asset import FileAsset, PRIVATE_MOTION_ASSET_PREFIXES
 
     value = (asset_id or "").strip()
     if value.startswith("asset:"):
         value = value[6:]
-    if not value or value.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX):
+    if not value or value.startswith(PRIVATE_MOTION_ASSET_PREFIXES):
         return None
     async with get_db_session() as db:
         return (
@@ -52,9 +52,12 @@ async def attach_owned_asset(
     metadata: dict | None = None,
 ) -> ToolResult:
     """Attach ``asset`` to the reply being written. Needs no sandbox."""
+    from db.models.file_asset import PRIVATE_MOTION_ASSET_PREFIXES
     from models.message import FilePart, FileRelation
     from session.session import save_part
 
+    if asset.id.startswith(PRIVATE_MOTION_ASSET_PREFIXES):
+        return ToolResult.failure("Asset not available", "This is a private template input.", "asset_not_available")
     if not ctx.message_id:
         return ToolResult(
             title="Nothing to attach to",

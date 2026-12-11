@@ -1146,7 +1146,7 @@ def _part_fingerprint(data, plan, operation, number, spec):
 
 
 async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cancel):
-    from light import motion_assembly, motion_workshop_media as media
+    from light import motion_assembly, motion_soundtrack, motion_workshop_media as media
 
     sample_id = operation["sample_id"]
     plan = _plan(data, sample_id)
@@ -1212,18 +1212,31 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
     result = {"status": status, "parts": [_part_view(part) for part in parts], **_sample_assets(operation)}
     histories = dict(data.get("sample_segment_attempts", {}))
     if status == "completed":
+        attempts = dict(operation.get("soundtrack_processing") or {})
+        if not attempts and prior.get("identity") == identity and prior.get("parts") == parts:
+            attempts = dict(prior.get("soundtrack_processing") or {})
+
+        async def record_failure(error):
+            attempts["use_native"] = motion_soundtrack.record_mix_failure(attempts, error)
+            return attempts["use_native"]
+
         try:
             track = {}
             if data.get("use_original_soundtrack"):
-                from light.motion_soundtrack import Soundtrack
-
                 source = await media._asset(ctx, data["source_asset_id"], "video")
-                track["soundtrack"] = Soundtrack(source.oss_key, segment_starts(data)[0])
+                track = {"soundtrack": motion_soundtrack.Soundtrack(source.oss_key, segment_starts(data)[0]),
+                         "on_soundtrack_failure": record_failure, "soundtrack_fallback": attempts.get("use_native", False)}
             asset = await motion_assembly.assemble(ctx, [part["asset_id"] for part in parts],
                                                    identity=operation["key"], duration=data["duration_sec"],
                                                    ratio=data["aspect_ratio"], private=True, **track)
         except LightError as exc:
-            result.update(status="failed", error=str(exc), failure_code=exc.code)
+            if exc.code == "MOTION_ASSEMBLY_SOUNDTRACK":
+                operation = {**operation, "soundtrack_processing": attempts}
+                result.update(status="in_progress", error=str(exc))
+            else:
+                result.update(status="failed", error=str(exc), failure_code=exc.code)
+                if attempts:
+                    operation = {**operation, "soundtrack_processing": attempts}
         else:
             result["asset_id"] = asset.id
             if (getattr(asset, "meta", None) or {}).get("soundtrack_fallback"):
@@ -1232,7 +1245,9 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
         if result["status"] == "completed":
             histories.pop(sample_id, None)
         else:
-            histories[sample_id] = {"identity": identity, "parts": parts}
+            histories[sample_id] = {"identity": identity, "parts": parts,
+                                    **({"soundtrack_processing": operation["soundtrack_processing"]}
+                                       if "soundtrack_processing" in operation else {})}
             bad = next((part for part in parts if part["status"] == "failed"), None)
             if bad:
                 result.update(error=f"第 {bad['segment']} 段生成失败：{bad.get('error') or '本次生成未完成。'}",

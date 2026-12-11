@@ -253,6 +253,24 @@ def _receipt(parent: VideoJob) -> ToolResult:
                                 **({"soundtrack_fallback": True} if fallback else {})})
 
 
+def _soundtrack_attempts(parent, asset_ids: list[str]) -> dict:
+    processing = (parent.result_data or {}).get("soundtrack_processing") or {}
+    return dict(processing) if processing.get("asset_ids") == asset_ids else {"asset_ids": asset_ids}
+
+
+async def _record_soundtrack_failure(ctx, parent_id: str, asset_ids: list[str], error) -> bool:
+    from light.motion_soundtrack import record_mix_failure
+
+    await ctx.assert_run_current()
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id, with_for_update=True)
+        attempts = _soundtrack_attempts(parent, asset_ids)
+        if not attempts.get("use_native"):
+            attempts["use_native"] = record_mix_failure(attempts, error)
+            parent.result_data = {**(parent.result_data or {}), "soundtrack_processing": attempts}
+        return attempts["use_native"]
+
+
 async def parent_for_wait(ctx, args) -> VideoJob | None:
     from db.models.session import Session
 
@@ -352,6 +370,13 @@ async def await_result(ctx, parent: VideoJob) -> ToolResult:
                         soundtrack["soundtrack"] = await motion_soundtrack.edition_source(db, pinned["id"])
                 except motion_soundtrack.UnavailableSoundtrack:
                     soundtrack["soundtrack_fallback"] = True
+                else:
+                    async def record_failure(error):
+                        return await _record_soundtrack_failure(ctx, parent.id, ordered_assets, error)
+
+                    soundtrack["on_soundtrack_failure"] = record_failure
+                    if _soundtrack_attempts(parent, ordered_assets).get("use_native"):
+                        soundtrack["soundtrack_fallback"] = True
             asset = await motion_assembly.assemble(
                 ctx, ordered_assets, identity=parent.id, duration=len(takes) * 15,
                 ratio=takes[0]["request"]["ratio"], private=False, **soundtrack,

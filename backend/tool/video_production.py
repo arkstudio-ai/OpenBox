@@ -1508,7 +1508,7 @@ def _provider_video_url(data: dict[str, Any], route: Any = None) -> str:
 
 
 async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None, soundtrack=None,
-                                      on_soundtrack_fallback=None) -> int:
+                                      soundtrack_window=None, on_soundtrack_failure=None) -> int:
     import httpx
 
     put_url = None if soundtrack else oss.presign_put(key, "video/mp4", expires_sec=3600)
@@ -1547,7 +1547,7 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
 
                 return await apply_stream(oss, chunks(), original_key=soundtrack.original_key,
                                           start_sec=soundtrack.start_sec, output_key=key, max_bytes=max_bytes,
-                                          on_fallback=on_soundtrack_fallback)
+                                          window_seconds=soundtrack_window, on_failure=on_soundtrack_failure)
 
             headers = {"Content-Type": "video/mp4"}
             if declared:
@@ -1654,20 +1654,25 @@ async def _finalize_segment(
         output_key = watermark["original_key"] if watermark else asset.oss_key
         postprocess = {}
         if (stored.request_data or {}).get("motion_soundtrack") and not result_data.get("soundtrack_fallback"):
-            from light.motion_soundtrack import UnavailableSoundtrack, for_job
+            from light.motion_soundtrack import UnavailableSoundtrack, for_job, record_mix_failure
 
-            async def record_soundtrack_fallback():
+            async def record_soundtrack_failure(error):
+                last_attempt = transfer.exhausted({"transfer": attempt})
+                if not record_mix_failure(result_data, error, last_attempt=last_attempt):
+                    return False
                 if persist_guard is not None:
                     await persist_guard()
                 result_data["soundtrack_fallback"] = True
-                await _update_job(job.id, result_data=result_data)
+                await _update_job(job.id, expected_statuses={"finalizing"}, result_data=result_data)
+                return True
 
             try:
                 postprocess["soundtrack"] = await for_job(stored, ctx)
-            except UnavailableSoundtrack:
-                await record_soundtrack_fallback()
+            except UnavailableSoundtrack as exc:
+                await record_soundtrack_failure(exc)
             else:
-                postprocess["on_soundtrack_fallback"] = record_soundtrack_fallback
+                postprocess["soundtrack_window"] = stored.request_data.get("duration")
+                postprocess["on_soundtrack_failure"] = record_soundtrack_failure
         size = await _copy_provider_video_to_oss(
             source_url, oss, output_key, settings.max_provider_output_bytes,
             **({"route": route} if private_comfyui else {}),

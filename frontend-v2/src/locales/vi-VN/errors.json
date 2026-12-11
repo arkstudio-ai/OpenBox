@@ -76,7 +76,7 @@
   "MOTION_WORKSHOP_DELETE_ACTIVE": "Hãy hoàn tất hoặc hủy bước hiện tại trước khi xóa bản nháp.",
   "MOTION_WORKSHOP_SOUNDTRACK_DIALOGUE": "Để dùng âm thanh gốc, mẫu và tất cả video mẫu phải không có lời thoại.",
   "MOTION_WORKSHOP_SOUNDTRACK_VOICE": "Chỉ chọn một trong hai: âm thanh gốc hoặc giọng tham chiếu cho nhân vật chính.",
-  "MOTION_WORKSHOP_SOUNDTRACK_SOURCE": "Hãy chọn video gốc có âm thanh trong khoảng thời gian đã chọn.",
+  "MOTION_WORKSHOP_SOUNDTRACK_SOURCE": "Hãy chọn video gốc có track âm thanh bao phủ toàn bộ khoảng thời gian đã chọn và có âm thanh nghe được.",
   "MOTION_WORKSHOP_SOUNDTRACK_CONTIGUOUS": "Để dùng âm thanh gốc, các đoạn phải bắt đầu cách nhau đúng 15 giây.",
   "MOTION_WORKSHOP_SOUNDTRACK_WINDOW": "Khoảng thời gian liên tục đã chọn phải nằm trong thời lượng hình ảnh gốc.",
   "MOTION_WORKSHOP_SOUNDTRACK_PROBE": "Chưa thể kiểm tra âm thanh gốc. Hãy thử lại.",

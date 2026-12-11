@@ -76,7 +76,7 @@
   "MOTION_WORKSHOP_DELETE_ACTIVE": "Finish or cancel the current step before deleting the draft.",
   "MOTION_WORKSHOP_SOUNDTRACK_DIALOGUE": "To use original sound, the template and all samples must have no dialogue.",
   "MOTION_WORKSHOP_SOUNDTRACK_VOICE": "Choose either original sound or a hero voice reference.",
-  "MOTION_WORKSHOP_SOUNDTRACK_SOURCE": "Choose a source video with sound in the selected time range.",
+  "MOTION_WORKSHOP_SOUNDTRACK_SOURCE": "Choose a source video with an audio track that covers the selected time range and contains audible sound.",
   "MOTION_WORKSHOP_SOUNDTRACK_CONTIGUOUS": "To use original sound, segment starts must be exactly 15 seconds apart.",
   "MOTION_WORKSHOP_SOUNDTRACK_WINDOW": "The selected continuous window must fit the original picture duration.",
   "MOTION_WORKSHOP_SOUNDTRACK_PROBE": "The source audio could not be checked. Try again.",

@@ -43,10 +43,11 @@ async def test_short_legacy_draft_survives_but_new_custom_duration_is_rejected(c
     assert invalid_starts.status_code == 422
 
 
-@pytest.mark.parametrize("soundtrack", [False, True])
+@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "timeout"])
 async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_only_failed_segment(
-    client, scenario, monkeypatch, soundtrack,
+    client, scenario, monkeypatch, soundtrack_mode,
 ):
+    soundtrack = soundtrack_mode != "off"
     draft, session = await setup(client, scenario, monkeypatch)
     original, box_a, box_b, first, second, joined, other_a, other_b, other_joined = [
         await asset(scenario, session, "video/mp4") for _ in range(9)
@@ -164,6 +165,29 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     updated_plans = failed["sample_plans"]
     updated_plans[0]["segments"][1]["prompt"] = "Set the basket beside the register."
     retry = await patch(client, failed, sample_plans=updated_plans)
+    if soundtrack_mode == "timeout":
+        async def time_out(*_args, on_soundtrack_failure, **_kwargs):
+            error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
+            if not await on_soundtrack_failure(error):
+                raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
+            return SimpleNamespace(id=joined, meta={"soundtrack_fallback": True})
+
+        assembly.side_effect = time_out
+        draft = await act(client, retry, "start_sample", sample_id="one")
+        for failures in range(1, motion_soundtrack.MAX_MIX_FAILURES):
+            async with get_db_session() as db:
+                active = (await db.get(MotionWorkshop, draft["id"])).data["active"]
+                assert active["soundtrack_processing"]["soundtrack_failures"] == failures
+            reloaded = await client_get(client, draft)
+            assert reloaded["active"]["status"] == "in_progress"
+            draft = await act(client, reloaded, "refresh")
+        assert draft["active"] is None and draft["samples"][0]["soundtrack_fallback"]
+        assert draft["samples"][0]["asset_id"] == joined and started == [1, 2, 2]
+        refused = await act(client, draft, "review_sample", sample_id="one", approved=True, expected=422)
+        assert refused["detail"]["code"] == "MOTION_WORKSHOP_SOUNDTRACK_SOURCE"
+        transcribe.assert_not_awaited()
+        return
+
     draft = await act(client, retry, "start_sample", sample_id="one")
     assert started == [1, 2, 2]
     assert draft["samples"][0]["asset_id"] == joined

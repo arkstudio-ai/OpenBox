@@ -279,7 +279,8 @@ async def test_assembly_soundtrack_failure_can_retry_the_same_segments_without_p
     ctx, oss, add = motion
     parts = [await add(b"one"), await add(b"two")]
 
-    async def apply(_objects, picture, _track, output):
+    async def apply(_objects, picture, _track, output, *, window_seconds):
+        assert window_seconds == 30
         output.write_bytes(picture.read_bytes() + b"|soundtrack")
 
     encoder = AsyncMock(side_effect=SoundtrackError("原声处理失败。"))
@@ -293,6 +294,40 @@ async def test_assembly_soundtrack_failure_can_retry_the_same_segments_without_p
     result = await assembly.assemble(ctx, parts, **options)
     assert result.status == "ready" and oss.files[result.oss_key] == b"one|two|soundtrack"
     assert oss.writes == [result.oss_key] and encoder.await_count == 2
+
+
+async def test_assembly_counts_only_soundtrack_timeouts_and_delivers_the_native_mix_after_the_limit(
+    motion, monkeypatch, stub_join,
+):
+    from light.motion_soundtrack import MAX_MIX_FAILURES, Soundtrack, record_mix_failure
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+    attempts = {}
+
+    async def failure(error):
+        return record_mix_failure(attempts, error)
+
+    options = dict(identity="audio-timeout", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1), on_soundtrack_failure=failure)
+    encode = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(assembly, "apply_file", encode)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(assembly, "_download", AsyncMock(side_effect=TimeoutError))
+        with pytest.raises(LightError) as error:
+            await assembly.assemble(ctx, parts, **options)
+        assert error.value.code == "MOTION_ASSEMBLY_TIMEOUT" and not attempts
+    for count in range(1, MAX_MIX_FAILURES):
+        with pytest.raises(LightError) as error:
+            await assembly.assemble(ctx, parts, **options)
+        assert error.value.code == "MOTION_ASSEMBLY_SOUNDTRACK"
+        assert attempts["soundtrack_failures"] == count and not oss.writes
+
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.meta["soundtrack_fallback"] and oss.files[result.oss_key] == b"one|two"
+    assert (await assembly.assemble(ctx, parts, **options, soundtrack_fallback=True)).id == result.id
+    assert oss.writes == [result.oss_key] and encode.await_count == MAX_MIX_FAILURES
 
 
 async def test_permanent_soundtrack_failure_keeps_and_marks_the_assembled_native_track(motion, stub_join, monkeypatch):
@@ -320,7 +355,7 @@ async def test_native_fallback_does_not_reuse_a_mixed_upload_without_a_committed
     options = dict(identity="interrupted-mix", duration=30, ratio="16:9", private=True,
                    soundtrack=Soundtrack("private-source", 1))
 
-    async def apply(_objects, picture, _track, output):
+    async def apply(_objects, picture, _track, output, **_):
         output.write_bytes(picture.read_bytes() + b"|soundtrack")
 
     with monkeypatch.context() as interrupted:

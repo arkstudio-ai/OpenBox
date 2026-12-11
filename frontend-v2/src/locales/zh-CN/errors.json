@@ -76,7 +76,7 @@
   "MOTION_WORKSHOP_DELETE_ACTIVE": "请先完成或取消当前步骤，再删除草稿。",
   "MOTION_WORKSHOP_SOUNDTRACK_DIALOGUE": "成片使用原片声音时，模板和所有样片必须声明无对白。",
   "MOTION_WORKSHOP_SOUNDTRACK_VOICE": "成片使用原片声音与主角音色参考只能选一项。",
-  "MOTION_WORKSHOP_SOUNDTRACK_SOURCE": "请先选用在所选区间内带声音的原片。",
+  "MOTION_WORKSHOP_SOUNDTRACK_SOURCE": "请选择音轨覆盖整个所选区间、且区间内有可听声音的原片。",
   "MOTION_WORKSHOP_SOUNDTRACK_CONTIGUOUS": "使用原片声音时，各片段必须每隔 15 秒连续取样。",
   "MOTION_WORKSHOP_SOUNDTRACK_WINDOW": "所选连续区间不能超出原片画面时长。",
   "MOTION_WORKSHOP_SOUNDTRACK_PROBE": "暂时无法检查原片音轨，可以重试。",

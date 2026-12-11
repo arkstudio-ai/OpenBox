@@ -350,9 +350,12 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     async with get_db_session() as db:
         spec, key = await _sealed_spec(db, pinned, args.shot or 1)
     if pinned["motion_spec"].get("use_original_soundtrack"):
-        from light.motion_soundtrack import sealed_source
+        from light.motion_soundtrack import UnavailableSoundtrack, sealed_source
 
-        sealed_source(spec)
+        try:
+            sealed_source(spec)
+        except UnavailableSoundtrack as exc:
+            raise VideoRequestError("此模板的原声已不可用，请联系模板作者。") from exc
     whitebox = inputs[roles.index("reference_video")]
     if not _matches_whitebox(ctx, whitebox, whitebox_id(ctx, pinned["id"], key)):
         raise VideoRequestError("请使用当前会话由所选动作模板下发的白模，不能换成其他参考视频。")

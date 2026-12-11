@@ -1,11 +1,14 @@
 """Verified audio replacement using synthetic media and an in-memory object store."""
 import array
+import asyncio
+import errno
 import shutil
 import subprocess
 
 import pytest
 
-from light import motion_soundtrack
+from light import motion_soundtrack, motion_workshop_media
+from light.mode import LightError
 
 pytestmark = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="requires FFmpeg")
 
@@ -14,8 +17,9 @@ def ffmpeg(*args):
     return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *map(str, args)], check=True, capture_output=True).stdout
 
 
-def clip(path, *, color, seconds, audio=None, audio_seconds=None):
-    sound = ("-f", "lavfi", "-i", f"aevalsrc={audio}:s=48000:d={audio_seconds or seconds}") if audio else ()
+def clip(path, *, color, seconds, audio=None, audio_seconds=None, audio_start=0):
+    sound = ("-itsoffset", str(audio_start), "-f", "lavfi", "-i",
+             f"aevalsrc={audio}:s=48000:d={audio_seconds or seconds}") if audio else ()
     ffmpeg("-f", "lavfi", "-i", f"color={color}:s=64x48:r=10:d={seconds}", *sound, "-c:v", "libx264",
            "-threads", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", path)
 
@@ -47,7 +51,7 @@ def tone_at(pcm, second):
     return 10 * sum(before < 0 <= after for before, after in zip(window, window[1:]))
 
 
-@pytest.mark.parametrize("length,start,original,io", [(30, 2.5, 35, "assembly"), (5, 1, 4, "stream")])
+@pytest.mark.parametrize("length,start,original,io", [(30, 2.5, 35, "assembly"), (5, 1, 6, "stream")])
 async def test_whole_video_soundtrack_is_private_continuous_and_keeps_every_frame(tmp_path, length, start, original, io):
     source, video = tmp_path / "source.mp4", tmp_path / "picture.mp4"
     clip(source, color="blue", seconds=original, audio="sin(2*PI*(220*t+5*t*t))")
@@ -62,7 +66,7 @@ async def test_whole_video_soundtrack_is_private_continuous_and_keeps_every_fram
         assert output.stat().st_size > 0
     else:
         chunks = objects.get_object_chunks("picture", internal=True)
-        size = await motion_soundtrack.apply_stream(objects, chunks, **options)
+        size = await motion_soundtrack.apply_stream(objects, chunks, window_seconds=4.9, **options)
         assert objects.put == ["final"]
         output = objects.files["final"]
         assert 0 < output.stat().st_size == size
@@ -76,18 +80,22 @@ async def test_whole_video_soundtrack_is_private_continuous_and_keeps_every_fram
         assert tone_at(pcm, 14.8) == pytest.approx(220 + 10 * (start + 14.8), abs=12)
         assert tone_at(pcm, 15.1) == pytest.approx(220 + 10 * (start + 15.1), abs=12)
     else:
-        assert max(abs(sample) for sample in pcm[4 * 48000:]) < 10
+        assert max(abs(sample) for sample in pcm[int(4.95 * 48000):]) < 10
 
 
-@pytest.mark.parametrize("kind", ["silent", "audio_ended", "no_audio", "outside_picture"])
+@pytest.mark.parametrize("kind", ["silent", "audio_ended", "partial_audio", "late_audio", "impulse", "no_audio", "outside_picture"])
 async def test_source_window_must_have_audible_samples_and_fit_the_picture(tmp_path, kind):
     source = tmp_path / "source.mp4"
     tone = "sin(2*PI*440*t)"
     clip(source, color="blue", seconds=8,
-         audio={"silent": "0", "audio_ended": tone, "no_audio": None, "outside_picture": tone}[kind],
-         audio_seconds=1.5 if kind == "audio_ended" else None)
+         audio={"silent": "0", "impulse": r"if(between(t\,3.4\,3.401)\,0.9\,0)", "no_audio": None}.get(kind, tone),
+         audio_seconds={"audio_ended": 1.5, "partial_audio": 4.5, "late_audio": 4.5}.get(kind),
+         audio_start=4 if kind == "late_audio" else 0)
     track = motion_soundtrack.Soundtrack("source", 3)
-    expected = motion_soundtrack.WINDOW_ERROR if kind == "outside_picture" else motion_soundtrack.SOURCE_ERROR
+    expected = {
+        "outside_picture": motion_soundtrack.WINDOW_ERROR,
+        **dict.fromkeys(["audio_ended", "partial_audio", "late_audio"], motion_soundtrack.AUDIO_WINDOW_ERROR),
+    }.get(kind, motion_soundtrack.SOURCE_ERROR)
     seconds = 6 if kind == "outside_picture" else 3
     objects = Objects({"source": source})
     with pytest.raises(motion_soundtrack.UnavailableSoundtrack, match=expected):
@@ -107,13 +115,15 @@ async def test_unavailable_soundtrack_publishes_generated_picture_with_native_au
     objects = Objects(files)
     callback = []
 
-    async def record_fallback():
+    async def record_fallback(error):
         assert not objects.put
+        assert isinstance(error, motion_soundtrack.UnavailableSoundtrack)
         callback.append(True)
+        return True
 
     size = await motion_soundtrack.apply_stream(
         objects, objects.get_object_chunks("picture", internal=True), original_key="source",
-        start_sec=3, output_key="final", max_bytes=4 * 1024 ** 2, on_fallback=record_fallback,
+        start_sec=3, output_key="final", max_bytes=4 * 1024 ** 2, on_failure=record_fallback,
     )
     assert callback == [True] and objects.put == ["final"]
     assert objects.files["final"].read_bytes() == picture.read_bytes()
@@ -133,9 +143,80 @@ async def test_output_without_audio_is_rejected_after_successful_mux(tmp_path, m
 
     monkeypatch.setattr(motion_soundtrack, "_run", lose_muxed_audio)
     store = Objects({"source": source})
-    with pytest.raises(motion_soundtrack.UnavailableSoundtrack):
+    with pytest.raises(motion_soundtrack.SoundtrackError) as caught:
         await motion_soundtrack.apply_file(store, picture, motion_soundtrack.Soundtrack("source", 0), output)
+    assert not isinstance(caught.value, motion_soundtrack.UnavailableSoundtrack)
     assert output.is_file() and not store.put
+
+
+@pytest.mark.parametrize("failure", [
+    LightError("MOTION_WORKSHOP_UNREADABLE_MEDIA", "FFmpeg exited nonzero", 422),
+    OSError(errno.ENOSPC, "disk full"),
+    TimeoutError(),
+])
+async def test_transient_soundtrack_faults_do_not_use_native_audio_on_first_failure(tmp_path, monkeypatch, failure):
+    picture = tmp_path / "picture.mp4"
+    picture.write_bytes(b"generated picture")
+    objects = Objects({"picture": picture, "source": picture})
+    errors = []
+
+    async def fail(*_args, **_kwargs):
+        raise failure
+
+    async def check(error):
+        errors.append(error)
+        return False
+
+    monkeypatch.setattr(motion_workshop_media, "_run", fail)
+    with pytest.raises(motion_soundtrack.SoundtrackError):
+        await motion_soundtrack.apply_stream(
+            objects, objects.get_object_chunks("picture", internal=True), original_key="source", start_sec=0,
+            output_key="final", max_bytes=1024, on_failure=check,
+        )
+    assert len(errors) == 1 and not isinstance(errors[0], motion_soundtrack.UnavailableSoundtrack)
+    assert not objects.put
+
+
+async def test_truncated_source_that_ffprobe_cannot_read_remains_retryable(tmp_path):
+    source = tmp_path / "source.mp4"
+    clip(source, color="blue", seconds=3, audio="sin(2*PI*440*t)")
+    source.write_bytes(source.read_bytes()[:512])
+    with pytest.raises(motion_soundtrack.SoundtrackError) as local:
+        motion_soundtrack.validate_local_source(source, 0, 3)
+    with pytest.raises(motion_soundtrack.SoundtrackError) as remote:
+        await motion_soundtrack.validate_source(Objects({"source": source}), motion_soundtrack.Soundtrack("source", 0), 3)
+    assert not isinstance(local.value, motion_soundtrack.UnavailableSoundtrack)
+    assert not isinstance(remote.value, motion_soundtrack.UnavailableSoundtrack)
+
+
+async def test_soundtrack_total_timeout_can_deliver_native_audio_without_fetching_generated_picture_again(tmp_path, monkeypatch):
+    picture = tmp_path / "picture.mp4"
+    picture.write_bytes(b"generated picture")
+    objects = Objects({"picture": picture})
+
+    async def stalled(*_args):
+        await asyncio.Event().wait()
+
+    async def check(error):
+        assert not isinstance(error, motion_soundtrack.UnavailableSoundtrack)
+        return motion_soundtrack.record_mix_failure(state, error)
+
+    monkeypatch.setattr(motion_soundtrack, "_read_source", stalled)
+    monkeypatch.setattr(motion_soundtrack, "PROCESSING_SECONDS", 0.01)
+    state = {}
+    for _ in range(motion_soundtrack.MAX_MIX_FAILURES - 1):
+        with pytest.raises(motion_soundtrack.SoundtrackError):
+            await motion_soundtrack.apply_stream(
+                objects, objects.get_object_chunks("picture", internal=True), original_key="source", start_sec=0,
+                output_key="final", max_bytes=1024, on_failure=check,
+            )
+    assert not objects.put
+    size = await motion_soundtrack.apply_stream(
+        objects, objects.get_object_chunks("picture", internal=True), original_key="source", start_sec=0,
+        output_key="final", max_bytes=1024, on_failure=check,
+    )
+    assert objects.read == ["picture"] * motion_soundtrack.MAX_MIX_FAILURES
+    assert size == picture.stat().st_size and objects.files["final"].read_bytes() == picture.read_bytes()
 
 
 async def test_picture_clock_falls_back_to_packet_timing_instead_of_audio_duration(monkeypatch):

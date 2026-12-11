@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -14,7 +15,7 @@ from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from light.mode import LightError
-from light.motion_soundtrack import PROCESSING_SECONDS, Soundtrack, SoundtrackError, UnavailableSoundtrack, apply_file
+from light.motion_soundtrack import RETRY_MESSAGE, Soundtrack, SoundtrackError, UnavailableSoundtrack, apply_file
 from session.agent_event_log import prepare_agent_event_write
 from tool.tool import ToolContext
 from tool.video_jusuanhub import RATIOS
@@ -236,7 +237,8 @@ async def _publish(oss, key: str, path: Path, max_bytes: int) -> int:
 
 
 async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, duration: int, ratio: str,
-                   private: bool, soundtrack: Soundtrack | None = None, soundtrack_fallback: bool = False) -> FileAsset:
+                   private: bool, soundtrack: Soundtrack | None = None, soundtrack_fallback: bool = False,
+                   on_soundtrack_failure: Callable[[SoundtrackError], Awaitable[bool]] | None = None) -> FileAsset:
     """Return the same final asset after retries. This function never attaches it to chat."""
     asset_ids = list(asset_ids)
     if (not identity or len(asset_ids) not in (2, 3, 4) or len(set(asset_ids)) != len(asset_ids)
@@ -258,46 +260,51 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
     max_bytes = get_config().video_generation.max_provider_output_bytes
     try:
         oss = get_oss()
-        budget = _MAX_PROCESSING_SEC + (PROCESSING_SECONDS if soundtrack else 0)
-        async with _ENCODERS, asyncio.timeout(budget):
+        async with _ENCODERS:
             with TemporaryDirectory(prefix="motion-assembly-") as directory:
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + _MAX_PROCESSING_SEC
                 folder = Path(directory)
                 inputs = [folder / f"segment-{i}.mp4" for i in range(len(asset_ids))]
-                for source, path in zip(source_keys, inputs, strict=True):
-                    await _download(oss, source, path, max_bytes)
                 final, preview = folder / "motion.mp4", folder / "preview.mp4"
-                facts = await _join(inputs, final, ratio)
-                if soundtrack:
+                async with asyncio.timeout_at(deadline):
+                    for source, path in zip(source_keys, inputs, strict=True):
+                        await _download(oss, source, path, max_bytes)
+                    facts = await _join(inputs, final, ratio)
+                if soundtrack and not soundtrack_fallback:
+                    started = loop.time()
                     mixed = folder / "mixed.mp4"
                     try:
-                        await apply_file(oss, final, soundtrack, mixed)
+                        await apply_file(oss, final, soundtrack, mixed, window_seconds=duration)
                         if not 0 < mixed.stat().st_size <= max_bytes:
-                            raise UnavailableSoundtrack("替换声音后的成片大小超出限制。")
-                    except UnavailableSoundtrack:
-                        soundtrack_fallback = True
-                    except SoundtrackError as exc:
-                        raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(exc), 503) from exc
-                    else:
+                            raise SoundtrackError("替换声音后的成片大小超出限制。")
                         mixed.replace(final)
-                if needs_mark:
-                    try:
-                        await watermark._encode_video(final, preview)
-                    except RuntimeError as exc:
-                        raise LightError("MOTION_ASSEMBLY_WATERMARK", "无法添加成片水印，可以重试。", 503) from exc
-                await ctx.assert_run_current()
-                # Leave an interrupted mixed delivery and a native fallback
-                # at separate immutable keys under the same request manifest.
-                variant = manifest[:16] + ("-native" if soundtrack_fallback else "")
-                prefix = f"assets/{ctx.user_id}/{asset_id}/{variant}"
-                key = f"{prefix}/motion.mp4"
-                link = watermark.delivery_link(ctx.workspace_id, f"{asset_id}-{variant}",
-                                               f"{prefix}/preview/motion.mp4")
-                # The deterministic object names are immutable and include the
-                # manifest. Recheck ownership again before publishing the DB row.
-                if needs_mark:
-                    await _publish(oss, link["original_key"], final, max_bytes)
-                    key = link["preview_key"]
-                size = await _publish(oss, key, preview if needs_mark else final, max_bytes)
+                    except (SoundtrackError, OSError) as exc:
+                        error = exc if isinstance(exc, SoundtrackError) else SoundtrackError(RETRY_MESSAGE)
+                        soundtrack_fallback = (await on_soundtrack_failure(error) if on_soundtrack_failure
+                                               else isinstance(error, UnavailableSoundtrack))
+                        if not soundtrack_fallback:
+                            raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503) from exc
+                    deadline += loop.time() - started
+                async with asyncio.timeout_at(deadline):
+                    if needs_mark:
+                        try:
+                            await watermark._encode_video(final, preview)
+                        except RuntimeError as exc:
+                            raise LightError("MOTION_ASSEMBLY_WATERMARK", "无法添加成片水印，可以重试。", 503) from exc
+                    await ctx.assert_run_current()
+                    # An interrupted mixed delivery and a native fallback use
+                    # separate immutable keys under the same request manifest.
+                    variant = manifest[:16] + ("-native" if soundtrack_fallback else "")
+                    prefix = f"assets/{ctx.user_id}/{asset_id}/{variant}"
+                    key = f"{prefix}/motion.mp4"
+                    link = watermark.delivery_link(ctx.workspace_id, f"{asset_id}-{variant}",
+                                                   f"{prefix}/preview/motion.mp4")
+                    if needs_mark:
+                        await _publish(oss, link["original_key"], final, max_bytes)
+                        key = link["preview_key"]
+                    size = await _publish(oss, key, preview if needs_mark else final, max_bytes)
+                # Recheck ownership before publishing the DB row.
                 async with get_db_session() as db:
                     session = await _session(db, ctx)
                     ready = await _published(db, ctx, asset_id, manifest, private)

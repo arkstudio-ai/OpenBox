@@ -15,8 +15,9 @@ from db.models.media_template import MediaTemplateEdition
 from db.models.part import Part
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light import motion_assembly, motion_batch, motion_render, motion_voice
+from light import motion_assembly, motion_batch, motion_render, motion_soundtrack, motion_voice
 from light.media_motion_spec import MotionSpec
+from light.mode import LightError
 from light.motion_soundtrack import SILENT_PERFORMANCE, Soundtrack
 from question.question import QuestionSuspended
 from session.session import create_assistant_message, create_user_message
@@ -88,8 +89,10 @@ async def _settle(job, state):
         asset.status, asset.size = ("ready", 500) if state == "completed" else ("failed", 0)
 
 
-@pytest.mark.parametrize("soundtrack", [False, True])
-async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, monkeypatch, soundtrack):
+@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "timeout"])
+async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, monkeypatch, soundtrack_mode):
+    soundtrack = soundtrack_mode != "off"
+    fallback = soundtrack_mode == "timeout"
     monkeypatch.setattr(motion.objects, "head_object_info", motion.objects.head, raising=False)
     monkeypatch.setattr(motion_voice, "get_oss", lambda: motion.objects)
     pin = await _extend(motion, voice=not soundtrack, soundtrack=soundtrack)
@@ -216,12 +219,30 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
                       size=500, status="ready", created_at=now)
     async with get_db_session() as db:
         db.add(asset)
-    assemble = AsyncMock(return_value=asset)
+
+    async def assemble_result(_ctx, _assets, **options):
+        if fallback:
+            error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
+            if not await options["on_soundtrack_failure"](error):
+                raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
+            asset.meta = {"soundtrack_fallback": True}
+        return asset
+
+    assemble = AsyncMock(side_effect=assemble_result)
     monkeypatch.setattr(motion_assembly, "assemble", assemble)
     human = await create_user_message(session_id=motion.ctx.session_id, text="生成", user_id=motion.ctx.user_id)
     assistant = await create_assistant_message(motion.ctx.session_id, human.id, model_id=None, agent="build",
                                                user_id=motion.ctx.user_id)
     motion.ctx.message_id = assistant.id
+    if fallback:
+        for failures in range(1, motion_soundtrack.MAX_MIX_FAILURES):
+            interim = await video.execute_generate(await_command, motion.ctx)
+            assert interim.metadata["retry_assembly"] and interim.metadata["failure_code"] == "MOTION_ASSEMBLY_SOUNDTRACK"
+            async with get_db_session() as db:
+                parent = await db.get(VideoJob, first.metadata["job_id"])
+                processing = parent.result_data["soundtrack_processing"]
+                assert processing["soundtrack_failures"] == failures and not processing["use_native"]
+                assert not parent.output_asset_id
     with monkeypatch.context() as patch:
         patch.setattr(video, "_attach_completed", AsyncMock(side_effect=RuntimeError("lost after assembly")))
         with pytest.raises(RuntimeError, match="lost after assembly"):
@@ -232,27 +253,36 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
         assert parent.attached_message_id is None
     result = await video.execute_generate(await_command, motion.ctx)
     assert result.metadata["delivered_as"] == "final"
+    assert bool(result.metadata.get("soundtrack_fallback")) is fallback
     assert assemble.await_args.args[1] == [old_first.output_asset_id, retry.output_asset_id]
     assert assemble.await_args.kwargs["duration"] == 30
     assert assemble.await_args.kwargs.get("soundtrack") == (Soundtrack(motion.original, 3) if soundtrack else None)
     assert (await video.execute_generate(await_command, motion.ctx)).metadata["asset_id"] == asset.id
-    assemble.assert_awaited_once()
+    assert assemble.await_count == (motion_soundtrack.MAX_MIX_FAILURES if fallback else 1)
+    assert motion.provider.await_count == 3
     async with get_db_session() as db:
         all_parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))
         [card] = [part.data for part in all_parts if part.data.get("asset_id")]
         assert card["asset_id"] == asset.id and card["relation"]["role"] == "final"
+        if fallback:
+            assert "模型生成" in card["relation"]["caption"]
 
     from video import motion_dialogue
 
     read = AsyncMock(return_value=("音乐里的歌词" if soundtrack else "", "stub-asr", "stub-asr"))
     monkeypatch.setattr(motion_dialogue, "_read", read)
-    assert await motion_dialogue.sweep() == (0 if soundtrack else 1)
+    assert await motion_dialogue.sweep() == (0 if soundtrack and not fallback else 1)
     assert await motion_dialogue.sweep() == 0
-    if soundtrack:
+    if soundtrack and not fallback:
         read.assert_not_awaited()
     else:
         assert read.await_args.args[0].id == first.metadata["job_id"]
         assert read.await_args.args[1].id == asset.id
+        if fallback:
+            async with get_db_session() as db:
+                parent = await db.get(VideoJob, first.metadata["job_id"])
+                report = parent.result_data[motion_dialogue.KEY]
+                assert report["state"] == "mismatch" and report["expected_lines"] == 0
 
 
 async def test_only_pending_segments_can_use_current_approval(motion, monkeypatch):

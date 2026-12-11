@@ -1,6 +1,6 @@
 """The pinned motion contract at the ordinary validate and submit entry points."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -444,10 +444,11 @@ async def test_motion_completion_attaches_once_as_a_final_video(motion, monkeypa
         assert (await db.get(VideoJob, job_id)).attached_message_id == assistant.id
 
 
-@pytest.mark.parametrize("source_missing", [False, True])
-async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_ready(motion, monkeypatch, source_missing):
+@pytest.mark.parametrize("soundtrack", ["mixed", "missing", "timeout"])
+async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_ready(motion, monkeypatch, soundtrack):
     from light import motion_soundtrack, motion_voice, production
 
+    fallback = soundtrack != "mixed"
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
         edition.motion_spec = {**edition.motion_spec, "use_original_soundtrack": True,
@@ -498,8 +499,11 @@ async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_re
     assert asset.status == "pending"
 
     async def copy(*_args, **kwargs):
-        if source_missing:
-            await kwargs["on_soundtrack_fallback"]()
+        if fallback:
+            error = (motion_soundtrack.UnavailableSoundtrack("missing") if soundtrack == "missing"
+                     else motion_soundtrack.SoundtrackError("soundtrack processing timeout"))
+            if not await kwargs["on_soundtrack_failure"](error):
+                raise error
             async with get_db_session() as db:
                 persisted = await db.get(VideoJob, job_id)
                 assert persisted.result_data["soundtrack_fallback"] is True
@@ -511,10 +515,21 @@ async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_re
     monkeypatch.setattr(video, "_copy_provider_video_to_oss", transfer)
     monkeypatch.setattr(video, "_provider_video_url", lambda data, route: "https://video.invalid/finished.mp4")
     settings = video._configured_target(METASO_MODEL)[1]
+    if soundtrack == "timeout":
+        for failure in range(1, motion_soundtrack.MAX_MIX_FAILURES):
+            retry = await video._finalize_segment(job, {"status": "completed"}, motion.ctx, settings)
+            assert retry.status == "transfer_failed" and not retry.result_data.get("soundtrack_fallback")
+            async with get_db_session() as db:
+                job = await db.get(VideoJob, job_id)
+                assert job.result_data["soundtrack_failures"] == failure
+                retry_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+                job.result_data = {**job.result_data, "transfer": {**job.result_data["transfer"], "next_retry_at": retry_at}}
     completed = await video._finalize_segment(job, {"status": "completed"}, motion.ctx, settings)
     assert completed.status == "completed", completed.error
-    assert bool(completed.result_data.get("soundtrack_fallback")) is source_missing
+    assert bool(completed.result_data.get("soundtrack_fallback")) is fallback
+    assert transfer.await_count == (motion_soundtrack.MAX_MIX_FAILURES if soundtrack == "timeout" else 1)
     assert transfer.await_args.kwargs["soundtrack"] == motion_soundtrack.Soundtrack(motion.original, 4)
+    assert transfer.await_args.kwargs["soundtrack_window"] == args.duration
     if asset.watermark:
         assert transfer.await_args.args[2] == asset.watermark["original_key"]
         assert watermark.await_args.args[1] == asset.watermark
@@ -534,20 +549,27 @@ async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_re
     delivered = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=job.id), motion.ctx)
     [result] = delivered.metadata["jobs"]
     assert result["asset_id"] == asset.id and result["delivered_as"] == "final"
-    assert bool(result.get("delivery_notice")) is source_missing
-    if source_missing:
+    assert bool(result.get("delivery_notice")) is fallback
+    if fallback:
         async with get_db_session() as db:
             parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))
             [card] = [part.data for part in parts if part.data.get("asset_id") == asset.id]
         assert card["relation"]["caption"] in motion_soundtrack._FALLBACK_NOTICES.values()
-        assert "原片" not in card["relation"]["caption"] and motion.original not in delivered.output
+        assert "模型生成" in card["relation"]["caption"] and motion.original not in delivered.output
 
     from video import motion_dialogue
 
     read_lyrics = AsyncMock(return_value=("有歌词", "offline-asr", "offline-asr"))
     monkeypatch.setattr(motion_dialogue, "_read", read_lyrics)
     await motion_dialogue._process(job_id, datetime.now(timezone.utc))
-    read_lyrics.assert_not_awaited()
+    if fallback:
+        await motion_dialogue._process(job_id, datetime.now(timezone.utc))
+        read_lyrics.assert_awaited_once()
+        async with get_db_session() as db:
+            report = (await db.get(VideoJob, job_id)).result_data[motion_dialogue.KEY]
+            assert report["state"] == "mismatch" and report["expected_lines"] == 0
+    else:
+        read_lyrics.assert_not_awaited()
 
 
 async def _template_voice(motion, monkeypatch):

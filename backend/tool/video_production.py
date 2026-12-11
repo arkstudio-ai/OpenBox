@@ -1973,9 +1973,11 @@ async def _resolve_open_inputs(
     roles: list[str] = []
     seen: set[tuple[str, str]] = set()
     for ref in refs:
-        options = {"private_voice": True} if (private_voice and ref.role == "reference_audio"
-                   and ref.asset_id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX)) else {}
+        protected_voice = ref.asset_id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX)
+        options = {"private_voice": True} if private_voice and ref.role == "reference_audio" and protected_voice else {}
         row = await _find_owned_asset(ref.asset_id, ctx, **options)
+        if protected_voice and (not row or _asset_kind(row.mime) != "audio"):
+            raise _RequestError("模板音色参考暂不可用，请重新确认改编。")
         if not row:
             raise _RequestError(
                 f"asset '{ref.asset_id}' is not a ready OSS resource owned by this user"
@@ -2775,6 +2777,7 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
     ]
     input_bindings = [
         {"asset_id": row.id, "role": role} for row, role in zip(inputs, roles)
+        if not (pinned_motion and role == "reference_audio")
     ]
     if getattr(target, "channel", "ark") == "runninghub":
         operation = "image-to-video" if inputs else "text-to-video"
@@ -3476,6 +3479,9 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 "watermark": watermark,
                 **h3_options,
                 **({"motion_approval_hash": motion_hash, "motion_dialogue_check": True} if motion_hash else {}),
+                **({"motion_queue_approval": {"edition_id": pinned_motion["id"],
+                                              "request": motion_render.request_payload(args)}}
+                   if queue_h3 and pinned_motion else {}),
                 **({"motion_workshop": True} if workshop_take else {}),
             }
             if approved.get("spoken_line"):

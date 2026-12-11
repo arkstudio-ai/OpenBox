@@ -24,7 +24,7 @@ from core.log import create_logger
 from db.base import get_db_session
 from db.models.agent_driver import AgentDriverState
 from db.models.agent_inbox import AgentInboxItem
-from db.models.file_asset import FileAsset
+from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
 from db.models.message import Message as MessageRow
 from agent.input_origin import InputOrigin, NON_HUMAN_ORIGINS, checked_origin
 
@@ -338,7 +338,10 @@ async def _owned_attachments_locked(
     rows = list(
         (
             await db.execute(
-                owned_ready_query(user_id, workspace_id).where(FileAsset.id.in_(attachment_ids))
+                owned_ready_query(user_id, workspace_id).where(
+                    FileAsset.id.in_(attachment_ids),
+                    ~FileAsset.id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX, autoescape=True),
+                )
                 .with_for_update()
             )
         )

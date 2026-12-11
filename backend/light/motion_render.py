@@ -303,6 +303,8 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     audio_count = requested_roles.count("reference_audio")
     if audio_count > 1 or audio_count != roles.count("reference_audio"):
         raise VideoRequestError("每条动作模板镜头最多使用一段音色参考。")
+    if args.no_speech and audio_count:
+        raise VideoRequestError("无对白的镜头无需音色参考。")
     async with get_db_session() as db:
         spec, key = await _sealed_spec(db, pinned)
     whitebox = inputs[roles.index("reference_video")]
@@ -323,7 +325,7 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
     if (len(images) != len(image_roles) or requested_roles.count("reference_image") != len(images)
             or {row.id for row in images} != set(image_roles.values())):
         raise VideoRequestError("motion_image_roles 必须用模板的参考图位标记各自的参考图片 ID，且每个图位单独一张。")
-    if audio_count or spec.get("voice_reference"):
+    if not args.no_speech and (audio_count or spec.get("voice_reference")):
         from light import motion_voice
 
         audio = inputs[roles.index("reference_audio")] if audio_count else None

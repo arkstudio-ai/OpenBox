@@ -1255,7 +1255,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           'motionVoiceUpload',
           Icons.mic_none_outlined,
           _pickVoiceReference,
-          detail: _text('motionVoiceHint'),
+          detail: '${_text('motionVoiceHint')} ${_text('motionVoiceRights')}',
         ),
       ],
       const SizedBox(height: 16),

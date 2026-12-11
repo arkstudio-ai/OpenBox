@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from hashlib import sha256
 
 from sqlalchemy import func, select
 
 from core.oss import get_oss
 from db.models.media_template import MediaTemplate, MediaTemplateEdition, MediaTemplateSubmission
 from db.models.user import User
-from light import motion_workshop as workshop, taxonomy
+from light import motion_voice, motion_workshop as workshop, taxonomy
+from light.mode import LightError
 from light.media_motion_spec import MOTION_OSS_PREFIX, WorkshopSampleReview
 from notifications.inbox import add_inbox
 
@@ -64,10 +66,19 @@ async def submit(db, row, data) -> str:
     if not src_id or len({src_id, whitebox_id, *sample_ids.values()}) != len(plans) + 2:
         raise workshop._error("原片、白模和各条样片必须是不同的素材。")
     voice = data.get("voice_reference")
+    if voice and all(plan.no_speech for plan in plans):
+        raise LightError("MOTION_WORKSHOP_VOICE_DIALOGUE_REQUIRED",
+                         "所有样片都没有对白，请先移除音色参考。", 422)
     requested = {key: "video" for key in (src_id, whitebox_id, *sample_ids.values())}
     if voice:
         requested[voice["asset_id"]] = "audio"
     owned = await workshop._assets(db, row, requested, lock=True)
+    checked_voice = None
+    if voice:
+        checked_voice = await motion_voice.workshop_voice_facts(owned[voice["asset_id"]])
+        if (any(voice[field] != checked_voice[field] for field in ("duration_sec", "mime", "extension"))
+                or voice.get("etag", checked_voice["etag"]) != checked_voice["etag"]):
+            raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
     family_id = f"mf_{row.id}"
     family = await db.get(MediaTemplate, family_id, with_for_update=True)
     if family is None:
@@ -89,9 +100,10 @@ async def submit(db, row, data) -> str:
               "whitebox_model": "wan3.0-video"}
     keys = {"whitebox": f"{prefix}/whitebox/{whitebox_id}.mp4", "source": source,
             "samples": {plan_id: f"{prefix}/samples/{asset_id}.mp4" for plan_id, asset_id in sample_ids.items()}}
-    if voice:
+    if checked_voice:
+        fingerprint = sha256(checked_voice["etag"].encode()).hexdigest()[:16]
         keys["voice_reference"] = {
-            "key": f"{prefix}/voice/{voice['asset_id']}.{voice['extension']}",
+            "key": f"{prefix}/voice/{voice['asset_id']}-{fingerprint}.{voice['extension']}",
             "mime": voice["mime"],
             "duration_sec": voice["duration_sec"],
         }
@@ -106,13 +118,21 @@ async def submit(db, row, data) -> str:
                 transcript=record["transcript"], dialogue_override=override,
             )
     oss = get_oss()
+    if checked_voice:
+        asset = owned[voice["asset_id"]]
+        archived = keys["voice_reference"]["key"]
+        await _copy(oss, asset, archived)
+        facts = await motion_voice._audio_facts(
+            oss.presign_get(archived, expires_sec=300, internal=True), motion_voice.asset_format(asset))
+        if facts != {name: checked_voice[name] for name in facts}:
+            raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考归档与检查结果不符，请重新选择。", 409)
+        archived_info = await oss.head_object_info(archived)
+        if not archived_info or archived_info.get("etag") != checked_voice["etag"]:
+            raise LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考归档时文件已变更，请重新选择。", 409)
     await _copy(oss, owned[src_id], source["original_key"])
     await _copy(oss, owned[whitebox_id], keys["whitebox"])
     for plan_id, asset_id in sample_ids.items():
         await _copy(oss, owned[asset_id], keys["samples"][plan_id])
-
-    if voice:
-        await _copy(oss, owned[voice["asset_id"]], keys["voice_reference"]["key"])
 
     first = plans[0]
     stamp = datetime.now(timezone.utc)

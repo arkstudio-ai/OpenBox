@@ -459,29 +459,44 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
     })
 
 
-async def _voice_change(db, row, selection: VoiceUpload | VoiceWindow, source_id: str | None) -> dict:
+async def _voice_change(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
     from light import motion_voice
 
+    selection = body.voice_reference
+    async with get_db_session() as db:
+        row = await _owned(db, user_id, workspace_id, draft_id)
+        await _require_editable(db, row, body.revision)
+        if isinstance(selection, VoiceUpload):
+            asset = (await _assets(db, row, {selection.asset_id: "audio"}))[selection.asset_id]
+        else:
+            source_id = body.source_asset_id if "source_asset_id" in body.model_fields_set else row.data.get("source_asset_id")
+            ctx = await _ctx(db, row)
     if isinstance(selection, VoiceUpload):
-        asset = (await _assets(db, row, {selection.asset_id: "audio"}))[selection.asset_id]
         if asset.source != "user":
             raise LightError("MOTION_WORKSHOP_VOICE_FORMAT", "请选择自己上传的音频文件。", 422)
-        return {"kind": "upload", "asset_id": asset.id, **await motion_voice.describe(asset)}
+        return {"kind": "upload", "asset_id": asset.id, **await motion_voice.workshop_voice_facts(asset)}
     if not source_id:
         raise LightError("MOTION_WORKSHOP_VOICE_WINDOW", "请先选用带声音的原片。", 422)
     asset_id, facts = await motion_voice.extract(
-        await _ctx(db, row), source_id, selection.start_sec, selection.duration_sec,
+        ctx, source_id, selection.start_sec, selection.duration_sec,
     )
     return {"kind": "source", "asset_id": asset_id, "source_asset_id": source_id,
             "start_sec": selection.start_sec, "window_sec": selection.duration_sec, **facts}
 
 
+async def _require_editable(db, row, revision) -> None:
+    _check_revision(row, revision)
+    if await _edition_status(db, row) != "draft" or row.data.get("active"):
+        raise _error("请先完成或取消当前步骤，再修改草稿。")
+
+
 async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
+    # FFprobe and FFmpeg run before taking the write lock. A concurrent editor's
+    # revision or state change wins even if this request's extraction completes.
+    voice = await _voice_change(user_id, workspace_id, draft_id, body) if body.voice_reference else None
     async with get_db_session() as db:
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
-        _check_revision(row, body.revision)
-        if await _edition_status(db, row) != "draft" or row.data.get("active"):
-            raise _error("请先完成或取消当前步骤，再修改草稿。")
+        await _require_editable(db, row, body.revision)
         for plan in body.sample_plans or []:
             plan.check_prompt_dialogue()
         changes = body.model_dump(mode="json", exclude_unset=True, exclude={"revision", "title"})
@@ -495,8 +510,9 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
         source_id = changes.get("source_asset_id", row.data.get("source_asset_id"))
-        if body.voice_reference:
-            changes["voice_reference"] = await _voice_change(db, row, body.voice_reference, source_id)
+        if voice:
+            await _assets(db, row, {voice["asset_id"]: "audio"})
+            changes["voice_reference"] = voice
         elif "voice_reference" not in changes:
             previous_voice = row.data.get("voice_reference") or {}
             if previous_voice.get("kind") == "source" and previous_voice.get("source_asset_id") != source_id:
@@ -669,9 +685,9 @@ def _video_sample_args(data, plan, operation):
             operation["image_tasks"], operation["key"])
 
 
-def _sample_voice(data):
+def _sample_voice(data, *, no_speech: bool = False):
     voice = data.get("voice_reference")
-    return {"voice_asset_id": voice["asset_id"]} if voice else {}
+    return {"voice_asset_id": voice["asset_id"]} if voice and not no_speech else {}
 
 
 def _generated_image_ids(data):
@@ -713,7 +729,8 @@ async def _prepare_sample_images(db, row, data, operation):
     operation = {**operation, "status": "preparing_images", "image_tasks": image_tasks,
                  "image_context": _image_context(data, plan_data)}
     await media.validate_sample(await _ctx(db, row), *_video_sample_args(data, plan, operation),
-                                no_speech=plan.no_speech, resolution=plan.resolution, **_sample_voice(data))
+                                no_speech=plan.no_speech, resolution=plan.resolution,
+                                **_sample_voice(data, no_speech=plan.no_speech))
     return operation
 
 
@@ -866,7 +883,8 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
         else:
             plan = _plan(data, sample_id)
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
-                                              no_speech=plan.no_speech, resolution=plan.resolution, **_sample_voice(data))
+                                              no_speech=plan.no_speech, resolution=plan.resolution,
+                                              **_sample_voice(data, no_speech=plan.no_speech))
         if name == "start_sample" and "image_tasks" in operation:
             tasks = operation["image_tasks"]
             result = {**result, **{f"{role}_id": tasks.get(role, {}).get("asset_id") for role in LEGACY_IMAGE_KEYS},

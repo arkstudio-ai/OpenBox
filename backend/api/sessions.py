@@ -1669,7 +1669,7 @@ async def _deliver_attachments(
     from sqlalchemy import select
     from core.oss import get_oss
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
     from sandbox.manager import sandbox_manager
     from sandbox.assets import deliver
 
@@ -1681,6 +1681,7 @@ async def _deliver_attachments(
                     FileAsset.user_id == user_id,
                     *([FileAsset.workspace_id == workspace_id] if workspace_id else []),
                     FileAsset.status == "ready",
+                    ~FileAsset.id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX, autoescape=True),
                 )
             )
         ).scalars().all()

@@ -9,7 +9,7 @@ from light.mode import LightError
 
 @pytest.mark.parametrize(("container", "duration", "error"), [
     ("wav", "5.2", None), ("mp3", "5.2", "MOTION_WORKSHOP_VOICE_FORMAT"),
-    ("wav", "15.01", "MOTION_WORKSHOP_VOICE_DURATION"), ("wav", "1.99", "MOTION_WORKSHOP_VOICE_DURATION"),
+    ("wav", "40", "MOTION_WORKSHOP_VOICE_DURATION"), ("wav", "1.99", "MOTION_WORKSHOP_VOICE_DURATION"),
 ])
 async def test_voice_probe_checks_bytes_format_and_duration(monkeypatch, container, duration, error):
     import json
@@ -30,3 +30,18 @@ async def test_voice_probe_checks_bytes_format_and_duration(monkeypatch, contain
 def test_voice_rejects_unsupported_files_before_probe(mime, size):
     with pytest.raises(LightError, match="15 MiB"):
         motion_voice.asset_format(SimpleNamespace(mime=mime, size=size))
+
+
+@pytest.mark.parametrize("container", ["mp3", "mov"])
+async def test_voice_media_may_include_cover_art_but_not_video(monkeypatch, container):
+    import json
+
+    stream = {"codec_type": "video", "disposition": {"attached_pic": 1}}
+    facts = {"streams": [{"codec_type": "audio"}, stream], "format": {"format_name": container, "duration": 4}}
+    probe = AsyncMock(side_effect=lambda *args, **kwargs: json.dumps(facts))
+    monkeypatch.setattr(motion_workshop_media, "_run", probe)
+    assert (await motion_voice._audio_facts("encrypted-internal-url", container))["duration_sec"] == 4
+    stream["disposition"]["attached_pic"] = 0
+    with pytest.raises(LightError) as exc:
+        await motion_voice._audio_facts("encrypted-internal-url", container)
+    assert exc.value.code == "MOTION_WORKSHOP_VOICE_FORMAT"

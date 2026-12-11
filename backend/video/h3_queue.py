@@ -194,7 +194,7 @@ async def _fail(job, *, message: str, detail: dict | None = None) -> None:
         completed_at=datetime.now(UTC),
         result_data={
             "completion_delivery_pending": True,
-            **({"submit_error": detail} if detail else {}),
+            "submit_error": detail or {"submission_outcome": "not_sent"},
         },
     )
     if changed:
@@ -213,9 +213,14 @@ async def _payload(job, ctx, target, settings):
             request["input_asset_ids"], request["roles"], strict=True
         )
     ]
-    inputs, roles = await vp._resolve_open_inputs(refs, ctx)
+    options = {}
+    if request.get("motion_approval_hash"):
+        # Reload the immutable material scope of the job that passed approval
+        # at reservation. The editable conversation may have moved on.
+        options = await _motion_inputs(job, refs, target)
+    inputs, roles = await vp._resolve_open_inputs(refs, ctx, **({"private_voice": True} if options else {}))
     await vp._prepare_provider_inputs(
-        target, {**request, "prompt": job.prompt}, inputs, roles, ctx
+        target, {**request, "prompt": job.prompt, **options}, inputs, roles, ctx
     )
     signed = vp._presigned_provider_refs(
         inputs,
@@ -239,6 +244,30 @@ async def _payload(job, ctx, target, settings):
         body,
         {ref["url"]: row.id for ref, row in zip(signed, inputs, strict=True)},
     )
+
+
+async def _motion_inputs(job, refs, target):
+    from db.base import get_db_session
+    from db.models.media_template import MediaTemplateEdition
+    from light import motion_render
+    from light.media_motion_spec import MotionSpec
+    from tool.video_production import MotionTake, content_hash
+    from tool.video_providers import VideoRequestError
+
+    receipt = job.request_data.get("motion_queue_approval") or {}
+    snapshot = receipt.get("request")
+    if not snapshot or content_hash(snapshot) != job.request_data["motion_approval_hash"]:
+        raise VideoRequestError("排队作业缺少有效的动作模板确认记录，生成请求尚未发送，请重新确认。")
+    args = MotionTake.model_validate(snapshot)
+    if args.input_assets != refs or args.model != job.model or target.model != job.model:
+        raise VideoRequestError("排队作业与已确认的动作模板素材不符，生成请求尚未发送。")
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, receipt["edition_id"])
+    if not edition or not edition.motion_spec:
+        raise VideoRequestError("排队作业的动作模板版本不可用，生成请求尚未发送。")
+    pinned = {"id": edition.id, "motion_spec": MotionSpec.model_validate(edition.motion_spec).public_spec()}
+    motion_render.validate_parameters(args, pinned)
+    return {"motion_pin": pinned, "motion_args": args}
 
 
 async def _legacy_in_flight(job) -> bool:

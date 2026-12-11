@@ -643,6 +643,7 @@
     "script": "文案",
     "referenceCopy": "参考创意",
     "motionVoiceHint": "可上传一段自己的录音替换主角音色。支持 2–15 秒的 WAV、MP3、M4A。",
+    "motionVoiceRights": "请确认你有权使用录音中的声音。",
     "materials": "本次素材",
     "dishes": "菜品与价格",
     "name": "名称",

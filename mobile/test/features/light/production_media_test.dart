@@ -16,6 +16,7 @@ import 'package:bossip_mobile/features/light/production/production_stages.dart';
 import 'package:bossip_mobile/features/light/production/production_widgets.dart';
 import 'package:bossip_mobile/features/light/state/light_providers.dart';
 import 'package:bossip_mobile/features/workspace/api/workspace_api.dart';
+import 'package:bossip_mobile/shared/api/api_error.dart';
 import 'package:bossip_mobile/shared/api/providers.dart';
 import 'package:bossip_mobile/shared/appearance/tokens.dart';
 import 'package:bossip_mobile/shared/i18n/i18n.dart';
@@ -1061,6 +1062,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final primary = find.byKey(const Key('production-primary'));
+    expect(find.textContaining('请确认你有权使用录音中的声音。'), findsOneWidget);
     expect(
       find.descendant(of: primary, matching: find.text('下一步')),
       findsOneWidget,
@@ -1075,6 +1077,28 @@ void main() {
     await tester.tap(primary);
     await tester.pumpAndSettle();
     expect(actions, ['render']);
+  });
+
+  test('motion recording validation identifies the allowed duration', () {
+    const expected = {
+      'zh-CN': '你上传的录音必须为 2 到 15 秒。',
+      'en-US': 'Your recording must be 2 to 15 seconds long.',
+      'vi-VN': 'Bản ghi của bạn phải dài từ 2 đến 15 giây.',
+    };
+    for (final entry in expected.entries) {
+      final i18n = I18nState(language: entry.key, bundle: bundle);
+      expect(
+        productionErrorText(
+          i18n,
+          ApiError(
+            status: 422,
+            code: 'LIGHT_PRODUCTION_VOICE_DURATION',
+            message: 'Unidentified format issue',
+          ),
+        ),
+        entry.value,
+      );
+    }
   });
 
   testWidgets(

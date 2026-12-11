@@ -94,8 +94,7 @@ def instruction(form: dict) -> str:
             "and the IDs of any current hero and product images. Match each role to the visible attachments and their "
             "asset IDs. Ask the merchant to identify the images if the role is unclear or the images cannot be loaded. "
             "If a required image is missing, ask for it first. If a hero is optional and no photo was provided, describe "
-            "an original protagonist in the prompt. When the motion form includes a voice recording, or the merchant asks to use "
-            "their uploaded recording as the hero's voice, pass its asset ID as voice_audio_id. Otherwise the server uses any template voice. "
+            "an original protagonist in the prompt. The server chooses the voice from the production form or template. "
             "Wait for the merchant's confirmation. "
             "Selected idea: " + json.dumps(idea, ensure_ascii=False)
         )

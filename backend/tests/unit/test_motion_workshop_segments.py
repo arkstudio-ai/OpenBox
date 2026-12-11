@@ -56,7 +56,6 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     product = await asset(scenario, session, "image/png")
     voice = await asset(scenario, session, "audio/wav", source="user")
     facts = {"duration_sec": 3, "mime": "audio/wav", "extension": "wav"}
-    monkeypatch.setattr(motion_voice, "describe", AsyncMock(return_value=facts))
     monkeypatch.setattr(motion_voice, "_audio_facts", AsyncMock(return_value=facts))
     monkeypatch.setattr(motion_voice, "get_oss", lambda: scenario.objects)
     presign = scenario.objects.presign_get
@@ -66,7 +65,18 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
         size = scenario.objects.keys.get(key)
         return {"size": size, "etag": "stable-voice"} if size else None
 
+    async def chunks(key, *, internal, timeout):
+        assert key == voice and internal and timeout == 12
+        yield bytes(scenario.objects.keys[key])
+
+    async def put(key, data, *, content_type, forbid_overwrite, internal):
+        assert content_type == "audio/wav" and forbid_overwrite and internal
+        scenario.objects.keys[key] = len(data)
+        return "voice-archive-etag"
+
     monkeypatch.setattr(scenario.objects, "head_object_info", head)
+    monkeypatch.setattr(scenario.objects, "get_object_chunks", chunks, raising=False)
+    monkeypatch.setattr(scenario.objects, "put_object", put, raising=False)
     source = AsyncMock()
     start = AsyncMock(side_effect=[
         {"status": "completed", "asset_id": box_a}, {"status": "completed", "asset_id": box_b},

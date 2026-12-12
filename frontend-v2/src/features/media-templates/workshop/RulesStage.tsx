@@ -427,7 +427,8 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
     JSON.stringify(prepared) !== JSON.stringify(normalizedRules(draft.rules, ruleHints(draft.rules)))
   useChatTarget(
     "rules",
-    editing && !multi
+    // The assistant writes template-wide fields; each segment's own notes are kept as they are.
+    editing
       ? {
           read: () => prepared,
           fill: (filled) => {

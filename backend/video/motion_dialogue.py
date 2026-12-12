@@ -64,11 +64,15 @@ def _attached():
 
 def _delivered():
     request = type_coerce(VideoJob.request_data, JSON)
+    result = type_coerce(VideoJob.result_data, JSON)
     return select(VideoJob).join(Session, Session.id == VideoJob.session_id).join(
         FileAsset, FileAsset.id == VideoJob.output_asset_id,
     ).join(Message, Message.id == VideoJob.attached_message_id).where(
-        VideoJob.kind == "segment", VideoJob.status == "completed",
-        request["motion_approval_hash"].as_string().is_not(None), request["motion_dialogue_check"].as_boolean().is_(True),
+        or_(and_(VideoJob.kind == "segment", request["motion_batch"].as_string().is_(None)),
+            and_(VideoJob.kind == "render", request["motion_batch"].as_string().is_not(None))),
+        VideoJob.status == "completed", request["motion_approval_hash"].as_string().is_not(None),
+        or_(request["motion_dialogue_check"].as_boolean().is_(True),
+            result["soundtrack_fallback"].as_boolean().is_(True)),
         Session.user_id == VideoJob.user_id, Session.light_entry == "video", Session.is_deleted.is_(False),
         active_membership(VideoJob.user_id, Session.workspace_id),
         Message.session_id == VideoJob.session_id, Message.user_id == VideoJob.user_id, Message.role == "assistant",
@@ -99,7 +103,12 @@ async def _claim(job_id: str, now: datetime) -> tuple[VideoJob, FileAsset, str] 
 def _expected(job: VideoJob) -> list[str]:
     # The stored provider prompt and spoken_line belong to the confirmed take.
     # Never use the session's editable adaptation after delivery.
-    spoken = (job.request_data or {}).get("spoken_line")
+    if (job.result_data or {}).get("soundtrack_fallback"):
+        return []
+    request = job.request_data or {}
+    if job.kind == "render":
+        return request["motion_spoken_lines"]
+    spoken = request.get("spoken_line")
     return dialogue(job.prompt or "") or ([spoken] if spoken else [])
 
 

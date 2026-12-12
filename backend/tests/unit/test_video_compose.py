@@ -275,6 +275,45 @@ async def test_own_oss_url_and_own_asset_id_both_resolve_to_https(env):
     assert urls == [f"https://{HOST}/assets/{ctx.user_id}/{aid}/shot1.mp4"] * 2
 
 
+async def test_compose_only_accepts_registered_ready_public_oss_keys(env):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
+
+    _oss, ims = env
+    ctx, asset_id = await _user_with_asset()
+    public_key = f"assets/{ctx.user_id}/voice/录音 A.wav"
+    private_key = f"assets/{ctx.user_id}/private/motion-voice.wav"
+    references = {"public": public_key, MOTION_VOICE_REFERENCE_ID_PREFIX + "private": private_key,
+                  "pending": f"assets/{ctx.user_id}/other/pending.wav",
+                  "foreign-workspace": f"assets/{ctx.user_id}/other/other-workspace.wav"}
+    async with get_db_session() as db:
+        for ref, key in references.items():
+            db.add(FileAsset(id=f"{ref}-{uuid.uuid4().hex[:8]}", user_id=ctx.user_id, oss_key=key,
+                             workspace_id="w_other" if ref == "foreign-workspace" else ctx.workspace_id,
+                             name="voice.wav", mime="audio/wav", size=500,
+                             status="pending" if ref == "pending" else "ready", source="agent",
+                             created_at=datetime.now(timezone.utc)))
+
+    async def submit(ref, request_id):
+        timeline = _timeline(asset_id)
+        timeline["audio"] = [{"asset": ref, "from_sec": 0, "to_sec": 3, "volume": 1}]
+        return await execute_compose(VideoComposeArgs(action="submit", timeline=timeline, idempotency_key=request_id), ctx)
+
+    for index, ref in enumerate([
+        private_key, f"oss://{BUCKET}/{private_key}", f"https://{HOST}/{private_key.replace('private', '%70rivate')}",
+        f"https://{HOST}/{references['pending']}", f"https://{HOST}/{references['foreign-workspace']}",
+        f"https://{HOST}/assets/{ctx.user_id}/unregistered.wav",
+    ]):
+        result = await submit(ref, f"unsafe-reference-{index}")
+        assert result.metadata.get("job_id") is None, result.output
+        assert not ims.submits
+
+    public_url = f"https://{HOST}/{public_key.replace('录音 A', '%E5%BD%95%E9%9F%B3%20A')}"
+    result = await submit(public_url, "registered-public-audio")
+    assert result.metadata["status"] == "in_progress", result.output
+    assert public_url in ims.submits[-1]["timeline"]
+
+
 async def test_non_ready_or_non_media_assets_are_refused(env):
     ctx, aid = await _user_with_asset(status="pending")
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=_timeline(aid)), ctx)
@@ -1142,16 +1181,28 @@ async def test_a_composition_that_settles_after_its_turn_wakes_the_conversation(
 
 # ── a presenter who speaks is never dubbed over ──────────────────────────────
 
-async def test_voiceover_over_a_spoken_take_is_refused_with_the_line_named(env):
+@pytest.mark.parametrize("reference", ["id", "bare-key", "oss-uri", "https-encoded", "https-decoded"])
+async def test_voiceover_over_a_spoken_take_is_refused_with_the_line_named(env, reference):
+    from urllib.parse import quote
+
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
     ctx, aid = await _user_with_asset()
     await _spoken_take(ctx, aid, "今天教你三招")
-    timeline = _timeline(aid)
+    key = f"assets/{ctx.user_id}/{aid}/口播 03.mp4"
+    async with get_db_session() as db:
+        (await db.get(FileAsset, aid)).oss_key = key
+    ref = {"id": aid, "bare-key": key, "oss-uri": f"oss://{BUCKET}/{quote(key)}",
+           "https-encoded": f"https://{HOST}/{quote(key)}", "https-decoded": f"https://{HOST}/{key}"}[reference]
+    timeline = _timeline(ref)
     timeline["audio"] = [{"voiceover": {"text": "另一套旁白"}, "from_sec": 0, "to_sec": 4}]
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
     assert result.metadata["valid"] is False
     assert result.metadata["error"] is True
     assert result.metadata["failure_code"] == "composition_validation_failed"
     assert "今天教你三招" in result.output and "no_speech=true" in result.output
+    assert not env[1].submits
 
 
 async def test_voiceover_only_over_silent_shots_passes_beside_a_spoken_take(env):

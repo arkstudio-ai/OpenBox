@@ -177,11 +177,12 @@ async def _usage_by_key(db, since: datetime) -> dict[str, dict]:
                                            "cost_credits": Decimal(0), "costed_events": 0, "tokens": 0, "unpriced_events": 0})
         bucket["events"] += int(events)
         bucket["tokens"] += int(tokens or 0)
+        if status in {"charged", "reversed"}:
+            bucket["cost_credits"] += Decimal(cost or 0)
+            bucket["costed_events"] += int(costed or 0)
         if status == "charged":
             bucket["charged_events"] += int(events)
             bucket["credits"] += Decimal(credits or 0) / ratio
-            bucket["cost_credits"] += Decimal(cost or 0)
-            bucket["costed_events"] += int(costed or 0)
         elif status == "shadow":
             bucket["shadow_credits"] += Decimal(credits or 0) / ratio
         elif status == "unpriced":

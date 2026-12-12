@@ -60,6 +60,7 @@ export interface Review extends Template {
   owner_id?: string
   original?: Media
   workshop_samples?: (Media & { image_sources?: Record<string, "generated" | "uploaded"> })[]
+  uses_original_soundtrack?: boolean
   workshop_sample_reviews?: {
     sample_id: string
     idea: string
@@ -104,6 +105,8 @@ export interface Production {
   template_duration?: number
   template_aspect_ratio?: string
   template_mode?: "motion"
+  template_uses_original_soundtrack?: boolean
+  assembly_retry_available?: boolean
   template_script_review?: boolean
   template_requires_original?: boolean
   media_template_trial?: boolean

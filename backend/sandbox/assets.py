@@ -104,6 +104,7 @@ async def deliver(client, container_key: str, oss: OssClient, assets: list, *, i
     ``user_id``/``workspace_id`` name the destination's owner; without them
     the current Driver's Session is the destination (sandbox.privacy).
     """
+    from db.models.file_asset import is_private_motion_asset
     from sandbox.privacy import require_shared_asset_sources, require_shared_runtime
 
     async def admit(items):
@@ -111,6 +112,9 @@ async def deliver(client, container_key: str, oss: OssClient, assets: list, *, i
         await require_shared_runtime()
         await require_shared_asset_sources(items, user_id=user_id, workspace_id=workspace_id)
 
+    assets = [asset for asset in assets if not is_private_motion_asset(asset.id)]
+    if not assets:
+        return []
     await admit(assets)
     if install_cli:
         await ensure_cli(client, container_key)
@@ -169,7 +173,7 @@ async def deliver_asset_ids(session_id: str, user_id: str, asset_ids,
     """Deliver a claimed inbox's assets through the current per-user desktop."""
     from sqlalchemy import select
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, public_motion_asset_filter
     from db.models.session import Session
     from db.models.agent_inbox import AgentInboxItem
     from db.models.agent_driver import AgentDriverState
@@ -212,6 +216,7 @@ async def deliver_asset_ids(session_id: str, user_id: str, asset_ids,
                 FileAsset.id.in_(asset_ids), FileAsset.user_id == user_id,
                 FileAsset.workspace_id == session.workspace_id,
                 FileAsset.status == "ready", FileAsset.is_deleted.is_(False),
+                public_motion_asset_filter(FileAsset.id),
             ).order_by(FileAsset.id))).all())
             if {asset.id for asset in assets} != set(asset_ids):
                 raise AssetDeliveryError(expected_asset_ids=asset_ids,

@@ -139,6 +139,78 @@ def test_import_rejects_private_text_in_public_title(seed, private_text):
         importer._bind_media(manifest, root)
 
 
+async def test_pause_preserves_dry_run_and_refuses_import_before_database_or_oss(import_db, seed, monkeypatch):
+    manifest, _ = seed
+    store = FixtureOSS()
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    motion, assets = importer._bind_media(*seed)
+    monkeypatch.setattr(importer, "init_engine", lambda *_: pytest.fail("paused CLI connected to the database"))
+    with pytest.raises(LightError) as cli:
+        await importer._apply(manifest, motion, assets, 1)
+    assert cli.value.code == "MOTION_ADMISSIONS_PAUSED"
+    async with base.get_db_session() as db:
+        with pytest.raises(LightError) as direct:
+            await importer.import_template(db, store, manifest, motion, assets)
+        assert direct.value.code == "MOTION_ADMISSIONS_PAUSED"
+        assert not store.data
+
+
+def test_rollback_checks_session_snapshot_voice_capability_and_completed_history(seed):
+    from scripts import check_motion_rollback as rollback
+
+    motion, _ = importer._bind_media(*seed)
+    pin = {"id": "m", "video_spec": motion.video_spec(), "motion_spec": motion.public_spec()}
+    assert not list(rollback.check_pin(pin, {"m": motion}))
+    assert list(rollback.check_pin(pin, {})) == ["pinned motion edition has no readable stored specification"]
+    invalid = {**pin, "motion_spec": {**pin["motion_spec"], "segments": []}}
+    assert list(rollback.check_pin(invalid, {"m": motion})) == ["saved motion pin cannot be decoded by this image"]
+
+    asset = {"id": "asset_motion_voice_copy", "user_id": "u", "workspace_id": "w", "session_id": "s",
+             "oss_key": "assets/u/asset_motion_voice_copy/ref.wav", "mime": "audio/wav", "size": 64,
+             "transient": True, "recording": None}
+    assert not list(rollback.check_voice_asset(asset, True))
+    assert list(rollback.check_voice_asset(asset, False))
+    assert list(rollback.check_voice_asset({**asset, "oss_key": "assets/other/ref.wav"}, True))
+    recording = {**asset, "id": "merchant-upload", "mime": "audio/x-wav", "transient": False}
+    recording["recording"] = {"asset": {key: recording[key] for key in
+                                      ("id", "oss_key", "size", "mime", "workspace_id", "user_id")},
+                             "etag": "object-etag", "sha256": "a" * 64, "facts": {"mime": "audio/wav"}}
+    assert not list(rollback.check_voice_asset(recording, True))
+    assert list(rollback.check_voice_asset({**recording, "workspace_id": "different"}, True))
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_rollback_ignores_historical_soundtrack_flags(status):
+    from scripts import check_motion_rollback as rollback
+
+    row = {"status": status, "batch_uses_original_soundtrack": True,
+           "request_data": {"motion_batch": "batch", "motion_soundtrack": {"start_sec": 0}},
+           "result_data": {"soundtrack_fallback": True, "soundtrack_processing": {"soundtrack_failures": 2}}}
+    assert not list(rollback.check_job(row, {}, True, False))
+    historical_batch = {"status": status, "request_data": {"motion_batch": "batch"},
+                        "result_data": {"soundtrack_processing": {"asset_ids": ["a"], "delivery_failures": 2}}}
+    assert not list(rollback.check_job(historical_batch, {}, True, False))
+
+
+def test_rollback_requires_actual_live_soundtrack_state():
+    from scripts import check_motion_rollback as rollback
+
+    ordinary = {"status": "in_progress", "request_data": {"motion_batch": "batch"},
+                "result_data": {"soundtrack_processing": {"asset_ids": ["a"], "delivery_failures": 2}}}
+    assert not list(rollback.check_job(ordinary, {}, True, False))
+    active = [
+        {**ordinary, "batch_uses_original_soundtrack": True},
+        {**ordinary, "request_data": {"motion_soundtrack": {"start_sec": 0}}},
+        {**ordinary, "result_data": {"soundtrack_fallback": True}},
+        {**ordinary, "result_data": {"soundtrack_processing": {"soundtrack_failures": 1}}},
+    ]
+    for row in active:
+        assert list(rollback.check_job(row, {}, True, False)) == ["active soundtrack job requires soundtrack support"]
+        assert not list(rollback.check_job(row, {}, True, True))
+    bad_retry = {**ordinary, "result_data": {"soundtrack_processing": {"next_retry_at": "invalid"}}}
+    assert list(rollback.check_job(bad_retry, {}, True, True)) == ["soundtrack job has invalid retry or lease dates"]
+
+
 async def test_repeat_import_preserves_edition_and_public_projection(import_db, seed, monkeypatch):
     manifest, _ = seed
     motion, assets = importer._bind_media(*seed)
@@ -325,3 +397,29 @@ async def test_partial_object_upload_can_retry(import_db, seed):
         edition, created = await importer.import_template(db, store, manifest, motion, assets)
         assert created and edition.status == "listed"
         assert len(store.data) == len(assets)
+
+
+def test_import_refuses_silent_original_window_even_if_an_audio_track_is_declared(seed, monkeypatch):
+    from light import motion_soundtrack
+    from types import SimpleNamespace
+
+    manifest, root = seed
+    spec = manifest.motion_spec
+    spec["use_original_soundtrack"] = True
+    spec["source"]["soundtrack_start_sec"] = 0
+    spec["segments"][0]["speech"] = []
+    for sample in spec["samples"]:
+        sample["prompt"] = "No one speaks in this example."
+
+    calls = []
+
+    def decode(args, **options):
+        calls.append(args[0])
+        output = (b'{"streams":[{"codec_type":"video","duration":"15"},{"codec_type":"audio","duration":"15"}]}'
+                  if args[0] == "ffprobe" else bytes(15 * 8000 * 2 * 2))
+        return SimpleNamespace(stdout=output)
+
+    monkeypatch.setattr(motion_soundtrack.subprocess, "run", decode)
+    with pytest.raises(ValueError, match=motion_soundtrack.SOURCE_ERROR):
+        importer._bind_media(manifest, root)
+    assert calls == ["ffprobe", "ffmpeg"]

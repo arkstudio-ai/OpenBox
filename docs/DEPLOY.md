@@ -1949,6 +1949,143 @@ curl -s https://ai.bossipai.com.cn/api/auth/logto/config | jq
 
 ### 回滚
 
+#### 动作模板规格兼容性
+
+**只要带音色、多段或保留原声的版本已入库，就不能回到旧镜像。** 这个限制适用于已下架版本。
+旧版（如 `6dc6231d`）会拒绝新版规格，作者列表、审核列表和已选模板会话可能返回 409。
+旧版还缺少私有音色的按名下发、托管缓存恢复和直接对象键读取保护，对商家录音也会继续签发可被覆盖的上传对象。
+清空规格或下架模板都无法撤销已保存的会话、任务和私有素材。
+
+##### 准备兼容回退镜像
+
+在发布前从候选版本建立兼容回退提交，保留当前已入库规格的读取能力、任务恢复、私有素材过滤和迁移链。
+E（音色）的镜像须支持原声白模、音色引用和私有录音快照。D（分段）上线后，还须支持分段草稿、批次和人工核验入口。
+F（保留原声）上线后，还须支持原声音轨窗口、混音恢复和对应私有缓存。按已上线功能选择匹配的前端。
+从干净的 checkout 构建并记录镜像 ID、源码提交和导出文件校验和。
+
+```bash
+set -e
+rollback_sha="$(git rev-parse HEAD)"
+test -z "$(git status --porcelain)"
+rollback_image="openbox-backend:motion-rollback-$(git rev-parse --short HEAD)"
+docker build --platform linux/amd64 \
+  --label "org.opencontainers.image.revision=$rollback_sha" \
+  -f backend/Dockerfile -t "$rollback_image" .
+docker image inspect --format '{{.Id}} {{.Config.Labels}}' "$rollback_image"
+docker save "$rollback_image" -o motion-rollback.tar
+sha256sum motion-rollback.tar
+```
+
+用独立的 Compose 项目、PostgreSQL 副本、Redis 和隔离的 OSS 测试对象演练兼容回退。
+在副本运行镜像中的 `alembic heads`、`alembic current` 和启动过程的 `alembic upgrade head`。
+确认单头、已有修订均能识别、`md04a2b3c4d5` 在迁移链上，且两个软删除列和数据仍在。
+禁止对正式库运行 downgrade 来迁就旧镜像。该迁移降级会删掉两张表的 `deleted_at` 并丢失软删除记录。
+同时核对 `/health`、作者与审核列表、含已上线规格的详情、已有草稿和会话，以及在途任务恢复。
+D 或更高版本须额外核对人工核验。用桩验证待派发和原任务恢复的调用次数，并用普通工作区走按名下发、缓存、分析和合成，确认私有音色拒绝读取。
+在副本复刻发布环境的 `OPENBOX_H3_QUEUE_ENABLED` 和 `OPENBOX_MANAGED_CACHE`，按后端设置分别核对队列和托管缓存行为。
+
+##### 暂停动作模板入口
+
+在已批准的维护窗口，将每个承接动作模板请求的后端实例的 `config/backend.env` 中
+`OPENBOX_MOTION_ADMISSIONS_PAUSED` 设为 `1`。按正常后端切换流程重新创建容器使环境生效。
+gw2 的 Compose 单后端示例如下。后端切换仍有正常的服务切换窗口，前端可以保持运行。
+
+```bash
+cd /opt/openbox
+docker compose up -d --no-deps backend
+docker compose exec -T backend python -c 'from light.motion_admissions import paused; assert paused()'
+docker compose ps backend
+```
+
+核对所有后端实例的开关和健康状态。在隔离环境演练工坊新建、编辑、重开、送审和上架，新白模、样片、规则起草和转写，以及商家选模板、改编确认、录音上传和提交成片。
+新请求应返回 `MOTION_ADMISSIONS_PAUSED`，普通视频应可提交。用原请求重查已受理的作业仍可取回回执。
+已受理的任务可以对账、完成或取消，已待派发的任务仍由原消费者处理。只有开始准备图片的样片等到恢复开关后才继续付费步骤。
+暂停期间独立运维命令应在同样设置 `OPENBOX_MOTION_ADMISSIONS_PAUSED=1` 的进程内运行，`import_motion_template.py --apply` 会拒绝写入。
+已经签发的 OSS PUT 地址仍可向原对象写字节，动作会话内的上传完成登记和材料选用会被拦截。暂停窗口内冻结外部 OSS 管理写入。
+保留当前消费者直到完成在途任务盘点。生成最终快照前停止会改变快照的后端和队列写入进程，锁定当前运维导入窗口，再从同一个一致性副本导出和验收。恢复时只启动一套消费者。
+
+保存数据库快照，并在隔离副本中盘点动作版本、草稿、会话和任务。导出文件可能含私有素材路径，
+放在权限受限的目录中。以下查询使用副本连接。
+
+```bash
+umask 077
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'status', status, 'video_spec', video_spec, 'motion_spec', motion_spec)
+   FROM media_template_editions WHERE video_spec->>'mode' = 'motion' ORDER BY id" > motion-editions.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "WITH pins AS (
+     SELECT id, light_production->'media_template' AS live,
+                light_production #> '{_mobile_draft,baseline,media_template}' AS baseline
+     FROM sessions WHERE NOT is_deleted
+   ), motion AS (
+     SELECT pins.id,
+       CASE WHEN live->'video_spec'->>'mode' = 'motion' OR live::jsonb ? 'motion_spec'
+                  OR e.video_spec->>'mode' = 'motion' THEN live END AS pin,
+       CASE WHEN baseline->'video_spec'->>'mode' = 'motion' OR baseline::jsonb ? 'motion_spec'
+                  OR b.video_spec->>'mode' = 'motion' THEN baseline END AS draft_pin
+     FROM pins
+     LEFT JOIN media_template_editions e ON e.id = live->>'id'
+     LEFT JOIN media_template_editions b ON b.id = baseline->>'id'
+   ) SELECT json_build_object('id', id, 'pin', pin, 'draft_pin', draft_pin)
+     FROM motion WHERE pin IS NOT NULL OR draft_pin IS NOT NULL ORDER BY id" > motion-session-pins.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'edition_id', edition_id, 'revision', revision,
+                            'deleted_at', deleted_at, 'data', data)
+   FROM motion_workshops ORDER BY id" > motion-workshops.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'session_id', session_id, 'status', status, 'model', model,
+                            'provider_task_id', provider_task_id, 'output_asset_id', output_asset_id,
+                            'request_data', request_data, 'result_data', result_data,
+                            'batch_uses_original_soundtrack', EXISTS (
+                              SELECT 1 FROM sessions s WHERE s.id = video_jobs.session_id AND NOT s.is_deleted
+                                AND s.light_production #>> '{run,job_prefix}' = video_jobs.request_data->>'motion_batch'
+                                AND s.light_production #>> '{media_template,motion_spec,use_original_soundtrack}' = 'true'
+                            ))
+   FROM video_jobs
+   WHERE request_data::jsonb ?| ARRAY['motion_batch','motion_queue_approval','motion_soundtrack','motion_approval_hash']
+      OR result_data::jsonb ?| ARRAY['motion_failure','soundtrack_processing','soundtrack_fallback','clip_review']
+      OR session_id IN (SELECT session_id FROM motion_workshops)
+      OR session_id IN (SELECT id FROM sessions WHERE light_production->'media_template'->'video_spec'->>'mode' = 'motion')
+   ORDER BY id" > motion-jobs.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'user_id', user_id, 'workspace_id', workspace_id, 'session_id', session_id,
+                            'oss_key', oss_key, 'mime', mime, 'size', size, 'transient', transient,
+                            'recording', meta->'motion_merchant_recording')
+   FROM file_assets WHERE NOT is_deleted AND deleted_at IS NULL
+     AND (starts_with(id, 'asset_motion_voice_') OR meta::jsonb ? 'motion_merchant_recording') ORDER BY id" > motion-voice-assets.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
+  "SELECT version_num FROM alembic_version;
+   SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'
+     AND table_name IN ('motion_workshops','media_templates') AND column_name = 'deleted_at';
+   SELECT 'deleted_templates', count(*) FROM media_templates WHERE deleted_at IS NOT NULL;
+   SELECT 'deleted_drafts', count(*) FROM motion_workshops WHERE deleted_at IS NOT NULL;
+   SELECT 'private_motion_assets', count(*) FROM file_assets
+     WHERE starts_with(id, 'asset_motion_voice_') OR starts_with(id, 'asset_motion_clip_')
+        OR meta::jsonb ? 'motion_merchant_recording';" > motion-schema.tsv
+```
+
+用拟回退镜像中的源码和依赖运行下列命令。工作目录为镜像的 `/app`，将导出目录只读挂载到 `/rollback-snapshot`。
+探针验证版本规格、会话和移动草稿恢复点的模板快照、工坊进行中操作、待发送任务的确认快照、私有音色和商家录音，以及裁定和原声恢复所需的状态。
+下架或被取代的版本若已清空数据库规格，单独的归档行可保留。仍引用它的使用中会话会列为不兼容。
+已完成、失败和取消任务里保留的原声字段及计数用于追溯。进行中的作业按实际原声请求、当前批次绑定的模板以及原声处理状态判断。普通拼接的租约和交付重试计数可以独立存在。当前仍依赖原声处理的作业须使用支持这项能力的镜像。
+只要有一条不兼容记录就以非零状态退出，输出记录 ID 和失败原因。按上一节的能力层级核对探针报告。
+
+```bash
+python -m scripts.check_motion_rollback /rollback-snapshot
+```
+
+再用副本在兼容镜像中实际打开已保存会话、软删除记录和已验证的录音，核对 `motion-recordings/` 快照作用域。
+F 上线过的环境同时保存配置桶里 `media-templates/motion/assembly-cache/` 下的对象清单，记录键、大小和 ETag。
+在副本用经过隔离的相同类型对象演练该缓存的读取和原任务恢复。E 和 D 的副本不要求这个缓存目录。
+暂停写入前后比较版本数、软删除数、在途任务 ID、已扣费用和 OSS 引用，确认状态可继续处理。
+
+如果兼容镜像验收失败，保持暂停并准备另一份兼容镜像。验收通过后在 gw2 的 Compose override 中固定已核对的镜像。
+先启动 backend 和相应 worker，复核健康、迁移和原任务恢复，再完成前端和网关的镜像切换。
+需要恢复新任务时，将 `OPENBOX_MOTION_ADMISSIONS_PAUSED` 设回 `0` 并按相同流程重建 backend，检查各实例开关值和动作模板入口。
+保留快照、镜像、校验和和验收记录。
+
+#### 常规镜像回滚
+
 旧镜像会保留在机器上，回滚只需改回 tag：
 
 ```bash

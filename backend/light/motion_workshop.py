@@ -4,28 +4,35 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
+from itertools import zip_longest
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import JSON, and_, or_, select, type_coerce
 
 from assets.service import owned_ready_query
 from billing.creative_team import is_creative_team
 from core.identifier import ascending
+from core.log import create_logger
 from core.oss import OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition, MediaTemplateReview
 from db.models.motion_workshop import MotionWorkshop
 from db.models.session import Session
-from light.media_motion_spec import (LEGACY_IMAGE_KEYS, Direction, HandheldShape, ImageNames, ImageNeeds, MotionSpec,
-                                     SampleImageRole, SkeletonItem, SpeechWindow, check_image_names, default_needs)
+from light import motion_admissions
+from light.media_motion_spec import (LEGACY_IMAGE_KEYS, MAX_SEGMENTS, SEGMENT_SECONDS, TEMPLATE_DURATIONS, Direction,
+                                     HandheldShape, ImageNames, ImageNeeds, MotionSpec, SampleImageRole, SkeletonItem,
+                                     SpeechWindow, check_image_names, default_needs, motion_segment_prompt,
+                                     rules_for_segment)
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
-from video.minimax_h3 import _words, dialogue
+from tool.video_providers import VideoRequestError
+from video.minimax_h3 import _words, dialogue, tag_workshop_dialogue
 
 ENTRY = "motion_workshop"
 AssetId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
@@ -35,13 +42,20 @@ Ratio = Literal["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
 Stage = Literal["start_whitebox", "refresh", "review_whitebox", "draft_rules", "start_sample",
                 "transcribe_sample", "review_sample", "cancel", "abandon_unknown", "submit", "reopen", "withdraw"]
 GENERATION = {"start_whitebox", "start_sample"}
+DRAIN_ACTIONS = {"refresh", "cancel", "abandon_unknown"}
 GENERATION_RESERVATION_GRACE_SECONDS = 60
 IMAGE_WAIT_SECONDS = 10 * 60
 IMAGE_POLL_LEASE_SECONDS = 60
 IMAGE_POLL_TIMEOUT_SECONDS = 45
+_SOUNDTRACK_SCAN_LIMIT = 10
+_SOUNDTRACK_WORKER_LIMIT = 2
+_soundtrack_scan_after: tuple[datetime, str] | None = None
+_soundtrack_workers: dict[str, asyncio.Task] = {}
+log = create_logger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
-SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio"}
+SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "segment_starts", "retain_source_audio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
+_DIALOGUE_MARKER = re.compile(r"</?d(?:\s|>)", re.I)
 WHITEBOX_PROMPT = (
     "把参考视频转换成灰白色 3D 白模预演。保留原片的所有动作、人物位置、运镜、切点和时间节奏，"
     "保留道具形状和街道结构。把人物全部换成无五官、无服装细节的纯白关节人偶，"
@@ -62,10 +76,16 @@ class CreateDraft(WorkshopFields):
 ACTION_FROM_WHITEBOX = "动作、走位和运镜以白模为准。"
 
 
+class SegmentRules(WorkshopFields):
+    action: str = Field(default="", max_length=7000)
+    speech: list[SpeechWindow] = Field(default_factory=list, max_length=32)
+
+
 class Rules(WorkshopFields):
     # Optional: the whitebox already fixes the motion, so the text is only a note.
     action: str = Field(default="", max_length=7000)
     speech: list[SpeechWindow] = Field(default_factory=list, max_length=32)
+    segments: list[SegmentRules] = Field(default_factory=list, max_length=MAX_SEGMENTS, exclude_if=lambda value: not value)
     skeleton: list[SkeletonItem] = Field(min_length=1, max_length=64)
     core: str = Field(min_length=1, max_length=7000)
     directions: list[Direction] = Field(default_factory=list, max_length=32)
@@ -85,6 +105,34 @@ class Spoken(WorkshopFields):
     text: str = Field(min_length=1, max_length=500)
 
 
+def sample_dialogue_prompt(prompt: str, script: list[str]) -> str:
+    """Validate authored tags or prepare the provider prompt from the script fields."""
+    try:
+        tagged = dialogue(prompt)
+        if len(_DIALOGUE_MARKER.findall(prompt)) != 2 * len(tagged):
+            raise VideoRequestError("Malformed H3 dialogue tag")
+    except VideoRequestError:
+        raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_FORMAT",
+                         "提示词里的对白标签格式有误。可以删除标签，由系统按逐句台词补写。", 422) from None
+
+    if not tagged and script:
+        try:
+            return tag_workshop_dialogue(prompt, script)
+        except VideoRequestError:
+            raise LightError("MOTION_WORKSHOP_DIALOGUE_LINE_FORMAT",
+                             "请在逐句台词中填写原句和实际语言的文字，不要写标签或尖括号。", 422) from None
+
+    for number, (prompt_line, script_line) in enumerate(zip_longest(tagged, script), 1):
+        if prompt_line is None or script_line is None or _words(prompt_line) != _words(script_line):
+            raise LightError(
+                "MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH",
+                f"第 {number} 句台词不一致。提示词中写的是「{prompt_line or '没有这句'}」，"
+                f"台词框中写的是「{script_line or '没有这句'}」。",
+                422, line_number=number, prompt_line=prompt_line, script_line=script_line,
+            )
+    return prompt
+
+
 ImageMode = Literal["upload", "generate", "model"]
 
 
@@ -93,13 +141,31 @@ class PlanImage(WorkshopFields):
     asset_id: AssetId | None = None
 
 
+class SamplePart(WorkshopFields):
+    prompt: str = Field(min_length=1, max_length=7000)
+    mapping: dict[str, str] = Field(default_factory=dict, max_length=64)
+    spoken_lines: list[Spoken] = Field(default_factory=list, max_length=32)
+    no_speech: bool = False
+
+    @model_validator(mode="after")
+    def valid_dialogue(self):
+        if bool(self.spoken_lines) == self.no_speech:
+            raise ValueError("填写逐句台词或声明无对白。")
+        return self
+
+    def check_prompt_dialogue(self) -> str:
+        return sample_dialogue_prompt(self.prompt, [line.text for line in self.spoken_lines])
+
+
 class SamplePlan(WorkshopFields):
     id: Token
     idea: Title
-    prompt: str = Field(min_length=1, max_length=7000)
-    mapping: dict[str, str] = Field(min_length=1, max_length=64)
+    prompt: str = Field(default="", max_length=7000)
+    mapping: dict[str, str] = Field(default_factory=dict, max_length=64)
     spoken_lines: list[Spoken] = Field(default_factory=list, max_length=32)
     no_speech: bool = False
+    continuity: str = Field(default="", max_length=2000, exclude_if=lambda value: not value)
+    segments: list[SamplePart] = Field(default_factory=list, max_length=MAX_SEGMENTS, exclude_if=lambda value: not value)
     hero_image_id: AssetId | None = None
     product_image_id: AssetId | None = None
     # Where each picture comes from: the author's upload, one the workshop generates,
@@ -117,13 +183,36 @@ class SamplePlan(WorkshopFields):
 
     @model_validator(mode="after")
     def valid_dialogue(self):
-        if bool(self.spoken_lines) == self.no_speech:
-            raise ValueError("填写逐句台词或声明无对白。")
+        if self.segments:
+            if not self.continuity or self.spoken_lines or self.no_speech:
+                raise ValueError("请填写全片共用的人物、服装和场景，并在各段中填写台词。")
+        elif (not self.prompt or not self.mapping or bool(self.spoken_lines) == self.no_speech):
+            raise ValueError("填写样片提示词和对应表，再填写逐句台词或声明无对白。")
         return self
 
-    def check_prompt_dialogue(self):
-        if dialogue(self.prompt) != [line.text for line in self.spoken_lines]:
-            raise LightError("MOTION_WORKSHOP_DIALOGUE_TAG_MISMATCH", "提示词的对白标签须与逐句台词相同。", 422)
+    def check_prompt_dialogue(self) -> str:
+        if self.segments:
+            prepared = [part.check_prompt_dialogue() for part in self.segments]
+            return prepared[0]
+        return sample_dialogue_prompt(self.prompt, [line.text for line in self.spoken_lines])
+
+    def expected_dialogue(self) -> str:
+        lines = (line for part in self.segments for line in part.spoken_lines) if self.segments else self.spoken_lines
+        return " ".join(line.text for line in lines)
+
+    def is_silent(self) -> bool:
+        return all(part.no_speech for part in self.segments) if self.segments else self.no_speech
+
+
+class VoiceUpload(WorkshopFields):
+    kind: Literal["upload"]
+    asset_id: AssetId
+
+
+class VoiceWindow(WorkshopFields):
+    kind: Literal["source"]
+    start_sec: float = Field(ge=0, le=3600)
+    duration_sec: float = Field(ge=2, le=15)
 
 
 class EditDraft(WorkshopFields):
@@ -132,9 +221,13 @@ class EditDraft(WorkshopFields):
     source_asset_id: AssetId | None = None
     whitebox_prompt: str | None = Field(default=None, max_length=12000)
     start_sec: float | None = Field(default=None, ge=0, le=3600)
-    duration_sec: int | None = Field(default=None, ge=5, le=15)
+    use_original_soundtrack: bool | None = None
+    duration_sec: int | None = Field(default=None, strict=True, ge=4, le=TEMPLATE_DURATIONS[-1])
+    segment_starts: list[Annotated[float, Field(ge=0, le=3600)]] | None = Field(default=None, max_length=MAX_SEGMENTS)
     aspect_ratio: Ratio | None = None
+    retain_source_audio: bool | None = None
     rules: Rules | None = None
+    voice_reference: Annotated[VoiceUpload | VoiceWindow, Field(discriminator="kind")] | None = None
     sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
     scene: Token | None = None
     #: Every type the template is filed under; ``scene`` is the first for older clients.
@@ -164,6 +257,7 @@ class DraftAction(WorkshopFields):
     request_id: Token
     action: Stage
     sample_id: Token | None = None
+    segment: int | None = Field(default=None, ge=1, le=MAX_SEGMENTS)
     approved: bool | None = None
     override_reason: str | None = Field(default=None, max_length=1000)
     resolution_reason: str | None = Field(default=None, max_length=1000)
@@ -194,7 +288,7 @@ async def _permit(db, workspace_id: str) -> None:
 async def _owned(db, user_id: str, workspace_id: str, draft_id: str, *, lock=False) -> MotionWorkshop:
     await _permit(db, workspace_id)
     stmt = select(MotionWorkshop).where(MotionWorkshop.id == draft_id, MotionWorkshop.owner_id == user_id,
-                                       MotionWorkshop.workspace_id == workspace_id)
+                                       MotionWorkshop.workspace_id == workspace_id, MotionWorkshop.deleted_at.is_(None))
     row = await db.scalar(stmt.with_for_update() if lock else stmt)
     if row is None:
         raise _error("找不到这个工坊草稿。", 404)
@@ -221,10 +315,13 @@ async def _assets(db, row, requested: dict[str, str], *, lock=False) -> dict:
 
 async def _show(db, row) -> dict:
     data = row.data
-    whitebox = data.get("whitebox")
+    boxes = whiteboxes(data)
+    whitebox = next((record for record in boxes if record), None)
     samples = data.get("samples", {})
-    silent_samples = {plan["id"] for plan in data.get("sample_plans", []) if plan.get("no_speech")}
+    silent_samples = {plan["id"] for plan in data.get("sample_plans", [])
+                      if plan.get("no_speech") or (plan.get("segments") and all(part.get("no_speech") for part in plan["segments"]))}
     source_id = data.get("source_asset_id")
+    voice_id = (data.get("voice_reference") or {}).get("asset_id")
     status = await _edition_status(db, row)
     rejection_reason = None
     if row.edition_id and (status == "rejected" or data.get("reopened")):
@@ -233,9 +330,11 @@ async def _show(db, row) -> dict:
                                                       MediaTemplateReview.decision == "rejected")
             .order_by(MediaTemplateReview.created_at.desc()).limit(1)
         )
-    ids = {record["asset_id"] for record in [whitebox or {}, *samples.values()] if record.get("asset_id")}
+    ids = {record["asset_id"] for record in [*boxes, *samples.values()] if record and record.get("asset_id")}
     if source_id:
         ids.add(source_id)
+    if voice_id:
+        ids.add(voice_id)
     signed = {}
     if ids:
         try:
@@ -250,7 +349,10 @@ async def _show(db, row) -> dict:
         return {**record, "media_url": signed.get(record.get("asset_id"))}
 
     def sample_preview(sample_id, record):
-        if sample_id in silent_samples and (record.get("transcript") or "").strip():
+        if data.get("use_original_soundtrack"):
+            record = {key: value for key, value in record.items()
+                      if key not in {"transcript", "dialogue_matches", "dialogue_override", "transcription_error"}}
+        elif sample_id in silent_samples and (record.get("transcript") or "").strip():
             record = {**record, "dialogue_matches": False,
                       "approved": bool(record.get("approved") and record.get("dialogue_override"))}
         return {"sample_id": sample_id, **preview(record)}
@@ -268,12 +370,17 @@ async def _show(db, row) -> dict:
     return {
         **{key: value for key, value in data.items() if key not in {
             "active", "last_request", "reopened", "samples", "whitebox", "whitebox_fallback", "sample_fallbacks",
-            "sample_image_attempts", "generated_sample_images",
+            "sample_image_attempts", "generated_sample_images", "whiteboxes", "whitebox_fallbacks",
+            "sample_segment_attempts", "suggested_speech",
         }},
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
         "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
+        "voice_reference_media_url": signed.get(voice_id),
+        "retain_source_audio": data.get("retain_source_audio", False),
         "whitebox": preview(whitebox) if whitebox else None,
+        **({"segment_starts": segment_starts(data), "whiteboxes": [preview(box) if box else None for box in boxes]}
+           if len(boxes) > 1 else {}),
         "samples": [sample_preview(key, record) for key, record in samples.items()],
         "active": _active_view(active) if active else None,
         "sample_images": sample_images,
@@ -285,6 +392,7 @@ async def list_drafts(user_id: str, workspace_id: str) -> list[dict]:
         await _permit(db, workspace_id)
         rows = await db.scalars(select(MotionWorkshop).where(
             MotionWorkshop.owner_id == user_id, MotionWorkshop.workspace_id == workspace_id,
+            MotionWorkshop.deleted_at.is_(None),
         ).order_by(MotionWorkshop.updated_at.desc()).limit(50))
         return [{"id": row.id, "title": row.title, "revision": row.revision, "session_id": row.session_id,
                  "status": await _edition_status(db, row), "updated_at": _iso(row.updated_at)} for row in rows]
@@ -295,10 +403,12 @@ async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
 
     async with get_db_session() as db:
         await _permit(db, workspace_id)
+        motion_admissions.require_open()
     draft_id = ascending("motion-ws")
 
     async def bind(db, session):
         await _permit(db, workspace_id)
+        motion_admissions.require_open()
         stamp = datetime.now(timezone.utc)
         db.add(MotionWorkshop(id=draft_id, workspace_id=workspace_id, owner_id=user_id, session_id=session.id,
                               title=body.title, revision=1, created_at=stamp, updated_at=stamp,
@@ -313,6 +423,31 @@ async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
 async def get(user_id, workspace_id, draft_id) -> dict:
     async with get_db_session() as db:
         return await _show(db, await _owned(db, user_id, workspace_id, draft_id))
+
+
+async def soft_delete_locked(db, row: MotionWorkshop, *, edition_id: str | None = None) -> None:
+    from light.media_templates import soft_delete_family
+
+    if row.deleted_at:
+        return
+    motion_admissions.require_open()
+    if row.data.get("active"):
+        raise LightError("MOTION_WORKSHOP_DELETE_ACTIVE", "请先完成或取消当前步骤，再删除草稿。", 409)
+    stamp = (await soft_delete_family(db, f"mf_{row.id}", edition_id or row.edition_id)
+             if row.edition_id else datetime.now(timezone.utc))
+    row.deleted_at = stamp
+
+
+async def delete(user: dict, workspace_id: str, draft_id: str) -> None:
+    from notifications.testing import check_admin
+
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft_id, with_for_update=True)
+        if row is None:
+            raise _error("找不到这个工坊草稿。", 404)
+        if (row.owner_id, row.workspace_id) != (user["user_id"], workspace_id):
+            await check_admin(db, user)
+        await soft_delete_locked(db, row)
 
 
 def _save(row, data):
@@ -357,57 +492,257 @@ def _completed_transcript(record) -> bool:
     return isinstance(record.get("transcript"), str) and not record.get("transcription_error")
 
 
-def dialogue_passed(plan: SamplePlan, record: dict) -> bool:
-    if record.get("dialogue_matches") is True and not (plan.no_speech and (record.get("transcript") or "").strip()):
+def dialogue_passed(plan: SamplePlan, record: dict, *, original_soundtrack=False) -> bool:
+    if original_soundtrack:
+        return plan.is_silent() and not record.get("soundtrack_fallback")
+    if record.get("dialogue_matches") is True and not (plan.is_silent() and (record.get("transcript") or "").strip()):
         return True
     override = record.get("dialogue_override") or {}
     return bool(_completed_transcript(record) and override.get("reason") and override.get("operator_id")
                 and override.get("created_at"))
 
 
+def segment_count(data) -> int:
+    return max(1, int(data["duration_sec"]) // SEGMENT_SECONDS)
+
+
+def segment_starts(data) -> list[float]:
+    count = segment_count(data)
+    return data.get("segment_starts") or [data["start_sec"] + offset * SEGMENT_SECONDS for offset in range(count)]
+
+
+def _segment_number(data, number) -> int:
+    count = segment_count(data)
+    if number is None and count == 1:
+        return 1
+    if number is None or not 1 <= number <= count:
+        raise _error("请选择要制作或检查的片段。", 422)
+    return number
+
+
+def whiteboxes(data) -> list[dict | None]:
+    if segment_count(data) == 1:
+        return [data.get("whitebox")]
+    return [data.get("whiteboxes", {}).get(str(number)) for number in range(1, segment_count(data) + 1)]
+
+
+def whiteboxes_approved(data) -> bool:
+    return all(record and record.get("approved") for record in whiteboxes(data))
+
+
+def _whitebox(data, number) -> dict:
+    return whiteboxes(data)[number - 1] or {}
+
+
+def _set_whitebox(data, number, record) -> None:
+    if segment_count(data) == 1:
+        data["whitebox"] = record
+    else:
+        data["whiteboxes"] = {**data.get("whiteboxes", {}), str(number): record}
+
+
+def _active_duration(data) -> int:
+    return data["duration_sec"] if segment_count(data) == 1 else SEGMENT_SECONDS
+
+
+def _sample_spec(plan, key) -> dict:
+    if plan.segments:
+        all_mapping = {name: value for part in reversed(plan.segments) for name, value in part.mapping.items()}
+        return {"output_key": key, "prompt": plan.segments[0].check_prompt_dialogue(), "mapping": all_mapping, "model": METASO_MODEL,
+                "continuity": plan.continuity,
+                "segments": [{"prompt": part.check_prompt_dialogue(), "mapping": part.mapping} for part in plan.segments]}
+    return {"output_key": key, "prompt": plan.prompt, "mapping": plan.mapping, "model": METASO_MODEL}
+
+
+def _check_original_soundtrack(data, plans: list[SamplePlan]) -> bool:
+    from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR, check_contiguous
+
+    if not data.get("use_original_soundtrack"):
+        return False
+    if data.get("voice_reference"):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_VOICE", VOICE_ERROR, 422)
+    rules = data.get("rules") or {}
+    if (rules.get("speech") or any(part.get("speech") for part in rules.get("segments", []))
+            or any(not plan.is_silent() for plan in plans)):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_DIALOGUE", DIALOGUE_ERROR, 422)
+    if not data.get("source_asset_id"):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_SOURCE", SOURCE_ERROR, 422)
+    try:
+        check_contiguous(segment_starts(data))
+    except ValueError as exc:
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_CONTIGUOUS", str(exc), 422) from None
+    return True
+
+
 def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) -> MotionSpec:
     rules = _parse(Rules, data.get("rules"))
-    keys = keys or {"whitebox": "media-templates/motion/workshop/whitebox.mp4",
+    soundtrack = _check_original_soundtrack(data, plans)
+    source = dict((keys or {}).get("source") or {})
+    if soundtrack:
+        source.update(original_key=source.get("original_key", "media-templates/motion/workshop/source"),
+                      soundtrack_start_sec=segment_starts(data)[0])
+    count = segment_count(data)
+    if count > 1 and len(rules.segments) != count:
+        raise _error("请为每个片段保存动作与台词时间段。", 422)
+    if count == 1 and (rules.segments or any(plan.segments for plan in plans)):
+        raise _error("单段模板请仅填写一组规则和样片。", 422)
+    keys = keys or {"whiteboxes": [f"media-templates/motion/workshop/whitebox-{number}.mp4"
+                                   for number in range(1, count + 1)],
                     "samples": {plan.id: f"media-templates/motion/workshop/sample-{plan.id}.mp4"
                                 for plan in plans}}
-    values = rules.model_dump(exclude={"action", "speech"}, mode="json")
+    whitebox_keys = keys.get("whiteboxes") or [keys["whitebox"]]
+    values = rules.model_dump(exclude={"action", "speech", "segments"}, mode="json")
     return _parse(MotionSpec, {
         **values,
         "handheld_shape": data.get("handheld_shape"),
-        "segments": [{"whitebox_key": keys["whitebox"], "duration_sec": data["duration_sec"],
-                      "aspect_ratio": data["aspect_ratio"], "action": rules.action or ACTION_FROM_WHITEBOX,
-                      "speech": [row.model_dump() for row in rules.speech]}],
-        "samples": [{"output_key": keys["samples"][plan.id], "prompt": plan.prompt, "mapping": plan.mapping,
-                     "model": METASO_MODEL} for plan in plans],
-        **({"source": keys["source"]} if "source" in keys else {}),
+        "segments": [
+            {"whitebox_key": key, "duration_sec": _active_duration(data), "aspect_ratio": data["aspect_ratio"],
+             "has_audio": ((_whitebox(data, number).get("facts") or {}).get("has_audio") is True),
+             "action": notes.action or ACTION_FROM_WHITEBOX, "speech": [entry.model_dump() for entry in notes.speech]}
+            for number, (key, notes) in enumerate(
+                zip(whitebox_keys, rules.segments if count > 1 else [rules], strict=True), 1,
+            )
+        ],
+        "samples": [_sample_spec(plan, keys["samples"][plan.id]) for plan in plans],
+        **({"source": source} if source else {}),
+        "use_original_soundtrack": soundtrack,
+        **({"voice_reference": keys["voice_reference"]} if "voice_reference" in keys else {}),
     })
 
 
+async def _voice_change(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
+    from light import motion_voice
+    from light.motion_soundtrack import VOICE_ERROR
+
+    selection = body.voice_reference
+    async with get_db_session() as db:
+        row = await _owned(db, user_id, workspace_id, draft_id)
+        await _require_editable(db, row, body.revision)
+        original_soundtrack = (body.use_original_soundtrack if "use_original_soundtrack" in body.model_fields_set
+                               else row.data.get("use_original_soundtrack"))
+        if original_soundtrack:
+            raise LightError("MOTION_WORKSHOP_SOUNDTRACK_VOICE", VOICE_ERROR, 422)
+        if isinstance(selection, VoiceUpload):
+            asset = (await _assets(db, row, {selection.asset_id: "audio"}))[selection.asset_id]
+        else:
+            source_id = body.source_asset_id if "source_asset_id" in body.model_fields_set else row.data.get("source_asset_id")
+            ctx = await _ctx(db, row)
+    if isinstance(selection, VoiceUpload):
+        if asset.source != "user":
+            raise LightError("MOTION_WORKSHOP_VOICE_FORMAT", "请选择自己上传的音频文件。", 422)
+        return {"kind": "upload", "asset_id": asset.id, **await motion_voice.workshop_voice_facts(asset)}
+    if not source_id:
+        raise LightError("MOTION_WORKSHOP_VOICE_WINDOW", "请先选用带声音的原片。", 422)
+    asset_id, facts = await motion_voice.extract(
+        ctx, source_id, selection.start_sec, selection.duration_sec,
+    )
+    return {"kind": "source", "asset_id": asset_id, "source_asset_id": source_id,
+            "start_sec": selection.start_sec, "window_sec": selection.duration_sec, **facts}
+
+
+async def _require_editable(db, row, revision) -> None:
+    motion_admissions.require_open()
+    _check_revision(row, revision)
+    if await _edition_status(db, row) != "draft" or row.data.get("active"):
+        raise _error("请先完成或取消当前步骤，再修改草稿。")
+
+
 async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
+    # FFprobe and FFmpeg run before taking the write lock. A concurrent editor's
+    # revision or state change wins even if this request's extraction completes.
+    voice = await _voice_change(user_id, workspace_id, draft_id, body) if body.voice_reference else None
     async with get_db_session() as db:
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
-        _check_revision(row, body.revision)
-        if await _edition_status(db, row) != "draft" or row.data.get("active"):
-            raise _error("请先完成或取消当前步骤，再修改草稿。")
+        await _require_editable(db, row, body.revision)
         for plan in body.sample_plans or []:
             plan.check_prompt_dialogue()
         changes = body.model_dump(mode="json", exclude_unset=True, exclude={"revision", "title"})
-        for key in changes.keys() - {"source_asset_id", "rules", "scene", "handheld_shape"}:
+        for key in changes.keys() - {"source_asset_id", "rules", "scene", "handheld_shape", "voice_reference"}:
             if changes[key] is None:
                 raise _error("请为所选字段提供有效值。", 422)
         if "rules" in changes and _rules_match(row.data.get("rules"), changes["rules"]):
             changes.pop("rules")
+        if changes.get("retain_source_audio") is False and "retain_source_audio" not in row.data:
+            changes.pop("retain_source_audio")
+        if changes.get("use_original_soundtrack") is False and "use_original_soundtrack" not in row.data:
+            changes.pop("use_original_soundtrack")
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
+        source_id = changes.get("source_asset_id", row.data.get("source_asset_id"))
+        if voice:
+            await _assets(db, row, {voice["asset_id"]: "audio"})
+            changes["voice_reference"] = voice
+        elif "voice_reference" not in changes:
+            previous_voice = row.data.get("voice_reference") or {}
+            if previous_voice.get("kind") == "source" and previous_voice.get("source_asset_id") != source_id:
+                changes["voice_reference"] = None
         data = {**row.data, **changes}
-        changed = {key for key, value in changes.items() if value != row.data.get(key)}
-        if data.get("whitebox_fallback") and changed & {"rules", "sample_plans"} and not changed & SOURCE_FIELDS:
+        if ("source_asset_id" in changes and not data.get("source_asset_id") and data.get("use_original_soundtrack")
+                and "use_original_soundtrack" not in changes):
+            data["use_original_soundtrack"] = False
+        if data["duration_sec"] not in TEMPLATE_DURATIONS and data["duration_sec"] != row.data.get("duration_sec"):
+            raise _error("新模板时长请选择 15、30、45 或 60 秒。", 422)
+        count = segment_count(data)
+        if "segment_starts" not in changes and (
+            data["start_sec"] != row.data.get("start_sec") or count != segment_count(row.data)
+        ):
+            data.pop("segment_starts", None)
+        starts = segment_starts(data)
+        if (len(starts) != count or starts != sorted(set(starts)) or starts[0] != data["start_sec"]
+                or any(start > 3600 for start in starts)):
+            raise _error("各片段开始时间需按顺序排列，第一段须与原片起点相同。", 422)
+        if count == segment_count(row.data) and starts == segment_starts(row.data):
+            if "segment_starts" in row.data:
+                data["segment_starts"] = row.data["segment_starts"]
+            else:
+                data.pop("segment_starts", None)
+        if body.rules:
+            if count > 1 and len(body.rules.segments) != count:
+                raise _error("请为每个片段保存动作与台词时间段。", 422)
+            if count == 1 and body.rules.segments:
+                raise _error("单段模板请仅填写一组规则和样片。", 422)
+            if any(item.segment is not None and item.segment > count for item in body.rules.skeleton):
+                raise _error("要点指向了不存在的片段。", 422)
+        if body.sample_plans:
+            for plan in body.sample_plans:
+                if count > 1 and len(plan.segments) != count:
+                    raise _error("请为样片填写各片段的提示词和台词。", 422)
+                if count == 1 and plan.segments:
+                    raise _error("单段模板请仅填写一组规则和样片。", 422)
+        rules = data.get("rules") or {}
+        if data.get("suggested_speech") != rules.get("speech"):
+            data.pop("suggested_speech", None)
+        if data.get("use_original_soundtrack") and data.get("suggested_speech"):
+            data["rules"] = {**rules, "speech": []}
+            data.pop("suggested_speech")
+
+        changed = {key for key in set(data) | set(row.data) if data.get(key) != row.data.get(key)}
+        if data.get("use_original_soundtrack"):
+            _check_original_soundtrack(data, [_parse(SamplePlan, plan) for plan in data.get("sample_plans", [])])
+            if changed & {"use_original_soundtrack", "source_asset_id", "start_sec", "duration_sec", "segment_starts"}:
+                ctx = await _ctx(db, row)
+                # Audio extraction can take seconds. Drop the read-only lock
+                # and compare the revision again before saving the checked window.
+                await db.commit()
+                await _inspect_soundtrack(ctx, data)
+                await db.refresh(row, with_for_update=True)
+                await _permit(db, workspace_id)
+                if row.deleted_at:
+                    raise _error("请先完成或取消当前步骤，再修改草稿。")
+                await _require_editable(db, row, body.revision)
+        pending_box_review = data.get("whitebox_fallback") or data.get("whitebox_fallbacks")
+        sample_fields = {"rules", "sample_plans", "voice_reference", "use_original_soundtrack"}
+        if pending_box_review and changed & sample_fields and not changed & SOURCE_FIELDS:
             raise _error("请先确认或拒绝新白模，再修改规则和样片。")
         if changed & SOURCE_FIELDS:
             data.update(whitebox=None, rules=None, samples={})
+            data.pop("suggested_speech", None)
             data.pop("whitebox_fallback", None)
+            data.pop("whitebox_fallbacks", None)
+            data.pop("whiteboxes", None)
             data.pop("sample_fallbacks", None)
-        elif "rules" in changed:
+            data.pop("sample_segment_attempts", None)
+        elif changed & {"rules", "voice_reference", "use_original_soundtrack"}:
             data["samples"] = {}
             data.pop("sample_fallbacks", None)
         elif "sample_plans" in changed:
@@ -416,6 +751,10 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             previous = {plan["id"]: plan for plan in row.data.get("sample_plans", [])}
             keep = {plan["id"] for plan in data["sample_plans"] if plan == previous.get(plan["id"])}
             data["samples"] = {key: value for key, value in data.get("samples", {}).items() if key in keep}
+            if "sample_segment_attempts" in data:
+                remaining = {plan["id"] for plan in data["sample_plans"]}
+                data["sample_segment_attempts"] = {key: value for key, value in data["sample_segment_attempts"].items()
+                                                   if key in remaining}
             data["sample_fallbacks"] = {key: value for key, value in data.get("sample_fallbacks", {}).items()
                                         if key in keep}
         if "scenes" in changes:
@@ -437,6 +776,28 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         return await _show(db, row)
 
 
+async def _inspect_soundtrack(ctx, data) -> None:
+    from light import motion_workshop_media as media
+
+    asset = await media._asset(ctx, data["source_asset_id"], "video")
+    await _check_soundtrack_asset(asset.oss_key, data)
+
+
+async def _check_soundtrack_asset(oss_key, data) -> None:
+    from core.oss import OssError, OssNotConfigured
+    from light import motion_soundtrack
+
+    track = motion_soundtrack.Soundtrack(oss_key, segment_starts(data)[0])
+    try:
+        await motion_soundtrack.validate_source(get_oss(), track, data["duration_sec"])
+    except motion_soundtrack.UnavailableSoundtrack as exc:
+        code = ("MOTION_WORKSHOP_SOUNDTRACK_WINDOW" if str(exc) == motion_soundtrack.WINDOW_ERROR
+                else "MOTION_WORKSHOP_SOUNDTRACK_SOURCE")
+        raise LightError(code, str(exc), 422) from None
+    except (motion_soundtrack.SoundtrackError, OssError, OssNotConfigured, TimeoutError):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_PROBE", "暂时无法检查原片音轨，可以重试。", 503) from None
+
+
 async def _ctx(db, row) -> ToolContext:
     session = await db.get(Session, row.session_id)
     if (session is None or session.is_deleted or session.user_id != row.owner_id
@@ -446,14 +807,17 @@ async def _ctx(db, row) -> ToolContext:
                        workspace_id=session.workspace_id, project_id=session.project_id)
 
 
-def _selected(data, name, sample_id=None):
-    return (data.get("samples", {}).get(sample_id) if name == "start_sample" else data.get("whitebox")) or {}
+def _selected(data, name, sample_id=None, segment=1):
+    if name == "start_sample":
+        return data.get("samples", {}).get(sample_id) or {}
+    return _whitebox(data, segment)
 
 
 def _result(data, operation, result):
     name, sample_id = operation["action"], operation.get("sample_id")
     record = {**result, "approved": False}
-    previous = _selected(data, name, sample_id)
+    number = operation.get("segment", 1)
+    previous = _selected(data, name, sample_id, number)
     if record["status"] not in TERMINAL:
         data["active"] = {**operation, "job_id": record.get("job_id"), "status": record["status"]}
         if previous.get("asset_id"):
@@ -463,12 +827,17 @@ def _result(data, operation, result):
         return
     if name == "start_whitebox":
         if record["status"] == "completed" and previous.get("approved"):
-            if not _measured_ok(record.get("facts") or {}):
+            if not _measured_ok(record):
                 data["step_error"] = "新白模未通过检查，已保留此前确认的白模和样片。"
                 return
-            data["whitebox_fallback"] = {key: data[key] for key in ("whitebox", "rules", "samples", "sample_fallbacks")
-                                        if key in data}
-        data["whitebox"] = record
+            saved = {key: data[key] for key in ("rules", "samples", "sample_fallbacks") if key in data}
+            if segment_count(data) == 1:
+                data["whitebox_fallback"] = {**saved, "whitebox": previous}
+            else:
+                data["whitebox_fallbacks"] = {**data.get("whitebox_fallbacks", {}), str(number): {
+                    **saved, "whitebox": previous,
+                }}
+        _set_whitebox(data, number, record)
         if record["status"] == "completed":
             data.update(rules=None, samples={})
             data.pop("sample_fallbacks", None)
@@ -485,8 +854,12 @@ def _finish(data, request_id):
 
 def _image_context(data, plan) -> str:
     # A replacement upload does not change the brief for the other role.
-    values = [data["whitebox"]["asset_id"], data.get("rules"), plan["idea"], plan["prompt"], plan["mapping"]]
-    return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if plan.get("segments"):
+        rules = data.get("rules") or {}
+        values = [plan["idea"], plan["continuity"], rules.get("needs"), rules.get("need_names")]
+    else:
+        values = [_whitebox(data, 1).get("asset_id"), data.get("rules"), plan["idea"], plan["prompt"], plan["mapping"]]
+    return _fingerprint(values)
 
 
 def _cached_images(data, plan) -> dict:
@@ -510,7 +883,10 @@ def _can_abandon_images(operation) -> bool:
 
 def _active_view(operation):
     operation = _legacy_image_operation(operation)
-    view = {key: operation[key] for key in ("action", "request_id", "sample_id", "job_id", "status") if key in operation}
+    view = {key: operation[key] for key in ("action", "request_id", "sample_id", "job_id", "status", "segment")
+            if key in operation}
+    if operation.get("parts"):
+        view["parts"] = [_part_view(part) for part in operation["parts"]]
     if operation.get("status") == "preparing_images":
         view["image_tasks"] = [_image_view(role, image) for role, image in operation["image_tasks"].items()]
         view["can_abandon"] = _can_abandon_images(operation)
@@ -559,12 +935,41 @@ def _close_images(data, operation, request_id, status, message, *, reason=None, 
     _finish(data, request_id)
 
 
-def _video_sample_args(data, plan, operation):
+def _fingerprint(values) -> str:
+    return hashlib.sha256(json.dumps(values, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def _part_key(operation, number):
+    return f"{operation['key']}:segment-{number}"
+
+
+def _part_view(part):
+    return {key: part[key] for key in ("segment", "status", "error", "failure_code") if key in part}
+
+
+def _video_sample_args(data, plan, operation, number=1, *, spec=None):
     from light.motion_render import MotionSpokenLine
 
-    return (data["whitebox"]["asset_id"], specification(data, [plan]), plan.prompt, plan.mapping,
-            [MotionSpokenLine.model_validate(line.model_dump()) for line in plan.spoken_lines],
-            operation["image_tasks"], operation["key"])
+    part = plan.segments[number - 1] if plan.segments else plan
+    prompt = motion_segment_prompt(plan.continuity, part.prompt) if plan.segments else part.prompt
+    key = _part_key(operation, number) if plan.segments else operation["key"]
+    return (_whitebox(data, number)["asset_id"], spec or specification(data, [plan]), prompt, part.mapping,
+            [MotionSpokenLine.model_validate(line.model_dump()) for line in part.spoken_lines],
+            operation["image_tasks"], key)
+
+
+def _sample_kwargs(data, plan, operation, number=1):
+    part = plan.segments[number - 1] if plan.segments else plan
+    options = {"no_speech": part.no_speech, "resolution": plan.resolution}
+    if plan.segments:
+        options.update(segment=number, peers=[_part_key(operation, offset)
+                                              for offset in range(1, len(plan.segments) + 1) if number != offset])
+    return {**options, **_sample_voice(data, no_speech=part.no_speech)}
+
+
+def _sample_voice(data, *, no_speech: bool = False):
+    voice = data.get("voice_reference")
+    return {"voice_asset_id": voice["asset_id"]} if voice and not no_speech else {}
 
 
 def _generated_image_ids(data):
@@ -605,8 +1010,11 @@ async def _prepare_sample_images(db, row, data, operation):
     image_tasks = {key: {**task, "name": names[key]} if key in names else task for key, task in image_tasks.items()}
     operation = {**operation, "status": "preparing_images", "image_tasks": image_tasks,
                  "image_context": _image_context(data, plan_data)}
-    await media.validate_sample(await _ctx(db, row), *_video_sample_args(data, plan, operation),
-                                no_speech=plan.no_speech, resolution=plan.resolution)
+    ctx = await _ctx(db, row)
+    spec = specification(data, [plan])
+    for number in range(1, segment_count(data) + 1):
+        await media.validate_sample(ctx, *_video_sample_args(data, plan, operation, number, spec=spec),
+                                    **_sample_kwargs(data, plan, operation, number))
     return operation
 
 
@@ -643,7 +1051,7 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
         async with get_db_session() as db:
             row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
             current = _matching_image_operation(row, operation_key)
-            if not current:
+            if not current or motion_admissions.paused():
                 return None
             tasks = current["image_tasks"]
             if all(task["status"] == "ready" for task in tasks.values()):
@@ -662,10 +1070,12 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
             ctx = await _ctx(db, row)
             lease = uuid4().hex
             role_key = "ws-img-" + hashlib.sha256(f"{operation_key}:{role}".encode()).hexdigest()
-            task = {**tasks[role], "status": "in_progress", "lease": lease, "role_key": role_key,
+            previous_task = tasks[role]
+            task = {**previous_task, "status": "in_progress", "lease": lease, "role_key": role_key,
                     "lease_at": datetime.now(timezone.utc).isoformat(),
                     "lease_seconds": IMAGE_WAIT_SECONDS if start else IMAGE_POLL_LEASE_SECONDS}
-            prompt = _plan(row.data, current["sample_id"]).prompt
+            plan = _plan(row.data, current["sample_id"])
+            prompt = motion_segment_prompt(plan.continuity, plan.idea) if plan.segments else plan.prompt
             _save(row, {**row.data, "active": _with_image_task(current, role, task)})
 
         async def record_receipt(receipt, claimed_role=role, claimed_lease=lease, claimed_key=role_key):
@@ -693,8 +1103,11 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
         attempt_id = current["request_id"]
         # Release the draft lock during external I/O so cancel and abandon can
         # retire the attempt even while a query or image download is in flight.
+        defer_start = start and motion_admissions.paused()
         try:
-            if start:
+            if defer_start:
+                result = None
+            elif start:
                 image_prompt = f"{media.image_role(role, task.get('name')).generation_prompt}\n{prompt}"
                 result = await images.start_image(ctx, image_prompt, role_key, record_receipt)
             else:
@@ -707,6 +1120,10 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
             row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
             current = _matching_image_operation(row, operation_key)
             if not current or current["image_tasks"][role].get("lease") != lease:
+                return None
+            if defer_start:
+                # No request was sent. Give this exact role back to refresh.
+                _save(row, {**row.data, "active": _with_image_task(current, role, previous_task)})
                 return None
             task = {key: value for key, value in current["image_tasks"][role].items()
                     if key not in {"lease", "lease_at", "lease_seconds"}}
@@ -725,12 +1142,316 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
             _save(row, data)
 
 
+def _sample_assets(operation):
+    tasks = operation["image_tasks"]
+    return {**{f"{role}_id": tasks.get(role, {}).get("asset_id") for role in LEGACY_IMAGE_KEYS},
+            "images": {role: task["asset_id"] for role, task in tasks.items() if task.get("asset_id")},
+            "image_sources": {role: task["source"] for role, task in tasks.items() if task.get("asset_id")}}
+
+
+def _sample_part_status(parts):
+    states = {part["status"] for part in parts}
+    if "outcome_unknown" in states and states <= TERMINAL | {"outcome_unknown"}:
+        return "outcome_unknown"
+    if not states <= TERMINAL:
+        return "in_progress"
+    if states == {"completed"}:
+        return "completed"
+    return "failed" if "failed" in states else "cancelled"
+
+
+def _part_fingerprint(data, plan, operation, number, spec):
+    whitebox_id, _, prompt, mapping, lines, _tasks, _key = _video_sample_args(data, plan, operation, number, spec=spec)
+    return _fingerprint([
+        whitebox_id, spec.segments[number - 1].model_dump(mode="json"),
+        [item.model_dump(mode="json") for item in rules_for_segment(spec.skeleton, number)],
+        prompt, mapping, [line.model_dump(mode="json") for line in lines],
+        plan.segments[number - 1].no_speech, plan.resolution, data.get("voice_reference"),
+        *([True] if data.get("use_original_soundtrack") else []),
+    ])
+
+
+async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cancel):
+    from light import motion_assembly, motion_soundtrack, motion_workshop_media as media
+    from session.internal_parts import begin_session_write
+
+    sample_id = operation["sample_id"]
+    plan = _plan(data, sample_id)
+    spec = specification(data, [plan])
+    identity = {"content": operation["image_context"], "images": _sample_assets(operation)["images"]}
+    prior = data.get("sample_segment_attempts", {}).get(sample_id) or {}
+    parts = operation.get("parts")
+    first_dispatch = dispatch and not parts and operation.get("status") != "outcome_unknown"
+    if not parts:
+        numbers = range(1, len(plan.segments) + 1)
+        fingerprints = {number: _part_fingerprint(data, plan, operation, number, spec) for number in numbers}
+        recovered = {}
+        if prior.get("identity") == identity:
+            completed = {part["asset_id"]: part for part in prior["parts"]
+                         if part["status"] == "completed" and part.get("asset_id")
+                         and fingerprints.get(part["segment"]) == part.get("fingerprint")}
+            if completed:
+                ready = await db.scalars(owned_ready_query(ctx.user_id, ctx.workspace_id).where(
+                    FileAsset.id.in_(completed), FileAsset.session_id == ctx.session_id, FileAsset.mime.startswith("video/"),
+                ))
+                recovered = {completed[asset.id]["segment"]: completed[asset.id] for asset in ready}
+        parts = [recovered.get(number, {"segment": number, "status": "submitting", "fingerprint": fingerprints[number]})
+                 for number in numbers]
+
+    async def advance(part):
+        if part["status"] in TERMINAL:
+            return part
+        number = part["segment"]
+        key = _part_key(operation, number)
+        may_send = part["status"] == "submitting" and (first_dispatch or part.get("dispatch_deferred") is True)
+        try:
+            known = part if part.get("job_id") else await media.existing(ctx, key)
+            if known and known.get("job_id"):
+                if known["status"] in TERMINAL:
+                    result = known
+                else:
+                    result = await (media.cancel(ctx, known["job_id"]) if cancel else media.status(ctx, known["job_id"]))
+            elif cancel and part["status"] != "outcome_unknown":
+                result = {"status": "cancelled"}
+            elif may_send and not cancel:
+                if motion_admissions.paused():
+                    return {**part, "dispatch_deferred": True}
+                result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation, number, spec=spec),
+                                                  **_sample_kwargs(data, plan, operation, number))
+            elif _seconds_since(operation.get("reserved_at")) < GENERATION_RESERVATION_GRACE_SECONDS:
+                return part
+            else:
+                result = {"status": "outcome_unknown", "failure_code": "MOTION_WORKSHOP_UNKNOWN_OUTCOME",
+                          "error": "暂未确认服务商是否受理，请先检查原作业。"}
+        except LightError as exc:
+            if not (dispatch or may_send):
+                raise
+            # The tool reserves a job before any provider call. If it wrote a
+            # receipt, preserve it and let normal status recovery check it.
+            result = await media.existing(ctx, key)
+            if not result:
+                if exc.code == motion_admissions.CODE and may_send and not cancel:
+                    return {**part, "dispatch_deferred": True}
+                result = {"status": "outcome_unknown" if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME" else "failed",
+                          "error": str(exc), "failure_code": exc.code}
+        saved = {**part, **{key: result[key] for key in ("status", "job_id", "asset_id", "error", "failure_code")
+                           if key in result}}
+        saved.pop("dispatch_deferred", None)
+        if saved["status"] == "completed" and not saved.get("asset_id"):
+            saved.update(status="failed", error="该片段没有可用的成片素材。")
+        return saved
+
+    parts = await asyncio.gather(*(advance(part) for part in parts))
+    status = _sample_part_status(parts)
+    result = {"status": status, "parts": [_part_view(part) for part in parts], **_sample_assets(operation)}
+    histories = dict(data.get("sample_segment_attempts", {}))
+    if status == "completed":
+        attempts = dict(operation.get("soundtrack_processing") or {})
+        if not attempts and prior.get("identity") == identity and prior.get("parts") == parts:
+            attempts = dict(prior.get("soundtrack_processing") or {})
+            attempts.pop("delivery_failures", None)
+        if cancel and attempts:
+            attempts.pop("lease", None)
+            attempts.pop("lease_until", None)
+            histories[sample_id] = {"identity": identity, "parts": parts, "soundtrack_processing": attempts}
+            data["sample_segment_attempts"] = histories
+            _result(data, operation, {**result, "status": "cancelled"})
+            _finish(data, operation["request_id"])
+            _save(row, data)
+            return
+        if not motion_soundtrack.retry_due(attempts):
+            return
+
+        lease = None
+        if data.get("use_original_soundtrack"):
+            now = datetime.now(timezone.utc)
+            lease = uuid4().hex
+            attempts.update(lease=lease, lease_until=(now + motion_soundtrack.MIX_LEASE).isoformat())
+            operation = {**operation, "parts": parts, "soundtrack_processing": attempts}
+            _result(data, operation, {**result, "status": "in_progress"})
+            _save(row, data)
+            await db.commit()
+
+        def matches(current):
+            return (current.get("key") == operation["key"]
+                    and (current.get("soundtrack_processing") or {}).get("lease") == lease)
+
+        async def assert_current():
+            async with get_db_session() as current_db:
+                current = await _owned(current_db, ctx.user_id, ctx.workspace_id, row.id)
+                if not matches(current.data.get("active") or {}):
+                    raise _error("当前样片操作已变化，请刷新。")
+
+        async def record_failure(error):
+            return motion_soundtrack.schedule_mix_retry(attempts, error, datetime.now(timezone.utc))
+
+        try:
+            track = {}
+            if data.get("use_original_soundtrack"):
+                source = await media._asset(ctx, data["source_asset_id"], "video")
+                track = {"soundtrack": motion_soundtrack.Soundtrack(source.oss_key, segment_starts(data)[0]),
+                         "on_soundtrack_failure": record_failure, "soundtrack_fallback": attempts.get("use_native", False),
+                         "assert_current": assert_current}
+            asset = await motion_assembly.assemble(ctx, [part["asset_id"] for part in parts],
+                                                   identity=operation["key"], duration=data["duration_sec"],
+                                                   ratio=data["aspect_ratio"], private=True, **track)
+        except LightError as exc:
+            if exc.code == "MOTION_ASSEMBLY_SOUNDTRACK":
+                result.update(status="in_progress", error=str(exc))
+            elif lease and exc.code.startswith("MOTION_ASSEMBLY_") and exc.status in {503, 504}:
+                failures = attempts.get("delivery_failures", 0) + 1
+                attempts["delivery_failures"] = failures
+                delays = motion_soundtrack.MIX_RETRY_DELAYS
+                if failures <= len(delays):
+                    attempts["next_retry_at"] = (datetime.now(timezone.utc)
+                                                 + timedelta(seconds=delays[failures - 1])).isoformat()
+                    result.update(status="in_progress", error="暂时无法完成样片，系统会使用原片段重试。")
+                else:
+                    attempts.pop("next_retry_at", None)
+                    result.update(status="failed", error=str(exc), failure_code=exc.code)
+            else:
+                result.update(status="failed", error=str(exc), failure_code=exc.code)
+                if attempts:
+                    operation = {**operation, "soundtrack_processing": attempts}
+        else:
+            result["asset_id"] = asset.id
+            if (getattr(asset, "meta", None) or {}).get("soundtrack_fallback"):
+                result["soundtrack_fallback"] = True
+        if lease:
+            await begin_session_write(db)
+            await db.refresh(row, with_for_update=True)
+            if row.deleted_at or not matches(row.data.get("active") or {}):
+                return
+            data = dict(row.data)
+            attempts.pop("lease", None)
+            attempts.pop("lease_until", None)
+    if result["status"] in TERMINAL:
+        if result["status"] == "completed":
+            histories.pop(sample_id, None)
+        else:
+            histories[sample_id] = {"identity": identity, "parts": parts,
+                                    **({"soundtrack_processing": operation["soundtrack_processing"]}
+                                       if "soundtrack_processing" in operation else {})}
+            bad = next((part for part in parts if part["status"] == "failed"), None)
+            if bad:
+                result.update(error=f"第 {bad['segment']} 段生成失败：{bad.get('error') or '本次生成未完成。'}",
+                              failure_code=bad.get("failure_code"))
+        data["sample_segment_attempts"] = histories
+        _result(data, operation, result)
+        _finish(data, operation["request_id"])
+    else:
+        _result(data, {**operation, "parts": parts}, result)
+    _save(row, data)
+
+
+def _soundtrack_operation(data: dict, now: datetime) -> dict | None:
+    from light.motion_soundtrack import retry_due
+
+    active = data.get("active") or {}
+    parts = active.get("parts") or []
+    if (not data.get("use_original_soundtrack") or active.get("action") != "start_sample"
+            or active.get("status") != "in_progress" or not active.get("key")
+            or not 2 <= len(parts) <= MAX_SEGMENTS or len(parts) != segment_count(data)
+            or any(part.get("status") != "completed" or not part.get("asset_id") for part in parts)
+            or not retry_due(active.get("soundtrack_processing") or {}, now)):
+        return None
+    return active
+
+
+async def _recover_soundtrack_sample(candidate, key: str) -> None:
+    from session.internal_parts import begin_session_write
+
+    try:
+        async with get_db_session() as db:
+            await begin_session_write(db)
+            row = await _owned(db, candidate.owner_id, candidate.workspace_id, candidate.id, lock=True)
+            operation = _soundtrack_operation(row.data, datetime.now(timezone.utc))
+            if operation and operation["key"] == key and await _edition_status(db, row) == "draft":
+                # The scan can reach assembly only through already completed parts.
+                await _run(db, row, operation, dispatch=False, cancel=False)
+    except Exception as exc:
+        log.warning("Workshop soundtrack recovery failed draft=%s error=%s", candidate.id, type(exc).__name__)
+
+
+async def sweep_soundtrack_samples() -> int:
+    """Schedule due assembly without keeping the public video recovery scan waiting."""
+    global _soundtrack_scan_after
+
+    if len(_soundtrack_workers) >= _SOUNDTRACK_WORKER_LIMIT:
+        return 0
+    now = datetime.now(timezone.utc)
+    data = type_coerce(MotionWorkshop.data, JSON)
+    active = data["active"]
+    processing = active["soundtrack_processing"]
+    due = [processing[name].as_string() for name in ("next_retry_at", "lease_until")]
+    conditions = [
+        MotionWorkshop.deleted_at.is_(None), data["use_original_soundtrack"].as_boolean().is_(True),
+        active["action"].as_string() == "start_sample", active["status"].as_string() == "in_progress",
+        active["parts"][0]["status"].as_string() == "completed", active["parts"][1]["status"].as_string() == "completed",
+        *(or_(field.is_(None), field <= now.isoformat()) for field in due),
+    ]
+    if _soundtrack_scan_after is not None:
+        stamp, draft_id = _soundtrack_scan_after
+        conditions.append(or_(MotionWorkshop.updated_at > stamp,
+                              and_(MotionWorkshop.updated_at == stamp, MotionWorkshop.id > draft_id)))
+    async with get_db_session() as db:
+        worker_limit = 1 if db.get_bind().dialect.name == "sqlite" else _SOUNDTRACK_WORKER_LIMIT
+        if len(_soundtrack_workers) >= worker_limit:
+            return 0
+        candidates = (await db.scalars(select(MotionWorkshop).where(*conditions)
+                                      .order_by(MotionWorkshop.updated_at, MotionWorkshop.id)
+                                      .limit(_SOUNDTRACK_SCAN_LIMIT))).all()
+    scheduled = 0
+    for candidate in candidates:
+        if len(_soundtrack_workers) >= worker_limit:
+            break
+        _soundtrack_scan_after = (candidate.updated_at, candidate.id)
+        if candidate.id in _soundtrack_workers:
+            continue
+        try:
+            operation = _soundtrack_operation(candidate.data, now)
+        except (AttributeError, TypeError, ValueError) as exc:
+            log.warning("Invalid workshop soundtrack state draft=%s error=%s", candidate.id, type(exc).__name__)
+            continue
+        if not operation:
+            continue
+        task = asyncio.create_task(_recover_soundtrack_sample(candidate, operation["key"]))
+        _soundtrack_workers[candidate.id] = task
+        task.add_done_callback(lambda _task, draft_id=candidate.id: _soundtrack_workers.pop(draft_id, None))
+        scheduled += 1
+    else:
+        if len(candidates) < _SOUNDTRACK_SCAN_LIMIT:
+            _soundtrack_scan_after = None
+    return scheduled
+
+
+async def _abandon_sample_segments(db, ctx, data, operation, resolution, request_id):
+    from light import motion_workshop_media as media
+
+    parts = operation["parts"]
+    for part in parts:
+        if part["status"] == "outcome_unknown":
+            await media.abandon_unknown(db, ctx, {**part, "key": _part_key(operation, part["segment"])}, resolution)
+    parts = [{**part, "status": "cancelled"} if part["status"] == "outcome_unknown" else part for part in parts]
+    sample_id = operation["sample_id"]
+    assets = _sample_assets(operation)
+    data["sample_segment_attempts"] = {**data.get("sample_segment_attempts", {}), sample_id: {
+        "identity": {"content": operation["image_context"], "images": assets["images"]}, "parts": parts,
+    }}
+    _result(data, operation, {"status": "cancelled", "parts": [_part_view(part) for part in parts],
+                              "error": "已确认服务商未受理，草稿已解锁。", **assets})
+    data["last_unknown_resolution"] = {**resolution, "request_id": operation["request_id"]}
+    _finish(data, request_id)
+
+
 async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
     from light import motion_workshop_media as media
 
     data = dict(row.data)
     ctx = await _ctx(db, row)
     name, sample_id, key = operation["action"], operation.get("sample_id"), operation["key"]
+    if name == "start_sample" and segment_count(data) > 1:
+        return await _run_sample_segments(db, row, ctx, data, operation, dispatch=dispatch, cancel=cancel)
     if name in GENERATION:
         known = {"job_id": operation["job_id"]} if operation.get("job_id") else await media.existing(ctx, key)
         if known:
@@ -739,7 +1460,13 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
             return
         elif cancel:
             result = {"status": "cancelled"}
-        elif not dispatch:
+        elif motion_admissions.paused():
+            if dispatch:
+                # This owner has the dispatch claim and has made no POST.
+                # A later refresh may resume this key after the pause.
+                _save(row, {**data, "active": {**operation, "dispatch_deferred": True}})
+            return
+        elif not dispatch and not operation.get("dispatch_deferred"):
             if operation.get("status") == "outcome_unknown":
                 return
             reserved_at = operation.get("reserved_at")
@@ -752,58 +1479,75 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
             result = {"status": "outcome_unknown", "failure_code": "MOTION_WORKSHOP_UNKNOWN_OUTCOME",
                       "error": "暂未确认服务商是否受理，请先检查原作业。"}
         elif name == "start_whitebox":
+            number = operation.get("segment", 1)
+            if segment_count(data) > 1:
+                await media.validate_source_segments(ctx, data["source_asset_id"], segment_starts(data), data["aspect_ratio"])
             result = await media.start_whitebox(ctx, data["source_asset_id"], data["whitebox_prompt"],
-                                                data["duration_sec"], data["aspect_ratio"], key,
-                                                start_sec=data["start_sec"])
+                                                _active_duration(data), data["aspect_ratio"], key,
+                                                start_sec=segment_starts(data)[number - 1],
+                                                retain_source_audio=data.get("retain_source_audio", False))
         else:
             plan = _plan(data, sample_id)
+            track = {}
+            if data.get("use_original_soundtrack"):
+                track["soundtrack"] = {"asset_id": data["source_asset_id"], "start_sec": data["start_sec"]}
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
-                                              no_speech=plan.no_speech, resolution=plan.resolution)
+                                              **_sample_kwargs(data, plan, operation), **track)
+        operation = {key: value for key, value in operation.items() if key != "dispatch_deferred"}
         if name == "start_sample" and "image_tasks" in operation:
-            tasks = operation["image_tasks"]
-            result = {**result, **{f"{role}_id": tasks.get(role, {}).get("asset_id") for role in LEGACY_IMAGE_KEYS},
-                      "images": {role: task["asset_id"] for role, task in tasks.items() if task.get("asset_id")},
-                      "image_sources": {role: task["source"] for role, task in tasks.items() if task.get("asset_id")}}
+            result = {**result, **_sample_assets(operation)}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
-            result = {**result, "facts": await media.inspect_whitebox(ctx, result["asset_id"],
-                                                                      data["duration_sec"], data["aspect_ratio"])}
+            retain_source_audio = data.get("retain_source_audio", False)
+            facts = await media.inspect_whitebox(ctx, result["asset_id"], _active_duration(data), data["aspect_ratio"],
+                                                 retain_source_audio=retain_source_audio)
+            result = {**result, "facts": facts, "retain_source_audio": retain_source_audio}
         _result(data, operation, result)
         if result["status"] in TERMINAL:
             _finish(data, operation["request_id"])
     elif name == "draft_rules":
         if not cancel:
+            if motion_admissions.paused():
+                return
             suggested = await media.draft_rules(ctx, data["source_asset_id"], data["whitebox"]["asset_id"],
                                                duration_sec=data["duration_sec"], source_start_sec=data["start_sec"])
             if suggested.get("status") in {"queued", "in_progress"}:
                 return
             current = data.get("rules") or {}
             suggested = {**suggested, **{key: current[key] for key in AUTHORED_RULE_FIELDS if key in current}}
-            _replace_rules(data, _parse(Rules, suggested).model_dump(mode="json"))
+            if data.get("use_original_soundtrack"):
+                suggested["speech"] = []
+            rules = _parse(Rules, suggested).model_dump(mode="json")
+            _replace_rules(data, rules)
+            data["suggested_speech"] = rules["speech"]
         _finish(data, operation["request_id"])
     elif name == "transcribe_sample":
         record = data["samples"][sample_id]
-        if not cancel:
+        if not cancel and not data.get("use_original_soundtrack"):
+            if motion_admissions.paused():
+                return
             transcript = await media.transcribe(ctx, record["asset_id"])
             if transcript.get("status") in {"queued", "submitting", "in_progress"}:
                 return
             plan = _plan(data, sample_id)
-            expected = " ".join(line.text for line in plan.spoken_lines)
+            expected = plan.expected_dialogue()
             text = transcript.get("text") or ""
             record = {key: value for key, value in record.items()
                       if key not in {"dialogue_override", "transcription_error"}}
             data["samples"] = {**data["samples"], sample_id: {
                 **record, "transcript": text, "dialogue_matches": transcript.get("status") == "completed"
-                and (not text.strip() if plan.no_speech else _words(expected) == _words(text)), "approved": False,
+                and (not text.strip() if plan.is_silent() else _words(expected) == _words(text)), "approved": False,
                 **({"transcription_error": "样片转写未完成。"} if transcript.get("status") != "completed" else {}),
             }}
         _finish(data, operation["request_id"])
     _save(row, data)
 
 
-def _measured_ok(facts) -> bool:
+def _measured_ok(record) -> bool:
     """Duration, ratio and tracks are measured from the file and cannot be waived."""
+    facts = record.get("facts") or {}
     return bool(facts.get("duration_matches") and facts.get("ratio_matches")
-                and facts.get("has_audio") is False and facts.get("has_subtitles") is False)
+                and facts.get("has_audio") is record.get("retain_source_audio", False)
+                and facts.get("has_subtitles") is False)
 
 
 def _text_override(record) -> bool:
@@ -814,7 +1558,7 @@ def _text_override(record) -> bool:
 def _physical_ok(record) -> bool:
     """The frame text check is a model's reading, so an author may waive it with a recorded reason."""
     facts = record.get("facts") or {}
-    return _measured_ok(facts) and (facts.get("has_text") is not True or _text_override(record))
+    return _measured_ok(record) and (facts.get("has_text") is not True or _text_override(record))
 
 
 def _prepare(row, data, body):
@@ -822,36 +1566,62 @@ def _prepare(row, data, body):
     if name == "start_whitebox":
         if not data.get("source_asset_id") or not data.get("whitebox_prompt"):
             raise _error("先选择原片并填写转白模提示词。")
+        if data.get("whitebox_fallbacks"):
+            raise _error("请先确认或拒绝新白模，再生成另一个片段。")
     elif name == "draft_rules":
-        if not (data.get("whitebox") or {}).get("approved"):
-            raise _error("请先检查并确认白模。")
+        if not whiteboxes_approved(data):
+            raise _error("请先检查并确认每段白模。")
+        if segment_count(data) > 1:
+            raise _error("多段模板请为每段手动填写规则。", 422)
     elif name == "start_sample":
-        if not (data.get("whitebox") or {}).get("approved") or not data.get("rules"):
-            raise _error("先确认白模并保存改编规则。")
+        if not whiteboxes_approved(data) or not data.get("rules"):
+            raise _error("先确认每段白模并保存改编规则。")
         _plan(data, sample_id)
     elif name == "transcribe_sample":
         _plan(data, sample_id)
         if not data.get("samples", {}).get(sample_id, {}).get("asset_id"):
             raise _error("样片生成完成后才能转写。")
+    number = _segment_number(data, body.segment) if name == "start_whitebox" else None
     return {"action": name, "request_id": body.request_id, "sample_id": sample_id,
+            **({"segment": number} if number is not None and segment_count(data) > 1 else {}),
             "key": f"motion-workshop:{row.id}:{row.revision}:{body.request_id}",
             **({"reserved_at": datetime.now(timezone.utc).isoformat()} if name in GENERATION else {})}
 
 
+def _request_seen(data, request_id):
+    return (request_id in {data.get("last_request"), (data.get("active") or {}).get("request_id")}
+            or request_id in data.get("sample_image_attempts", {}))
+
+
 async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
+    if body.action not in DRAIN_ACTIONS and motion_admissions.paused():
+        async with get_db_session() as db:
+            row = await _owned(db, user_id, workspace_id, draft_id)
+            if _request_seen(row.data, body.request_id):
+                return await _show(db, row)
+        motion_admissions.require_open()
+    voice_archive, soundtrack_check = None, None
+    if body.action == "submit":
+        from light.motion_workshop_publish import prepare_soundtrack_check, prepare_voice_archive
+
+        voice_archive = await prepare_voice_archive(user_id, workspace_id, draft_id, body)
+        soundtrack_check = await prepare_soundtrack_check(user_id, workspace_id, draft_id, body)
     # Reserve an operation before contacting a provider. A crash between its
     # receipt and the draft write can resume the same persisted idempotency key.
     async with get_db_session() as db:
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         data = dict(row.data)
         current = _legacy_image_operation(data.get("active") or {})
-        if (body.request_id in {data.get("last_request"), current.get("request_id")}
-                or body.request_id in data.get("sample_image_attempts", {})):
+        if _request_seen(data, body.request_id):
             return await _show(db, row)
         if current:
             data["active"] = current
         _check_revision(row, body.revision)
         name = body.action
+        if name not in DRAIN_ACTIONS:
+            motion_admissions.require_open()
+        if name == "refresh" and current.get("status") == "preparing_images" and motion_admissions.paused():
+            return await _show(db, row)
         status = await _edition_status(db, row)
         if name in {"reopen", "withdraw"}:
             if name == "withdraw":
@@ -891,32 +1661,44 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
                 raise LightError("MOTION_WORKSHOP_RESOLUTION_REQUIRED", "请写明如何确认服务商未受理原作业。", 422)
             resolution = {"reason": body.resolution_reason, "operator_id": user_id,
                           "created_at": datetime.now(timezone.utc).isoformat()}
-            await media.abandon_unknown(db, await _ctx(db, row), current, resolution)
-            _result(data, current, {"job_id": current.get("job_id"), "status": "cancelled",
-                                    "error": "已确认服务商未受理，草稿已解锁。"})
-            data["last_unknown_resolution"] = {**resolution, "request_id": current["request_id"]}
-            _finish(data, body.request_id)
+            ctx = await _ctx(db, row)
+            if current.get("parts"):
+                await _abandon_sample_segments(db, ctx, data, current, resolution, body.request_id)
+            else:
+                await media.abandon_unknown(db, ctx, current, resolution)
+                _result(data, current, {"job_id": current.get("job_id"), "status": "cancelled",
+                                        "error": "已确认服务商未受理，草稿已解锁。"})
+                data["last_unknown_resolution"] = {**resolution, "request_id": current["request_id"]}
+                _finish(data, body.request_id)
             current = {}
         elif current:
             raise _error("请先完成或取消当前步骤。")
         elif name == "review_whitebox":
-            record = data.get("whitebox") or {}
+            number = _segment_number(data, body.segment)
+            record = _whitebox(data, number)
             if not record.get("asset_id") or body.approved is None:
                 raise _error("请先等待白模并确认人工检查结果。")
             facts = record.get("facts") or {}
             record = {key: value for key, value in record.items() if key != "text_override"}
-            if body.approved and not _measured_ok(facts):
-                raise _error("白模未通过时长、画幅或静音检查，请重做。")
+            if body.approved and not _measured_ok(record):
+                raise _error("白模的时长、画幅、音轨或字幕轨与设置不符，请重做。")
             if body.approved and facts.get("has_text") is True:
                 if not (body.override_reason or "").strip():
                     raise LightError("MOTION_WORKSHOP_TEXT_OVERRIDE_REQUIRED", "请填写画面文字人工放行理由。", 409)
                 record["text_override"] = {"reason": body.override_reason.strip(), "operator_id": user_id,
                                            "created_at": datetime.now(timezone.utc).isoformat()}
-            previous = data.pop("whitebox_fallback", None)
-            data["whitebox"] = {**record, "approved": body.approved}
+            if segment_count(data) == 1:
+                previous = data.pop("whitebox_fallback", None)
+            else:
+                fallbacks = dict(data.get("whitebox_fallbacks", {}))
+                previous = fallbacks.pop(str(number), None)
+                data["whitebox_fallbacks"] = fallbacks
+            _set_whitebox(data, number, {**record, "approved": body.approved})
             if not body.approved:
                 if previous:
-                    data.update(previous, step_error="已恢复此前确认的白模、规则和样片。")
+                    _set_whitebox(data, number, previous["whitebox"])
+                    data.update({key: value for key, value in previous.items() if key != "whitebox"},
+                                step_error="已恢复此前确认的白模、规则和样片。")
                 else:
                     data.update(rules=None, samples={})
                     data.pop("sample_fallbacks", None)
@@ -926,7 +1708,12 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             if not record.get("asset_id") or body.approved is None:
                 raise _error("请先等待样片并确认人工检查结果。")
             plan = _plan(data, body.sample_id)
-            if body.approved and not dialogue_passed(plan, record):
+            original_soundtrack = bool(data.get("use_original_soundtrack"))
+            if body.approved and not dialogue_passed(plan, record, original_soundtrack=original_soundtrack):
+                if original_soundtrack:
+                    from light.motion_soundtrack import SOURCE_ERROR
+
+                    raise LightError("MOTION_WORKSHOP_SOUNDTRACK_SOURCE", SOURCE_ERROR, 422)
                 if not _completed_transcript(record):
                     raise LightError("MOTION_WORKSHOP_DIALOGUE_NOT_READY", "请先完成样片转写。", 409)
                 if not body.override_reason:
@@ -947,7 +1734,7 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         elif name == "submit":
             from light.motion_workshop_publish import submit
 
-            row.edition_id = await submit(db, row, data)
+            row.edition_id = await submit(db, row, data, voice_archive=voice_archive, soundtrack_check=soundtrack_check)
             data.pop("reopened", None)
             _finish(data, body.request_id)
         else:
@@ -971,17 +1758,26 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         dispatch = True
 
     async with get_db_session() as db:
+        if current["action"] == "start_sample":
+            from session.internal_parts import begin_session_write
+
+            await begin_session_write(db)
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         if row.data.get("active") == current:
             try:
                 await _run(db, row, current, dispatch=dispatch, cancel=body.action == "cancel")
             except LightError as exc:
                 data = dict(row.data)
-                if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME":
+                if current["action"] in GENERATION and exc.code == motion_admissions.CODE:
+                    # Media preparation finished during the pause. Its final
+                    # gate refused the provider call, so the same key can wait.
+                    _save(row, {**data, "active": {**current, "dispatch_deferred": True}})
+                elif exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME":
                     _result(data, current, {"status": "outcome_unknown", "error": str(exc)})
                     _save(row, data)
                 elif (current["action"] in {"start_whitebox", "start_sample"} and not current.get("job_id")
-                      and current.get("status") != "outcome_unknown"):
+                      and current.get("status") != "outcome_unknown"
+                      and not (current["action"] == "start_sample" and segment_count(data) > 1)):
                     _result(data, current, {"status": "failed", "error": str(exc)})
                     _finish(data, current["request_id"])
                     _save(row, data)

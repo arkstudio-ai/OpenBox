@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from db.base import get_db_session
 from light import examples, taxonomy
-from light.media_motion_spec import HandheldShape, ImageRequirement, MotionSpec
+from light.media_motion_spec import SEGMENT_SECONDS, TEMPLATE_DURATIONS, HandheldShape, ImageRequirement, MotionSpec
 from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
 
 Topic = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
@@ -22,7 +22,7 @@ class MotionFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     aspect_ratio: str | None = Field(default=None, max_length=5)
-    duration_sec: int | None = Field(default=None, ge=LIMITS[METASO_MODEL]["480p"][0], le=15)
+    duration_sec: int | None = Field(default=None, ge=LIMITS[METASO_MODEL]["480p"][0], le=TEMPLATE_DURATIONS[-1])
     has_dialogue: bool | None = None
     hero_image: ImageRequirement | None = None
     product_image: ImageRequirement | None = None
@@ -36,11 +36,18 @@ class MotionFilters(BaseModel):
             raise ValueError("unsupported motion template aspect ratio")
         return value
 
+    @field_validator("duration_sec")
+    @classmethod
+    def supported_duration(cls, value: int | None) -> int | None:
+        if value is not None and value > SEGMENT_SECONDS and value not in TEMPLATE_DURATIONS:
+            raise ValueError("unsupported motion template duration")
+        return value
+
     def matches(self, motion: MotionSpec, tags: Collection[str]) -> bool:
         segment = motion.segments[0]
         return (self.aspect_ratio in (None, segment.aspect_ratio)
-                and self.duration_sec in (None, segment.duration_sec)
-                and self.has_dialogue in (None, bool(segment.speech))
+                and self.duration_sec in (None, motion.duration_sec)
+                and self.has_dialogue in (None, motion.has_dialogue)
                 and self.hero_image in (None, motion.needs.get("hero_image", "optional"))
                 and self.product_image in (None, motion.needs.get("product_image", "optional"))
                 and self.handheld_shape in (None, motion.handheld_shape)

@@ -36,6 +36,35 @@ async def queued(job_id):
             AgentInboxItem.client_id == f"vjob:{job_id}"))).all())
 
 
+@pytest.mark.parametrize("current_status", ["completed", "failed"])
+async def test_motion_assembly_reopen_rejects_an_obsolete_inbox_wake(current_status):
+    _, _, active, _ = await running()
+    await active.release(session_status="idle")
+    old_key, new_key = "vjob:fixture:old-failure", "vjob:fixture:new-result"
+    job_id = await _insert_job(
+        age_seconds=0, user_id=active.user_id, session_id=active.session_id, kind="render", status="failed",
+        request_data={"motion_batch": "approved-batch"},
+        result_data={"completion_delivery_pending": True, "delivery_wake_key": old_key},
+    )
+    old = await _fetch(job_id)
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        job.status = current_status
+        job.result_data = {"completion_delivery_pending": True, "delivery_wake_key": new_key}
+
+    request = {"delivery": "followup", "system": True}
+    assert await job_recovery._accept_idle_completion(
+        old, {**request, "prompt": "Previous failure", "client_id": old_key},
+    ) is None
+    current = await _fetch(job_id)
+    assert await job_recovery._accept_idle_completion(
+        current, {**request, "prompt": "Current result", "client_id": new_key},
+    ) is not None
+    async with get_db_session() as db:
+        keys = await db.scalars(select(AgentInboxItem.client_id).where(AgentInboxItem.client_id.in_((old_key, new_key))))
+        assert list(keys) == [new_key]
+
+
 @pytest.mark.parametrize("recorded", [False, True])
 async def test_busy_completion_is_durable_and_next_turn_reports_to_assistant(recorded):
     args, created, active, batch = await running()

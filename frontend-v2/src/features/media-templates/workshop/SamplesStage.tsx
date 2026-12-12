@@ -23,13 +23,17 @@ import {
 } from "./fields"
 import {
   RESOLUTIONS,
+  segmentCount,
+  whiteboxesReady,
   type Action,
   type Resolution,
   type Rules,
   type Sample,
   type SampleImageMode,
   type SampleImageTask,
+  type SamplePart,
   type SamplePlan,
+  type SkeletonItem,
   type UploadAsset,
 } from "./api"
 
@@ -117,6 +121,98 @@ function ImageReference({
   )
 }
 
+function sampleParts(plan: SamplePlan, count: number): SamplePlan {
+  const empty: SamplePart = { prompt: "", mapping: {}, spoken_lines: [], no_speech: false }
+  if (count === 1) {
+    if (!plan.segments?.length) return plan
+    const { continuity: _, segments, ...rest } = plan
+    return { ...rest, ...segments[0] }
+  }
+  if (plan.segments?.length === count) return plan
+  const segments = Array.from(
+    { length: count },
+    (_, index) =>
+      plan.segments?.[index] ??
+      (index === 0
+        ? {
+            prompt: plan.prompt,
+            mapping: plan.mapping,
+            spoken_lines: plan.spoken_lines,
+            no_speech: plan.no_speech,
+          }
+        : empty),
+  )
+  return { ...plan, ...empty, segments }
+}
+
+function SamplePartFields({
+  part,
+  keys,
+  update,
+}: {
+  part: SamplePart
+  keys: SkeletonItem[]
+  update: (patch: Partial<SamplePart>) => void
+}) {
+  const t = useWorkshopText()
+  const [lines, setLines] = useState(() => part.spoken_lines.map((line) => line.text).join("\n"))
+  return (
+    <>
+      <TextField
+        name={t("samplePrompt")}
+        value={part.prompt}
+        onChange={(prompt) => update({ prompt })}
+        required
+        rows={6}
+        maxLength={7000}
+      />
+      {keys.length > 0 && (
+        <fieldset className="grid gap-2">
+          <legend className="text-ink mb-1 text-sm font-medium">{t("sampleMapping")}</legend>
+          {keys.map(({ key, fact }) => (
+            <TextField
+              key={key}
+              name={fact}
+              value={part.mapping[key] ?? ""}
+              onChange={(value) => update({ mapping: { ...part.mapping, [key]: value } })}
+              required
+              maxLength={1200}
+            />
+          ))}
+        </fieldset>
+      )}
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={part.no_speech === true}
+          onChange={(event) => update({ no_speech: event.target.checked })}
+        />
+        {t("sampleSilent")}
+      </label>
+      {!part.no_speech && (
+        <div className="grid gap-2">
+          <TextField
+            name={t("sampleLines")}
+            value={lines}
+            onChange={(value) => {
+              setLines(value)
+              update({
+                spoken_lines: value
+                  .split("\n")
+                  .filter((line) => line.trim())
+                  .map((text) => ({ speaker: "hero", text })),
+              })
+            }}
+            required
+            rows={3}
+          />
+          <p className="text-n600 text-sm">{t("sampleLinesHint")}</p>
+        </div>
+      )}
+    </>
+  )
+}
+
 function SampleEditor({
   plan,
   rules,
@@ -139,7 +235,7 @@ function SampleEditor({
   disabled: boolean
 }) {
   const t = useWorkshopText()
-  const [lines, setLines] = useState(() => plan.spoken_lines.map((line) => line.text).join("\n"))
+  const skeleton = rules?.skeleton ?? []
   return (
     <fieldset className="grid min-w-0 items-start gap-4 xl:grid-cols-2" disabled={disabled}>
       <Block assisted fresh={fresh} title={t("blockSampleWrite")} hint={t("blockSampleWriteHint")}>
@@ -150,51 +246,38 @@ function SampleEditor({
           required
           maxLength={120}
         />
-        <TextField
-          name={t("samplePrompt")}
-          value={plan.prompt}
-          onChange={(prompt) => update({ prompt })}
-          required
-          rows={6}
-          maxLength={7000}
-        />
-        <fieldset className="grid gap-2">
-          <legend className="text-ink mb-1 text-sm font-medium">{t("sampleMapping")}</legend>
-          {rules?.skeleton.map(({ key, fact }) => (
+        {plan.segments?.length ? (
+          <>
             <TextField
-              key={key}
-              name={fact}
-              value={plan.mapping[key] ?? ""}
-              onChange={(value) => update({ mapping: { ...plan.mapping, [key]: value } })}
+              name={t("segments.continuity")}
+              value={plan.continuity ?? ""}
+              onChange={(continuity) => update({ continuity })}
               required
-              maxLength={1200}
+              rows={3}
+              maxLength={2000}
             />
-          ))}
-        </fieldset>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={plan.no_speech === true}
-            onChange={(event) => update({ no_speech: event.target.checked })}
-          />
-          {t("sampleSilent")}
-        </label>
-        {!plan.no_speech && (
-          <TextField
-            name={t("sampleLines")}
-            value={lines}
-            onChange={(value) => {
-              setLines(value)
-              update({
-                spoken_lines: value
-                  .split("\n")
-                  .filter((line) => line.trim())
-                  .map((text) => ({ speaker: "hero", text })),
-              })
-            }}
-            required
-            rows={3}
-          />
+            <p className="text-n600 text-sm">{t("segments.continuityHelp")}</p>
+            {plan.segments.map((part, index, parts) => (
+              <fieldset key={index} className="border-hair grid gap-2 rounded-lg border p-3">
+                <legend className="text-ink text-sm font-medium">
+                  {t("segments.number", { number: index + 1 })}
+                </legend>
+                <SamplePartFields
+                  part={part}
+                  keys={skeleton.filter(({ segment }) => segment == null || segment === index + 1)}
+                  update={(patch) =>
+                    update({
+                      segments: parts.map((value, offset) =>
+                        offset === index ? { ...value, ...patch } : value,
+                      ),
+                    })
+                  }
+                />
+              </fieldset>
+            ))}
+          </>
+        ) : (
+          <SamplePartFields part={plan} keys={skeleton} update={update} />
         )}
         {rewrite}
       </Block>
@@ -248,6 +331,7 @@ function SampleReview({
   sample,
   enabled,
   showImageError,
+  originalSoundtrack,
   plan,
   run,
   running,
@@ -255,6 +339,7 @@ function SampleReview({
   sample?: Sample
   enabled: boolean
   showImageError: boolean
+  originalSoundtrack: boolean
   plan: SamplePlan
   run: (action: Action) => void
   running: StageProps["running"]
@@ -265,9 +350,12 @@ function SampleReview({
   const [watched, setWatched] = useState(false)
   const [reason, setReason] = useState("")
   const sampleId = plan.id
-  const mismatch = sample?.dialogue_matches === false
+  const lines = plan.segments?.flatMap((part) => part.spoken_lines) ?? plan.spoken_lines
+  const silent = plan.segments ? plan.segments.every((part) => part.no_speech) : plan.no_speech
+  const mismatch = !originalSoundtrack && sample?.dialogue_matches === false
   const canOverride = mismatch && sample.status === "completed" && !sample.transcription_error
-  const unchecked = !!sample?.media_url && !sample.approved && sample.dialogue_matches == null
+  const unchecked =
+    !originalSoundtrack && !!sample?.media_url && !sample.approved && sample.dialogue_matches == null
   const blocked = unchecked
     ? "approveNeedsCheck"
     : mismatch && !sample?.approved
@@ -280,6 +368,16 @@ function SampleReview({
     <div className="grid gap-3">
       {sample && <JobStatus job={sample.image_error ? { ...sample, error: null } : sample} />}
       {showImageError && sample?.image_error && <SampleImageFailure error={sample.image_error} />}
+      {!!sample?.parts?.length && sample.status !== "completed" && (
+        <ul aria-label={t("segments.progress")} className="grid gap-2 text-sm">
+          {sample.parts.map((part) => (
+            <li className="flex items-start justify-between gap-2" key={part.segment}>
+              <span>{t("segments.number", { number: part.segment })}</span>
+              <JobStatus job={part} />
+            </li>
+          ))}
+        </ul>
+      )}
       {sample?.media_url && !!Object.keys(sample.image_sources ?? {}).length && (
         <dl aria-label={t("sampleImageSources")} className="text-n700 flex flex-wrap gap-3 text-xs">
           {Object.entries(sample.image_sources ?? {}).map(([role, source]) => (
@@ -290,12 +388,19 @@ function SampleReview({
           ))}
         </dl>
       )}
-      {sample?.transcription_error && (
+      {originalSoundtrack && sample?.media_url && (
+        <p className={sample.soundtrack_fallback ? "text-dangerink text-sm" : "text-n600 text-sm"}>
+          {t(
+            sample.soundtrack_fallback ? "originalSoundtrack.unavailable" : "originalSoundtrack.sampleReview",
+          )}
+        </p>
+      )}
+      {!originalSoundtrack && sample?.transcription_error && (
         <p role="alert" className="text-dangerink text-sm">
           {sample.transcription_error}
         </p>
       )}
-      {sample?.dialogue_matches != null && (
+      {!originalSoundtrack && sample?.dialogue_matches != null && (
         <div className="border-hair rounded-lg border p-3 text-sm">
           <p className="font-medium">{t(sample.dialogue_matches ? "dialogueMatches" : "dialogueMismatch")}</p>
           {mismatch ? (
@@ -303,7 +408,7 @@ function SampleReview({
               <div className="min-w-0">
                 <p className="text-n600">{t("expectedDialogue")}</p>
                 <p className="break-words whitespace-pre-wrap">
-                  {plan.no_speech ? t("sampleSilent") : plan.spoken_lines.map(({ text }) => text).join("\n")}
+                  {silent ? t("sampleSilent") : lines.map(({ text }) => text).join("\n")}
                 </p>
               </div>
               <div className="min-w-0">
@@ -316,7 +421,9 @@ function SampleReview({
           )}
         </div>
       )}
-      {sample?.dialogue_override && <DialogueOverrideDetails override={sample.dialogue_override} />}
+      {!originalSoundtrack && sample?.dialogue_override && (
+        <DialogueOverrideDetails override={sample.dialogue_override} />
+      )}
       {canOverride && enabled && !sample.approved && (
         <TextField name={t("overrideReason")} value={reason} onChange={setReason} rows={2} maxLength={1000} />
       )}
@@ -339,21 +446,29 @@ function SampleReview({
           onClick={() => run({ action: "start_sample", sample_id: sampleId })}
         >
           <Busy on={doing(running, "start_sample")} text={t("waitSubmitting")}>
-            {t(sample ? "rerunSample" : "generateSample")}
+            {t(
+              sample?.parts?.length && sample.status !== "completed"
+                ? "segments.retry"
+                : sample
+                  ? "rerunSample"
+                  : "generateSample",
+            )}
           </Busy>
         </button>
         {sample?.media_url && (
           <>
-            <button
-              type="button"
-              className={unchecked ? `${button} ${action}` : button}
-              disabled={!enabled || sample.approved}
-              onClick={() => run({ action: "transcribe_sample", sample_id: sampleId })}
-            >
-              <Busy on={doing(running, "transcribe_sample")} text={t("waitSubmitting")}>
-                {t("transcribeSample")}
-              </Busy>
-            </button>
+            {!originalSoundtrack && (
+              <button
+                type="button"
+                className={unchecked ? `${button} ${action}` : button}
+                disabled={!enabled || sample.approved}
+                onClick={() => run({ action: "transcribe_sample", sample_id: sampleId })}
+              >
+                <Busy on={doing(running, "transcribe_sample")} text={t("waitSubmitting")}>
+                  {t("transcribeSample")}
+                </Busy>
+              </button>
+            )}
             <button
               type="button"
               className={button}
@@ -371,7 +486,9 @@ function SampleReview({
                 !enabled ||
                 sample.approved ||
                 !watched ||
-                (sample.dialogue_matches !== true && !(canOverride && reason.trim()))
+                (originalSoundtrack
+                  ? sample.soundtrack_fallback === true
+                  : sample.dialogue_matches !== true && !(canOverride && reason.trim()))
               }
               onClick={() =>
                 run({
@@ -408,19 +525,20 @@ export function SamplesStage({
   select,
 }: StageProps & { upload: UploadAsset; selected?: string; select: (id: string) => void }) {
   const t = useWorkshopText()
-  const [plans, setPlans] = useState(draft.sample_plans)
+  const count = segmentCount(draft.duration_sec)
+  const [plans, setPlans] = useState(() => draft.sample_plans.map((plan) => sampleParts(plan, count)))
   const [rewrites, setRewrites] = useState<Record<string, number>>({})
   const [filled, setFilled] = useState<string[]>([])
   const form = useRef<HTMLFormElement>(null)
   const editing =
-    draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true && !!draft.rules
+    draft.status === "draft" && !draft.active && !busy && whiteboxesReady(draft) && !!draft.rules
   const changed = JSON.stringify(plans) !== JSON.stringify(draft.sample_plans)
   const shown = plans.find((plan) => plan.id === selected) ?? plans[0]
   const update = (id: string, patch: Partial<SamplePlan>) =>
     setPlans((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)))
   useChatTarget(
     "sample",
-    editing
+    editing && count === 1
       ? {
           read: () => shown,
           fill: (written) => {
@@ -435,16 +553,33 @@ export function SamplesStage({
       : null,
   )
   const prepared = () => {
-    const keys = draft.rules?.skeleton.map(({ key }) => key) ?? []
+    const keys = draft.rules?.skeleton ?? []
+    const partFields = (part: SamplePart, number?: number) => ({
+      prompt: part.prompt.trim(),
+      mapping: Object.fromEntries(
+        keys
+          .filter(({ segment }) => number === undefined || segment == null || segment === number)
+          .map(({ key }) => [key, part.mapping[key]?.trim() ?? ""]),
+      ),
+      spoken_lines: part.no_speech
+        ? []
+        : part.spoken_lines.map((line) => ({ ...line, text: line.text.trim() })),
+      no_speech: part.no_speech,
+    })
     return {
-      sample_plans: plans.map((item) => ({
-        ...item,
-        idea: item.idea.trim(),
-        prompt: item.prompt.trim(),
-        mapping: Object.fromEntries(keys.map((key) => [key, item.mapping[key]?.trim() ?? ""])),
-        spoken_lines: item.no_speech
-          ? []
-          : item.spoken_lines.map((line) => ({ ...line, text: line.text.trim() })),
+      sample_plans: plans.map((plan) => ({
+        ...plan,
+        idea: plan.idea.trim(),
+        ...(plan.segments?.length
+          ? {
+              prompt: "",
+              mapping: {},
+              spoken_lines: [],
+              no_speech: false,
+              continuity: plan.continuity?.trim(),
+              segments: plan.segments.map((part, index) => partFields(part, index + 1)),
+            }
+          : partFields(plan)),
       })),
     }
   }
@@ -468,7 +603,7 @@ export function SamplesStage({
     return complete() ? save(prepared()) : false
   })
   const add = () => {
-    const plan = newPlan()
+    const plan = sampleParts(newPlan(), count)
     setPlans((existing) => [...existing, plan])
     select(plan.id)
   }
@@ -544,18 +679,20 @@ export function SamplesStage({
                 disabled={!editing}
                 fresh={filled.includes(plan.id)}
                 rewrite={
-                  <RewriteButton
-                    draftId={draft.id}
-                    part="sample"
-                    current={plan satisfies FilledSample}
-                    disabled={!editing}
-                    apply={(written) => {
-                      if (typeof written === "string") return
-                      update(plan.id, written)
-                      // The editor keeps the spoken lines as typed text; remount it on the new content.
-                      setRewrites((existing) => ({ ...existing, [plan.id]: (existing[plan.id] ?? 0) + 1 }))
-                    }}
-                  />
+                  count === 1 && (
+                    <RewriteButton
+                      draftId={draft.id}
+                      part="sample"
+                      current={plan satisfies FilledSample}
+                      disabled={!editing}
+                      apply={(written) => {
+                        if (typeof written === "string") return
+                        update(plan.id, written)
+                        // The editor keeps the spoken lines as typed text; remount it on the new content.
+                        setRewrites((existing) => ({ ...existing, [plan.id]: (existing[plan.id] ?? 0) + 1 }))
+                      }}
+                    />
+                  )
                 }
                 side={
                   <Block
@@ -563,7 +700,7 @@ export function SamplesStage({
                     hint={t(changed ? "blockSampleRunUnsaved" : "blockSampleRunHint")}
                   >
                     <SampleReview
-                      key={sample?.job_id ?? plan.id}
+                      key={sample?.job_id ?? sample?.asset_id ?? plan.id}
                       sample={sample}
                       plan={plan}
                       run={run}
@@ -572,6 +709,7 @@ export function SamplesStage({
                       }
                       enabled={editing && !changed}
                       showImageError={draft.step_image_error?.sample_id !== plan.id}
+                      originalSoundtrack={draft.use_original_soundtrack === true}
                     />
                   </Block>
                 }

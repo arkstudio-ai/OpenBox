@@ -19,6 +19,7 @@ import {
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
 import { MotionFilterControls, MotionModeSelect } from "./MotionFilterControls"
+import { TemplateDeleteButton } from "./TemplateDeleteButton"
 import { addMotionCriteria, type MotionCriteria } from "./motion-filters"
 import {
   button,
@@ -414,6 +415,13 @@ export function MediaLibrary() {
                         <button className={primary} onClick={() => setSubmit({ row, trial })}>
                           {tx("submit")}
                         </button>
+                      )}
+                      {row.source === "creator" && row.mode === "motion" && (
+                        <TemplateDeleteButton
+                          path={`${MEDIA}/${encodeURIComponent(row.id)}`}
+                          title={title(row)}
+                          status={row.status}
+                        />
                       )}
                     </div>
                   </>

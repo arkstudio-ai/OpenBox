@@ -130,7 +130,14 @@ export function useAttachments(containerId: string | null, sessionId?: string | 
           } catch (err) {
             // 503 = OSS transfer not configured → legacy sandbox upload.
             const desktop = fallbackContainer.current
-            if (err instanceof ApiError && err.status === 503 && desktop && isCurrent() && allowSandboxFallback) {
+            if (
+              err instanceof ApiError &&
+              err.status === 503 &&
+              err.code !== "MOTION_ADMISSIONS_PAUSED" &&
+              desktop &&
+              isCurrent() &&
+              allowSandboxFallback
+            ) {
               try {
                 const data = await uploadViaSandbox(desktop, file)
                 patch({ status: "done", progress: 1, path: data.path })

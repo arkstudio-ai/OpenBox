@@ -1,4 +1,5 @@
 import { useChatTarget } from "./ChatPanel"
+import { SubmissionPreview, TakeInputs } from "./SubmissionPreview"
 import { sampleImageRole, useWorkshopText } from "./text"
 import { useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Plus, Sparkles, X } from "lucide-react"
@@ -373,19 +374,7 @@ function SubmittedTakes({ sample }: { sample?: Sample }) {
             <pre className="bg-hairsoft max-h-72 overflow-auto rounded-lg p-2 text-xs break-words whitespace-pre-wrap">
               {take.prompt}
             </pre>
-            <div className="grid grid-cols-3 gap-2">
-              {take.inputs.map((item, index) => (
-                <figure key={`${item.asset_id}-${index}`} className="grid gap-1">
-                  <Preview
-                    thumbnail={false}
-                    media={{ mime: item.mime, media_url: item.media_url, name: item.name ?? item.role }}
-                  />
-                  <figcaption className="text-n600 truncate text-xs" title={item.name ?? undefined}>
-                    {t(`submitted.roles.${item.role}`, { defaultValue: item.role })}
-                  </figcaption>
-                </figure>
-              ))}
-            </div>
+            <TakeInputs inputs={take.inputs.map((item) => ({ ...item, slot: "" }))} />
           </section>
         ))}
       </div>
@@ -775,6 +764,14 @@ export function SamplesStage({
                       enabled={editing && !changed}
                       showImageError={draft.step_image_error?.sample_id !== plan.id}
                       originalSoundtrack={draft.use_original_soundtrack === true}
+                    />
+                    <SubmissionPreview
+                      draft={draft}
+                      sampleId={plan.id}
+                      run={run}
+                      running={running}
+                      enabled={editing && !changed}
+                      unsaved={changed}
                     />
                   </Block>
                 }

@@ -42,6 +42,12 @@ async def action(draft_id: str, body: workshop.DraftAction, user=Depends(get_cur
     return await checked(workshop.action(*_scope(user), draft_id, body))
 
 
+@router.get("/{draft_id}/samples/{sample_id}/preview")
+async def preview_sample(draft_id: str, sample_id: str, segment: int | None = None, user=Depends(get_current_user)):
+    """What generating this sample would send to the video model; nothing is sent or charged."""
+    return await checked(workshop.preview_sample(*_scope(user), draft_id, sample_id, segment))
+
+
 @router.post("/{draft_id}/assist")
 async def assist(draft_id: str, body: assistant.Assist, user=Depends(get_current_user)):
     """Options from the author's description, or the picked option written out as form content."""

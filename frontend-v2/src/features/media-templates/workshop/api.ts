@@ -149,6 +149,8 @@ export type Action = {
   action: ActionName
   sample_id?: string
   segment?: number
+  /** start_sample only: make the pictures and stop before the video model. */
+  images_only?: boolean
   approved?: boolean
   override_reason?: string
   resolution_reason?: string
@@ -273,6 +275,53 @@ export function whiteboxesReady(draft: Draft) {
     draft.whiteboxes?.length === segmentCount(draft.duration_sec) &&
     draft.whiteboxes.every((box) => box?.approved === true)
   )
+}
+
+/** What generating a sample would send to the video model, worked out without sending anything. */
+export type PreviewInput = {
+  role: string
+  slot: string
+  source?: string
+  name?: string | null
+  asset_id?: string | null
+  pending?: boolean
+  media_url?: string | null
+}
+export type PreviewTake = {
+  segment: number
+  model: string
+  prompt: string
+  duration: number
+  ratio: string
+  resolution: string
+  inputs: PreviewInput[]
+  left_to_model: string[]
+}
+export type SubmissionPreview = { sample_id: string; takes: PreviewTake[]; original_soundtrack?: boolean }
+
+export function useSubmissionPreview(draft: Draft, sampleId: string, enabled: boolean) {
+  const scope = useWorkshopScope()
+  return useQuery({
+    enabled: enabled && !!scope[2],
+    // Any saved change, finished job or new picture changes what would be sent.
+    queryKey: [
+      ...scope,
+      draft.id,
+      "preview",
+      sampleId,
+      draft.revision,
+      draft.active?.status ?? "",
+      draft.samples.length,
+    ],
+    queryFn: ({ signal }) =>
+      http.get<SubmissionPreview>(
+        `${workshopPath(draft.id)}/samples/${encodeURIComponent(sampleId)}/preview`,
+        {
+          signal,
+        },
+      ),
+    retry: false,
+  })
 }
 
 export function workshopPath(id: string) {

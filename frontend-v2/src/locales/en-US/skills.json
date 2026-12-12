@@ -334,6 +334,17 @@
         "rerunOne": "Remake segment {{number}} only",
         "rerunOneHint": "Keep the other segments as they are, make this one again and join the sample anew."
       },
+      "preview": {
+        "title": "Preview: what the video model will receive",
+        "hint": "Worked out from the saved form; nothing is sent or charged. Pictures not made yet are marked pending; you can make the pictures first and generate the video once they look right.",
+        "unsaved": "The form has unsaved changes; this still shows the saved version and updates after saving.",
+        "imagesOnly": "Make the pictures only",
+        "refresh": "Refresh preview",
+        "segment": "Segment {{number}}",
+        "pending": "To be made",
+        "leftToModel": "Left to the video model: {{roles}}",
+        "soundtrack": "Original soundtrack: the source's audio replaces the generated sound afterwards."
+      },
       "submitted": {
         "title": "What was actually sent to the video model",
         "segment": "Segment {{number}}",

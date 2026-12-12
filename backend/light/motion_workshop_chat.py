@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from core.log import create_logger
 from db.base import get_db_session
 from light import motion_workshop as workshop, motion_workshop_assist as assist, motion_workshop_media as media, taxonomy
+from light.media_motion_spec import MAX_REFERENCE_IMAGES, MAX_SEGMENTS
 from light.mode import LightError
 
 log = create_logger("light.motion_workshop_chat")
@@ -58,12 +59,27 @@ CHAT = (
     "screen (rules on the rules step, sample on the samples step); otherwise both are null. When you give one, "
     "it is the COMPLETE content, keeping whatever the author did not ask to change from on_screen (or the saved "
     "content), and reply says in one sentence what you wrote or changed. "
-    'rules: {"core":"...","points":["..."],"directions":[{"name":"...","example":"..."}],'
-    '"industry_examples":[{"name":"...","example":"..."}]}. core: one short sentence. points: one to three short '
-    "phrases a merchant must not change that the whitebox alone cannot guarantee; never a point about duration, "
-    "aspect ratio, framing, camera or the place. directions and industry_examples: copy the ones in on_screen "
-    "unchanged and add or rewrite them ONLY when the author asks for them; when there are none and the author did "
-    "not ask, leave both empty. Each is a few words; industry names come from industries. "
+    "rules is the whole adaptation-rules form, and you decide every part of it yourself from the clips, the "
+    "page and the conversation; nothing is left for the author to add by hand unless they say so: "
+    '{"core":"...","points":[{"fact":"...","limit":null,"segment":null}],"directions":[{"name":"...",'
+    '"example":"..."}],"industry_examples":[{"name":"...","example":"..."}],"pictures":[{"key":null,'
+    '"name":"...","required":false}],"motion":"","speaking":[{"from_sec":0,"to_sec":3,"speaker":"..."}],'
+    '"segments":null}. core: one short sentence. points: one to five things a merchant must not change that '
+    "the whitebox alone cannot guarantee; never a point about duration, aspect ratio, framing, camera or the "
+    "place; limit is an optional short note on what the picture must or must not show for that point; segment "
+    "is the 1-based segment the point belongs to when the template has several segments, or null for all. "
+    "directions: zero to three ways a merchant could retell it (e.g. a reversal, a contrast), each with a "
+    "one-line example; give them when they would help a merchant, [] when the template is plain enough "
+    "without. industry_examples: one line for each of the template's industries where the template fits, "
+    "names taken from industries, [] when none fits. pictures: the reference pictures a merchant uploads, "
+    "zero to eight, each named in a few words (the lead, the dish, the shopfront) and required only when the "
+    "sample cannot be made without it; keep the key of a picture already in on_screen needs, null for a new "
+    "one. motion: an optional one-line note on the action, usually empty because the whitebox carries it. "
+    "speaking: the windows (seconds) when someone talks and who, read from the clips' reports, [] when nobody "
+    "talks. When duration_sec is over 15 the template has several segments: then give segments, one "
+    '{"motion":"","speaking":[...]} per segment in order with seconds counted from that segment\'s start, and '
+    "leave motion and speaking null. Set a part to null only to keep exactly what on_screen has. Each name and "
+    "example is a few words. "
     'sample: {"idea":"...","mapping":{"<key>":"..."},"prompt":"..."}. mapping has every key under points. '
     "prompt is short: one sentence that the video follows <Video 1> exactly for motion, blocking, framing, camera "
     "and cuts at the template's duration and aspect ratio, then who each figure is (a few words of look and "
@@ -94,11 +110,39 @@ class Chat(BaseModel):
     seen: list[Clip] = Field(default_factory=list, max_length=3)
 
 
+class _Point(assist._Model):
+    fact: assist.Line
+    limit: assist.Line | None = None
+    segment: int | None = Field(default=None, ge=1, le=MAX_SEGMENTS)
+
+
+class _Speaking(assist._Model):
+    from_sec: float = Field(ge=0)
+    to_sec: float = Field(gt=0)  # clipped to the segment when filled
+    speaker: assist.Short
+
+
+class _Part(assist._Model):
+    motion: str = Field(default="", max_length=2000)
+    speaking: list[_Speaking] = Field(default_factory=list, max_length=16)
+
+
+class _Picture(assist._Model):
+    key: str | None = Field(default=None, max_length=64)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    required: bool = False
+
+
 class _Rules(assist._Model):
+    """The whole rules form. A part left null keeps what the form shows."""
     core: assist.Line
-    points: list[assist.Line] = Field(min_length=1, max_length=8)
-    directions: list[assist._Pair] = Field(default_factory=list, max_length=6)
-    industry_examples: list[assist._Pair] = Field(default_factory=list, max_length=8)
+    points: list[assist.Line | _Point] = Field(min_length=1, max_length=8)
+    directions: list[assist._Pair] | None = Field(default=None, max_length=6)
+    industry_examples: list[assist._Pair] | None = Field(default=None, max_length=8)
+    pictures: list[_Picture] | None = Field(default=None, max_length=MAX_REFERENCE_IMAGES)
+    motion: str | None = Field(default=None, max_length=2000)
+    speaking: list[_Speaking] | None = Field(default=None, max_length=16)
+    segments: list[_Part] | None = Field(default=None, max_length=MAX_SEGMENTS)
 
 
 class _Answer(assist._Model):
@@ -175,6 +219,67 @@ def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict
     }
 
 
+def _windows(spoken: list[_Speaking], seconds: float) -> list[dict]:
+    return [{"from_sec": item.from_sec, "to_sec": min(item.to_sec, seconds), "speaker": item.speaker}
+            for item in spoken if item.from_sec < min(item.to_sec, seconds)]
+
+
+def _pictures(base: dict, pictures: list[_Picture]) -> tuple[dict, dict]:
+    """needs and need_names from the pictures the model listed; a picture already on the form keeps its key."""
+    needs, names = base.get("needs") or {}, base.get("need_names") or {}
+    by_name = {name: key for key, name in names.items()}
+    out_needs, out_names = {}, {}
+    taken = set()
+    fresh = (f"picture_{index}" for index in range(1, 100) if f"picture_{index}" not in needs)
+    for picture in pictures:
+        key = picture.key if picture.key in needs and picture.key not in taken else by_name.get(picture.name)
+        if key is None or key in taken:
+            key = next(fresh)
+        taken.add(key)
+        out_needs[key] = "required" if picture.required else "optional"
+        out_names[key] = picture.name
+    return out_needs, out_names
+
+
+def _filled_rules(base: dict, fill: _Rules, seconds: list[int]) -> dict:
+    """The form as the model wrote it, on top of what the form showed."""
+    known = {industry.label for industry in taxonomy.taxonomy().industries}
+    count = len(seconds)
+    # A point the author already had keeps its key, so sample mappings stay attached.
+    kept = {item.get("fact"): item for item in base.get("skeleton", []) if item.get("key")}
+    used = {item["key"] for item in kept.values()}
+    free = (f"k{index}" for index in range(1, 200) if f"k{index}" not in used)
+    skeleton = []
+    for point in fill.points:
+        if isinstance(point, str):  # a bare point keeps whatever note and segment it already had
+            skeleton.append(kept.get(point) or {"key": next(free), "fact": point})
+            continue
+        item = {**(kept.get(point.fact) or {"key": next(free)}), "fact": point.fact}
+        item.pop("physical", None), item.pop("segment", None)
+        if point.limit:
+            item["physical"] = point.limit
+        if count > 1 and point.segment and point.segment <= count:
+            item["segment"] = point.segment
+        skeleton.append(item)
+    filled = {**base, "core": fill.core, "skeleton": skeleton}
+    if fill.directions is not None:
+        filled["directions"] = [pair.model_dump() for pair in fill.directions]
+    if fill.industry_examples is not None:
+        filled["industry_hints"] = {pair.name: pair.example for pair in fill.industry_examples if pair.name in known}
+    if fill.pictures is not None:
+        filled["needs"], filled["need_names"] = _pictures(base, fill.pictures)
+    if count > 1:
+        if fill.segments is not None and len(fill.segments) == count:
+            filled["segments"] = [{"action": part.motion.strip(), "speech": _windows(part.speaking, seconds[index])}
+                                  for index, part in enumerate(fill.segments)]
+    else:
+        if fill.motion is not None:
+            filled["action"] = fill.motion.strip()
+        if fill.speaking is not None:
+            filled["speech"] = _windows(fill.speaking, seconds[0])
+    return filled
+
+
 def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
     """The answer's form content, in the shape the form takes; a part that does not fit is left out."""
     out: dict = {}
@@ -183,12 +288,7 @@ def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
         if answer.rules and body.step == "rules":
             shown = body.on_screen if isinstance(body.on_screen, dict) and "skeleton" in body.on_screen else None
             base = {**(saved or {"skeleton": []}), **(shown or {})}
-            filled = assist._rules(base, answer.rules)
-            # A point the author already had keeps its key, so sample mappings stay attached.
-            kept = {item.get("fact"): item for item in base.get("skeleton", []) if item.get("key")}
-            used = {item["key"] for item in kept.values()}
-            free = (f"k{index}" for index in range(1, 200) if f"k{index}" not in used)
-            filled["skeleton"] = [kept.get(item["fact"]) or {**item, "key": next(free)} for item in filled["skeleton"]]
+            filled = _filled_rules(base, answer.rules, workshop.segment_seconds(data))
             out["rules"] = workshop._parse(workshop.Rules, filled).model_dump(mode="json")
         if answer.sample and body.step == "samples" and saved:
             out["sample"] = assist._sample(saved, answer.sample)

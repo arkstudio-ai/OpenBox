@@ -1120,6 +1120,44 @@ async def test_chat_remembers_the_conversation_and_hands_back_form_content(clien
     assert (await client.post(url, json={"messages": talk[:2], "step": "rules"})).status_code == 422
 
 
+async def test_chat_decides_every_part_of_the_rules_form(client, scenario, monkeypatch):
+    from light import motion_workshop_assist as assist
+
+    draft, _session, _video = await _sample_draft(client, scenario, monkeypatch)
+    url = f"{BASE}/{draft['id']}/chat"
+    answers = []
+
+    async def ask(ctx, instruction, material, model, messages=None):
+        return model.model_validate(answers.pop(0))
+
+    monkeypatch.setattr(assist, "_ask", ask)
+    talk = [{"role": "user", "content": "整页都帮我填"}]
+    shown = {**draft["rules"], "needs": {"hero_image": "optional", "product_image": "optional"}}
+    label = taxonomy.taxonomy().label("food")
+    answers.append({"reply": "整页写好了。", "rules": {
+        "core": "主角护住最后一份。",
+        "points": [{"fact": draft["rules"]["skeleton"][0]["fact"], "limit": "物件始终在肩上"}, "最后一份不被抢走"],
+        "directions": [{"name": "反转", "example": "其实是送给追的人"}],
+        "industry_examples": [{"name": label, "example": "扛着招牌菜跑"}, {"name": "不存在的行业", "example": "x"}],
+        "pictures": [{"key": "hero_image", "name": "店员", "required": True}, {"name": "招牌菜", "required": False}],
+        "motion": "", "speaking": [{"from_sec": 1, "to_sec": 99, "speaker": "店员"}],
+    }})
+    filled = (await client.post(url, json={"messages": talk, "step": "rules", "on_screen": shown})).json()["rules"]
+    assert filled["core"] == "主角护住最后一份。" and filled["action"] == ""
+    assert filled["skeleton"][0]["key"] == draft["rules"]["skeleton"][0]["key"]
+    assert filled["skeleton"][0]["physical"] == "物件始终在肩上" and filled["skeleton"][1]["fact"] == "最后一份不被抢走"
+    assert filled["directions"] == [{"name": "反转", "example": "其实是送给追的人"}]
+    assert filled["industry_hints"] == {label: "扛着招牌菜跑"}
+    assert filled["needs"] == {"hero_image": "required", "picture_1": "optional"}
+    assert filled["need_names"] == {"hero_image": "店员", "picture_1": "招牌菜"}
+    assert [{key: item[key] for key in ("from_sec", "to_sec", "speaker")} for item in filled["speech"]] == [
+        {"from_sec": 1.0, "to_sec": float(draft["duration_sec"]), "speaker": "店员"}]  # clipped to the template
+
+    answers.append({"reply": "只改戏核。", "rules": {"core": "换个说法。", "points": ["最后一份不被抢走"]}})
+    kept = (await client.post(url, json={"messages": talk, "step": "rules", "on_screen": filled})).json()["rules"]
+    assert kept["directions"] == filled["directions"] and kept["needs"] == filled["needs"]  # null keeps the form
+
+
 async def test_chat_reads_the_whole_page_and_watches_clips_on_request(client, scenario, monkeypatch):
     from types import SimpleNamespace
     from light import motion_workshop_assist as assist, motion_workshop_chat as chat

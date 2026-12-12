@@ -416,7 +416,8 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
   })
   const [hints, setHints] = useState(() => ruleHints(draft.rules))
   const [showDetails, setShowDetails] = useState(false)
-  const [fresh, setFresh] = useState(false)
+  // Which blocks the assistant just changed; a block it left as it was keeps no "just filled" mark.
+  const [fresh, setFresh] = useState({ keep: false, adapt: false, fixed: false })
   const [pending, setPending] = useState<{ rules: Rules } | "redraft" | null>(null)
   const ready = whiteboxesReady(draft)
   const editing = draft.status === "draft" && !draft.active && !busy && ready
@@ -432,9 +433,19 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
       ? {
           read: () => prepared,
           fill: (filled) => {
+            const before = normalizedRules(rules, hints)
+            const after = normalizedRules(filled, ruleHints(filled))
+            const differs = (...keys: (keyof Rules)[]) =>
+              keys.some((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
             setRules(filled)
             setHints(ruleHints(filled))
-            setFresh(true)
+            const fixed = differs("action", "speech", "segments")
+            setFresh({
+              keep: differs("core", "skeleton"),
+              adapt: differs("directions", "industry_hints", "needs", "need_names"),
+              fixed,
+            })
+            if (fixed && filled.speech.length) setShowDetails(true)
           },
         }
       : null,
@@ -494,7 +505,7 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
         <fieldset disabled={!editing} className="min-w-0">
           <Columns
             left={
-              <Block assisted fresh={fresh} title={t("blockRulesKeep")} hint={t("blockRulesKeepHint")}>
+              <Block assisted fresh={fresh.keep} title={t("blockRulesKeep")} hint={t("blockRulesKeepHint")}>
                 <TextField
                   name={t("storyCore")}
                   value={rules.core}
@@ -520,7 +531,12 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
             }
             right={
               <>
-                <Block assisted fresh={fresh} title={t("blockRulesAdapt")} hint={t("blockRulesAdaptHint")}>
+                <Block
+                  assisted
+                  fresh={fresh.adapt}
+                  title={t("blockRulesAdapt")}
+                  hint={t("blockRulesAdaptHint")}
+                >
                   <DirectionEditor value={rules.directions} change={(directions) => change({ directions })} />
                   <DirectionEditor value={hints} change={setHints} industry />
                   <ImageNeedsEditor
@@ -530,6 +546,8 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                   />
                 </Block>
                 <Block
+                  assisted
+                  fresh={fresh.fixed}
                   title={t("blockRulesFixed")}
                   hint={t("blockRulesFixedHint")}
                   aside={

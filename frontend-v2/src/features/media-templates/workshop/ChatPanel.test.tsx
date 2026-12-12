@@ -151,7 +151,7 @@ describe("Workshop chat", () => {
             speech: [],
             directions: [],
             industry_hints: {},
-            needs: {},
+            needs: { hero_image: "optional", product_image: "optional" },
             scope: "general",
           },
         },
@@ -170,5 +170,61 @@ describe("Workshop chat", () => {
       "Swap every dish for the merchant's own.",
     )
     expect(screen.getByDisplayValue("Each dish keeps its plate")).toBeVisible()
+    // Only the block the assistant changed is marked; directions and examples stayed empty.
+    expect(screen.getAllByText("Just filled by the model. Check it.")).toHaveLength(1)
+  })
+
+  it("puts every part the assistant decided into the form and marks each block it changed", () => {
+    const box = { asset_id: "box", status: "completed", approved: true } as const
+    const single = {
+      id: "mw_chat",
+      session_id: "s",
+      revision: 2,
+      status: "draft",
+      title: "One part",
+      source_asset_id: "source",
+      start_sec: 0,
+      duration_sec: 15,
+      aspect_ratio: "9:16",
+      whitebox_prompt: "Gray mannequins",
+      whitebox: box,
+      sample_plans: [],
+      samples: [],
+      industries: [],
+      tags: [],
+    } as unknown as Draft
+    localStorage.setItem(
+      "workshop-chat:mw_chat",
+      JSON.stringify([
+        {
+          role: "assistant",
+          content: "Written",
+          rules: {
+            core: "Keep the last dish.",
+            skeleton: [{ key: "k1", fact: "The dish stays on the shoulder" }],
+            action: "",
+            speech: [{ from_sec: 1, to_sec: 4, speaker: "Waiter" }],
+            directions: [{ name: "Reversal", example: "It was a gift all along" }],
+            industry_hints: {},
+            needs: { hero_image: "required", picture_1: "optional" },
+            need_names: { hero_image: "Waiter", picture_1: "Signature dish" },
+            scope: "general",
+          },
+        },
+      ]),
+    )
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <RulesStage draft={single} busy={false} save={vi.fn()} run={vi.fn()} commit={vi.fn()} current />
+          <ChatPanel draft={single} step="rules" />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Put into adaptation rules" }))
+    expect(screen.getByDisplayValue("Reversal")).toBeVisible()
+    expect(screen.getByDisplayValue("Signature dish")).toBeVisible()
+    expect(screen.getAllByDisplayValue("Waiter")).toHaveLength(2) // the picture name and the speaker
+    expect(screen.getAllByText("Just filled by the model. Check it.")).toHaveLength(3)
   })
 })

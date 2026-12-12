@@ -297,6 +297,12 @@ async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_
     modified = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion", prompt="Generate differently."), motion.ctx)
     assert modified.metadata["failure_code"] == "motion_use_approved_request"
     motion.provider.assert_not_awaited()
+    with monkeypatch.context() as settings:
+        settings.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        paused = await video.execute_generate(args, motion.ctx)
+        assert paused.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+        assert paused.metadata["submission_outcome"] == "not_sent"
+        motion.provider.assert_not_awaited()
     result = await video.execute_generate(args, motion.ctx)
     assert "job_id" in result.metadata, result.output
     motion.provider.assert_awaited_once()
@@ -344,6 +350,7 @@ async def test_generic_video_remains_available_in_an_ordinary_turn_with_a_pinned
 
     ordinary_provider = AsyncMock(return_value={"id": "offline-ordinary", "status": "queued"})
     monkeypatch.setattr(video, "_provider_submit", ordinary_provider)
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
     ordinary = await video.execute_generate(submit, motion.ctx)
     assert ordinary.metadata.get("status") == "queued", ordinary.output
     ordinary_provider.assert_awaited_once()
@@ -618,6 +625,7 @@ async def test_h3_queue_restores_the_approved_motion_materials(motion, monkeypat
     queued = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
     assert queued.metadata["status"] == h3_queue.WAITING
     motion.provider.assert_not_awaited()
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
     job_id = queued.metadata["job_id"]
     if voice_case == "legacy_missing_receipt":
         async with get_db_session() as db:

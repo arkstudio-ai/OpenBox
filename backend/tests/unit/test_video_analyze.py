@@ -190,11 +190,17 @@ async def test_autopilot_reserves_transcription_and_blocks_another_analysis(env,
 async def test_own_bucket_url_is_signed_for_ffmpeg_and_cached_by_unsigned_key(env):
     """A bare URL into the private asset bucket 403s in ffprobe; it must be presigned,
     and the cache key must be the stable unsigned object so a re-run hits the cache."""
-    oss, calls = env
+    from urllib.parse import quote
+
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
+    oss, _ = env
     sb = FakeSandbox()
     ctx, aid = await _ctx(sb)
-    key = f"assets/{ctx.user_id}/{aid}/留白装修口播15秒.mp4"
-    from urllib.parse import quote
+    key = f"assets/{ctx.user_id}/{aid}/留白装修口播 15 秒.mp4"
+    async with get_db_session() as db:
+        (await db.get(FileAsset, aid)).oss_key = key
     url = f"https://{oss.host}/{quote(key)}"
     result = await execute(VideoAnalyzeArgs(source=url), ctx)
     kv = _kv(result)
@@ -205,10 +211,77 @@ async def test_own_bucket_url_is_signed_for_ffmpeg_and_cached_by_unsigned_key(en
     # oss:// spelling and the percent-encoded https spelling resolve to the same cached job
     again = await execute(VideoAnalyzeArgs(source=f"oss://{oss.bucket}/{key}"), ctx)
     assert again.metadata["cached"] is True and _kv(again)["job_id"] == kv["job_id"]
+    explicit_https_port = await execute(VideoAnalyzeArgs(source=f"https://{oss.host}:443/{quote(key)}"), ctx)
+    assert explicit_https_port.metadata["cached"] is True
+    bare = await execute(VideoAnalyzeArgs(source=key), ctx)
+    assert bare.metadata["cached"] is True and _kv(bare)["job_id"] == kv["job_id"]
     # someone else's object in our bucket is refused, not signed
     other = await execute(VideoAnalyzeArgs(source=f"https://{oss.host}/assets/u_other/x/hot.mp4"), ctx)
     assert other.title == "Analysis refused" and "not your asset" in other.output
     assert not any("u_other" in c for c in sb.commands)
+
+
+async def test_bucket_references_never_sign_a_private_or_unavailable_asset(env, monkeypatch):
+    from unittest.mock import Mock
+    from urllib.parse import quote
+
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
+
+    oss, _ = env
+    sandbox = FakeSandbox()
+    ctx, _ = await _ctx(sandbox)
+    private = f"assets/{ctx.user_id}/voice/private.wav"
+    references = {
+        MOTION_VOICE_REFERENCE_ID_PREFIX + "private": (private, "audio/wav", ctx.workspace_id, "ready"),
+        "ambiguous-alias": (private, "video/mp4", ctx.workspace_id, "ready"),
+        "other-workspace": (f"assets/{ctx.user_id}/elsewhere.mp4", "video/mp4", "w_elsewhere", "ready"),
+        "pending": (f"assets/{ctx.user_id}/pending.mp4", "video/mp4", ctx.workspace_id, "pending"),
+        "own-audio": (f"assets/{ctx.user_id}/ordinary.wav", "audio/wav", ctx.workspace_id, "ready"),
+    }
+    async with get_db_session() as db:
+        for ref, (key, mime, workspace, status) in references.items():
+            db.add(FileAsset(id=f"{ref}-{uuid.uuid4().hex[:8]}", user_id=ctx.user_id, workspace_id=workspace,
+                             session_id=ctx.session_id, name=key.rsplit("/", 1)[1], oss_key=key, mime=mime,
+                             status=status, size=100, created_at=datetime.now(timezone.utc)))
+    sign = Mock(wraps=oss.presign_get)
+    monkeypatch.setattr(oss, "presign_get", sign)
+    for ref in (
+        f"https://{oss.host}/{quote(private)}?previous-signature",
+        f"https://{oss.internal_host}/{private}", f"https://{oss.host}:443/{private}",
+        f"oss://{oss.bucket}/{private}", private,
+        *(f"https://{oss.host}/{entry[0]}" for label, entry in references.items() if label in {
+            "other-workspace", "pending", "own-audio",
+        }),
+        f"https://{oss.host}/assets/{ctx.user_id}/unregistered.mp4",
+    ):
+        result = await execute(VideoAnalyzeArgs(source=ref), ctx)
+        assert result.title == "Analysis refused", result.output
+    sign.assert_not_called()
+    assert not sandbox.commands
+
+
+async def test_legacy_asset_url_requires_a_source_session_in_the_current_workspace(env):
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+    from db.models.session import Session
+
+    oss, _ = env
+    ctx, asset_id = await _ctx(FakeSandbox())
+    session_id = "legacy-" + uuid.uuid4().hex
+    async with get_db_session() as db:
+        row = await db.get(FileAsset, asset_id)
+        row.workspace_id = ""
+        row.session_id = session_id
+        key, now = row.oss_key, row.created_at
+        db.add(Session(id=session_id, user_id=ctx.user_id, workspace_id=ctx.workspace_id, project_id="legacy",
+                       created_at=now, updated_at=now))
+    source = f"https://{oss.host}/{key}"
+    kind, signed, _seed = await va._resolve_source(source, ctx)
+    assert kind == "url" and signed == f"{source}?get"
+    ctx.workspace_id = "another-workspace"
+    with pytest.raises(va.AnalyzeRefusal, match="not your asset"):
+        await va._resolve_source(source, ctx)
 
 
 async def test_owned_asset_is_materialised_and_foreign_or_non_video_refused(env, monkeypatch):

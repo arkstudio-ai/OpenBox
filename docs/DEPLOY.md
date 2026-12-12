@@ -1958,8 +1958,9 @@ curl -s https://ai.bossipai.com.cn/api/auth/logto/config | jq
 
 ##### 准备兼容回退镜像
 
-在发布前从候选版本建立兼容回退提交。回退故障改动时保持新版规格和草稿解析、提交和任务恢复、
-私有素材过滤以及已应用的迁移链。还需保留待核验片段的管理员处理入口。
+在发布前从候选版本建立兼容回退提交，保留当前已入库规格的读取能力、任务恢复、私有素材过滤和迁移链。
+E（音色）的镜像须支持原声白模、音色引用和私有录音快照。D（分段）上线后，还须支持分段草稿、批次和人工核验入口。
+F（保留原声）上线后，还须支持原声音轨窗口、混音恢复和对应私有缓存。按已上线功能选择匹配的前端。
 从干净的 checkout 构建并记录镜像 ID、源码提交和导出文件校验和。
 
 ```bash
@@ -1979,19 +1980,26 @@ sha256sum motion-rollback.tar
 在副本运行镜像中的 `alembic heads`、`alembic current` 和启动过程的 `alembic upgrade head`。
 确认单头、已有修订均能识别、`md04a2b3c4d5` 在迁移链上，且两个软删除列和数据仍在。
 禁止对正式库运行 downgrade 来迁就旧镜像。该迁移降级会删掉两张表的 `deleted_at` 并丢失软删除记录。
-同时核对 `/health`、作者与审核列表、含三类新规格的详情、已有草稿和会话、在途任务恢复及人工核验。
-以桩验证待派发和原任务恢复的调用次数，并用普通工作区走按名下发、缓存和合成请求，确认私有音色拒绝读取。
-演练使用与发布一致的排队及缓存开关。保留能显示人工核验入口的兼容前端。
+同时核对 `/health`、作者与审核列表、含已上线规格的详情、已有草稿和会话，以及在途任务恢复。
+D 或更高版本须额外核对人工核验。用桩验证待派发和原任务恢复的调用次数，并用普通工作区走按名下发、缓存、分析和合成，确认私有音色拒绝读取。
+在副本复刻发布环境的 `OPENBOX_H3_QUEUE_ENABLED` 和 `OPENBOX_MANAGED_CACHE`，按后端设置分别核对队列和托管缓存行为。
 
-##### 暂停入口并盘点现有数据
+##### 暂停动作模板入口
 
-使用已批准的维护窗口。先从网关或负载均衡摘除该实例的公开 HTTP 和 WebSocket 入口。
-gw2 使用 `/opt/openbox` 的 Compose 时，执行 `docker compose stop frontend` 停止公开代理，
-并确认其他网关入口也不可发起新会话、发布或视频任务。用外部探针分别验证 API 与 WebSocket，
-用宿主机环回口继续检查兼容 backend 的 `/health`。如果 backend 端口对外可达，先撤掉直达路由。
-保留当前兼容 backend 的队列和恢复工作进程对账既有任务，禁止开启另一套消费者并行处理同一队列。
-核对已受理、待发送和受理不明的任务后，执行 `docker compose stop backend trajectory-worker`。
-若当前配置还有独立业务或派发进程，同步停掉对应服务。确认只剩数据库等存储后再做最终备份和镜像切换。
+在已批准的维护窗口，将每个承接动作模板请求的后端实例的 `config/backend.env` 中
+`OPENBOX_MOTION_ADMISSIONS_PAUSED` 设为 `1`。按正常后端切换流程重新创建容器使环境生效。
+gw2 的 Compose 单后端示例如下。后端切换仍有正常的服务切换窗口，前端可以保持运行。
+
+```bash
+cd /opt/openbox
+docker compose up -d --no-deps backend
+docker compose exec -T backend python -c 'from light.motion_admissions import paused; assert paused()'
+docker compose ps backend
+```
+
+核对所有后端实例的开关和健康状态。在隔离环境演练工坊的新白模、新样片、规则起草、转写、送审和审核上架，以及商家提交新动作成片。
+这些入口应返回 `MOTION_ADMISSIONS_PAUSED`，普通视频应可提交。已受理的任务可以对账、完成或取消，已待派发的任务仍由原消费者处理。
+保留当前消费者，清点已受理、待发送和受理不明的任务。涉及数据库快照和镜像替换时，再在维护窗口内暂停对应写入进程，避免同时运行两套消费者。
 
 保存数据库快照，并在隔离副本中盘点动作版本、草稿、会话和任务。导出文件可能含私有素材路径，
 放在权限受限的目录中。以下查询使用副本连接。
@@ -2015,7 +2023,7 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
                             'request_data', request_data, 'result_data', result_data)
    FROM video_jobs
    WHERE request_data::jsonb ?| ARRAY['motion_batch','motion_queue_approval','motion_soundtrack','motion_approval_hash']
-      OR result_data::jsonb ?| ARRAY['motion_failure','soundtrack_processing','clip_review']
+      OR result_data::jsonb ?| ARRAY['motion_failure','soundtrack_processing','soundtrack_fallback','clip_review']
       OR session_id IN (SELECT session_id FROM motion_workshops)
       OR session_id IN (SELECT id FROM sessions WHERE light_production->'media_template'->'video_spec'->>'mode' = 'motion')
    ORDER BY id" > motion-jobs.jsonl
@@ -2030,40 +2038,22 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
         OR meta::jsonb ? 'motion_merchant_recording';" > motion-schema.tsv
 ```
 
-在副本用计划回退的兼容镜像读取盘点中的所有草稿和会话原数据。
-逐项检查分段进度、音色引用、原声区间、退避时间、受理快照、人工裁定、父子任务和重试状态。
-已验证录音的元数据也要能读取，确认 `motion-recordings/` 私有快照与其作用域仍相符。
-暂停写入前后比较版本数、软删除数、在途任务 ID、已扣费用和 OSS 引用，确认状态可继续处理。
-下列探针只验证版本规格，用拟回退镜像的源码和依赖在 `backend/` 目录运行，传入导出文件的绝对路径。
+用拟回退镜像中的源码和依赖运行下列命令。工作目录为镜像的 `/app`，将导出目录只读挂载到 `/rollback-snapshot`。
+探针验证版本规格、草稿进行中操作的标识、待发送任务的确认快照，以及裁定和原声恢复所需的状态。
+只要有一条不兼容记录就以非零状态退出，输出记录 ID 和失败原因。按上一节的能力层级核对探针报告。
 
 ```bash
-python - /path/to/motion-editions.jsonl <<'PY'
-import json
-import sys
-from types import SimpleNamespace
-
-from light.media_templates import _motion_spec
-from light.mode import LightError
-
-incompatible = []
-with open(sys.argv[1], encoding="utf-8") as snapshot:
-    for line in snapshot:
-        edition = SimpleNamespace(**json.loads(line))
-        try:
-            _motion_spec(edition)
-        except LightError as exc:
-            if exc.code != "MEDIA_MOTION_SPEC_INVALID":
-                raise
-            incompatible.append(edition.id)
-for edition_id in incompatible:
-    print(edition_id)
-sys.exit(bool(incompatible))
-PY
+python -m scripts.check_motion_rollback /rollback-snapshot
 ```
 
-如果兼容镜像验收失败，保持维护并准备另一份兼容镜像。已写入新版数据后的回退选项始终是兼容版本。
-验证通过后在 gw2 的 Compose override 中固定兼容的 backend、trajectory-worker 和前端镜像。
-先启动 backend 和相应 worker，复核健康、迁移和原任务恢复，再启动 frontend 并重新接入网关。
+再用副本在兼容镜像中实际打开已保存会话、软删除记录和已验证的录音，核对 `motion-recordings/` 快照作用域。
+F 上线过的环境同时保存配置桶里 `media-templates/motion/assembly-cache/` 下的对象清单，记录键、大小和 ETag。
+在副本用经过隔离的相同类型对象演练该缓存的读取和原任务恢复。E 和 D 的副本不要求这个缓存目录。
+暂停写入前后比较版本数、软删除数、在途任务 ID、已扣费用和 OSS 引用，确认状态可继续处理。
+
+如果兼容镜像验收失败，保持暂停并准备另一份兼容镜像。验收通过后在 gw2 的 Compose override 中固定已核对的镜像。
+先启动 backend 和相应 worker，复核健康、迁移和原任务恢复，再完成前端和网关的镜像切换。
+需要恢复新任务时，将 `OPENBOX_MOTION_ADMISSIONS_PAUSED` 设回 `0` 并按相同流程重建 backend，检查各实例开关值和动作模板入口。
 保留快照、镜像、校验和和验收记录。
 
 #### 常规镜像回滚

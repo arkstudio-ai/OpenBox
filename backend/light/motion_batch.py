@@ -36,8 +36,10 @@ _pending_delivery_writes: dict[str, tuple[str, str]] = {}
 _assembly_lease_releases: set[asyncio.Task] = set()
 _ASSEMBLY_CONTROL = (RunRevoked, LeaseLostError, asyncio.CancelledError)
 _ASSEMBLY_RETRY_SECONDS = (120, 300)
+_ASSEMBLY_SLOW_INTERVAL = timedelta(hours=1)
+_ASSEMBLY_SLOW_WINDOW = timedelta(hours=24)
 _ASSEMBLY_INTERRUPTED = "MOTION_ASSEMBLY_UNAVAILABLE"
-_DELIVERY_FAILED = "已生成的片段已保留，但暂未能交付整条成片。请联系支持检查原任务，无需重新付费生成。"
+_DELIVERY_FAILED = "已生成的片段已保留。你可以要求继续拼接原片段，不需要重新付费生成。"
 
 
 def is_batch(edition: dict | None) -> bool:
@@ -348,19 +350,121 @@ def _save_assembly_attempts(parent, attempts: dict) -> None:
 
 
 def _delivery_exhausted(attempts: dict) -> bool:
-    return attempts.get("delivery_failures", 0) > len(_ASSEMBLY_RETRY_SECONDS)
+    return bool(attempts.get("delivery_exhausted_at"))
 
 
-def _schedule_delivery_failure(attempts: dict, code: str, now: datetime) -> bool:
-    if not _delivery_exhausted(attempts):
-        attempts["delivery_failures"] = attempts.get("delivery_failures", 0) + 1
-        attempts["delivery_error"] = code
-    retrying = not _delivery_exhausted(attempts)
-    # A failed terminal write also gets a delay. Its next attempt will only
-    # persist the receipt, with no download, mix, or encode.
-    delay = _ASSEMBLY_RETRY_SECONDS[attempts["delivery_failures"] - 1] if retrying else _ASSEMBLY_RETRY_SECONDS[0]
-    attempts["next_retry_at"] = (now + timedelta(seconds=delay)).isoformat()
-    return retrying
+def _start_slow_delivery_retries(attempts: dict, now: datetime) -> None:
+    attempts["delivery_retry_deadline"] = (now + _ASSEMBLY_SLOW_WINDOW).isoformat()
+    attempts["next_retry_at"] = (now + _ASSEMBLY_SLOW_INTERVAL).isoformat()
+
+
+def _schedule_delivery_failure(attempts: dict, code: str, now: datetime) -> None:
+    if _delivery_exhausted(attempts):
+        # A failed terminal write retries only the receipt, with no new render.
+        attempts["next_retry_at"] = (now + timedelta(seconds=_ASSEMBLY_RETRY_SECONDS[0])).isoformat()
+        return
+    failures = attempts.get("delivery_failures", 0) + 1
+    attempts["delivery_failures"], attempts["delivery_error"] = failures, code
+    if failures <= len(_ASSEMBLY_RETRY_SECONDS):
+        attempts["next_retry_at"] = (now + timedelta(seconds=_ASSEMBLY_RETRY_SECONDS[failures - 1])).isoformat()
+    elif not (deadline := attempts.get("delivery_retry_deadline")):
+        _start_slow_delivery_retries(attempts, now)
+    elif now < (end := datetime.fromisoformat(deadline)):
+        attempts["next_retry_at"] = min(now + _ASSEMBLY_SLOW_INTERVAL, end).isoformat()
+    else:
+        # Only an observed failure after the full slow window can end it.
+        attempts["delivery_exhausted_at"] = now.isoformat()
+        attempts["next_retry_at"] = (now + timedelta(seconds=_ASSEMBLY_RETRY_SECONDS[0])).isoformat()
+
+
+async def _cancel_old_delivery_wake(db, session, key: str, now: datetime) -> None:
+    from db.models.agent_inbox import AgentInboxItem
+    from session.agent_event_log import append_agent_event_locked, ensure_surface_seed_locked
+
+    wakes = (await db.scalars(select(AgentInboxItem).where(
+        AgentInboxItem.session_id == session.id, AgentInboxItem.user_id == session.user_id,
+        AgentInboxItem.state == "accepted", AgentInboxItem.origin == "system_recovery",
+        or_(AgentInboxItem.client_id == key, AgentInboxItem.client_id.startswith(key + ":", autoescape=True)),
+    ).order_by(AgentInboxItem.id).with_for_update())).all()
+    if not wakes:
+        return
+    await ensure_surface_seed_locked(db, session)
+    reason = "The same motion batch was reopened for assembly."
+    for wake in wakes:
+        wake.state = wake.outcome = "canceled"
+        wake.error = {"message": reason}
+        wake.canceled_at = wake.updated_at = now
+        await append_agent_event_locked(db, session, kind="inbox.canceled",
+                                        payload={"item_id": wake.id, "state": "canceled", "reason": reason},
+                                        idempotency_key=f"inbox:{wake.id}:canceled")
+
+
+async def reset_delivery_retry(db, session, parent: VideoJob, *, now: datetime) -> bool:
+    """Schedule assembly of the same clips under the caller's Session → batch locks."""
+    from light import motion_assembly, motion_clip_review
+    from session.policy import active_membership
+    from tool.video_production import content_hash
+
+    unavailable = LightError("MOTION_BATCH_RETRY_UNAVAILABLE", "当前制作没有可继续拼接的完整片段。", 409)
+    form = session.light_production or {}
+    approved = motion.state(form).get("approved_request") or {}
+    takes = approved.get("takes") or []
+    prefix = (form.get("run") or {}).get("job_prefix")
+    request, result = parent.request_data or {}, dict(parent.result_data or {})
+    if (not prefix or len(takes) not in (2, 3, 4) or not is_batch(motion.pinned(form)) or session.is_deleted
+            or parent.session_id != session.id or parent.user_id != session.user_id or parent.kind != "render"
+            or request.get("motion_batch") != prefix or parent.idempotency_key != final_key(prefix)
+            or not await db.scalar(select(active_membership(session.user_id, session.workspace_id)))):
+        raise unavailable
+    if parent.status == "completed" and parent.output_asset_id:
+        return False
+    terminal = parent.status == "failed" and bool(result.get("assembly_delivery_failure"))
+    if (not terminal and parent.status != "in_progress" or parent.output_asset_id or parent.attached_message_id
+            or result.get("dispatching") or result.get("failed_segments")):
+        raise unavailable
+    jobs = await jobs_for(db, session.id, session.user_id, prefix, takes, lock=True)
+    if not _complete(takes, jobs):
+        raise unavailable
+    ordered_jobs = [jobs[take_key(prefix, take)] for take in takes]
+    asset_ids = [job.output_asset_id for job in ordered_jobs]
+    bad_ids = set(result.get("bad_clip_ids") or [])
+    if (not all(asset_ids) or len(set(asset_ids)) != len(asset_ids) or any(
+        job.id in bad_ids or (job.request_data or {}).get("motion_batch") != prefix
+        or (job.request_data or {}).get("motion_approval_hash") != content_hash(take["request"])
+        or (job.result_data or {}).get("motion_failure") in {"bad_segment", "clip_check_unavailable"}
+        or ((job.result_data or {}).get(motion_clip_review.KEY) or {}).get("status") in {"pending", "retry_requested", "bad"}
+        for job, take in zip(ordered_jobs, takes, strict=True)
+    )):
+        raise unavailable
+    scope = ToolContext(session_id=session.id, user_id=session.user_id, workspace_id=session.workspace_id)
+    try:
+        sources = await motion_assembly._inputs(db, scope, asset_ids)
+    except LightError as exc:
+        raise unavailable from exc
+    if any(not key or (size is not None and size <= 0) for key, size in sources):
+        raise unavailable
+
+    attempts = dict(result.get("soundtrack_processing") or {})
+    if attempts.get("asset_ids", asset_ids) != asset_ids:
+        raise unavailable
+    stamp = now.isoformat()
+    if not terminal:
+        if (not attempts.get("delivery_failures") or (attempts.get("next_retry_at") or "") <= stamp
+                or (attempts.get("lease_until") or "") > stamp):
+            return False
+    else:
+        wake_key = result.pop("delivery_wake_key", None) or f"vjob:{parent.id}"
+        await _cancel_old_delivery_wake(db, session, wake_key, now)
+        result.pop("assembly_delivery_failure")
+        result["completion_delivery_pending"] = False
+        parent.status, parent.error, parent.completed_at = "in_progress", None, None
+        for field in ("delivery_failures", "delivery_error", "delivery_retry_deadline", "delivery_exhausted_at"):
+            attempts.pop(field, None)
+    for field in ("lease", "lease_until", "lease_outcome"):
+        attempts.pop(field, None)
+    result["soundtrack_processing"] = {**attempts, "asset_ids": asset_ids, "next_retry_at": stamp}
+    parent.result_data, parent.updated_at = result, now
+    return True
 
 
 async def _claim_assembly(ctx, parent_id, approved, asset_ids, claim):
@@ -379,7 +483,14 @@ async def _claim_assembly(ctx, parent_id, approved, asset_ids, claim):
         if not motion_soundtrack.retry_due(attempts, now):
             return None, parent
         # An expired claim alone says nothing about the last render outcome.
-        attempts.pop("lease_outcome", None)
+        for field in ("lease", "lease_until", "lease_outcome"):
+            attempts.pop(field, None)
+        if attempts.get("delivery_failures", 0) > len(_ASSEMBLY_RETRY_SECONDS) and not attempts.get("delivery_retry_deadline"):
+            # Older code stopped after the fast attempts. A queued job from
+            # that code receives a full slow window when it is recovered.
+            _start_slow_delivery_retries(attempts, now)
+            _save_assembly_attempts(parent, attempts)
+            return None, parent
         attempts.update(lease=claim, lease_until=(now + motion_soundtrack.MIX_LEASE).isoformat(),
                         next_retry_at=now.isoformat())
         _save_assembly_attempts(parent, attempts)
@@ -516,6 +627,12 @@ def _assembly_waiting(parent, *, retained_lease=False) -> ToolResult:
     return ToolResult(title="正在处理分段成片", output="系统会自动继续处理已生成的片段。",
                       metadata={"job_id": parent.id, "still_running": True,
                                 "next_retry_at": attempts.get("lease_until" if retained_lease else "next_retry_at")})
+
+
+def _assembly_scope_changed(error: Exception) -> bool:
+    return type(error) is LookupError or isinstance(error, LightError) and error.code in {
+        "LIGHT_PRODUCTION_NOT_FOUND", "MOTION_ASSEMBLY_SCOPE", "MOTION_BATCH_STALE",
+    }
 
 
 async def parent_for_wait(ctx, args) -> VideoJob | None:
@@ -665,18 +782,21 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                               soundtrack_lease=lease, notify_failure=background)
                 return ToolResult.failure("片段视频不完整", str(exc), exc.code, job_id=parent.id, segments=[failure])
             except (LightError, motion_soundtrack.SoundtrackError) as exc:
-                code = getattr(exc, "code", "MOTION_ASSEMBLY_SOUNDTRACK")
-                if lease and getattr(exc, "code", None) == "MOTION_ASSEMBLY_SOUNDTRACK":
+                if not lease or _assembly_scope_changed(exc):
+                    raise
+                code = getattr(exc, "code", _ASSEMBLY_INTERRUPTED)
+                if code == "MOTION_ASSEMBLY_SOUNDTRACK":
                     async with get_db_session() as db:
                         return _assembly_waiting(await db.get(VideoJob, parent.id))
-                retryable = (isinstance(exc, LightError) and code.startswith("MOTION_ASSEMBLY_")
-                             and exc.status in {503, 504})
-                if lease and retryable:
+                retryable = (isinstance(exc, motion_soundtrack.SoundtrackError)
+                             or code in {"MOTION_ASSEMBLY_ASSET", "MOTION_ASSEMBLY_CONFLICT"}
+                             or code.startswith("MOTION_ASSEMBLY_") and exc.status in {503, 504})
+                if retryable:
                     retry = await _retry_assembly_delivery(ctx, parent.id, lease, code)
                     if not _delivery_exhausted(_assembly_attempts(retry, ordered_assets)):
                         return _assembly_waiting(retry)
                 pending = False
-                if (lease and retryable) or background:
+                if retryable or background:
                     terminal = await _finish(ctx, parent, approved, jobs, assembly_error=f"{str(exc)} {_DELIVERY_FAILED}",
                                              soundtrack_lease=lease, notify_failure=True, delivery_error_code=code)
                     return _receipt(terminal)
@@ -690,7 +810,7 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
             interrupted, release = True, True
             raise
         except Exception as exc:
-            if not lease:
+            if not lease or _assembly_scope_changed(exc):
                 raise
             log.warning(f"Motion batch assembly {parent.id} interrupted: {type(exc).__name__}")
             release, pending = False, True
@@ -710,6 +830,9 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                 interrupted, release = True, True
                 raise
             except Exception as recovery_error:
+                if _assembly_scope_changed(recovery_error):
+                    release = True
+                    raise
                 # A failed write is not a durable verdict. Let a later scan
                 # write this observed failure while its original lease owns it.
                 if updated is None:
@@ -1160,6 +1283,8 @@ async def _resume_soundtrack(parent: VideoJob, workspace_id: str) -> None:
     except _ASSEMBLY_CONTROL:
         raise
     except Exception as exc:
+        if _assembly_scope_changed(exc):
+            return
         log.warning(f"Motion batch soundtrack recovery for {parent.id} failed: {type(exc).__name__}")
         try:
             await _defer_unclaimed_recovery(parent)

@@ -6,7 +6,7 @@ from light.mode import LightError
 
 ENV = "OPENBOX_MOTION_ADMISSIONS_PAUSED"
 CODE = "MOTION_ADMISSIONS_PAUSED"
-MESSAGE = "动作模板暂时暂停新生成和发布。已提交的任务可以继续查看进度。"
+MESSAGE = "动作模板维护中，暂时无法修改、发起新生成或发布。已提交的任务可以继续查看进度。"
 
 
 def paused() -> bool:

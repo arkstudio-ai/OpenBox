@@ -153,6 +153,61 @@ async def confirm(motion, args, credits="0"):
         }}
 
 
+async def test_pause_freezes_merchant_form_confirmation_and_uploads(motion, monkeypatch):
+    from api import assets
+    from light import production, production_form as forms
+    from light.mode import LightError
+
+    current = {"user_id": motion.ctx.user_id, "workspace_id": motion.ctx.workspace_id}
+    receipt = {**motion.form, "run": {**motion.form["run"], "id": "previous-run"}}
+    untouched = {**receipt, "motion_adaptation": {"revision": receipt["revision"],
+                 "edition_id": motion.pinned["id"], "idea": "original", "idea_id": "1"}}
+    put = AsyncMock(side_effect=AssertionError("paused upload issued a ticket"))
+    monkeypatch.setattr(motion.objects, "presign_put", put, raising=False)
+    monkeypatch.setattr(assets, "get_oss", lambda: motion.objects)
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        row.light_production = untouched
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    with pytest.raises(LightError) as edit:
+        await production.edit(*current.values(), motion.ctx.session_id,
+                              forms.EditForm(revision=receipt["revision"], asset_ids=[motion.assets["hero"]]))
+    assert edit.value.code == "MOTION_ADMISSIONS_PAUSED"
+    refused = await motion_adapt.execute(motion_adapt.Args(action="reprice"), motion.ctx)
+    assert refused.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        result = await motion_adapt._answer(db, row, SimpleNamespace(id="new-receipt"),
+                                           {**motion_adapt._offer(receipt, motion.pinned), "choice": "1",
+                                            "ideas": {"2": "another"}}, {"id": "2"})
+        assert "暂停" in result["title"] and row.light_production == untouched
+    with pytest.raises(HTTPException) as upload:
+        await assets.create_asset(assets.CreateAssetBody(name="voice.wav", mime="audio/wav", size=1,
+                                  session_id=motion.ctx.session_id), current, {})
+    assert upload.value.detail["code"] == "MOTION_ADMISSIONS_PAUSED"
+    with pytest.raises(HTTPException) as finish:
+        await assets.complete_asset(motion.assets["hero"], current, {})
+    assert finish.value.detail["code"] == "MOTION_ADMISSIONS_PAUSED"
+    put.assert_not_called()
+
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        row.light_production = plain = forms.initial_form("video", "店", "")
+        baseline = await db.get(MediaTemplateEdition, motion.pinned["id"])
+        listed_id = media_templates.PREFIX + uuid4().hex
+        db.add(MediaTemplateEdition(id=listed_id, template_id=baseline.template_id, version=2, status="listed",
+                                    source_session_id=baseline.source_session_id, source_asset_id=baseline.source_asset_id,
+                                    title=baseline.title, recipe=baseline.recipe, motion_spec=baseline.motion_spec,
+                                    video_spec=baseline.video_spec, preview_key=motion.key, created_at=baseline.created_at))
+    with pytest.raises(LightError) as select_motion:
+        await production.edit(*current.values(), motion.ctx.session_id,
+                              forms.EditForm(revision=plain["revision"], reference_example_id=listed_id))
+    assert select_motion.value.code == "MOTION_ADMISSIONS_PAUSED"
+    edited = await production.edit(*current.values(), motion.ctx.session_id,
+                                   forms.EditForm(revision=plain["revision"], script="ordinary edit"))
+    assert edited["script"] == "ordinary edit"
+
+
 async def test_whitebox_copy_is_idempotent_and_read_only(motion):
     assert await motion_render.ensure_whitebox(motion.ctx, motion.pinned) == motion.whitebox
     [(source, destination)] = motion.objects.copies

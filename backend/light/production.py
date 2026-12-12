@@ -25,7 +25,7 @@ from db.models.part import Part
 from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light import media_templates, media_video_spec, motion_adaptation, production_form as forms, video_templates
+from light import media_templates, media_video_spec, motion_adaptation, motion_admissions, production_form as forms, video_templates
 from light import commercial_plan, examples, h3_recipes, product_story_plan, production_music, remake_case, shortcut_plan, shot_editor, silk_road, video_language, video_tiers, wan_story
 from light.mode import LightError
 from light.production_title import production_title
@@ -133,6 +133,8 @@ async def create(user_id: str, workspace_id: str, body: forms.StartForm, lang: s
     from agent.agent import default_agent_name
     from session.session import create_session
 
+    if motion_adaptation.pinned({"media_template": trial}):
+        motion_admissions.require_open()
     form, title, _ = await _start_form(user_id, workspace_id, body, lang, save=True)
     if draft_token:
         form[_DRAFT] = {"token": draft_token, "new": True}
@@ -177,6 +179,8 @@ async def _require_reference(db, entry_id: str, example_id: str):
 
 
 async def _validate_fields(db, row: Session, changes: dict, *, checked_recording: dict | None = None) -> None:
+    if motion_adaptation.pinned(row.light_production) or motion_adaptation.pinned(changes):
+        motion_admissions.require_open()
     if row.light_production.get("media_template_trial") and {"template", "reference_example_id"} & changes.keys():
         raise LightError("MEDIA_TEMPLATE_STATE", "试做必须使用已选定的模板版本。", 409)
     if {"perfect_film", "video_duration"} & changes.keys() and row.light_entry != "video":
@@ -718,11 +722,14 @@ async def _preflight_recording(user_id, workspace_id, session_id, body: forms.Ed
 
 async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.EditForm, *,
                draft_token: str | None = None) -> dict:
-    checked_recording = await _preflight_recording(user_id, workspace_id, session_id, body)
+    checked_recording = (None if motion_admissions.paused()
+                         else await _preflight_recording(user_id, workspace_id, session_id, body))
     async with get_db_session() as db:
         row = await _lock(db, session_id, user_id, workspace_id)
         previous_title = production_title(row)
         _check_revision(row.light_production, body.revision)
+        if motion_adaptation.pinned(row.light_production):
+            motion_admissions.require_open()
         view = (await _views(db, [row]))[0]
         if view["status"] in _BUSY or view["status"] == "completed" or row.light_production.get("proposal"):
             raise LightError("LIGHT_PRODUCTION_STATE", "Finish the current production action before editing", 409)
@@ -752,6 +759,8 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
                 if reference_id.startswith(media_templates.PREFIX):
                     selected = await media_templates.pin(db, edition, row.light_entry)
                     changes.update(media_template=selected)
+                    if motion_adaptation.pinned(changes):
+                        motion_admissions.require_open()
                     if row.light_entry == "video":
                         changes["reference_duration"] = selected["video_spec"].get("duration_sec")
                 elif edition is not None:
@@ -878,6 +887,8 @@ async def decide_draft(user_id: str, workspace_id: str, session_id: str, body: f
                 return
             if checkpoint["token"] != token:
                 raise LightError("LIGHT_PRODUCTION_CHANGED", "Another editor changed this draft.", 409)
+            if motion_adaptation.pinned(form) or motion_adaptation.pinned(checkpoint.get("baseline")):
+                motion_admissions.require_open()
             run = form.get("run") or {}
             prepare_id = run.get("id") if run.get("action") == "prepare" else None
             prepared_by_this_edit = (prepare_id and checkpoint.get("prepare_id") == prepare_id
@@ -1480,6 +1491,8 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
             queued = True
         else:
             _check_revision(form, body.revision)
+            if motion_adaptation.pinned(form):
+                motion_admissions.require_open()
             view = (await _views(db, [row], include_shots=body.action == "edit"))[0]
             _validate_action(row, view, body.action)
             if body.action == "prepare" and motion_adaptation.pinned(form):

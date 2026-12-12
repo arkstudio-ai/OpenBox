@@ -253,6 +253,14 @@ export function segmentSeconds(duration?: number | null) {
   return [...Array<number>(full).fill(SEGMENT_SECONDS), ...(rest || !full ? [rest] : [])]
 }
 
+/** Each segment runs from its cut point to the next one; the last one to the end of the template. */
+export function cutLengths(duration: number, starts?: number[] | null) {
+  const fixed = segmentSeconds(duration)
+  if (!starts || starts.length !== fixed.length || fixed.length < 2) return fixed
+  const ends = [...starts.slice(1), starts[0] + duration]
+  return starts.map((start, index) => Math.round(ends[index] - start))
+}
+
 export function segmentCount(duration?: number | null) {
   return segmentSeconds(duration).length
 }

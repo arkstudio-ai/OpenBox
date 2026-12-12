@@ -147,19 +147,18 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     monkeypatch.setattr(media, "transcribe", transcribe)
     assembly = AsyncMock(side_effect=[SimpleNamespace(id=joined), SimpleNamespace(id=other_joined)])
     monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(assemble=assembly), raising=False)
-    starts = [2, 17] if soundtrack else [2, 18.7]
-    if soundtrack:
-        wrong = await client.patch(f"{BASE}/{draft['id']}", json={
-            "revision": draft["revision"], "source_asset_id": original, "duration_sec": 30,
-            "start_sec": 2, "segment_starts": [2, 18.7], "use_original_soundtrack": True,
-        })
-        assert wrong.status_code == 422 and "MOTION_WORKSHOP_SOUNDTRACK_CONTIGUOUS" in wrong.text
-        probe.assert_not_awaited()
+    starts = [2, 17]
+    # A cut point is where one segment ends and the next begins, in whole seconds.
+    wrong = await client.patch(f"{BASE}/{draft['id']}", json={
+        "revision": draft["revision"], "source_asset_id": original, "duration_sec": 30,
+        "start_sec": 2, "segment_starts": [2, 18.7], "use_original_soundtrack": soundtrack,
+    })
+    assert wrong.status_code == 422 and "整秒" in wrong.text
+    probe.assert_not_awaited()
     draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="保密白模提示词",
                         scene="story", duration_sec=30, start_sec=2, segment_starts=starts,
                         retain_source_audio=True, use_original_soundtrack=soundtrack,
                         voice_reference=None if soundtrack else {"kind": "upload", "asset_id": voice})
-    await act(client, draft, "start_whitebox", expected=422)
     draft = await act(client, draft, "start_whitebox", segment=1)
     draft = await act(client, draft, "review_whitebox", segment=1, approved=True)
     await act(client, draft, "draft_rules", expected=409)
@@ -836,3 +835,38 @@ async def test_a_generated_picture_follows_its_own_prompt(client, scenario, monk
     again = pictures((await client.get(route)).json())
     assert again["product_image"]["asset_id"] not in {None, made["product_image"]["asset_id"]}
     assert again["hero_image"]["asset_id"] == made["hero_image"]["asset_id"]
+
+
+async def test_cut_points_set_each_segments_length_and_one_click_makes_every_whitebox(client, scenario, monkeypatch):
+    draft, session = await setup(client, scenario, monkeypatch)
+    original, box_a, box_b = [await asset(scenario, session, "video/mp4") for _ in range(3)]
+    monkeypatch.setattr(media, "probe_source", AsyncMock(return_value={"duration_sec": 40, "aspect_ratio": "9:16"}),
+                        raising=False)
+    monkeypatch.setattr(media, "validate_source_segments", AsyncMock())
+    jobs = []
+
+    async def start(_ctx, _source, _prompt, seconds, _ratio, _key, *, start_sec, **_kw):
+        jobs.append((start_sec, seconds))
+        return {"status": "in_progress", "job_id": f"box-{len(jobs)}"}
+
+    async def status(_ctx, job_id):
+        return {"status": "completed", "job_id": job_id, "asset_id": {"box-1": box_a, "box-2": box_b}[job_id]}
+
+    monkeypatch.setattr(media, "start_whitebox", start)
+    monkeypatch.setattr(media, "status", status)
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(side_effect=lambda *_a, **_k: FACTS))
+
+    # 19 seconds cut at 11: segment 1 is 0-11, segment 2 is 11-19.
+    draft = await patch(client, draft, source_asset_id=original, whitebox_prompt="白模", duration_sec=19,
+                        start_sec=0, segment_starts=[0, 11])
+    for starts in ([0, 3], [0, 16], [0, 10.5]):
+        refused = await client.patch(f"{BASE}/{draft['id']}", json={"revision": draft["revision"],
+                                                                    "segment_starts": starts})
+        assert refused.status_code == 422, starts
+
+    draft = await act(client, draft, "start_whitebox")
+    assert jobs == [(0, 11)] and draft["active"]["segment"] == 1
+    draft = await act(client, draft, "refresh")
+    assert jobs == [(0, 11), (11, 8)] and draft["active"]["segment"] == 2
+    draft = await act(client, draft, "refresh")
+    assert not draft["active"] and [box["asset_id"] for box in draft["whiteboxes"]] == [box_a, box_b]

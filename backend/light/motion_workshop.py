@@ -27,7 +27,8 @@ from light import motion_admissions
 from light.media_motion_spec import (LEGACY_IMAGE_KEYS, MAX_SEGMENTS, MAX_TEMPLATE_SECONDS, Direction,
                                      HandheldShape, ImageNames, ImageNeeds, MotionSpec, SampleImageRole, SkeletonItem,
                                      SpeechWindow, check_image_names, default_needs, motion_segment_prompt,
-                                     rules_for_segment, segment_durations, valid_template_duration)
+                                     rules_for_segment, segment_durations, valid_segment_durations,
+                                     valid_template_duration)
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
@@ -627,16 +628,24 @@ def _whitebox_model(data) -> str:
 
 
 def segment_seconds(data) -> list[int]:
-    return segment_durations(data["duration_sec"])
+    """Each segment runs from its start to the next one's; the last one to the end of the template."""
+    starts = segment_starts(data)
+    if len(starts) == 1:
+        return [data["duration_sec"]]
+    ends = [*starts[1:], data["start_sec"] + data["duration_sec"]]
+    return [round(end - start) for start, end in zip(starts, ends, strict=True)]
 
 
 def segment_count(data) -> int:
-    return len(segment_seconds(data))
+    return len(segment_durations(data["duration_sec"]))
 
 
 def segment_starts(data) -> list[float]:
-    seconds = segment_seconds(data)
-    return data.get("segment_starts") or [data["start_sec"] + sum(seconds[:index]) for index in range(len(seconds))]
+    seconds = segment_durations(data["duration_sec"])
+    starts = data.get("segment_starts")
+    if starts and len(starts) == len(seconds):
+        return starts
+    return [data["start_sec"] + sum(seconds[:index]) for index in range(len(seconds))]
 
 
 def _segment_number(data, number) -> int:
@@ -822,6 +831,10 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         if (len(starts) != count or starts != sorted(set(starts)) or starts[0] != data["start_sec"]
                 or any(start > 3600 for start in starts)):
             raise _error("各片段开始时间需按顺序排列，第一段须与原片起点相同。", 422)
+        cut_changed = any(data.get(key) != row.data.get(key) for key in ("duration_sec", "start_sec", "segment_starts"))
+        if count > 1 and cut_changed and (any(not float(start - data["start_sec"]).is_integer() for start in starts)
+                          or not valid_segment_durations(segment_seconds(data), data["duration_sec"])):
+            raise _error("每段从这一段的切点到下一段的切点，须是整秒，且 4 至 15 秒。", 422)
         if count == segment_count(row.data) and starts == segment_starts(row.data):
             if "segment_starts" in row.data:
                 data["segment_starts"] = row.data["segment_starts"]
@@ -1813,7 +1826,12 @@ def _prepare(row, data, body):
         _plan(data, sample_id)
         if not data.get("samples", {}).get(sample_id, {}).get("asset_id"):
             raise _error("样片生成完成后才能转写。")
-    number = _segment_number(data, body.segment) if name == "start_whitebox" else None
+    number = then = None
+    if name == "start_whitebox":
+        # A multi-segment template without a segment named makes every segment, one after another.
+        number = 1 if body.segment is None and segment_count(data) > 1 else _segment_number(data, body.segment)
+        if body.segment is None and segment_count(data) > 1:
+            then = list(range(2, segment_count(data) + 1))
     only = None
     if body.images_only and (name != "start_sample" or body.segment is not None):
         raise _error("只有整条样片可以先单独生成配图。", 422)
@@ -1826,6 +1844,7 @@ def _prepare(row, data, body):
         _kept_parts(data, _plan(data, sample_id), sample_id, only)
     return {"action": name, "request_id": body.request_id, "sample_id": sample_id,
             **({"segment": number} if number is not None and segment_count(data) > 1 else {}),
+            **({"then": then} if then else {}),
             **({"only_segment": only} if only else {}),
             **({"images_only": True} if body.images_only else {}),
             **({"image_role": body.image_role} if body.image_role else {}),
@@ -2008,7 +2027,7 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
 
             await begin_session_write(db)
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
-        if row.data.get("active") == current:
+        while current and row.data.get("active") == current:
             try:
                 await _run(db, row, current, dispatch=dispatch, cancel=body.action == "cancel")
             except LightError as exc:
@@ -2028,4 +2047,22 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
                     _save(row, data)
                 else:
                     raise
+            current = None if body.action == "cancel" else _chain_whitebox(row, current)
+            dispatch = True
         return await _show(db, row)
+
+
+def _chain_whitebox(row, operation) -> dict | None:
+    """After one segment's whitebox is made, start the next one the author asked for in the same click."""
+    data = dict(row.data)
+    if (operation["action"] != "start_whitebox" or not operation.get("then") or data.get("active")
+            or data.get("step_error") or _whitebox(data, operation["segment"]).get("status") != "completed"):
+        return None
+    number, rest = operation["then"][0], operation["then"][1:]
+    request_id = f"{operation['request_id'][:56]}-seg{number}"
+    following = {"action": "start_whitebox", "request_id": request_id, "sample_id": None, "segment": number,
+                 **({"then": rest} if rest else {}),
+                 "key": f"motion-workshop:{row.id}:{row.revision}:{request_id}",
+                 "reserved_at": datetime.now(timezone.utc).isoformat()}
+    _save(row, {**data, "active": following})
+    return following

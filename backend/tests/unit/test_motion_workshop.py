@@ -1193,12 +1193,12 @@ def test_chat_fills_one_sample_part_per_segment():
 def test_chat_times_the_originals_lines_from_the_part_the_template_uses():
     from light import motion_workshop_chat as chat
 
-    data = {"duration_sec": 28, "start_sec": 2, "segment_starts": [2, 18.7]}
+    data = {"duration_sec": 28, "start_sec": 2, "segment_starts": [2, 17]}
     sentences = [{"from_sec": 0.5, "to_sec": 1.5, "text": "片头"}, {"from_sec": 3, "to_sec": 5, "text": "来碗面"},
                  {"from_sec": 19.7, "to_sec": 21, "text": "好嘞"}, {"from_sec": 40, "to_sec": 41, "text": "片尾"}]
     assert chat._source_sentences(data, sentences) == [
         {"from_sec": 1, "to_sec": 3, "text": "来碗面", "segment": 1, "segment_from_sec": 1},
-        {"from_sec": 16, "to_sec": 17.3, "text": "好嘞", "segment": 2, "segment_from_sec": 1},
+        {"from_sec": 17.7, "to_sec": 19, "text": "好嘞", "segment": 2, "segment_from_sec": 2.7},
     ]
 
 

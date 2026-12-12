@@ -321,10 +321,10 @@
       "stepOf": "第 {{current}} 步，共 {{total}} 步",
       "segments": {
         "number": "第 {{number}} 段",
-        "trimHelp": "每 15 秒一段，最后一段可以不满 15 秒（至少 4 秒）。可以微调各段起点，尽量贴近原片转场。",
-        "cutStart": "第 {{number}} 段开始（秒）",
+        "trimHelp": "第 2 段起填的是切点：前一段到这里结束、这一段从这里开始。每段 4–15 秒，切点用整秒。尽量切在原片转场处。",
+        "cutStart": "第 {{number}} 段切点（秒）",
         "cutRange": "原片 {{start}}–{{end}} 秒",
-        "cutError": "请检查每段的起点和原片长度。",
+        "cutError": "请检查切点：每段 4–15 秒、整秒，且不超出原片长度。",
         "whole": "全片通用",
         "pointScope": "适用片段",
         "continuity": "全片共用的人物、服装和场景",

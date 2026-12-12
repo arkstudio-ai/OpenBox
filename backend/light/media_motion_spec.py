@@ -27,6 +27,12 @@ def segment_durations(total: int) -> list[int]:
     return [SEGMENT_SECONDS] * full + ([rest] if rest or not full else [])
 
 
+def valid_segment_durations(durations: list[int], total: int) -> bool:
+    """The author's cut points: as many parts as 15-second takes need, each 4 to 15 seconds, adding up to the total."""
+    return (len(durations) == len(segment_durations(total)) and sum(durations) == total
+            and all(isinstance(part, int) and MIN_SEGMENT_SECONDS <= part <= SEGMENT_SECONDS for part in durations))
+
+
 def valid_template_duration(total: int) -> bool:
     return (MIN_SEGMENT_SECONDS <= total <= MAX_TEMPLATE_SECONDS
             and segment_durations(total)[-1] >= MIN_SEGMENT_SECONDS)
@@ -207,10 +213,10 @@ class MotionSpec(_Spec):
         if all(sample.preview_only for sample in self.samples):
             raise ValueError("at least one sample must be usable as an adaptation example")
         count = len(self.segments)
-        if count > 1 and ([part.duration_sec for part in self.segments] != segment_durations(self.duration_sec)
+        if count > 1 and (not valid_segment_durations([part.duration_sec for part in self.segments], self.duration_sec)
                           or any(part.aspect_ratio != self.segments[0].aspect_ratio for part in self.segments)):
-            raise ValueError("multi-part motion templates require 15-second segments, a last segment of "
-                             "4 to 15 seconds, and one aspect ratio")
+            raise ValueError("multi-part motion templates require segments of 4 to 15 seconds adding up to the "
+                             "total, and one aspect ratio")
         if any(item.segment is not None and item.segment > count for item in self.skeleton):
             raise ValueError("a skeleton item refers to a nonexistent segment")
         starts = self.source.segment_starts if self.source else []

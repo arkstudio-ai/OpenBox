@@ -497,8 +497,8 @@ async def _release_assembly_with_logging(parent_id, lease, *, pending) -> None:
         log.warning(f"Motion batch assembly {parent_id} lease release failed: {type(exc).__name__}")
 
 
-async def _release_interrupted_assembly(parent_id, lease) -> None:
-    release = asyncio.create_task(_release_assembly_with_logging(parent_id, lease, pending=True))
+async def _release_assembly_safely(parent_id, lease, *, pending, interrupted) -> None:
+    release = asyncio.create_task(_release_assembly_with_logging(parent_id, lease, pending=pending or interrupted))
     _assembly_lease_releases.add(release)
     release.add_done_callback(_assembly_lease_releases.discard)
     release.add_done_callback(_observe_recovery_task)
@@ -507,7 +507,8 @@ async def _release_interrupted_assembly(parent_id, lease) -> None:
     except _ASSEMBLY_CONTROL:
         # Another stop can interrupt the wait, but must not stop the CAS or
         # replace the control exception already being propagated to the caller.
-        pass
+        if not interrupted:
+            raise
 
 
 def _assembly_waiting(parent, *, retained_lease=False) -> ToolResult:
@@ -716,10 +717,7 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                 return _assembly_waiting(parent, retained_lease=True)
         finally:
             if lease and release:
-                if interrupted:
-                    await _release_interrupted_assembly(parent.id, lease)
-                else:
-                    await _release_assembly_with_logging(parent.id, lease, pending=pending)
+                await _release_assembly_safely(parent.id, lease, pending=pending, interrupted=interrupted)
         if parent.status == "cancelled":
             return _receipt(parent)
     if not background:

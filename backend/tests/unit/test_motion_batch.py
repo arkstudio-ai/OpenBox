@@ -679,6 +679,46 @@ async def test_cancelled_motion_assembly_releases_its_own_lease_without_using_bu
     assert media_work.await_count == motion.provider.await_count == 2
 
 
+async def test_stop_during_normal_assembly_cleanup_preserves_the_recorded_backoff(motion, monkeypatch):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    for child in await _children(motion):
+        await _settle(child, "completed")
+    media_work = AsyncMock(side_effect=ConnectionError("database unavailable in fixture"))
+    monkeypatch.setattr(motion_assembly, "assemble", media_work)
+    release_started = asyncio.Event()
+    continue_release = asyncio.Event()
+    release_done = asyncio.Event()
+    real_release = motion_batch._release_assembly
+
+    async def delay_release(*args, **kwargs):
+        release_started.set()
+        await asyncio.wait_for(continue_release.wait(), timeout=5)
+        await real_release(*args, **kwargs)
+        release_done.set()
+
+    monkeypatch.setattr(motion_batch, "_release_assembly", delay_release)
+    command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    run = asyncio.create_task(video.execute_generate(command, motion.ctx))
+    await asyncio.wait_for(release_started.wait(), timeout=5)
+    run.cancel("stop during cleanup")
+    try:
+        with pytest.raises(asyncio.CancelledError, match="stop during cleanup"):
+            await run
+    finally:
+        continue_release.set()
+        await asyncio.wait_for(release_done.wait(), timeout=5)
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        processing = parent.result_data["soundtrack_processing"]
+        assert "lease" not in processing and processing["delivery_failures"] == 1
+        assert datetime.fromisoformat(processing["next_retry_at"]) > datetime.now(timezone.utc) + timedelta(seconds=110)
+    assert (await video.execute_generate(command, motion.ctx)).metadata["still_running"]
+    media_work.assert_awaited_once()
+    assert motion.provider.await_count == 2
+
+
 async def test_restarted_assembly_reclaims_an_expired_lease_without_inventing_a_failure(motion, monkeypatch):
     await _confirmed_two(motion, monkeypatch)
     receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)

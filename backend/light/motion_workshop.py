@@ -24,6 +24,7 @@ from db.models.motion_workshop import MotionWorkshop
 from db.models.session import Session
 from light.media_motion_spec import (LEGACY_IMAGE_KEYS, Direction, HandheldShape, ImageNames, ImageNeeds, MotionSpec,
                                      SampleImageRole, SkeletonItem, SpeechWindow, check_image_names, default_needs)
+from light import motion_admissions
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
@@ -968,10 +969,17 @@ def _prepare(row, data, body):
             **({"reserved_at": datetime.now(timezone.utc).isoformat()} if name in GENERATION else {})}
 
 
-async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
-    if body.action in GENERATION | {"draft_rules", "transcribe_sample", "submit"}:
-        from light import motion_admissions
+def _request_seen(data, request_id):
+    return (request_id in {data.get("last_request"), (data.get("active") or {}).get("request_id")}
+            or request_id in data.get("sample_image_attempts", {}))
 
+
+async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
+    if body.action in GENERATION | {"draft_rules", "transcribe_sample", "submit"} and motion_admissions.paused():
+        async with get_db_session() as db:
+            row = await _owned(db, user_id, workspace_id, draft_id)
+            if _request_seen(row.data, body.request_id):
+                return await _show(db, row)
         motion_admissions.require_open()
     voice_archive = None
     if body.action == "submit":
@@ -984,8 +992,7 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         data = dict(row.data)
         current = _legacy_image_operation(data.get("active") or {})
-        if (body.request_id in {data.get("last_request"), current.get("request_id")}
-                or body.request_id in data.get("sample_image_attempts", {})):
+        if _request_seen(data, body.request_id):
             return await _show(db, row)
         if current:
             data["active"] = current

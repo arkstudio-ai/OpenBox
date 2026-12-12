@@ -1998,7 +1998,9 @@ docker compose ps backend
 ```
 
 核对所有后端实例的开关和健康状态。在隔离环境演练工坊的新白模、新样片、规则起草、转写、送审和审核上架，以及商家提交新动作成片。
-这些入口应返回 `MOTION_ADMISSIONS_PAUSED`，普通视频应可提交。已受理的任务可以对账、完成或取消，已待派发的任务仍由原消费者处理。
+新请求应返回 `MOTION_ADMISSIONS_PAUSED`，普通视频应可提交。用原请求重查已受理的作业仍可取回回执。
+已受理的任务可以对账、完成或取消，已待派发的任务仍由原消费者处理。
+暂停期间同时冻结运维脚本 `import_motion_template.py --apply`，该脚本独立于后端实例执行并能写入正式版本。
 保留当前消费者，清点已受理、待发送和受理不明的任务。涉及数据库快照和镜像替换时，再在维护窗口内暂停对应写入进程，避免同时运行两套消费者。
 
 保存数据库快照，并在隔离副本中盘点动作版本、草稿、会话和任务。导出文件可能含私有素材路径，
@@ -2018,7 +2020,7 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
                             'deleted_at', deleted_at, 'data', data)
    FROM motion_workshops ORDER BY id" > motion-workshops.jsonl
 psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
-  "SELECT json_build_object('id', id, 'session_id', session_id, 'status', status,
+  "SELECT json_build_object('id', id, 'session_id', session_id, 'status', status, 'model', model,
                             'provider_task_id', provider_task_id, 'output_asset_id', output_asset_id,
                             'request_data', request_data, 'result_data', result_data)
    FROM video_jobs

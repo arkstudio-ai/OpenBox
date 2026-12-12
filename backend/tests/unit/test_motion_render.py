@@ -627,6 +627,9 @@ async def test_h3_queue_restores_the_approved_motion_materials(motion, monkeypat
     motion.provider.assert_not_awaited()
     monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
     job_id = queued.metadata["job_id"]
+    replay = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    assert replay.metadata["job_id"] == job_id
+    motion.provider.assert_not_awaited()
     if voice_case == "legacy_missing_receipt":
         async with get_db_session() as db:
             job = await db.get(VideoJob, job_id)

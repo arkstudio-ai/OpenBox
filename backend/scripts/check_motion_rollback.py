@@ -10,7 +10,7 @@ from typing import get_args
 from light.media_templates import _motion_spec
 from light.mode import LightError
 from light.motion_workshop import Stage
-from tool.video_production import content_hash
+from tool.video_production import MotionTake, VideoInputRef, content_hash
 
 
 def rows(directory, name):
@@ -45,6 +45,21 @@ def valid_retry_dates(state):
         return False
 
 
+def valid_queue_approval(row, request, edition_ids):
+    approval = request.get("motion_queue_approval") or {}
+    payload = approval.get("request")
+    if (approval.get("edition_id") not in edition_ids or not isinstance(payload, dict)
+            or not payload or content_hash(payload) != request["motion_approval_hash"]):
+        return False
+    try:
+        take = MotionTake.model_validate(payload)
+        refs = [VideoInputRef(asset_id=asset_id, role=role) for asset_id, role in
+                zip(request["input_asset_ids"], request["roles"], strict=True)]
+    except (KeyError, TypeError, ValueError):
+        return False
+    return take.input_assets == refs and take.model == row["model"]
+
+
 def check_job(row, edition_ids, segments, soundtrack):
     request, result = row["request_data"] or {}, row["result_data"] or {}
     review = result.get("clip_review") or {}
@@ -59,12 +74,9 @@ def check_job(row, edition_ids, segments, soundtrack):
             yield "soundtrack job requires soundtrack support"
         elif processing and not valid_retry_dates(processing):
             yield "soundtrack job has invalid retry or lease dates"
-    if row["status"] == "waiting_dispatch" and "motion_approval_hash" in request:
-        approval = request.get("motion_queue_approval") or {}
-        payload = approval.get("request")
-        if (approval.get("edition_id") not in edition_ids or not isinstance(payload, dict)
-                or not payload or content_hash(payload) != request["motion_approval_hash"]):
-            yield "waiting motion job is missing a valid approval snapshot"
+    if (row["status"] == "waiting_dispatch" and request.get("motion_approval_hash")
+            and not valid_queue_approval(row, request, edition_ids)):
+        yield "waiting motion job is missing a valid approval snapshot"
 
 
 def main():
@@ -76,6 +88,8 @@ def main():
     edition_ids = set()
     errors = []
     for row in rows(args.snapshots, "editions"):
+        if row["status"] in {"withdrawn", "superseded"} and row["motion_spec"] is None:
+            continue
         try:
             _motion_spec(SimpleNamespace(**row))
         except LightError as exc:

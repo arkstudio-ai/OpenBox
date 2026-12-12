@@ -838,9 +838,12 @@ async def test_pause_blocks_workshop_admissions_and_keeps_prior_generation_recov
     monkeypatch.setattr(media, "status", poll)
     monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
     draft = await patch(client, draft, source_asset_id=source)
-    draft = await act(client, draft, "start_whitebox")
+    request_id = uuid4().hex
+    draft = await act(client, draft, "start_whitebox", request_id=request_id)
 
     monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    replay = await act(client, draft, "start_whitebox", request_id=request_id)
+    assert replay["revision"] == draft["revision"] and replay["active"] == draft["active"]
     for action in ("start_whitebox", "start_sample", "draft_rules", "transcribe_sample", "submit"):
         blocked = await act(client, draft, action, expected=503)
         assert blocked["detail"]["code"] == "MOTION_ADMISSIONS_PAUSED"

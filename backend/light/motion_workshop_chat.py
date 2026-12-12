@@ -22,6 +22,10 @@ log = create_logger("light.motion_workshop_chat")
 Step = Literal["source", "whitebox", "rules", "samples", "submit"]
 Clip = Literal["source", "whitebox", "sample"]
 LOOK_TIMEOUT_SECONDS = 240
+MAX_ATTACHMENTS = 6
+# Pictures go to the model with the message; the longest side is capped to keep the request small.
+PICTURE_SIDE = 1600
+TEXT_CHARS = 20000
 # Bookkeeping the author never sees on the page.
 _HIDDEN = {"active", "last_request", "generated_sample_images", "sample_image_attempts", "sample_fallbacks",
            "whitebox_fallback", "last_unknown_resolution", "reopened", "rules", "sample_plans", "samples"}
@@ -88,6 +92,15 @@ CHAT = (
     "hard cut lands exactly where <Video 1> cuts and the place never changes, then list the shots in order, "
     "one short line each (Shot 1: what each figure wears; Shot 2: ...), with clearly different outfits so the "
     "cut reads as a change; ask the author how many cuts the whitebox has if you do not know. "
+    "When duration_sec is over 15 the template has several segments, each with its own whitebox clip, and the "
+    'sample is {"idea":"...","continuity":"...","segments":[{"mapping":{"<key>":"..."},"prompt":"..."}]} with '
+    "one entry per segment in order (segment_seconds gives their lengths): continuity says in a sentence who "
+    "each figure is, what they wear and the place, shared by every segment; each segment's prompt follows that "
+    "segment's own <Video 1> exactly, says only what is particular to it (its objects, its lines) at that "
+    "segment's length, and its mapping has every key listed for it under segment_points. "
+    "The author may attach files to a message: pictures you see directly with the message, and for videos and "
+    "documents the attachments field holds a report or the text, by file name. Use them as the author's "
+    "material (a product photo, a reference look, a script) and say what you took from them. "
     "A spoken line is written once as "
     "<d>[Chinese] 台词</d> with the real language name; with nothing spoken, say nobody speaks and write no <d> tag."
 )
@@ -97,6 +110,9 @@ class Message(BaseModel):
     model_config = ConfigDict(extra="forbid")
     role: Literal["user", "assistant"]
     content: Words
+    # Files the author attached to this message, uploaded to the workshop's own session.
+    attachments: list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=MAX_ATTACHMENTS)
 
 
 class Chat(BaseModel):
@@ -145,11 +161,25 @@ class _Rules(assist._Model):
     segments: list[_Part] | None = Field(default=None, max_length=MAX_SEGMENTS)
 
 
+class _SamplePart(assist._Model):
+    mapping: dict[str, assist.Line] = Field(default_factory=dict)
+    prompt: str = Field(min_length=20, max_length=7000)
+
+
+class _Sample(assist._Model):
+    """One sample: a single prompt, or one part per segment with what they share."""
+    idea: assist.Short
+    mapping: dict[str, assist.Line] = Field(default_factory=dict)
+    prompt: str | None = Field(default=None, max_length=7000)
+    continuity: str = Field(default="", max_length=2000)
+    segments: list[_SamplePart] | None = Field(default=None, max_length=MAX_SEGMENTS)
+
+
 class _Answer(assist._Model):
     reply: Words
     look: list[Clip] = Field(default_factory=list, max_length=3)
     rules: _Rules | None = None
-    sample: assist._SampleFill | None = None
+    sample: _Sample | None = None
 
 
 def _plain(value):
@@ -192,7 +222,16 @@ async def _watch(ctx, clips: dict[str, str], names: list[str]) -> dict:
     return dict(await asyncio.gather(*(one(name) for name in dict.fromkeys(names) if name in clips)))
 
 
-def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict) -> dict:
+def _segment_material(data: dict, rules: dict) -> dict:
+    seconds = workshop.segment_seconds(data)
+    if len(seconds) == 1:
+        return {}
+    return {"segment_seconds": seconds,
+            **({"segment_points": {number: _segment_keys(rules, number) for number in range(1, len(seconds) + 1)}}
+               if rules.get("skeleton") else {})}
+
+
+def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict, attachments: dict) -> dict:
     tax = taxonomy.taxonomy()
     rules = data.get("rules") or {}
     plans = {plan.get("id"): plan for plan in data.get("sample_plans", [])}
@@ -202,6 +241,8 @@ def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict
         **({"use_original_soundtrack": True} if data.get("use_original_soundtrack") else {}),
         "page": {"title": title, **_plain({key: value for key, value in data.items() if key not in _HIDDEN})},
         "duration_sec": data.get("duration_sec"), "aspect_ratio": data.get("aspect_ratio"),
+        **_segment_material(data, rules),
+        **({"attachments": attachments} if attachments else {}),
         "industries": [tax.label(industry) for industry in data.get("industries") or tax.industry_ids()],
         "whitebox_prompt": data.get("whitebox_prompt"), "whitebox_approved": bool((data.get("whitebox") or {}).get("approved")),
         "saved_rules": rules and {
@@ -280,6 +321,32 @@ def _filled_rules(base: dict, fill: _Rules, seconds: list[int]) -> dict:
     return filled
 
 
+def _segment_keys(rules: dict, number: int) -> list[str]:
+    return [item["key"] for item in rules["skeleton"] if item.get("segment") in (None, number)]
+
+
+def _part(mapping: dict, prompt: str, keys: list[str]) -> dict:
+    if missing := [key for key in keys if not mapping.get(key)]:
+        raise ValueError(f"mapping lacks {missing}")
+    lines = assist.dialogue(prompt)
+    return {"prompt": prompt, "mapping": {key: mapping[key] for key in keys},
+            "spoken_lines": [{"speaker": "hero", "text": line} for line in lines], "no_speech": not lines}
+
+
+def _filled_sample(rules: dict, fill: _Sample, count: int) -> dict:
+    """The sample in the shape the form takes; a segmented template needs one part per segment."""
+    if count == 1:
+        if not fill.prompt or len(fill.prompt) < 20:
+            raise ValueError("prompt missing")
+        return assist._sample(rules, assist._SampleFill(idea=fill.idea, mapping=fill.mapping, prompt=fill.prompt))
+    if not fill.segments or len(fill.segments) != count:
+        raise ValueError("one part per segment is needed")
+    return {"idea": fill.idea, "continuity": fill.continuity.strip(), "prompt": "", "mapping": {},
+            "spoken_lines": [], "no_speech": False,
+            "segments": [_part(part.mapping, part.prompt, _segment_keys(rules, number))
+                         for number, part in enumerate(fill.segments, start=1)]}
+
+
 def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
     """The answer's form content, in the shape the form takes; a part that does not fit is left out."""
     out: dict = {}
@@ -291,11 +358,79 @@ def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
             filled = _filled_rules(base, answer.rules, workshop.segment_seconds(data))
             out["rules"] = workshop._parse(workshop.Rules, filled).model_dump(mode="json")
         if answer.sample and body.step == "samples" and saved:
-            out["sample"] = assist._sample(saved, answer.sample)
+            out["sample"] = _filled_sample(saved, answer.sample, len(workshop.segment_seconds(data)))
     except Exception as error:  # the reply still stands without the part that did not fit
         log.warning("Workshop chat suggestion dropped error=%s", type(error).__name__)
         out["dropped"] = True
     return out
+
+
+def _picture(raw: bytes) -> str:
+    import base64
+    import io
+
+    from PIL import Image, ImageOps
+
+    image = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+    image.thumbnail((PICTURE_SIDE, PICTURE_SIDE))
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+
+
+def _document(raw: bytes, mime: str) -> str:
+    if mime == "application/pdf":
+        import io
+
+        from pypdf import PdfReader
+
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(raw)).pages[:30])
+    else:
+        text = raw.decode("utf-8", errors="replace")
+    return text[:TEXT_CHARS]
+
+
+async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) -> dict:
+    """Pictures go onto the message that carried them; videos and documents become reports by file name."""
+    from assets.service import owned_ready_query
+    from core.oss import get_oss
+    from db.models.file_asset import FileAsset
+
+    if not wanted:
+        return {}
+    found = {asset.id: asset for asset in await db.scalars(
+        owned_ready_query(row.owner_id, row.workspace_id).where(FileAsset.id.in_(wanted)))}
+    if any(asset_id not in found for asset_id in wanted):
+        raise workshop._error("附件不存在，或不属于当前工作区，请重新上传。", 422)
+    reports: dict = {}
+    pictures: dict[str, str] = {}
+    for asset_id in wanted:
+        asset = found[asset_id]
+        name = asset.name or asset_id
+        if name in reports:  # two files with one name keep both reports
+            name = f"{name} ({asset_id[-6:]})"
+        try:
+            if asset.size > 30 * 1024 * 1024 and not asset.mime.startswith("video/"):
+                reports[name] = {"unavailable": "文件太大，超过 30MB。"}
+            elif asset.mime.startswith("image/"):
+                pictures[asset_id] = _picture(await get_oss().get_object(asset.oss_key))
+            elif asset.mime.startswith("video/"):
+                reports[name] = (await _watch(ctx, {"file": asset_id}, ["file"]))["file"]
+            elif asset.mime.startswith("text/") or asset.mime in {"application/pdf", "application/json"}:
+                reports[name] = {"text": _document(await get_oss().get_object(asset.oss_key), asset.mime)}
+            else:
+                reports[name] = {"unavailable": "这种文件暂时读不了，可以换成图片、视频、文本或 PDF。"}
+        except Exception as error:  # one unreadable file should not lose the whole reply
+            log.warning("Workshop chat could not read attachment error=%s", type(error).__name__)
+            reports[name] = {"unavailable": "这个文件没能读取。"}
+    for message in messages:
+        names = [found[asset_id].name or asset_id for asset_id in message.get("attachments", [])]
+        images = [pictures[asset_id] for asset_id in message.get("attachments", []) if asset_id in pictures]
+        if names:
+            message["content"] = f"{message['content']}\n[附件：{'、'.join(names)}]"
+        if images:
+            message["_images"] = images
+    return reports
 
 
 async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> dict:
@@ -309,16 +444,23 @@ async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> di
         motion_admissions.require_open()
         data, title = dict(row.data), row.title
         ctx = await workshop._ctx(db, row)
+        messages = [message.model_dump() for message in body.messages]
+        wanted = list(dict.fromkeys(asset for message in messages for asset in message["attachments"]))
+        if len(wanted) > MAX_ATTACHMENTS:
+            raise workshop._error(f"一次对话最多带 {MAX_ATTACHMENTS} 个附件，请清空对话后再传。", 422)
     clips = _clips(data, body)
-    messages = [message.model_dump() for message in body.messages]
     try:
         async with asyncio.timeout(LOOK_TIMEOUT_SECONDS):
+            async with get_db_session() as db:
+                attached = await _attachments(db, row, ctx, messages, wanted)
+            for message in messages:
+                message.pop("attachments", None)
             videos = await _watch(ctx, clips, body.seen)
-            answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos), _Answer, messages)
+            answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos, attached), _Answer, messages)
             wanted = [name for name in answer.look if name in clips and name not in videos]
             if wanted:
                 videos = {**videos, **await _watch(ctx, clips, wanted)}
-                answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos), _Answer, messages)
+                answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos, attached), _Answer, messages)
     except TimeoutError as error:
         raise LightError("MOTION_WORKSHOP_ASSIST", "模型暂时没有返回结果，请重试。", 504) from error
     seen = [name for name, report in videos.items() if "unavailable" not in report]

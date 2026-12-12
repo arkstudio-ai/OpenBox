@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useMutation } from "@tanstack/react-query"
-import { Sparkles } from "lucide-react"
+import { Paperclip, Sparkles, X } from "lucide-react"
 import { http } from "@/shared/api/http"
 import { cn } from "@/shared/lib/cn"
 import { button, field, primary } from "../shared"
-import { segmentCount, workshopPath, type Draft, type Rules, type SamplePlan } from "./api"
+import { workshopPath, type Draft, type Rules, type SamplePlan, type UploadAsset } from "./api"
 import type { FilledSample } from "./AssistPanel"
 import { Waiting } from "./fields"
 import { useWorkshopErrorMessage, useWorkshopText } from "./text"
@@ -45,9 +45,20 @@ export function useChatTarget<K extends keyof Targets>(kind: K, target: Targets[
   }, [kind, offered])
 }
 
+/** A file the author attached; it lives in the workshop's own session. */
+interface Attachment {
+  id: string
+  name: string
+}
+// The assistant reads every file of the conversation on each turn, so the count is kept small.
+const MAX_FILES = 6
+const ACCEPT =
+  "image/*,video/*,text/plain,text/markdown,text/csv,application/json,application/pdf,.md,.csv,.txt"
+
 interface Turn {
   role: "user" | "assistant"
   content: string
+  files?: Attachment[]
   rules?: Rules
   sample?: FilledSample
   dropped?: boolean
@@ -68,12 +79,41 @@ function stored(id: string): Turn[] {
 }
 
 /** The running conversation beside the form: it remembers what was said and can fill the step on screen. */
-export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: string; sampleId?: string }) {
+export function ChatPanel({
+  draft,
+  step,
+  sampleId,
+  upload,
+}: {
+  draft: Draft
+  step: string
+  sampleId?: string
+  upload?: UploadAsset
+}) {
   const t = useWorkshopText()
   const message = useWorkshopErrorMessage()
   const [turns, setTurns] = useState(() => stored(draft.id))
   useSyncExternalStore(subscribe, () => presence)
   const [words, setWords] = useState("")
+  const [files, setFiles] = useState<Attachment[]>([])
+  const [uploading, setUploading] = useState(0)
+  const [uploadFailed, setUploadFailed] = useState(false)
+  const used = turns.reduce((total, turn) => total + (turn.files?.length ?? 0), 0) + files.length
+  const attach = async (chosen: File[]) => {
+    setUploadFailed(false)
+    for (const file of chosen.slice(0, Math.max(0, MAX_FILES - used))) {
+      if (!upload) return
+      setUploading((count) => count + 1)
+      try {
+        const id = await upload(file, () => {})
+        setFiles((existing) => [...existing, { id, name: file.name }])
+      } catch {
+        setUploadFailed(true)
+      } finally {
+        setUploading((count) => count - 1)
+      }
+    }
+  }
   const end = useRef<HTMLDivElement>(null)
   const kind = step === "rules" ? "rules" : step === "samples" ? "sample" : null
   useEffect(() => {
@@ -83,7 +123,11 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
   const ask = useMutation({
     mutationFn: (said: Turn[]) =>
       http.post<Answer>(`${workshopPath(draft.id)}/chat`, {
-        messages: said.slice(-KEPT).map(({ role, content }) => ({ role, content })),
+        messages: said.slice(-KEPT).map(({ role, content, files }) => ({
+          role,
+          content,
+          ...(files?.length ? { attachments: files.map(({ id }) => id) } : {}),
+        })),
         step,
         sample_id: sampleId ?? null,
         on_screen: (kind && targets[kind]?.read()) ?? null,
@@ -94,10 +138,11 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
   })
   const send = () => {
     const content = words.trim()
-    if (!content || ask.isPending) return
-    const said: Turn[] = [...turns, { role: "user", content }]
+    if (!content || ask.isPending || uploading) return
+    const said: Turn[] = [...turns, { role: "user", content, ...(files.length ? { files } : {}) }]
     setTurns(said)
     setWords("")
+    setFiles([])
     ask.mutate(said)
   }
   const apply = (index: number) => {
@@ -140,6 +185,11 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
               )}
             >
               {turn.content}
+              {!!turn.files?.length && (
+                <span className="text-xs opacity-80">
+                  {t("chatFiles", { names: turn.files.map(({ name }) => name).join("、") })}
+                </span>
+              )}
               {(turn.rules || turn.sample) && (
                 <div className="border-hair grid gap-1 border-t pt-2">
                   <button
@@ -157,9 +207,7 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
                         : fits
                           ? "chatApplyHint"
                           : onStep
-                            ? turn.sample && segmentCount(draft.duration_sec) > 1
-                              ? "chatSampleSegments"
-                              : "chatNotEditable"
+                            ? "chatNotEditable"
                             : turn.rules
                               ? "chatGoRules"
                               : "chatGoSamples",
@@ -205,12 +253,63 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
             }
           }}
         />
+        {(!!files.length || !!uploading || uploadFailed) && (
+          <ul className="flex flex-wrap gap-1.5" aria-label={t("chatAttached")}>
+            {files.map((file) => (
+              <li
+                key={file.id}
+                className="bg-hairsoft text-ink flex max-w-full items-center gap-1 rounded-full py-0.5 pr-1 pl-2.5 text-xs"
+              >
+                <span className="truncate">{file.name}</span>
+                <button
+                  type="button"
+                  className="text-n600 hover:text-ink rounded-full p-0.5"
+                  aria-label={t("chatRemoveFile", { name: file.name })}
+                  onClick={() => setFiles((existing) => existing.filter((item) => item.id !== file.id))}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+            {!!uploading && (
+              <li role="status" className="text-n600 text-xs">
+                {t("chatUploading")}
+              </li>
+            )}
+            {uploadFailed && (
+              <li role="alert" className="text-dangerink text-xs">
+                {t("chatUploadFailed")}
+              </li>
+            )}
+          </ul>
+        )}
         <div className="flex items-start justify-between gap-3">
+          {upload && (
+            <label
+              className={`${button} min-h-9 shrink-0 cursor-pointer px-2.5 ${used >= MAX_FILES ? "pointer-events-none opacity-50" : ""}`}
+              title={t(used >= MAX_FILES ? "chatFilesFull" : "chatAttach")}
+            >
+              <Paperclip size={15} aria-hidden="true" />
+              <span className="sr-only">{t("chatAttach")}</span>
+              <input
+                type="file"
+                multiple
+                accept={ACCEPT}
+                className="sr-only"
+                disabled={used >= MAX_FILES}
+                onChange={(event) => {
+                  const chosen = [...(event.target.files ?? [])]
+                  event.currentTarget.value = ""
+                  void attach(chosen)
+                }}
+              />
+            </label>
+          )}
           <span className="text-n600 min-w-0 flex-1 text-xs leading-relaxed">{t("chatSeesText")}</span>
           <button
             type="submit"
             className={`${primary} shrink-0 whitespace-nowrap`}
-            disabled={!words.trim() || ask.isPending}
+            disabled={!words.trim() || ask.isPending || !!uploading}
           >
             {t("chatSend")}
           </button>

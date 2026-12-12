@@ -1,12 +1,13 @@
 import "@testing-library/jest-dom/vitest"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { I18nextProvider } from "react-i18next"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import i18n from "@/shared/i18n"
 import type { Draft, Rules } from "./api"
 import { ChatPanel, useChatTarget } from "./ChatPanel"
 import { RulesStage } from "./RulesStage"
+import { SamplesStage } from "./SamplesStage"
 
 beforeAll(async () => {
   await i18n.changeLanguage("en-US")
@@ -226,5 +227,110 @@ describe("Workshop chat", () => {
     expect(screen.getByDisplayValue("Signature dish")).toBeVisible()
     expect(screen.getAllByDisplayValue("Waiter")).toHaveLength(2) // the picture name and the speaker
     expect(screen.getAllByText("Just filled by the model. Check it.")).toHaveLength(3)
+  })
+
+  it("sends attached files with the message and shows them in the conversation", async () => {
+    const sent: { messages: { attachments?: string[] }[] }[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)))
+        return Response.json({ reply: "Saw the photo." })
+      }),
+    )
+    const upload = vi.fn().mockResolvedValue("asset-photo")
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatPanel draft={draft} step="samples" upload={upload} />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    const photo = new File(["png"], "dish.png", { type: "image/png" })
+    fireEvent.change(screen.getByLabelText(/Attach files for the assistant/), { target: { files: [photo] } })
+    expect(await screen.findByText("dish.png")).toBeVisible()
+    say("Use this dish")
+    expect(await screen.findByText("Saw the photo.")).toBeVisible()
+    expect(sent[0].messages).toEqual([
+      { role: "user", content: "Use this dish", attachments: ["asset-photo"] },
+    ])
+    expect(screen.getByText("Files: dish.png")).toBeVisible()
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Files to send" })).toBeNull())
+  })
+
+  it("fills a segmented sample part by part", () => {
+    const box = { asset_id: "box", status: "completed", approved: true } as const
+    const segmented = {
+      id: "mw_chat",
+      session_id: "s",
+      revision: 2,
+      status: "draft",
+      title: "Two parts",
+      source_asset_id: "source",
+      start_sec: 0,
+      duration_sec: 28,
+      segment_starts: [0, 15],
+      aspect_ratio: "9:16",
+      whitebox_prompt: "Gray mannequins",
+      whiteboxes: [box, box],
+      rules: {
+        core: "Carry it",
+        skeleton: [{ key: "k1", fact: "Carries a tray" }],
+        segments: [
+          { action: "", speech: [] },
+          { action: "", speech: [] },
+        ],
+        action: "",
+        speech: [],
+        directions: [],
+        industry_hints: {},
+        needs: {},
+        scope: "general",
+      },
+      sample_plans: [],
+      samples: [],
+      industries: [],
+      tags: [],
+    } as unknown as Draft
+    const part = (prompt: string) => ({ prompt, mapping: { k1: "tray" }, spoken_lines: [], no_speech: true })
+    localStorage.setItem(
+      "workshop-chat:mw_chat",
+      JSON.stringify([
+        {
+          role: "assistant",
+          content: "Written",
+          sample: {
+            idea: "Tray relay",
+            continuity: "A waiter in a white shirt, in a noodle shop.",
+            prompt: "",
+            mapping: {},
+            spoken_lines: [],
+            no_speech: false,
+            segments: [part("First part follows Video 1."), part("Second part follows Video 1.")],
+          },
+        },
+      ]),
+    )
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <SamplesStage
+            draft={segmented}
+            busy={false}
+            save={vi.fn()}
+            run={vi.fn()}
+            commit={vi.fn()}
+            current
+            upload={vi.fn()}
+            select={vi.fn()}
+          />
+          <ChatPanel draft={segmented} step="samples" />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Put into this sample" }))
+    expect(screen.getByDisplayValue("A waiter in a white shirt, in a noodle shop.")).toBeVisible()
+    expect(screen.getByDisplayValue("First part follows Video 1.")).toBeVisible()
+    expect(screen.getByDisplayValue("Second part follows Video 1.")).toBeVisible()
   })
 })

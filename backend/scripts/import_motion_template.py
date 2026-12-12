@@ -30,8 +30,9 @@ from db.models.project import Project
 from db.models.session import Session
 from db.models.user import User
 from db.models.workspace import Workspace, WorkspaceMember
-from light import taxonomy
+from light import motion_admissions, taxonomy
 from light.media_motion_spec import MOTION_OSS_PREFIX, MOTION_OWNER_ID, MOTION_WORKSPACE_ID, MotionSpec
+from light.mode import LightError
 from light.video_templates import _portable
 
 MIME = "video/mp4"
@@ -214,6 +215,7 @@ async def _check_classification(db, scene: str, industries: list[str]) -> None:
 async def import_template(db, oss, manifest: Manifest, motion: MotionSpec, assets: list[MediaFile], *,
                           version: int = 1) -> tuple[MediaTemplateEdition, bool]:
     """List an immutable edition. Retrying fills any missing platform objects."""
+    motion_admissions.require_open()
     if not 1 <= version <= MAX_VERSION:
         raise ValueError(f"--version must be between 1 and {MAX_VERSION}")
     # Imports share a provenance scope. Serialize its creation and concurrent
@@ -300,6 +302,7 @@ async def import_template(db, oss, manifest: Manifest, motion: MotionSpec, asset
 
 
 async def _apply(manifest: Manifest, motion: MotionSpec, assets: list[MediaFile], version: int) -> dict:
+    motion_admissions.require_open()
     init_engine(get_config().database_url)
     try:
         async with get_db_session() as db:
@@ -326,7 +329,7 @@ def main() -> None:
         else:
             result = {"slug": manifest.slug, "version": args.version, "scene": manifest.scene,
                       "duration_sec": motion.segments[0].duration_sec, "samples": len(motion.samples), "validated": True}
-    except (OSError, ValueError) as exc:
+    except (LightError, OSError, ValueError) as exc:
         parser.exit(2, f"{exc}\n")
     print(json.dumps(result, ensure_ascii=False))
 

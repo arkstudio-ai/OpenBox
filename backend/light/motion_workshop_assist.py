@@ -253,11 +253,12 @@ def _sample(rules: dict, fill: _SampleFill) -> dict:
 
 
 async def assist(user_id: str, workspace_id: str, draft_id: str, body: Assist) -> dict:
-    from light import motion_workshop_media as media
+    from light import motion_admissions, motion_workshop_media as media
 
     await taxonomy.refresh()
     async with get_db_session() as db:
         row = await workshop._owned(db, user_id, workspace_id, draft_id)
+        motion_admissions.require_open()
         data = dict(row.data)
         if not (data.get("whitebox") or {}).get("approved"):
             raise workshop._error("请先通过白模检查。")

@@ -139,6 +139,44 @@ def test_import_rejects_private_text_in_public_title(seed, private_text):
         importer._bind_media(manifest, root)
 
 
+async def test_pause_preserves_dry_run_and_refuses_import_before_database_or_oss(import_db, seed, monkeypatch):
+    manifest, _ = seed
+    store = FixtureOSS()
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    motion, assets = importer._bind_media(*seed)
+    monkeypatch.setattr(importer, "init_engine", lambda *_: pytest.fail("paused CLI connected to the database"))
+    with pytest.raises(LightError) as cli:
+        await importer._apply(manifest, motion, assets, 1)
+    assert cli.value.code == "MOTION_ADMISSIONS_PAUSED"
+    async with base.get_db_session() as db:
+        with pytest.raises(LightError) as direct:
+            await importer.import_template(db, store, manifest, motion, assets)
+        assert direct.value.code == "MOTION_ADMISSIONS_PAUSED"
+        assert not store.data
+
+
+def test_rollback_checks_session_snapshot_voice_capability_and_completed_history(seed):
+    from scripts import check_motion_rollback as rollback
+
+    motion, _ = importer._bind_media(*seed)
+    pin = {"id": "m", "video_spec": motion.video_spec(), "motion_spec": motion.public_spec()}
+    assert not list(rollback.check_pin(pin, {"m": motion}))
+    assert list(rollback.check_pin(pin, {})) == ["pinned motion edition has no readable stored specification"]
+    invalid = {**pin, "motion_spec": {**pin["motion_spec"], "segments": []}}
+    assert list(rollback.check_pin(invalid, {"m": motion})) == ["saved motion pin cannot be decoded by this image"]
+
+    asset = {"id": "asset_motion_voice_copy", "user_id": "u", "workspace_id": "w", "session_id": "s",
+             "oss_key": "assets/u/asset_motion_voice_copy/ref.wav", "mime": "audio/wav", "size": 64,
+             "transient": True, "recording": None}
+    assert not list(rollback.check_voice_asset(asset, True))
+    assert list(rollback.check_voice_asset(asset, False))
+    assert list(rollback.check_voice_asset({**asset, "oss_key": "assets/other/ref.wav"}, True))
+    row = {"status": "completed", "request_data": {"motion_batch": "batch"},
+           "result_data": {"soundtrack_processing": {"delivery_failures": 2}}}
+    assert not list(rollback.check_job(row, {}, True, False))
+    assert list(rollback.check_job({**row, "status": "in_progress"}, {}, True, False))
+
+
 async def test_repeat_import_preserves_edition_and_public_projection(import_db, seed, monkeypatch):
     manifest, _ = seed
     motion, assets = importer._bind_media(*seed)

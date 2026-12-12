@@ -24,10 +24,10 @@ from db.models.media_template import MediaTemplateEdition, MediaTemplateReview
 from db.models.motion_workshop import MotionWorkshop
 from db.models.session import Session
 from light import motion_admissions
-from light.media_motion_spec import (LEGACY_IMAGE_KEYS, MAX_SEGMENTS, SEGMENT_SECONDS, TEMPLATE_DURATIONS, Direction,
+from light.media_motion_spec import (LEGACY_IMAGE_KEYS, MAX_SEGMENTS, MAX_TEMPLATE_SECONDS, Direction,
                                      HandheldShape, ImageNames, ImageNeeds, MotionSpec, SampleImageRole, SkeletonItem,
                                      SpeechWindow, check_image_names, default_needs, motion_segment_prompt,
-                                     rules_for_segment)
+                                     rules_for_segment, segment_durations, valid_template_duration)
 from light.mode import LightError, _iso
 from tool.tool import ToolContext
 from tool.video_jusuanhub import METASO_MODEL
@@ -53,7 +53,8 @@ _soundtrack_scan_after: tuple[datetime, str] | None = None
 _soundtrack_workers: dict[str, asyncio.Task] = {}
 log = create_logger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
-SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "segment_starts", "retain_source_audio"}
+SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "whitebox_model", "start_sec", "duration_sec", "aspect_ratio",
+                 "segment_starts", "retain_source_audio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
 _DIALOGUE_MARKER = re.compile(r"</?d(?:\s|>)", re.I)
 WHITEBOX_PROMPT = (
@@ -222,10 +223,11 @@ class EditDraft(WorkshopFields):
     whitebox_prompt: str | None = Field(default=None, max_length=12000)
     start_sec: float | None = Field(default=None, ge=0, le=3600)
     use_original_soundtrack: bool | None = None
-    duration_sec: int | None = Field(default=None, strict=True, ge=4, le=TEMPLATE_DURATIONS[-1])
+    duration_sec: int | None = Field(default=None, strict=True, ge=4, le=MAX_TEMPLATE_SECONDS)
     segment_starts: list[Annotated[float, Field(ge=0, le=3600)]] | None = Field(default=None, max_length=MAX_SEGMENTS)
     aspect_ratio: Ratio | None = None
     retain_source_audio: bool | None = None
+    whitebox_model: Literal["wan3.0-video", METASO_MODEL] | None = None
     rules: Rules | None = None
     voice_reference: Annotated[VoiceUpload | VoiceWindow, Field(discriminator="kind")] | None = None
     sample_plans: list[SamplePlan] | None = Field(default=None, max_length=3)
@@ -378,6 +380,7 @@ async def _show(db, row) -> dict:
         "source_media_url": signed.get(source_id), "updated_at": _iso(row.updated_at),
         "voice_reference_media_url": signed.get(voice_id),
         "retain_source_audio": data.get("retain_source_audio", False),
+        "whitebox_model": _whitebox_model(data),
         "whitebox": preview(whitebox) if whitebox else None,
         **({"segment_starts": segment_starts(data), "whiteboxes": [preview(box) if box else None for box in boxes]}
            if len(boxes) > 1 else {}),
@@ -502,13 +505,23 @@ def dialogue_passed(plan: SamplePlan, record: dict, *, original_soundtrack=False
                 and override.get("created_at"))
 
 
+def _whitebox_model(data) -> str:
+    from light.motion_workshop_media import WAN_MODEL
+
+    return data.get("whitebox_model") or WAN_MODEL
+
+
+def segment_seconds(data) -> list[int]:
+    return segment_durations(data["duration_sec"])
+
+
 def segment_count(data) -> int:
-    return max(1, int(data["duration_sec"]) // SEGMENT_SECONDS)
+    return len(segment_seconds(data))
 
 
 def segment_starts(data) -> list[float]:
-    count = segment_count(data)
-    return data.get("segment_starts") or [data["start_sec"] + offset * SEGMENT_SECONDS for offset in range(count)]
+    seconds = segment_seconds(data)
+    return data.get("segment_starts") or [data["start_sec"] + sum(seconds[:index]) for index in range(len(seconds))]
 
 
 def _segment_number(data, number) -> int:
@@ -541,8 +554,8 @@ def _set_whitebox(data, number, record) -> None:
         data["whiteboxes"] = {**data.get("whiteboxes", {}), str(number): record}
 
 
-def _active_duration(data) -> int:
-    return data["duration_sec"] if segment_count(data) == 1 else SEGMENT_SECONDS
+def _active_duration(data, number: int | None = None) -> int:
+    return segment_seconds(data)[(number or 1) - 1]
 
 
 def _sample_spec(plan, key) -> dict:
@@ -596,7 +609,7 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
         **values,
         "handheld_shape": data.get("handheld_shape"),
         "segments": [
-            {"whitebox_key": key, "duration_sec": _active_duration(data), "aspect_ratio": data["aspect_ratio"],
+            {"whitebox_key": key, "duration_sec": _active_duration(data, number), "aspect_ratio": data["aspect_ratio"],
              "has_audio": ((_whitebox(data, number).get("facts") or {}).get("has_audio") is True),
              "action": notes.action or ACTION_FROM_WHITEBOX, "speech": [entry.model_dump() for entry in notes.speech]}
             for number, (key, notes) in enumerate(
@@ -664,6 +677,8 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             changes.pop("rules")
         if changes.get("retain_source_audio") is False and "retain_source_audio" not in row.data:
             changes.pop("retain_source_audio")
+        if changes.get("whitebox_model") == _whitebox_model(row.data):
+            changes.pop("whitebox_model")
         if changes.get("use_original_soundtrack") is False and "use_original_soundtrack" not in row.data:
             changes.pop("use_original_soundtrack")
         if changes.get("source_asset_id"):
@@ -680,8 +695,9 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
         if ("source_asset_id" in changes and not data.get("source_asset_id") and data.get("use_original_soundtrack")
                 and "use_original_soundtrack" not in changes):
             data["use_original_soundtrack"] = False
-        if data["duration_sec"] not in TEMPLATE_DURATIONS and data["duration_sec"] != row.data.get("duration_sec"):
-            raise _error("新模板时长请选择 15、30、45 或 60 秒。", 422)
+        if (not valid_template_duration(data["duration_sec"])
+                and data["duration_sec"] != row.data.get("duration_sec")):
+            raise _error(f"模板时长请填 4 至 {MAX_TEMPLATE_SECONDS} 秒。每 15 秒为一段，最后一段至少 4 秒。", 422)
         count = segment_count(data)
         if "segment_starts" not in changes and (
             data["start_sec"] != row.data.get("start_sec") or count != segment_count(row.data)
@@ -1294,6 +1310,7 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
                          "assert_current": assert_current}
             asset = await motion_assembly.assemble(ctx, [part["asset_id"] for part in parts],
                                                    identity=operation["key"], duration=data["duration_sec"],
+                                                   durations=segment_seconds(data),
                                                    ratio=data["aspect_ratio"], private=True, **track)
         except LightError as exc:
             if exc.code == "MOTION_ASSEMBLY_SOUNDTRACK":
@@ -1481,11 +1498,13 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
         elif name == "start_whitebox":
             number = operation.get("segment", 1)
             if segment_count(data) > 1:
-                await media.validate_source_segments(ctx, data["source_asset_id"], segment_starts(data), data["aspect_ratio"])
+                await media.validate_source_segments(ctx, data["source_asset_id"], segment_starts(data),
+                                                     segment_seconds(data), data["aspect_ratio"])
             result = await media.start_whitebox(ctx, data["source_asset_id"], data["whitebox_prompt"],
-                                                _active_duration(data), data["aspect_ratio"], key,
+                                                _active_duration(data, number), data["aspect_ratio"], key,
                                                 start_sec=segment_starts(data)[number - 1],
-                                                retain_source_audio=data.get("retain_source_audio", False))
+                                                retain_source_audio=data.get("retain_source_audio", False),
+                                                model=_whitebox_model(data))
         else:
             plan = _plan(data, sample_id)
             track = {}
@@ -1497,8 +1516,10 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
         if name == "start_sample" and "image_tasks" in operation:
             result = {**result, **_sample_assets(operation)}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
-            retain_source_audio = data.get("retain_source_audio", False)
-            facts = await media.inspect_whitebox(ctx, result["asset_id"], _active_duration(data), data["aspect_ratio"],
+            retain_source_audio = media.whitebox_has_audio(_whitebox_model(data),
+                                                           data.get("retain_source_audio", False))
+            facts = await media.inspect_whitebox(ctx, result["asset_id"], _active_duration(data, operation.get("segment", 1)),
+                                                 data["aspect_ratio"],
                                                  retain_source_audio=retain_source_audio)
             result = {**result, "facts": facts, "retain_source_audio": retain_source_audio}
         _result(data, operation, result)

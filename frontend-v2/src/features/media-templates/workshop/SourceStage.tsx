@@ -20,7 +20,12 @@ import {
 import {
   RATIOS,
   SEGMENT_SECONDS,
-  TEMPLATE_DURATIONS,
+  MAX_TEMPLATE_SECONDS,
+  WHITEBOX_MODELS,
+  MIN_SEGMENT_SECONDS,
+  fittingDuration,
+  segmentSeconds,
+  validTemplateDuration,
   segmentCount,
   type Draft,
   type UploadAsset,
@@ -33,6 +38,7 @@ function sourceFields(draft: Draft) {
     asset: draft.source_asset_id ?? "",
     prompt: draft.whitebox_prompt ?? "",
     retainAudio: draft.retain_source_audio ?? false,
+    model: draft.whitebox_model ?? WHITEBOX_MODELS[0],
     start: String(draft.start_sec ?? 0),
     duration: String(draft.duration_sec ?? SEGMENT_SECONDS),
     cuts: draft.segment_starts?.slice(1).map(String) ?? [],
@@ -45,6 +51,7 @@ function sourcePatch(values: ReturnType<typeof sourceFields>) {
     source_asset_id: values.asset || null,
     whitebox_prompt: values.prompt.trim(),
     retain_source_audio: values.retainAudio,
+    whitebox_model: values.model,
     start_sec: Number(values.start),
     duration_sec: Number(values.duration),
     ...(segmentCount(Number(values.duration)) > 1
@@ -56,22 +63,23 @@ function sourcePatch(values: ReturnType<typeof sourceFields>) {
 
 function validTrim(
   values: ReturnType<typeof sourceFields>,
-  allowed: readonly number[],
+  saved: number | null | undefined,
   detected: SourceFacts | null,
 ) {
   const { start, duration, cuts } = values
   const starts = [start, ...cuts]
-  const length = segmentCount(Number(duration)) === 1 ? Number(duration) : SEGMENT_SECONDS
+  const lengths = segmentSeconds(Number(duration))
   return Boolean(
-    allowed.includes(Number(duration)) &&
-    starts.length === segmentCount(Number(duration)) &&
+    duration !== "" &&
+    (validTemplateDuration(Number(duration)) || Number(duration) === saved) &&
+    starts.length === lengths.length &&
     starts.every(
       (cut, index) =>
         cut !== "" &&
         Number(cut) >= 0 &&
         Number(cut) <= 3600 &&
         (index === 0 || Number(cut) > Number(starts[index - 1])) &&
-        (!detected || Number(cut) + length <= detected.seconds + 0.15),
+        (!detected || Number(cut) + lengths[index] <= detected.seconds + 0.15),
     ),
   )
 }
@@ -253,13 +261,9 @@ export function SourceStage({
   const [values, setValues] = useState(() => sourceFields(draft))
   const [pending, setPending] = useState<ReturnType<typeof sourcePatch> | null>(null)
   const [detected, setDetected] = useState<SourceFacts | null>(null)
-  const { asset, prompt, start, duration, ratio, cuts, retainAudio } = values
+  const { asset, prompt, start, duration, ratio, cuts, retainAudio, model } = values
   const count = segmentCount(Number(duration))
   const savedCount = segmentCount(draft.duration_sec)
-  const allowed =
-    draft.duration_sec && draft.duration_sec < SEGMENT_SECONDS
-      ? [draft.duration_sec, ...TEMPLATE_DURATIONS]
-      : TEMPLATE_DURATIONS
   const setTrim = (start: string, duration: string) => {
     const cuts = Array.from({ length: segmentCount(Number(duration)) - 1 }, (_, index) =>
       String(Number(start) + (index + 1) * SEGMENT_SECONDS),
@@ -270,7 +274,7 @@ export function SourceStage({
   const editing = draft.status === "draft" && !draft.active && !busy
   const patch = sourcePatch(values)
   const changed = JSON.stringify(patch) !== JSON.stringify(sourcePatch(sourceFields(draft)))
-  const trimValid = validTrim(values, allowed, detected)
+  const trimValid = validTrim(values, draft.duration_sec, detected)
   const valid = Boolean(asset && prompt.trim() && trimValid)
   const whitebox = draft.whitebox
   const canSave = editing && changed && (valid || (!asset && !!draft.source_asset_id))
@@ -321,7 +325,7 @@ export function SourceStage({
                       void probeSource(file).then((facts) => {
                         setDetected(facts)
                         if (facts) {
-                          setTrim("0", duration)
+                          setTrim("0", String(fittingDuration(facts.seconds)))
                           update({ ratio: facts.ratio })
                         }
                       })
@@ -354,17 +358,16 @@ export function SourceStage({
                     </label>
                     <label className={label}>
                       {t("trimDuration")}
-                      <select
+                      <input
                         className={field}
+                        type="number"
+                        min={MIN_SEGMENT_SECONDS}
+                        max={MAX_TEMPLATE_SECONDS}
+                        step={1}
                         value={duration}
                         onChange={(event) => setTrim(start, event.target.value)}
-                      >
-                        {allowed.map((seconds) => (
-                          <option key={seconds} value={seconds}>
-                            {seconds}
-                          </option>
-                        ))}
-                      </select>
+                        required
+                      />
                     </label>
                     <label className={label}>
                       {t("aspectRatio")}
@@ -432,6 +435,20 @@ export function SourceStage({
                   rows={9}
                   maxLength={12000}
                 />
+                <label className={label}>
+                  {t("whiteboxModel")}
+                  <select
+                    className={field}
+                    value={model}
+                    onChange={(event) =>
+                      update({ model: event.target.value as (typeof WHITEBOX_MODELS)[number] })
+                    }
+                  >
+                    <option value={WHITEBOX_MODELS[0]}>{t("whiteboxModelWan")}</option>
+                    <option value={WHITEBOX_MODELS[1]}>{t("whiteboxModelH3")}</option>
+                  </select>
+                  <span className="text-n600 text-xs font-normal">{t("whiteboxModelHint")}</span>
+                </label>
                 <div className="grid gap-1">
                   <label className="flex items-center gap-2 text-sm">
                     <input
@@ -482,7 +499,10 @@ export function SourceStage({
                 <Block
                   key={number}
                   title={t("segments.number", { number })}
-                  hint={t("segments.cutRange", { start, end: start + SEGMENT_SECONDS })}
+                  hint={t("segments.cutRange", {
+                    start,
+                    end: start + (segmentSeconds(draft.duration_sec)[index] ?? SEGMENT_SECONDS),
+                  })}
                 >
                   {box?.media_url && (
                     <video src={box.media_url} controls preload="metadata" className="max-h-64 w-full" />

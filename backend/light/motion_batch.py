@@ -16,7 +16,7 @@ from db.base import get_db_session
 from db.models.video_job import VideoJob
 from light import motion_adaptation as motion
 from light import motion_voice
-from light.media_motion_spec import motion_segment_prompt, whitebox_prompt_with_rhythm
+from light.media_motion_spec import MAX_SEGMENTS, motion_segment_prompt, whitebox_prompt_with_rhythm
 from light.mode import LightError
 from question.runtime import RunRevoked
 from tool.tool import ToolContext, ToolResult
@@ -36,6 +36,11 @@ _pending_delivery_writes: dict[str, tuple[str, str]] = {}
 _assembly_lease_releases: set[asyncio.Task] = set()
 _ASSEMBLY_CONTROL = (RunRevoked, LeaseLostError, asyncio.CancelledError)
 _ASSEMBLY_RETRY_SECONDS = (120, 300)
+
+
+def _take_seconds(takes: list[dict]) -> list[int]:
+    # Batches approved before takes could be shorter recorded no other length.
+    return [int(take["request"].get("duration") or 15) for take in takes]
 _ASSEMBLY_SLOW_INTERVAL = timedelta(hours=1)
 _ASSEMBLY_SLOW_WINDOW = timedelta(hours=24)
 _ASSEMBLY_INTERRUPTED = "MOTION_ASSEMBLY_UNAVAILABLE"
@@ -411,7 +416,7 @@ async def reset_delivery_retry(db, session, parent: VideoJob, *, now: datetime) 
     takes = approved.get("takes") or []
     prefix = (form.get("run") or {}).get("job_prefix")
     request, result = parent.request_data or {}, dict(parent.result_data or {})
-    if (not prefix or len(takes) not in (2, 3, 4) or not is_batch(motion.pinned(form)) or session.is_deleted
+    if (not prefix or not 2 <= len(takes) <= MAX_SEGMENTS or not is_batch(motion.pinned(form)) or session.is_deleted
             or parent.session_id != session.id or parent.user_id != session.user_id or parent.kind != "render"
             or request.get("motion_batch") != prefix or parent.idempotency_key != final_key(prefix)
             or not await db.scalar(select(active_membership(session.user_id, session.workspace_id)))):
@@ -771,7 +776,8 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                         if attempts.get("use_native"):
                             soundtrack["soundtrack_fallback"] = True
                 asset = await motion_assembly.assemble(
-                    ctx, ordered_assets, identity=parent.id, duration=len(takes) * 15,
+                    ctx, ordered_assets, identity=parent.id, duration=sum(_take_seconds(takes)),
+                    durations=_take_seconds(takes),
                     ratio=takes[0]["request"]["ratio"], private=False, **soundtrack,
                 )
             except motion_assembly.BadSegment as exc:
@@ -972,7 +978,7 @@ async def _finish(ctx, parent, approved, jobs, *, failures=None, assembly_error=
                                         for line in take["request"]["spoken_lines"]],
                 "output_language": (session.light_production.get("run") or {}).get("output_language"),
             }
-            locked.result_data = {**locked.result_data, "duration_sec": len(approved["takes"]) * 15,
+            locked.result_data = {**locked.result_data, "duration_sec": sum(_take_seconds(approved["takes"])),
                                   "completion_delivery_pending": True,
                                   **({"soundtrack_fallback": True} if (getattr(asset, "meta", None) or {}).get(
                                       "soundtrack_fallback",

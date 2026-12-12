@@ -177,7 +177,7 @@ async def submit(db, row, data, *, voice_archive: dict | None = None,
     edition_id = f"mt_{row.id}_{version}"
     prefix = f"{MOTION_OSS_PREFIX}{edition_id}"
     source = {"original_key": f"{prefix}/source/{src_id}", "whitebox_prompt": data["whitebox_prompt"],
-              "whitebox_model": "wan3.0-video"}
+              "whitebox_model": workshop._whitebox_model(data)}
     if len(whitebox_ids) > 1:
         source["segment_starts"] = workshop.segment_starts(data)
     keys = {"whiteboxes": [f"{prefix}/whitebox/{asset_id}.mp4" for asset_id in whitebox_ids], "source": source,

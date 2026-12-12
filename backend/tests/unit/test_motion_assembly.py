@@ -285,14 +285,14 @@ async def test_invalid_evidence_requires_a_second_check_of_the_same_clip(
         with pytest.raises(assembly.BadSegment, match="第 2 段"):
             await assembly._check_segment(path, 2, decode=verify_decode)
     assert check.await_count == 2
-    assert all(call.args == (path, 2) for call in check.await_args_list)
+    assert all(call.args == (path, 2) and call.kwargs == {"seconds": 15} for call in check.await_args_list)
 
 
 @pytest.fixture
 def stub_join(monkeypatch):
-    async def join(paths, output, _ratio):
+    async def join(paths, output, _ratio, durations):
         output.write_bytes(b"|".join(path.read_bytes() for path in paths))
-        return {"duration_sec": 15 * len(paths), "width": 160, "height": 90, "has_audio": True}
+        return {"duration_sec": sum(durations), "width": 160, "height": 90, "has_audio": True}
 
     stub = AsyncMock(side_effect=join)
     monkeypatch.setattr(assembly, "_join", stub)

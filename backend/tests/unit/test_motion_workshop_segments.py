@@ -31,17 +31,29 @@ async def test_source_supports_fixed_durations(client, scenario, monkeypatch, se
         assert saved["whiteboxes"] == [None] * (seconds // 15)
 
 
-async def test_short_legacy_draft_survives_but_new_custom_duration_is_rejected(client, scenario, monkeypatch):
+async def test_last_segment_may_be_shorter_but_never_under_four_seconds(client, scenario, monkeypatch):
+    from light.media_motion_spec import segment_durations, valid_template_duration
+
+    assert [segment_durations(total) for total in (12, 15, 28, 30, 60, 74)] == [
+        [12], [15], [15, 13], [15, 15], [15] * 4, [15, 15, 15, 15, 14]]
+    assert [total for total in range(1, 80) if not valid_template_duration(total)] == [
+        1, 2, 3, 16, 17, 18, 31, 32, 33, 46, 47, 48, 61, 62, 63, 76, 77, 78, 79]
     draft, _ = await setup(client, scenario, monkeypatch)
     route = f"{BASE}/{draft['id']}"
-    rejected = await client.patch(route, json={"revision": draft["revision"], "duration_sec": 12})
-    assert rejected.status_code == 422
+    for seconds in (17, 76):
+        rejected = await client.patch(route, json={"revision": draft["revision"], "duration_sec": seconds})
+        assert rejected.status_code == 422
     async with get_db_session() as db:
         row = await db.get(MotionWorkshop, draft["id"])
-        row.data = {**row.data, "duration_sec": 12}
+        row.data = {**row.data, "duration_sec": 17}
     legacy = await client_get(client, draft)
-    assert (await patch(client, legacy, duration_sec=12, title="旧模板"))["duration_sec"] == 12
-    invalid_starts = await client.patch(route, json={"revision": legacy["revision"] + 1, "duration_sec": 30,
+    legacy = await patch(client, legacy, duration_sec=17, title="旧模板")
+    assert legacy["duration_sec"] == 17
+    legacy = await patch(client, legacy, duration_sec=28)
+    assert legacy["duration_sec"] == 28 and legacy["segment_starts"] == [0, 15] and legacy["whiteboxes"] == [None, None]
+    legacy = await patch(client, legacy, duration_sec=12)
+    assert legacy["duration_sec"] == 12 and "segment_starts" not in legacy
+    invalid_starts = await client.patch(route, json={"revision": legacy["revision"], "duration_sec": 30,
                                                     "segment_starts": [0, 0]})
     assert invalid_starts.status_code == 422
 
@@ -502,3 +514,46 @@ async def test_workshop_pause_defers_only_untouched_parts(client, scenario, monk
         repeated = await act(client, draft, "refresh")
         assert repeated["samples"][0]["asset_id"] == finished
         assembly.assert_awaited_once()
+
+
+async def test_whitebox_model_defaults_to_wan_and_h3_always_carries_sound(client, scenario, monkeypatch):
+    from tool.video_jusuanhub import METASO_MODEL
+    from tool.video_providers import VideoRequestError
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    assert draft["whitebox_model"] == media.WAN_MODEL
+    source = await asset(scenario, session, "video/mp4")
+    whitebox = await asset(scenario, session, "video/mp4")
+    start = AsyncMock(return_value={"job_id": "box", "status": "completed", "asset_id": whitebox})
+    inspect = AsyncMock(return_value=FACTS)
+    monkeypatch.setattr(media, "start_whitebox", start)
+    monkeypatch.setattr(media, "inspect_whitebox", inspect)
+    draft = await patch(client, draft, source_asset_id=source, whitebox_prompt="跑过街道")
+    unchanged = await patch(client, draft, whitebox_model=media.WAN_MODEL)
+    assert unchanged["whitebox_model"] == media.WAN_MODEL
+    rejected = await client.patch(f"{BASE}/{draft['id']}", json={"revision": unchanged["revision"],
+                                                                  "whitebox_model": "happywan"})
+    assert rejected.status_code == 422
+    draft = await patch(client, unchanged, whitebox_model=METASO_MODEL)
+    assert draft["whitebox_model"] == METASO_MODEL
+    draft = await act(client, draft, "start_whitebox")
+    assert start.await_args.kwargs["model"] == METASO_MODEL
+    assert inspect.await_args.kwargs["retain_source_audio"] is True
+    assert draft["whitebox"]["retain_source_audio"] is True
+    # Changing the model discards the whitebox made by the other one.
+    assert (await patch(client, draft, whitebox_model=media.WAN_MODEL))["whitebox"] is None
+
+    assert media.whitebox_has_audio(media.WAN_MODEL, False) is False
+    ctx = SimpleNamespace(session_id="s")
+    monkeypatch.setattr(media, "_require_route", lambda *args: None)
+
+    def take(model, audio):
+        return SimpleNamespace(idempotency_key=f"{media.KEY_PREFIX}s:whitebox:1", model=model, resolution="480p",
+                               generate_audio=audio, watermark=False, duration=13, ratio="16:9", soundtrack=None,
+                               no_speech=True, input_assets=[SimpleNamespace(role="reference_video")])
+
+    assert media.check_submission(ctx, take(METASO_MODEL, True), None) == (METASO_MODEL, "480p")
+    assert media.check_submission(ctx, take(media.WAN_MODEL, False), None) == (media.WAN_MODEL, "480p")
+    for refused in (take(METASO_MODEL, False), take("happywan", True)):
+        with pytest.raises(VideoRequestError):
+            media.check_submission(ctx, refused, None)

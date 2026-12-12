@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from db.base import get_db_session
 from light import examples, taxonomy
-from light.media_motion_spec import SEGMENT_SECONDS, TEMPLATE_DURATIONS, HandheldShape, ImageRequirement, MotionSpec
+from light.media_motion_spec import MAX_TEMPLATE_SECONDS, valid_template_duration, HandheldShape, ImageRequirement, MotionSpec
 from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
 
 Topic = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32)]
@@ -22,7 +22,7 @@ class MotionFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     aspect_ratio: str | None = Field(default=None, max_length=5)
-    duration_sec: int | None = Field(default=None, ge=LIMITS[METASO_MODEL]["480p"][0], le=TEMPLATE_DURATIONS[-1])
+    duration_sec: int | None = Field(default=None, ge=LIMITS[METASO_MODEL]["480p"][0], le=MAX_TEMPLATE_SECONDS)
     has_dialogue: bool | None = None
     hero_image: ImageRequirement | None = None
     product_image: ImageRequirement | None = None
@@ -39,7 +39,7 @@ class MotionFilters(BaseModel):
     @field_validator("duration_sec")
     @classmethod
     def supported_duration(cls, value: int | None) -> int | None:
-        if value is not None and value > SEGMENT_SECONDS and value not in TEMPLATE_DURATIONS:
+        if value is not None and not valid_template_duration(value):
             raise ValueError("unsupported motion template duration")
         return value
 

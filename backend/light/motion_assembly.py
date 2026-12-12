@@ -16,7 +16,7 @@ from core.config import get_config
 from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import MOTION_CLIP_ID_PREFIX, FileAsset, public_motion_asset_filter
-from light.media_motion_spec import MOTION_OSS_PREFIX
+from light.media_motion_spec import MAX_SEGMENTS, MOTION_OSS_PREFIX, segment_durations
 from light.mode import LightError
 from light.motion_soundtrack import RETRY_MESSAGE, Soundtrack, SoundtrackError, UnavailableSoundtrack, apply_file
 from session.agent_event_log import prepare_agent_event_write
@@ -24,7 +24,8 @@ from tool.tool import ToolContext
 from tool.video_jusuanhub import RATIOS
 
 _SECONDS = 15
-_MIN_SECONDS = 14
+# H3 may return slightly less than the requested whole seconds.
+_SHORTFALL = 1
 _FPS = 30
 _SAMPLE_RATE = 48_000
 _MAX_PROCESSING_SEC = 300
@@ -166,7 +167,7 @@ async def _download(oss, key: str, target: Path, max_bytes: int, *, expected_siz
         raise _storage_unavailable()
 
 
-async def _segment_streams(path: Path, number: int) -> tuple[dict, bool]:
+async def _segment_streams(path: Path, number: int, *, seconds: int = _SECONDS) -> tuple[dict, bool]:
     try:
         video, has_audio = await _streams(path)
         duration = _decimal(video.get("duration"))
@@ -190,53 +191,57 @@ async def _segment_streams(path: Path, number: int) -> tuple[dict, bool]:
             duration = max(ends) - min(starts)
         if duration < 0:
             raise _media_unavailable()
-        if duration < _MIN_SECONDS:
+        if duration < seconds - _SHORTFALL:
             raise BadSegment(number)
         return video, has_audio
     except _InvalidVideo as exc:
         raise BadSegment(number) from exc
 
 
-async def _decode_clip(path: Path, number: int) -> None:
+async def _decode_clip(path: Path, number: int, *, seconds: int = _SECONDS) -> None:
     try:
         await _exec(
             "ffmpeg", "-nostdin", "-v", "error", "-xerror", *_LOCAL_VIDEO,
-            "-threads", "2", "-i", str(path), "-map", "0:v:0", "-t", str(_SECONDS), "-f", "null", "-", check="decode",
+            "-threads", "2", "-i", str(path), "-map", "0:v:0", "-t", str(seconds), "-f", "null", "-", check="decode",
         )
     except _InvalidVideo as exc:
         raise BadSegment(number) from exc
 
 
-async def _check_segment(path: Path, number: int, *, decode: bool = False) -> tuple[dict, bool]:
+async def _check_segment(path: Path, number: int, *, decode: bool = False,
+                         seconds: int = _SECONDS) -> tuple[dict, bool]:
     # Recheck the same local bytes before any media verdict can change billing.
     for attempt in range(2):
         try:
-            tracks = await _segment_streams(path, number)
+            tracks = await _segment_streams(path, number, seconds=seconds)
             if decode:
-                await _decode_clip(path, number)
+                await _decode_clip(path, number, seconds=seconds)
             return tracks
         except BadSegment:
             if attempt == 1:
                 raise
 
 
-async def probe_clip(oss, key: str, max_bytes: int, *, number: int, expected_size: int | None = None) -> None:
+async def probe_clip(oss, key: str, max_bytes: int, *, number: int, expected_size: int | None = None,
+                     seconds: int = _SECONDS) -> None:
     """Reject unusably short or corrupt merchant clips before customer settlement."""
     try:
         async with _ENCODERS, asyncio.timeout(_MAX_PROCESSING_SEC):
             with TemporaryDirectory(prefix="motion-segment-") as directory:
                 path = Path(directory) / "segment.mp4"
                 await _download(oss, key, path, max_bytes, expected_size=expected_size)
-                await _check_segment(path, number, decode=True)
+                await _check_segment(path, number, decode=True, seconds=seconds)
     except TimeoutError as exc:
         raise _ProcessingUnavailable("MOTION_ASSEMBLY_TIMEOUT", "检查视频超时，可以重试。", 504) from exc
     except (OSError, OssError, OssNotConfigured) as exc:
         raise _storage_unavailable() from exc
 
 
-async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
-    """Encode continuous frame/sample clocks. Each take owns exactly 450 frames."""
-    tracks = [await _check_segment(source, number) for number, source in enumerate(sources, 1)]
+async def _join(sources: list[Path], output: Path, ratio: str, durations: list[int] | None = None) -> dict:
+    """Encode continuous frame/sample clocks. Each take owns exactly its whole seconds of frames."""
+    durations = durations or [_SECONDS] * len(sources)
+    tracks = [await _check_segment(source, number, seconds=seconds)
+              for number, (source, seconds) in enumerate(zip(sources, durations, strict=True), 1)]
     first = tracks[0][0]
     width, height = first["width"], first["height"]
     if any(abs(item.get("rotation", 0)) % 180 == 90 for item in first.get("side_data_list", [])):
@@ -247,9 +252,9 @@ async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
     if not scale:
         raise _media_unavailable()
     width, height = x * scale, y * scale
-    frames, samples = _SECONDS * _FPS, _SECONDS * _SAMPLE_RATE
     filters, video_labels, audio_labels, inputs = [], [], [], []
-    for index, (source, (video, has_audio)) in enumerate(zip(sources, tracks, strict=True)):
+    for index, (source, (video, has_audio), seconds) in enumerate(zip(sources, tracks, durations, strict=True)):
+        frames, samples = seconds * _FPS, seconds * _SAMPLE_RATE
         inputs.extend((*_LOCAL_VIDEO, "-threads", "2", "-i", str(source)))
         video_labels.append(f"[v{index}]")
         audio_labels.append(f"[a{index}]")
@@ -281,14 +286,15 @@ async def _join(sources: list[Path], output: Path, ratio: str) -> dict:
         )
     except _InvalidVideo as exc:
         # Only a standalone decode can positively identify which take is bad.
-        for number, source in enumerate(sources, 1):
-            await _check_segment(source, number, decode=True)
+        for number, (source, seconds) in enumerate(zip(sources, durations, strict=True), 1):
+            await _check_segment(source, number, decode=True, seconds=seconds)
         raise _media_unavailable() from exc
     video, has_audio = await _streams(output)
-    if (not has_audio or _decimal(video.get("nb_frames")) != frames * count
-            or _decimal(video.get("duration")) != _SECONDS * count):
+    total = sum(durations)
+    if (not has_audio or _decimal(video.get("nb_frames")) != total * _FPS
+            or _decimal(video.get("duration")) != total):
         raise _media_unavailable()
-    return {"width": width, "height": height, "duration_sec": _SECONDS * count, "has_audio": True}
+    return {"width": width, "height": height, "duration_sec": total, "has_audio": True}
 
 
 async def _session(db, ctx: ToolContext):
@@ -337,14 +343,15 @@ async def _publish(oss, key: str, path: Path, max_bytes: int) -> int:
 
 
 async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, duration: int, ratio: str,
-                   private: bool, soundtrack: Soundtrack | None = None, soundtrack_fallback: bool = False,
+                   private: bool, durations: list[int] | None = None, soundtrack: Soundtrack | None = None, soundtrack_fallback: bool = False,
                    on_soundtrack_failure: Callable[[SoundtrackError], Awaitable[bool]] | None = None,
                    assert_current: Callable[[], Awaitable[None]] | None = None) -> FileAsset:
     """Return the same final asset after retries. This function never attaches it to chat."""
     asset_ids = list(asset_ids)
-    if (not identity or len(asset_ids) not in (2, 3, 4) or len(set(asset_ids)) != len(asset_ids)
-            or duration != _SECONDS * len(asset_ids) or ratio not in RATIOS):
-        raise LightError("MOTION_ASSEMBLY_PLAN", "拼接需要两至四段 15 秒视频，画幅和总时长须一致。", 422)
+    durations = list(durations) if durations else [_SECONDS] * len(asset_ids)
+    if (not identity or not 2 <= len(asset_ids) <= MAX_SEGMENTS or len(set(asset_ids)) != len(asset_ids)
+            or len(durations) != len(asset_ids) or durations != segment_durations(duration) or ratio not in RATIOS):
+        raise LightError("MOTION_ASSEMBLY_PLAN", "拼接需要两至五段视频，每段 15 秒、最后一段 4 至 15 秒，画幅和总时长须一致。", 422)
     asset_id = "asset_final_motion_" + _digest((ctx.user_id, ctx.workspace_id, ctx.session_id, identity))[:40]
     inputs_manifest = (asset_ids, duration, ratio, private)
     manifest = _digest((*inputs_manifest, soundtrack or "soundtrack_unavailable")
@@ -386,7 +393,7 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
                     else:
                         for (source, size), path in zip(source_keys, inputs, strict=True):
                             await _download(oss, source, path, max_bytes, expected_size=size)
-                        facts = await _join(inputs, final, ratio)
+                        facts = await _join(inputs, final, ratio, durations)
                 if soundtrack and not soundtrack_fallback:
                     started = loop.time()
                     mixed = folder / "mixed.mp4"

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from light import motion_adaptation as motion, motion_admissions, motion_voice
 from db.models.file_asset import MOTION_VOICE_REFERENCE_ID_PREFIX
-from light.media_motion_spec import whitebox_prompt_with_rhythm
+from light.media_motion_spec import MAX_SEGMENTS, whitebox_prompt_with_rhythm
 from light.mode import LightError
 from light.motion_render import MotionSpokenLine
 from question.cards import CardKind, CardOption, ask_card, register
@@ -42,7 +42,7 @@ _VOICE_LABELS = {
 
 class SegmentDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    shot: int = Field(ge=1, le=4)
+    shot: int = Field(ge=1, le=MAX_SEGMENTS)
     prompt: str = Field(min_length=1, max_length=7000)
     mapping: dict[str, str] = Field(default_factory=dict, max_length=64)
     spoken_lines: list[MotionSpokenLine] = Field(default_factory=list, max_length=32)
@@ -58,7 +58,7 @@ class Args(BaseModel):
     spoken_lines: list[MotionSpokenLine] = Field(default_factory=list, max_length=32)
     no_speech: bool = False
     continuity: str | None = Field(default=None, min_length=1, max_length=1600)
-    segments: list[SegmentDraft] = Field(default_factory=list, max_length=4)
+    segments: list[SegmentDraft] = Field(default_factory=list, max_length=MAX_SEGMENTS)
     hero_image_id: AssetID | None = None
     product_image_id: AssetID | None = None
     images: dict[str, AssetID] = Field(

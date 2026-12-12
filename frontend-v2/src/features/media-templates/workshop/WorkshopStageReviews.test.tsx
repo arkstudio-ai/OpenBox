@@ -135,12 +135,11 @@ describe("Workshop review and existing results", () => {
         part="source"
       />,
     )
-    const lengths = screen.getByRole("combobox", { name: "Clip duration (sec)" })
-    expect(
-      within(lengths)
-        .getAllByRole("option")
-        .map((choice) => choice.textContent),
-    ).toEqual(["15", "30", "45", "60"])
+    const lengths = screen.getByRole("spinbutton", { name: "Template length (sec)" })
+    fireEvent.change(lengths, { target: { value: "17" } })
+    expect(screen.getByRole("button", { name: /save source/i })).toBeDisabled()
+    fireEvent.change(lengths, { target: { value: "28" } })
+    expect(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" })).toHaveValue(15)
     fireEvent.change(lengths, { target: { value: "30" } })
     expect(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" })).toHaveValue(15)
     fireEvent.change(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" }), {

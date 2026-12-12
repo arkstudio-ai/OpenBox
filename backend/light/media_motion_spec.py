@@ -13,9 +13,23 @@ from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
 
 MOTION_OSS_PREFIX = "media-templates/motion/"
 WHITEBOX_AUDIO_GUIDANCE = "<Video 1> audio is for rhythm only. Do not repeat its speech or reproduce its soundtrack."
+# Wan 3.0 and Metaso H3 both reject a reference video longer than 15 seconds
+# (measured 2026-12-12), so one whitebox can drive at most one 15-second take.
 SEGMENT_SECONDS = 15
-MAX_SEGMENTS = 4
-TEMPLATE_DURATIONS = tuple(SEGMENT_SECONDS * count for count in range(1, MAX_SEGMENTS + 1))
+MIN_SEGMENT_SECONDS = LIMITS[METASO_MODEL]["480p"][0]
+MAX_SEGMENTS = 5
+MAX_TEMPLATE_SECONDS = SEGMENT_SECONDS * MAX_SEGMENTS
+
+
+def segment_durations(total: int) -> list[int]:
+    """Full 15-second takes, then one shorter take for what is left."""
+    full, rest = divmod(int(total), SEGMENT_SECONDS)
+    return [SEGMENT_SECONDS] * full + ([rest] if rest or not full else [])
+
+
+def valid_template_duration(total: int) -> bool:
+    return (MIN_SEGMENT_SECONDS <= total <= MAX_TEMPLATE_SECONDS
+            and segment_durations(total)[-1] >= MIN_SEGMENT_SECONDS)
 
 
 def motion_segment_prompt(continuity: str, prompt: str) -> str:
@@ -193,9 +207,10 @@ class MotionSpec(_Spec):
         if all(sample.preview_only for sample in self.samples):
             raise ValueError("at least one sample must be usable as an adaptation example")
         count = len(self.segments)
-        if count > 1 and any(part.duration_sec != SEGMENT_SECONDS
-                             or part.aspect_ratio != self.segments[0].aspect_ratio for part in self.segments):
-            raise ValueError("multi-part motion templates require 15-second segments with one aspect ratio")
+        if count > 1 and ([part.duration_sec for part in self.segments] != segment_durations(self.duration_sec)
+                          or any(part.aspect_ratio != self.segments[0].aspect_ratio for part in self.segments)):
+            raise ValueError("multi-part motion templates require 15-second segments, a last segment of "
+                             "4 to 15 seconds, and one aspect ratio")
         if any(item.segment is not None and item.segment > count for item in self.skeleton):
             raise ValueError("a skeleton item refers to a nonexistent segment")
         starts = self.source.segment_starts if self.source else []

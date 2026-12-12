@@ -5,17 +5,18 @@ import asyncio
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import zip_longest
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import JSON, and_, or_, select, type_coerce
 
 from assets.service import owned_ready_query
 from billing.creative_team import is_creative_team
 from core.identifier import ascending
+from core.log import create_logger
 from core.oss import OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
@@ -44,6 +45,11 @@ GENERATION_RESERVATION_GRACE_SECONDS = 60
 IMAGE_WAIT_SECONDS = 10 * 60
 IMAGE_POLL_LEASE_SECONDS = 60
 IMAGE_POLL_TIMEOUT_SECONDS = 45
+_SOUNDTRACK_SCAN_LIMIT = 10
+_SOUNDTRACK_WORKER_LIMIT = 2
+_soundtrack_scan_after: tuple[datetime, str] | None = None
+_soundtrack_workers: dict[str, asyncio.Task] = {}
+log = create_logger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "segment_starts", "retain_source_audio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
@@ -1222,6 +1228,7 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
         attempts = dict(operation.get("soundtrack_processing") or {})
         if not attempts and prior.get("identity") == identity and prior.get("parts") == parts:
             attempts = dict(prior.get("soundtrack_processing") or {})
+            attempts.pop("delivery_failures", None)
         if cancel and attempts:
             attempts.pop("lease", None)
             attempts.pop("lease_until", None)
@@ -1270,6 +1277,17 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
         except LightError as exc:
             if exc.code == "MOTION_ASSEMBLY_SOUNDTRACK":
                 result.update(status="in_progress", error=str(exc))
+            elif lease and exc.code.startswith("MOTION_ASSEMBLY_") and exc.status in {503, 504}:
+                failures = attempts.get("delivery_failures", 0) + 1
+                attempts["delivery_failures"] = failures
+                delays = motion_soundtrack.MIX_RETRY_DELAYS
+                if failures <= len(delays):
+                    attempts["next_retry_at"] = (datetime.now(timezone.utc)
+                                                 + timedelta(seconds=delays[failures - 1])).isoformat()
+                    result.update(status="in_progress", error="暂时无法完成样片，系统会使用原片段重试。")
+                else:
+                    attempts.pop("next_retry_at", None)
+                    result.update(status="failed", error=str(exc), failure_code=exc.code)
             else:
                 result.update(status="failed", error=str(exc), failure_code=exc.code)
                 if attempts:
@@ -1303,6 +1321,87 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
     else:
         _result(data, {**operation, "parts": parts}, result)
     _save(row, data)
+
+
+def _soundtrack_operation(data: dict, now: datetime) -> dict | None:
+    from light.motion_soundtrack import retry_due
+
+    active = data.get("active") or {}
+    parts = active.get("parts") or []
+    if (not data.get("use_original_soundtrack") or active.get("action") != "start_sample"
+            or active.get("status") != "in_progress" or not active.get("key")
+            or not 2 <= len(parts) <= MAX_SEGMENTS or len(parts) != segment_count(data)
+            or any(part.get("status") != "completed" or not part.get("asset_id") for part in parts)
+            or not retry_due(active.get("soundtrack_processing") or {}, now)):
+        return None
+    return active
+
+
+async def _recover_soundtrack_sample(candidate, key: str) -> None:
+    from session.internal_parts import begin_session_write
+
+    try:
+        async with get_db_session() as db:
+            await begin_session_write(db)
+            row = await _owned(db, candidate.owner_id, candidate.workspace_id, candidate.id, lock=True)
+            operation = _soundtrack_operation(row.data, datetime.now(timezone.utc))
+            if operation and operation["key"] == key and await _edition_status(db, row) == "draft":
+                # The scan can reach assembly only through already completed parts.
+                await _run(db, row, operation, dispatch=False, cancel=False)
+    except Exception as exc:
+        log.warning("Workshop soundtrack recovery failed draft=%s error=%s", candidate.id, type(exc).__name__)
+
+
+async def sweep_soundtrack_samples() -> int:
+    """Schedule due assembly without keeping the public video recovery scan waiting."""
+    global _soundtrack_scan_after
+
+    if len(_soundtrack_workers) >= _SOUNDTRACK_WORKER_LIMIT:
+        return 0
+    now = datetime.now(timezone.utc)
+    data = type_coerce(MotionWorkshop.data, JSON)
+    active = data["active"]
+    processing = active["soundtrack_processing"]
+    due = [processing[name].as_string() for name in ("next_retry_at", "lease_until")]
+    conditions = [
+        MotionWorkshop.deleted_at.is_(None), data["use_original_soundtrack"].as_boolean().is_(True),
+        active["action"].as_string() == "start_sample", active["status"].as_string() == "in_progress",
+        active["parts"][0]["status"].as_string() == "completed", active["parts"][1]["status"].as_string() == "completed",
+        *(or_(field.is_(None), field <= now.isoformat()) for field in due),
+    ]
+    if _soundtrack_scan_after is not None:
+        stamp, draft_id = _soundtrack_scan_after
+        conditions.append(or_(MotionWorkshop.updated_at > stamp,
+                              and_(MotionWorkshop.updated_at == stamp, MotionWorkshop.id > draft_id)))
+    async with get_db_session() as db:
+        worker_limit = 1 if db.get_bind().dialect.name == "sqlite" else _SOUNDTRACK_WORKER_LIMIT
+        if len(_soundtrack_workers) >= worker_limit:
+            return 0
+        candidates = (await db.scalars(select(MotionWorkshop).where(*conditions)
+                                      .order_by(MotionWorkshop.updated_at, MotionWorkshop.id)
+                                      .limit(_SOUNDTRACK_SCAN_LIMIT))).all()
+    scheduled = 0
+    for candidate in candidates:
+        if len(_soundtrack_workers) >= worker_limit:
+            break
+        _soundtrack_scan_after = (candidate.updated_at, candidate.id)
+        if candidate.id in _soundtrack_workers:
+            continue
+        try:
+            operation = _soundtrack_operation(candidate.data, now)
+        except (AttributeError, TypeError, ValueError) as exc:
+            log.warning("Invalid workshop soundtrack state draft=%s error=%s", candidate.id, type(exc).__name__)
+            continue
+        if not operation:
+            continue
+        task = asyncio.create_task(_recover_soundtrack_sample(candidate, operation["key"]))
+        _soundtrack_workers[candidate.id] = task
+        task.add_done_callback(lambda _task, draft_id=candidate.id: _soundtrack_workers.pop(draft_id, None))
+        scheduled += 1
+    else:
+        if len(candidates) < _SOUNDTRACK_SCAN_LIMIT:
+            _soundtrack_scan_after = None
+    return scheduled
 
 
 async def _abandon_sample_segments(db, ctx, data, operation, resolution, request_id):

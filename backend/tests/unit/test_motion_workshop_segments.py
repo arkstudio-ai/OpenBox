@@ -13,7 +13,8 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
-from light import media_templates, motion_soundtrack, motion_voice, motion_workshop_media as media, motion_workshop_publish
+from light import (media_templates, motion_soundtrack, motion_voice, motion_workshop,
+                   motion_workshop_media as media, motion_workshop_publish)
 from light.mode import LightError
 from light.motion_soundtrack import Soundtrack
 from tests.unit.test_motion_workshop import BASE, FACTS, RULES, act, client, client_get, patch, setup  # noqa: F401
@@ -45,7 +46,47 @@ async def test_short_legacy_draft_survives_but_new_custom_duration_is_rejected(c
     assert invalid_starts.status_code == 422
 
 
-@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "timeout", "revision_changed", "asset_changed", "selection_changed"])
+async def test_soundtrack_scan_advances_past_broken_draft_and_skips_unready_parts(client, scenario, monkeypatch):
+    first, _ = await setup(client, scenario, monkeypatch)
+    other = [await client.post(BASE, json={"title": "后台恢复样片"}) for _ in range(2)]
+    assert all(response.status_code == 201 for response in other)
+    ids = [first["id"], *(response.json()["id"] for response in other)]
+    monkeypatch.setattr(motion_workshop, "_soundtrack_scan_after", None)
+    monkeypatch.setattr(motion_workshop, "_soundtrack_workers", {})
+    monkeypatch.setattr(motion_workshop, "_SOUNDTRACK_SCAN_LIMIT", 1)
+    monkeypatch.setattr(motion_workshop, "_SOUNDTRACK_WORKER_LIMIT", 1)
+    async with get_db_session() as db:
+        for index, draft_id in enumerate(ids):
+            row = await db.get(MotionWorkshop, draft_id)
+            row.updated_at = datetime.now(timezone.utc) - timedelta(minutes=5 - index)
+            row.data = {**row.data, "duration_sec": 30, "use_original_soundtrack": True, "active": {
+                "action": "start_sample", "status": "in_progress", "key": f"fixture:{draft_id}",
+                "parts": [{"status": "completed", "asset_id": "first"},
+                          {"status": "in_progress" if index == 2 else "completed", "asset_id": "second"}],
+            }}
+
+    resumed = []
+
+    async def run(_db, row, operation, *, dispatch, cancel):
+        assert not dispatch and not cancel and operation["key"] == f"fixture:{row.id}"
+        resumed.append(row.id)
+        if row.id == ids[0]:
+            raise RuntimeError("fixture: a broken draft must not stop the scan")
+        row.data = {**row.data, "active": None}
+
+    monkeypatch.setattr(motion_workshop, "_run", run)
+    for draft_id in ids[:2]:
+        assert await motion_workshop.sweep_soundtrack_samples() == 1
+        await motion_workshop._soundtrack_workers[draft_id]
+    assert await motion_workshop.sweep_soundtrack_samples() == 0
+    assert resumed == ids[:2]
+    assert (await client_get(client, other[0].json()))["active"] is None
+
+
+@pytest.mark.parametrize("soundtrack_mode", [
+    "off", "mixed", "timeout", "delivery_recovers", "delivery_exhausts",
+    "revision_changed", "asset_changed", "selection_changed",
+])
 async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_only_failed_segment(
     client, scenario, monkeypatch, soundtrack_mode,
 ):
@@ -177,30 +218,40 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
     updated_plans = failed["sample_plans"]
     updated_plans[0]["segments"][1]["prompt"] = "Set the basket beside the register."
     retry = await patch(client, failed, sample_plans=updated_plans)
-    if soundtrack_mode == "timeout":
+    if soundtrack_mode in {"timeout", "delivery_recovers", "delivery_exhausts"}:
+        monkeypatch.setattr(motion_workshop, "_soundtrack_scan_after", None)
+        monkeypatch.setattr(motion_workshop, "_soundtrack_workers", {})
         mix_started, finish_mix = asyncio.Event(), asyncio.Event()
 
-        async def time_out(*_args, on_soundtrack_failure, **_kwargs):
+        async def process(_ctx, asset_ids, *, on_soundtrack_failure, **_kwargs):
+            assert asset_ids == [first, second]
             if assembly.await_count == 2:
                 mix_started.set()
                 await asyncio.wait_for(finish_mix.wait(), timeout=5)
-            error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
-            if not await on_soundtrack_failure(error):
-                raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
-            return SimpleNamespace(id=joined, meta={"soundtrack_fallback": True})
+            if soundtrack_mode == "timeout":
+                error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
+                if not await on_soundtrack_failure(error):
+                    raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
+                return SimpleNamespace(id=joined, meta={"soundtrack_fallback": True})
+            if assembly.await_count < 3 or soundtrack_mode == "delivery_exhausts":
+                raise LightError("MOTION_ASSEMBLY_STORAGE", "未能读取分段或保存成片，可以重试。", 503)
+            return SimpleNamespace(id=joined)
 
-        assembly.side_effect = time_out
+        assembly.side_effect = process
         draft = await act(client, retry, "start_sample", sample_id="one")
         for failures in range(1, motion_soundtrack.MAX_MIX_FAILURES):
             reloaded = await client_get(client, draft)
             assert reloaded["active"]["status"] == "in_progress"
-            await act(client, reloaded, "refresh")
+            assert await motion_workshop.sweep_soundtrack_samples() == 0
             assert assembly.await_count == failures
             async with get_db_session() as db:
                 row = await db.get(MotionWorkshop, draft["id"])
                 active = row.data["active"]
                 processing = active["soundtrack_processing"]
-                assert processing["soundtrack_failures"] == failures
+                if soundtrack_mode == "timeout":
+                    assert processing["soundtrack_failures"] == failures
+                else:
+                    assert processing["delivery_failures"] == failures and not processing.get("soundtrack_failures")
                 now = datetime.now(timezone.utc)
                 assert datetime.fromisoformat(processing["next_retry_at"]) - now > timedelta(
                     seconds=motion_soundtrack.MIX_RETRY_DELAYS[failures - 1] - 10,
@@ -208,18 +259,34 @@ async def test_each_whitebox_gets_its_own_cut_and_approval_and_sample_retries_on
                 row.data = {**row.data, "active": {**active, "soundtrack_processing": {
                     **processing, "next_retry_at": (now - timedelta(seconds=1)).isoformat(),
                 }}}
-            pending = asyncio.create_task(act(client, reloaded, "refresh"))
+            assert await motion_workshop.sweep_soundtrack_samples() == 1
+            pending = motion_workshop._soundtrack_workers[draft["id"]]
             if failures == 1:
                 await asyncio.wait_for(mix_started.wait(), timeout=5)
-                current = await client_get(client, draft)
-                repeated = await act(client, current, "refresh")
-                assert repeated["active"]["status"] == "in_progress" and assembly.await_count == 2
+                assert await motion_workshop.sweep_soundtrack_samples() == 0
+                if soundtrack_mode == "timeout":
+                    current = await client_get(client, draft)
+                    repeated = await act(client, current, "refresh")
+                    assert repeated["active"]["status"] == "in_progress" and assembly.await_count == 2
                 finish_mix.set()
-            draft = await pending
-        assert draft["active"] is None and draft["samples"][0]["soundtrack_fallback"]
+            await pending
+            draft = await client_get(client, draft)
+        assert draft["active"] is None
+        assert len({call.kwargs["identity"] for call in assembly.await_args_list}) == 1
+        assert started == [1, 2, 2]
+        if soundtrack_mode == "delivery_exhausts":
+            assert draft["samples"][0]["status"] == "failed"
+            assert draft["samples"][0]["failure_code"] == "MOTION_ASSEMBLY_STORAGE"
+            assembly.side_effect = None
+            assembly.return_value = SimpleNamespace(id=joined)
+            assert (await act(client, draft, "start_sample", sample_id="one"))["samples"][0]["asset_id"] == joined
+            assert started == [1, 2, 2]
+            return
+        assert bool(draft["samples"][0].get("soundtrack_fallback")) == (soundtrack_mode == "timeout")
         assert draft["samples"][0]["asset_id"] == joined and started == [1, 2, 2]
-        refused = await act(client, draft, "review_sample", sample_id="one", approved=True, expected=422)
-        assert refused["detail"]["code"] == "MOTION_WORKSHOP_SOUNDTRACK_SOURCE"
+        if soundtrack_mode == "timeout":
+            refused = await act(client, draft, "review_sample", sample_id="one", approved=True, expected=422)
+            assert refused["detail"]["code"] == "MOTION_WORKSHOP_SOUNDTRACK_SOURCE"
         transcribe.assert_not_awaited()
         return
 

@@ -3277,11 +3277,6 @@ async def _existing_submission_result(job, asset, ctx) -> ToolResult:
 
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_cancel: bool = False) -> ToolResult:
     if args.action == "submit_motion":
-        from light import motion_admissions
-
-        if motion_admissions.paused():
-            return ToolResult.failure("动作模板暂时暂停", motion_admissions.MESSAGE, motion_admissions.CODE,
-                                      submission_outcome="not_sent")
         if args.model_dump(exclude={"action"}, exclude_defaults=True):
             return ToolResult.failure("无法提交动作模板", "只需调用 video_generate(action=submit_motion)。",
                                       "motion_use_approved_request", validation_failed=True)
@@ -3437,6 +3432,11 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_c
                             or (existing.request_data or {}).get("motion_approval_hash") != motion_hash):
                         raise _RequestError("本次动作模板提交键已被其他请求使用，请恢复当前制作后再试。")
                     return await _existing_submission_result(existing, await _job_asset(existing), ctx)
+                from light import motion_admissions
+
+                if motion_admissions.paused():
+                    return ToolResult.failure("动作模板暂时暂停", motion_admissions.MESSAGE, motion_admissions.CODE,
+                                              submission_outcome="not_sent")
             if retry_source:
                 if approved["prompt"] != retry_source.prompt:
                     # The old request was definitively rejected. A corrected native prompt

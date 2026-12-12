@@ -334,6 +334,17 @@
         "rerunOne": "Chỉ làm lại đoạn {{number}}",
         "rerunOneHint": "Giữ nguyên các đoạn khác, chỉ tạo lại đoạn này rồi ghép lại mẫu."
       },
+      "preview": {
+        "title": "Xem trước: nội dung gửi cho mô hình video",
+        "hint": "Tính theo biểu mẫu đã lưu; không gửi và không trừ phí. Ảnh chưa tạo được đánh dấu chờ tạo; có thể tạo ảnh trước rồi mới tạo video.",
+        "unsaved": "Biểu mẫu có thay đổi chưa lưu; phần dưới vẫn theo bản đã lưu và sẽ cập nhật sau khi lưu.",
+        "imagesOnly": "Chỉ tạo ảnh trước",
+        "refresh": "Làm mới bản xem trước",
+        "segment": "Đoạn {{number}}",
+        "pending": "Chờ tạo",
+        "leftToModel": "Để mô hình video tự tạo: {{roles}}",
+        "soundtrack": "Dùng âm thanh gốc: sau khi tạo video sẽ thay bằng âm thanh của đoạn gốc."
+      },
       "submitted": {
         "title": "Nội dung thực sự gửi cho mô hình video",
         "segment": "Đoạn {{number}}",

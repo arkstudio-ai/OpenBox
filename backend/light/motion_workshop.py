@@ -260,6 +260,8 @@ class DraftAction(WorkshopFields):
     action: Stage
     sample_id: Token | None = None
     segment: int | None = Field(default=None, ge=1, le=MAX_SEGMENTS)
+    # start_sample only: make the sample's pictures and stop before the video model is called.
+    images_only: bool = False
     approved: bool | None = None
     override_reason: str | None = Field(default=None, max_length=1000)
     resolution_reason: str | None = Field(default=None, max_length=1000)
@@ -313,6 +315,66 @@ async def _assets(db, row, requested: dict[str, str], *, lock=False) -> dict:
     if any(key not in found or not found[key].mime.startswith(kind + "/") for key, kind in requested.items()):
         raise _error("资料缺失或类型不符，请重新选择当前工作区的素材。", 422)
     return found
+
+
+async def _signed(db, row, ids) -> dict[str, str]:
+    if not ids:
+        return {}
+    try:
+        oss = get_oss()
+    except OssNotConfigured:
+        return {}
+    assets = await db.scalars(owned_ready_query(row.owner_id, row.workspace_id).where(FileAsset.id.in_(ids)))
+    return {asset.id: oss.presign_get(asset.oss_key) for asset in assets}
+
+
+async def preview_sample(user_id, workspace_id, draft_id, sample_id: str, segment: int | None = None) -> dict:
+    """Exactly what generating this sample would send to the video model, worked out without sending anything.
+
+    Pictures already made (or uploaded, or kept for a single segment) are shown; the ones still to be made are
+    marked pending. The prompt is the final one, with the picture introductions the video model will read.
+    """
+    from light import motion_workshop_media as media
+
+    async with get_db_session() as db:
+        row = await _owned(db, user_id, workspace_id, draft_id)
+        data = dict(row.data)
+        if not whiteboxes_approved(data) or not data.get("rules"):
+            raise _error("先确认每段白模并保存改编规则。")
+        plan = _plan(data, sample_id)
+        operation = {"action": "start_sample", "request_id": "preview", "sample_id": sample_id,
+                     "key": f"motion-workshop:{row.id}:preview:{sample_id}"}
+        only = None
+        if segment is not None and segment_count(data) > 1:
+            only = _segment_number(data, segment)
+            _kept_parts(data, plan, sample_id, only)
+            operation["only_segment"] = only
+        operation = await _prepare_sample_images(db, row, data, operation)
+        ctx = await _ctx(db, row)
+        spec = specification(data, [plan])
+        takes = []
+        for number in [only] if only else range(1, segment_count(data) + 1):
+            args = _video_sample_args(data, plan, operation, number, spec=spec)
+            options = _sample_kwargs(data, plan, operation, number)
+            prompt = await media.validate_sample(ctx, *args, **options)
+            inputs = [{"role": "reference_video", "asset_id": args[0], "slot": "whitebox"}]
+            inputs += [{"role": "reference_image", "slot": key, "source": task["source"], "name": task.get("name"),
+                        "asset_id": task.get("asset_id"), **({} if task.get("asset_id") else {"pending": True})}
+                       for key, task in operation["image_tasks"].items() if task["source"] != "none"]
+            if options.get("voice_asset_id"):
+                inputs.append({"role": "reference_audio", "asset_id": options["voice_asset_id"], "slot": "voice"})
+            take = spec.segments[number - 1]
+            takes.append({"segment": number, "model": media.METASO_MODEL, "prompt": prompt,
+                          "duration": take.duration_sec, "ratio": take.aspect_ratio, "resolution": plan.resolution,
+                          "inputs": inputs,
+                          "left_to_model": [key for key, task in operation["image_tasks"].items()
+                                            if task["source"] == "none"]})
+        signed = await _signed(db, row, {item["asset_id"] for take in takes for item in take["inputs"]
+                                         if item.get("asset_id")})
+        for take in takes:
+            take["inputs"] = [{**item, "media_url": signed.get(item.get("asset_id"))} for item in take["inputs"]]
+        return {"sample_id": sample_id, "takes": takes,
+                **({"original_soundtrack": True} if data.get("use_original_soundtrack") else {})}
 
 
 async def _submitted(db, row, data) -> dict[str, list[dict]]:
@@ -377,15 +439,7 @@ async def _show(db, row) -> dict:
         ids.add(source_id)
     if voice_id:
         ids.add(voice_id)
-    signed = {}
-    if ids:
-        try:
-            oss = get_oss()
-        except OssNotConfigured:
-            oss = None
-        if oss:
-            assets = await db.scalars(owned_ready_query(row.owner_id, row.workspace_id).where(FileAsset.id.in_(ids)))
-            signed = {asset.id: oss.presign_get(asset.oss_key) for asset in assets}
+    signed = await _signed(db, row, ids)
 
     def preview(record):
         return {**record, "media_url": signed.get(record.get("asset_id"))}
@@ -1121,6 +1175,13 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
             if not current or motion_admissions.paused():
                 return None
             tasks = current["image_tasks"]
+            if all(task["status"] == "ready" for task in tasks.values()) and current.get("images_only"):
+                # The author asked for the pictures alone: they are cached for this brief; no video is sent.
+                data = dict(row.data)
+                _remember_images(data, current, "ready")
+                _finish(data, current["request_id"])
+                _save(row, data)
+                return None
             if all(task["status"] == "ready" for task in tasks.values()):
                 # Claim video dispatch once in durable storage. Only the caller
                 # that wins this transition can send the original video key.
@@ -1715,6 +1776,8 @@ def _prepare(row, data, body):
             raise _error("样片生成完成后才能转写。")
     number = _segment_number(data, body.segment) if name == "start_whitebox" else None
     only = None
+    if body.images_only and (name != "start_sample" or body.segment is not None):
+        raise _error("只有整条样片可以先单独生成配图。", 422)
     if name == "start_sample" and body.segment is not None:
         if segment_count(data) == 1:
             raise _error("单段模板请整条重新生成。", 422)
@@ -1723,6 +1786,7 @@ def _prepare(row, data, body):
     return {"action": name, "request_id": body.request_id, "sample_id": sample_id,
             **({"segment": number} if number is not None and segment_count(data) > 1 else {}),
             **({"only_segment": only} if only else {}),
+            **({"images_only": True} if body.images_only else {}),
             "key": f"motion-workshop:{row.id}:{row.revision}:{body.request_id}",
             **({"reserved_at": datetime.now(timezone.utc).isoformat()} if name in GENERATION else {})}
 

@@ -693,3 +693,56 @@ async def test_segmented_sample_pictures_are_made_once_and_kept_for_a_single_seg
     # A whole new take also reuses the picture already made for this brief.
     draft = await act(client, draft, "start_sample", sample_id="one")
     assert images.start_image.await_count == 1 and sent[-1][1] == picture
+
+
+async def test_pictures_can_be_made_first_and_the_submission_previewed(client, scenario, monkeypatch):
+    from light import motion_workshop_images as images
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    box_a, box_b, *clips = [await asset(scenario, session, "video/mp4") for _ in range(5)]
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {
+            **row.data, "duration_sec": 30,
+            "whiteboxes": {str(number): {"approved": True, "asset_id": box, "status": "completed"}
+                           for number, box in enumerate([box_a, box_b], start=1)},
+        }
+    draft = await patch(client, await client_get(client, draft), rules={
+        **RULES, "segments": [{"action": "进店"}, {"action": "放下物品"}],
+        "needs": {"product_image": "required"},
+    }, sample_plans=[{
+        "id": "one", "idea": "招牌菜", "continuity": "The same chef in white.",
+        "segments": [{"prompt": text, "mapping": {"carried": "box"}, "no_speech": True}
+                     for text in ("Enter the shop.", "Put down the dish.")],
+    }])
+    monkeypatch.setattr(media, "validate_sample", AsyncMock(side_effect=lambda *a, **_k: f"FINAL {a[2]}"))
+    route = f"{BASE}/{draft['id']}/samples/one/preview"
+
+    before = (await client.get(route)).json()
+    assert [take["segment"] for take in before["takes"]] == [1, 2]
+    assert before["takes"][1]["prompt"].startswith("FINAL ") and "Put down the dish." in before["takes"][1]["prompt"]
+    assert before["takes"][0]["inputs"][0] == {"role": "reference_video", "asset_id": box_a, "slot": "whitebox",
+                                               "media_url": before["takes"][0]["inputs"][0]["media_url"]}
+    assert before["takes"][0]["inputs"][1]["pending"] is True and images.start_image.await_count == 0
+
+    started = AsyncMock()
+    monkeypatch.setattr(media, "start_sample", started)
+    draft = await act(client, draft, "start_sample", sample_id="one", images_only=True)
+    assert images.start_image.await_count == 1 and started.await_count == 0
+    assert not draft["active"] and not draft["samples"]
+
+    after = (await client.get(route)).json()
+    picture = after["takes"][0]["inputs"][1]
+    assert picture["asset_id"] and picture["media_url"] and "pending" not in picture
+    assert after["takes"][1]["inputs"][1]["asset_id"] == picture["asset_id"]
+
+    async def start_sample(*args, segment, **_kwargs):
+        assert args[6]["product_image"]["asset_id"] == picture["asset_id"]
+        return {"status": "completed", "asset_id": clips.pop(0)}
+
+    monkeypatch.setattr(media, "start_sample", start_sample)
+    monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(
+        assemble=AsyncMock(return_value=SimpleNamespace(id=clips[-1]))), raising=False)
+    draft = await act(client, draft, "start_sample", sample_id="one")
+    assert draft["samples"][0]["status"] == "completed" and images.start_image.await_count == 1
+    await act(client, draft, "start_sample", sample_id="one", segment=1, images_only=True, expected=422)

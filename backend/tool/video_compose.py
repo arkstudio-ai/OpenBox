@@ -19,9 +19,11 @@ import json
 from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 from typing import Any, Literal
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
+
+from assets.references import object_key, object_url, owned_assets_by_key
 
 from question.runtime import RunRevoked
 from core.log import create_logger
@@ -48,8 +50,7 @@ _WATERMARK_TRANSIENT_FAILURE = "DELIVERY_WATERMARK_FAILED"
 class VideoComposeArgs(BaseModel):
     action: Literal["schema", "validate", "submit", "replace_music", "status", "await_ready", "wait", "retry_delivery", "cancel"]
     #: An OpenBox timeline (action="schema" returns the exact format). Shots
-    #: reference assets you own by asset_id; oss:// and OSS https URLs are
-    #: accepted only when they point at your own ready assets.
+    #: reference ready assets you own by ID, OSS URL or object key.
     timeline: dict[str, Any] | None = None
     music: MusicSelection | None = None
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180)
@@ -104,54 +105,27 @@ def _parse_timeline(raw: dict[str, Any]) -> Timeline:
         raise ComposeRefusal(f"timeline is not valid: {problems}") from exc
 
 
-def _owned_oss_key(ref: str, ctx: ToolContext, oss) -> str | None:
-    """Parse a storage reference before resolving its exact key in FileAsset."""
-    parts = urlsplit(ref)
-    if parts.scheme in {"http", "https"}:
-        allowed = parts.netloc in {oss.host, getattr(oss, "internal_host", None)}
-    elif parts.scheme == "oss":
-        allowed = parts.netloc == oss.bucket
-    else:
-        return None
-    if not allowed:
-        raise ComposeRefusal("Asset URL is outside the asset bucket.")
-    key = unquote(parts.path.removeprefix("/"))
-    if not key.startswith(f"assets/{ctx.user_id}/"):
-        raise ComposeRefusal("Asset URL is outside your asset folder.")
-    if any(part in {"", ".", ".."} for part in key.split("/")) or "\\" in key or "\x00" in key:
-        raise ComposeRefusal("Asset URL contains an invalid object key.")
-    return key
-
-
-async def _ready_oss_assets(keys: set[str], ctx: ToolContext) -> dict:
-    from sqlalchemy import select
-    from db.base import get_db_session
-    from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX, is_private_motion_asset
-
-    if not keys:
-        return {}
-    async with get_db_session() as db:
-        rows = (await db.scalars(select(FileAsset).where(FileAsset.oss_key.in_(keys)))).all()
-    blocked = {row.oss_key for row in rows if is_private_motion_asset(row.id)}
-    return {row.oss_key: row for row in rows if row.oss_key not in blocked and row.user_id == ctx.user_id
-            and (not ctx.workspace_id or row.workspace_id == ctx.workspace_id)
-            and row.status == "ready" and not row.is_deleted
-            and (not row.id.startswith(MOTION_REFERENCE_ID_PREFIX) or row.session_id == ctx.session_id)}
-
-
 async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Timeline:
+    from db.base import get_db_session
     from tool.video_production import _find_owned_asset
 
-    raw = {clip.asset: _owned_oss_key(clip.asset, ctx, oss)
-           for clip in (*timeline.shots, *timeline.overlays, *timeline.audio) if clip.asset}
-    rows = await _ready_oss_assets({key for key in raw.values() if key is not None}, ctx)
+    references = {clip.asset for clip in (*timeline.shots, *timeline.overlays, *timeline.audio) if clip.asset}
+    raw = {ref: object_key(ref, oss) for ref in references}
+    keys = {key for key in raw.values() if key is not None}
+    rows = {}
+    if keys:
+        async with get_db_session() as db:
+            rows = await owned_assets_by_key(db, keys, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                                             session_id=ctx.session_id)
 
     async def resolve(ref, field):
         key = raw[ref]
+        if key is None and "://" in ref:
+            raise ComposeRefusal("Asset URL is outside the asset bucket.")
         row = rows.get(key) if key is not None else await _find_owned_asset(ref, ctx)
         if not row:
             raise ComposeRefusal(f"{field}.asset is not a ready asset owned by you")
-        return row, f"https://{oss.host}/{quote(row.oss_key, safe='/')}"
+        return row, object_url(row.oss_key, oss)
 
     async def visual(clip, field):
         row, url = await resolve(clip.asset, field)
@@ -206,7 +180,7 @@ async def _render_sources(timeline: Timeline, ctx: ToolContext, oss) -> tuple[Ti
     originals = {}
     for asset in assets:
         if asset.watermark:
-            original = prefix + quote(asset.watermark["original_key"], safe="/")
+            original = object_url(asset.watermark["original_key"], oss)
             originals[asset.oss_key] = original
             originals[asset.watermark["preview_key"]] = original
     replacements = {url: originals[key] for url, key in keys.items() if key in originals}
@@ -246,14 +220,12 @@ async def _refuse_voiceover_over_spoken_shots(shots: list[Shot], audio: list, ct
     an AI voiceover of a different text. Shot spans are the naive cumulative lengths (transitions
     overlap a little); a shot of unknown length runs to the end of the cut.
     """
-    prefix = f"https://{oss.host}/"
-    keys = [unquote(shot.asset.removeprefix(prefix)) for shot in shots if shot.asset.startswith(prefix)]
-    spoken = await _spoken_lines_by_key(keys, ctx)
+    keys = [object_key(shot.asset, oss) for shot in shots]
+    spoken = await _spoken_lines_by_key([key for key in keys if key is not None], ctx)
     if not spoken:
         return
     cursor = 0.0
-    for index, shot in enumerate(shots):
-        key = shot.asset.split(f"https://{oss.host}/", 1)[1] if shot.asset.startswith(f"https://{oss.host}/") else ""
+    for index, (shot, key) in enumerate(zip(shots, keys, strict=True)):
         length = shot.timeline_sec
         start, end = cursor, (cursor + length if length is not None else None)
         if key in spoken:
@@ -294,7 +266,7 @@ async def _execute_schema() -> ToolResult:
     schema = Timeline.model_json_schema()
     rules = [
         "units: seconds and canvas fractions (0..1); never pixels",
-        "shots[].asset: an asset_id you own (from video_generate or share_file), or your own oss:// / OSS https object",
+        "shots[].asset: a ready asset you own by asset_id, OSS URL, or object key",
         "shots[].fit: cover (default, crops to fill) | contain (black bars) | fill (stretch); a landscape clip on a portrait canvas with cover is centre-cropped",
         "shots[].volume: the clip's own recorded sound, 1 as recorded (default), 0 muted",
         "shots[].speed: 0.25–4; in_sec/duration_sec stay source times, the shot plays duration_sec/speed on the timeline (0.5 = slow motion, 2 = twice as fast); caption and text times are on the timeline after speed",

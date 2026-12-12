@@ -300,7 +300,7 @@ async def test_compose_only_accepts_registered_ready_public_oss_keys(env):
         return await execute_compose(VideoComposeArgs(action="submit", timeline=timeline, idempotency_key=request_id), ctx)
 
     for index, ref in enumerate([
-        f"oss://{BUCKET}/{private_key}", f"https://{HOST}/{private_key.replace('private', '%70rivate')}",
+        private_key, f"oss://{BUCKET}/{private_key}", f"https://{HOST}/{private_key.replace('private', '%70rivate')}",
         f"https://{HOST}/{references['pending']}", f"https://{HOST}/{references['foreign-workspace']}",
         f"https://{HOST}/assets/{ctx.user_id}/unregistered.wav",
     ]):
@@ -1181,16 +1181,28 @@ async def test_a_composition_that_settles_after_its_turn_wakes_the_conversation(
 
 # ── a presenter who speaks is never dubbed over ──────────────────────────────
 
-async def test_voiceover_over_a_spoken_take_is_refused_with_the_line_named(env):
+@pytest.mark.parametrize("reference", ["id", "bare-key", "oss-uri", "https-encoded", "https-decoded"])
+async def test_voiceover_over_a_spoken_take_is_refused_with_the_line_named(env, reference):
+    from urllib.parse import quote
+
+    from db.base import get_db_session
+    from db.models.file_asset import FileAsset
+
     ctx, aid = await _user_with_asset()
     await _spoken_take(ctx, aid, "今天教你三招")
-    timeline = _timeline(aid)
+    key = f"assets/{ctx.user_id}/{aid}/口播 03.mp4"
+    async with get_db_session() as db:
+        (await db.get(FileAsset, aid)).oss_key = key
+    ref = {"id": aid, "bare-key": key, "oss-uri": f"oss://{BUCKET}/{quote(key)}",
+           "https-encoded": f"https://{HOST}/{quote(key)}", "https-decoded": f"https://{HOST}/{key}"}[reference]
+    timeline = _timeline(ref)
     timeline["audio"] = [{"voiceover": {"text": "另一套旁白"}, "from_sec": 0, "to_sec": 4}]
     result = await execute_compose(VideoComposeArgs(action="validate", timeline=timeline), ctx)
     assert result.metadata["valid"] is False
     assert result.metadata["error"] is True
     assert result.metadata["failure_code"] == "composition_validation_failed"
     assert "今天教你三招" in result.output and "no_speech=true" in result.output
+    assert not env[1].submits
 
 
 async def test_voiceover_only_over_silent_shots_passes_beside_a_spoken_take(env):

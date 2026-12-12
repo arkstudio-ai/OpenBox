@@ -789,7 +789,7 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                     async with get_db_session() as db:
                         return _assembly_waiting(await db.get(VideoJob, parent.id))
                 retryable = (isinstance(exc, motion_soundtrack.SoundtrackError)
-                             or code in {"MOTION_ASSEMBLY_ASSET", "MOTION_ASSEMBLY_CONFLICT"}
+                             or code in {"MOTION_ASSEMBLY_ASSET", "MOTION_ASSEMBLY_CONFLICT", "MOTION_ASSEMBLY_PLAN"}
                              or code.startswith("MOTION_ASSEMBLY_") and exc.status in {503, 504})
                 if retryable:
                     retry = await _retry_assembly_delivery(ctx, parent.id, lease, code)

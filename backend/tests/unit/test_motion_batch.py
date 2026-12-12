@@ -383,6 +383,7 @@ async def _confirmed_two(motion, monkeypatch, *, soundtrack=False):
     ("timeout", ["timeout", "deliver"]),
     ("missing_asset", ["asset", "deliver"]),
     ("assembly_conflict", ["conflict", "deliver"]),
+    ("assembly_plan", ["plan", "deliver"]),
     ("exhausted_after_fallback", ["soundtrack", "soundtrack", "fallback_watermark", "watermark", "watermark", "watermark"]),
     ("bad_after_retry", ["storage", "bad"]),
     ("ordinary_recovered", ["ordinary", "deliver"]),
@@ -421,7 +422,7 @@ async def test_batch_delivery_recovers_paid_assets_and_reports_the_limit(motion,
         if stage == "ordinary":
             raise ConnectionError("private database connection failure")
         if stage != "deliver":
-            status = {"timeout": 504, "asset": 404, "conflict": 409}.get(stage, 503)
+            status = {"timeout": 504, "asset": 404, "conflict": 409, "plan": 422}.get(stage, 503)
             raise LightError(f"MOTION_ASSEMBLY_{stage.upper()}", "本地处理暂未完成。", status)
         return delivered_asset
 

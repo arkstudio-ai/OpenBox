@@ -25,6 +25,7 @@ export type FilledSample = Pick<SamplePlan, "idea" | "prompt" | "mapping" | "spo
       | "product_image_id"
       | "product_image_mode"
       | "extra_images"
+      | "image_prompts"
     >
   >
 type Filled<T extends "rules" | "sample"> = T extends "rules" ? Rules : FilledSample

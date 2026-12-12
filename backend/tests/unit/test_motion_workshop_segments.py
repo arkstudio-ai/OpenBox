@@ -791,3 +791,48 @@ async def test_one_generated_picture_can_be_made_again_on_its_own(client, scenar
 
     await act(client, draft, "start_sample", sample_id="one", images_only=True, image_role="picture_9", expected=422)
     await act(client, draft, "start_sample", sample_id="one", image_role="hero_image", expected=422)
+
+
+async def test_a_generated_picture_follows_its_own_prompt(client, scenario, monkeypatch):
+    from light import motion_workshop_images as images
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    box_a, box_b = [await asset(scenario, session, "video/mp4") for _ in range(2)]
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {
+            **row.data, "duration_sec": 30,
+            "whiteboxes": {str(number): {"approved": True, "asset_id": box, "status": "completed"}
+                           for number, box in enumerate([box_a, box_b], start=1)},
+        }
+    plan = {"id": "one", "idea": "招牌菜", "continuity": "The same chef in white.",
+            "segments": [{"prompt": text, "mapping": {"carried": "box"}, "no_speech": True}
+                         for text in ("Enter the shop.", "Put down the dish.")]}
+    draft = await patch(client, await client_get(client, draft), rules={
+        **RULES, "segments": [{"action": "进店"}, {"action": "放下物品"}],
+        "needs": {"product_image": "required", "hero_image": "required"},
+    }, sample_plans=[plan])
+    monkeypatch.setattr(media, "validate_sample", AsyncMock(side_effect=lambda *a, **_k: a[2]))
+    route = f"{BASE}/{draft['id']}/samples/one/preview"
+
+    def pictures(preview):
+        return {item["slot"]: item for item in preview["takes"][0]["inputs"][1:]}
+
+    shown = pictures((await client.get(route)).json())
+    assert "The same chef in white." in shown["hero_image"]["generation_prompt"]
+    assert shown["hero_image"]["generation_prompt"] == shown["hero_image"]["default_prompt"]
+    draft = await act(client, draft, "start_sample", sample_id="one", images_only=True)
+    made = pictures((await client.get(route)).json())
+    assert images.start_image.await_count == 2
+
+    draft = await patch(client, draft, sample_plans=[{**plan, "image_prompts": {"product_image": "A steaming wok of beef."}}])
+    edited = pictures((await client.get(route)).json())
+    assert edited["product_image"]["generation_prompt"] == "A steaming wok of beef." and edited["product_image"]["prompt_edited"]
+    assert edited["product_image"].get("pending") and edited["hero_image"]["asset_id"] == made["hero_image"]["asset_id"]
+
+    draft = await act(client, draft, "start_sample", sample_id="one", images_only=True)
+    assert images.start_image.await_count == 3
+    assert images.start_image.await_args.args[1] == "A steaming wok of beef."
+    again = pictures((await client.get(route)).json())
+    assert again["product_image"]["asset_id"] not in {None, made["product_image"]["asset_id"]}
+    assert again["hero_image"]["asset_id"] == made["hero_image"]["asset_id"]

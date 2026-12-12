@@ -1,9 +1,69 @@
+import { useState } from "react"
 import { Busy, doing } from "./fields"
 import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
 import { button, Preview } from "../shared"
-import { useSubmissionPreview, type Action, type Draft, type PreviewInput } from "./api"
+import { useSubmissionPreview, type Action, type Draft, type DraftPatch, type PreviewInput } from "./api"
 
 const MIME: Record<string, string> = { reference_video: "video/mp4", reference_image: "image/png" }
+
+/** The prompt a generated picture is drawn from, editable; saving it marks the picture to be made again. */
+function PicturePrompt({
+  item,
+  label,
+  disabled,
+  edit,
+}: {
+  item: PreviewInput
+  label: string
+  disabled?: boolean
+  edit: (slot: string, prompt: string | null) => Promise<boolean>
+}) {
+  const t = useWorkshopText()
+  const [text, setText] = useState(item.generation_prompt ?? "")
+  const [saving, setSaving] = useState(false)
+  const send = (prompt: string | null) => {
+    setSaving(true)
+    void edit(item.slot, prompt).finally(() => setSaving(false))
+  }
+  const changed = text.trim() !== (item.generation_prompt ?? "").trim()
+  return (
+    <details className="text-xs" open={item.prompt_edited || undefined}>
+      <summary className="text-n700 cursor-pointer">
+        {t(item.prompt_edited ? "preview.promptEdited" : "preview.prompt")}
+      </summary>
+      <div className="mt-1 grid gap-1">
+        <textarea
+          className="border-hair bg-bg min-h-24 rounded-lg border p-2 text-xs"
+          aria-label={t("preview.promptNamed", { role: label })}
+          value={text}
+          maxLength={2000}
+          disabled={disabled || saving}
+          onChange={(event) => setText(event.target.value)}
+        />
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="text-a700 text-xs underline disabled:opacity-50"
+            disabled={disabled || saving || !changed || !text.trim()}
+            onClick={() => send(text.trim() === (item.default_prompt ?? "").trim() ? null : text.trim())}
+          >
+            {saving ? t("waitSubmitting") : t("preview.savePrompt")}
+          </button>
+          {item.prompt_edited && (
+            <button
+              type="button"
+              className="text-n700 text-xs underline disabled:opacity-50"
+              disabled={disabled || saving}
+              onClick={() => send(null)}
+            >
+              {t("preview.resetPrompt")}
+            </button>
+          )}
+        </div>
+      </div>
+    </details>
+  )
+}
 
 /** The reference files of one take, each with what it is. */
 export function TakeInputs({
@@ -12,9 +72,12 @@ export function TakeInputs({
   generate,
   generating,
   disabled,
+  editPrompt,
 }: {
   inputs: (PreviewInput & { mime?: string })[]
   names?: Record<string, string>
+  /** Save a generated picture's own prompt; null goes back to the default. */
+  editPrompt?: (slot: string, prompt: string | null) => Promise<boolean>
   /** Make one "generate for me" picture (again) on its own. */
   generate?: (slot: string) => void
   generating?: string
@@ -57,6 +120,15 @@ export function TakeInputs({
                   : t(item.pending ? "preview.makeOne" : "preview.remakeOne")}
               </button>
             )}
+            {editPrompt && item.generation_prompt !== undefined && (
+              <PicturePrompt
+                key={item.generation_prompt}
+                item={item}
+                label={label}
+                disabled={disabled}
+                edit={editPrompt}
+              />
+            )}
           </figure>
         )
       })}
@@ -72,6 +144,7 @@ export function SubmissionPreview({
   running,
   enabled,
   unsaved,
+  save,
 }: {
   draft: Draft
   sampleId: string
@@ -79,12 +152,23 @@ export function SubmissionPreview({
   running?: Action | null
   enabled: boolean
   unsaved: boolean
+  save: (patch: DraftPatch) => Promise<boolean>
 }) {
   const t = useWorkshopText()
   const message = useWorkshopErrorMessage()
   const busy = draft.active?.sample_id === sampleId
   const preview = useSubmissionPreview(draft, sampleId, !busy)
   const names = draft.rules?.need_names ?? undefined
+  const editPrompt = (slot: string, prompt: string | null) =>
+    save({
+      sample_plans: draft.sample_plans.map((plan) => {
+        if (plan.id !== sampleId) return plan
+        const others = Object.fromEntries(
+          Object.entries(plan.image_prompts ?? {}).filter(([key]) => key !== slot),
+        )
+        return { ...plan, image_prompts: prompt ? { ...others, [slot]: prompt } : others }
+      }),
+    })
   return (
     <details className="border-hair rounded-lg border p-3 text-sm" open>
       <summary className="cursor-pointer font-medium">{t("preview.title")}</summary>
@@ -146,6 +230,7 @@ export function SubmissionPreview({
                       })
                   : undefined
               }
+              editPrompt={take === preview.data?.takes[0] ? editPrompt : undefined}
             />
             {!!take.left_to_model.length && (
               <p className="text-n600 text-xs">

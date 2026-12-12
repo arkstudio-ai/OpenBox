@@ -346,6 +346,11 @@
         "remakeOne": "重新生成这张",
         "makeOneNamed": "单独生成「{{role}}」",
         "remakeOneNamed": "单独重新生成「{{role}}」",
+        "prompt": "生成提示词",
+        "promptEdited": "生成提示词（已改过）",
+        "promptNamed": "「{{role}}」的生成提示词",
+        "savePrompt": "保存提示词",
+        "resetPrompt": "恢复默认",
         "leftToModel": "交给视频模型自己出：{{roles}}",
         "soundtrack": "使用原片原声：视频生成后会换上原片这一段的声音。"
       },

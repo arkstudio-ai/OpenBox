@@ -478,7 +478,7 @@
       "chatClear": "Xóa cuộc trò chuyện",
       "chatEmpty": "Hãy nói ý tưởng của bạn như đang trò chuyện; trợ lý nhớ những gì bạn đã nói và đọc được nội dung ở mọi bước. Bạn có thể nhờ nó xem video gốc, bản mô hình trắng và video mẫu, ví dụ: \"Video mẫu khác bản mô hình trắng ở đâu?\". Khi đã rõ, hãy bảo nó điền bước đang mở.",
       "chatInput": "Nhắn cho trợ lý AI",
-      "chatPlaceholder": "Nói mẫu này dùng thế nào, hoặc nhờ điền hay sửa biểu mẫu…",
+      "chatPlaceholder": "Nói mẫu này dùng thế nào, hoặc nhờ điền hay sửa biểu mẫu… Có thể dán hoặc kéo ảnh vào đây",
       "chatSend": "Gửi",
       "chatThinking": "Trợ lý AI đang suy nghĩ, thường 5–15 giây; cần một đến hai phút khi phải xem video.",
       "chatSeesText": "Trợ lý đọc được nội dung bạn điền ở mọi bước và sẽ xem video gốc, bản mô hình trắng và video mẫu khi cần.",

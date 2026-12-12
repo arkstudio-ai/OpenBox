@@ -333,4 +333,33 @@ describe("Workshop chat", () => {
     expect(screen.getByDisplayValue("First part follows Video 1.")).toBeVisible()
     expect(screen.getByDisplayValue("Second part follows Video 1.")).toBeVisible()
   })
+
+  it("takes a picture pasted into the message box", async () => {
+    const sent: { messages: { attachments?: string[] }[] }[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)))
+        return Response.json({ reply: "Got the screenshot." })
+      }),
+    )
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:shot", revokeObjectURL: vi.fn() }))
+    const upload = vi.fn().mockResolvedValue("asset-shot")
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatPanel draft={draft} step="samples" upload={upload} />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    const shot = new File(["png"], "image.png", { type: "image/png" })
+    const box = screen.getByRole("textbox", { name: "Message the AI assistant" })
+    fireEvent.paste(box, { clipboardData: { files: [shot], getData: () => "" } })
+    expect(await screen.findByText(/^pasted-\d{6}\.png$/)).toBeVisible()
+    expect(upload.mock.calls[0][0].name).toMatch(/^pasted-\d{6}\.png$/)
+    expect(document.querySelector('img[src="blob:shot"]')).not.toBeNull()
+    say("What is in it")
+    expect(await screen.findByText("Got the screenshot.")).toBeVisible()
+    expect(sent[0].messages[0].attachments).toEqual(["asset-shot"])
+  })
 })

@@ -321,10 +321,10 @@
       "stepOf": "Step {{current}} of {{total}}",
       "segments": {
         "number": "Segment {{number}}",
-        "trimHelp": "Each segment is 15 seconds; the last one can be shorter (at least 4 seconds). You can move a segment's start to a cut in the source video.",
-        "cutStart": "Segment {{number}} start (seconds)",
+        "trimHelp": "From segment 2 on, enter cut points: the previous segment ends there and this one begins. Each segment is 4–15 seconds; cut points are whole seconds. Cut at a scene change where you can.",
+        "cutStart": "Segment {{number}} cut point (s)",
         "cutRange": "Source {{start}}–{{end}} seconds",
-        "cutError": "Check the segment start times and source video length.",
+        "cutError": "Check the cut points: each segment 4–15 seconds, whole seconds, within the source.",
         "whole": "Whole video",
         "pointScope": "Applies to",
         "continuity": "Character, clothing, and location used throughout",

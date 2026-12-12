@@ -321,10 +321,10 @@
       "stepOf": "Bước {{current}}/{{total}}",
       "segments": {
         "number": "Đoạn {{number}}",
-        "trimHelp": "Mỗi đoạn dài 15 giây; đoạn cuối có thể ngắn hơn (ít nhất 4 giây). Bạn có thể chỉnh thời điểm bắt đầu theo điểm cắt của video gốc.",
-        "cutStart": "Đoạn {{number}} bắt đầu ở giây",
+        "trimHelp": "Từ đoạn 2, nhập điểm cắt: đoạn trước kết thúc tại đó và đoạn này bắt đầu. Mỗi đoạn 4–15 giây, điểm cắt là số giây nguyên. Nên cắt ở chỗ chuyển cảnh.",
+        "cutStart": "Điểm cắt đoạn {{number}} (giây)",
         "cutRange": "Video gốc, giây {{start}}–{{end}}",
-        "cutError": "Hãy kiểm tra thời điểm bắt đầu từng đoạn và độ dài video gốc.",
+        "cutError": "Kiểm tra điểm cắt: mỗi đoạn 4–15 giây, số giây nguyên, không vượt quá video gốc.",
         "whole": "Toàn bộ video",
         "pointScope": "Áp dụng cho",
         "continuity": "Nhân vật, trang phục và bối cảnh chung",

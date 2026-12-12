@@ -17,7 +17,7 @@ import {
 import { useCategories } from "../api"
 import {
   SEGMENT_SECONDS,
-  segmentSeconds,
+  cutLengths,
   segmentCount,
   whiteboxesReady,
   type Direction,
@@ -560,7 +560,10 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                         />
                         <SpeechEditor
                           value={part.speech}
-                          duration={segmentSeconds(draft.duration_sec)[index] ?? SEGMENT_SECONDS}
+                          duration={
+                            cutLengths(draft.duration_sec ?? SEGMENT_SECONDS, draft.segment_starts)[index] ??
+                            SEGMENT_SECONDS
+                          }
                           change={(speech) => changePart(index, { speech })}
                         />
                       </fieldset>

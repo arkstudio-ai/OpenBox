@@ -16,7 +16,7 @@ from core.config import get_config
 from core.oss import OssError, OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import MOTION_CLIP_ID_PREFIX, FileAsset, public_motion_asset_filter
-from light.media_motion_spec import MAX_SEGMENTS, MOTION_OSS_PREFIX, segment_durations
+from light.media_motion_spec import MAX_SEGMENTS, MOTION_OSS_PREFIX, valid_segment_durations
 from light.mode import LightError
 from light.motion_soundtrack import RETRY_MESSAGE, Soundtrack, SoundtrackError, UnavailableSoundtrack, apply_file
 from session.agent_event_log import prepare_agent_event_write
@@ -350,8 +350,8 @@ async def assemble(ctx: ToolContext, asset_ids: list[str], *, identity: str, dur
     asset_ids = list(asset_ids)
     durations = list(durations) if durations else [_SECONDS] * len(asset_ids)
     if (not identity or not 2 <= len(asset_ids) <= MAX_SEGMENTS or len(set(asset_ids)) != len(asset_ids)
-            or len(durations) != len(asset_ids) or durations != segment_durations(duration) or ratio not in RATIOS):
-        raise LightError("MOTION_ASSEMBLY_PLAN", "拼接需要两至五段视频，每段 15 秒、最后一段 4 至 15 秒，画幅和总时长须一致。", 422)
+            or len(durations) != len(asset_ids) or not valid_segment_durations(durations, duration) or ratio not in RATIOS):
+        raise LightError("MOTION_ASSEMBLY_PLAN", "拼接需要两至五段视频，每段 4 至 15 秒，加起来等于总时长，画幅须一致。", 422)
     asset_id = "asset_final_motion_" + _digest((ctx.user_id, ctx.workspace_id, ctx.session_id, identity))[:40]
     inputs_manifest = (asset_ids, duration, ratio, private)
     manifest = _digest((*inputs_manifest, soundtrack or "soundtrack_unavailable")

@@ -119,7 +119,7 @@ describe("Workshop voice reference", () => {
 })
 
 describe("Workshop review and existing results", () => {
-  it("keeps 15-second segments and saves an adjusted cut for a 30-second template", () => {
+  it("starts at 15-second cuts and saves a moved cut point whose segments stay 4 to 15 seconds", () => {
     const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
     const run = vi.fn()
     const clean = { ...draft, whitebox: null, rules: null, samples: [] }
@@ -139,16 +139,16 @@ describe("Workshop review and existing results", () => {
     fireEvent.change(lengths, { target: { value: "17" } })
     expect(screen.getByRole("button", { name: /save source/i })).toBeDisabled()
     fireEvent.change(lengths, { target: { value: "28" } })
-    expect(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" })).toHaveValue(15)
+    expect(screen.getByRole("spinbutton", { name: "Segment 2 cut point (s)" })).toHaveValue(15)
     fireEvent.change(lengths, { target: { value: "30" } })
-    expect(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" })).toHaveValue(15)
-    fireEvent.change(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" }), {
-      target: { value: "18.25" },
-    })
+    expect(screen.getByRole("spinbutton", { name: "Segment 2 cut point (s)" })).toHaveValue(15)
+    fireEvent.change(lengths, { target: { value: "28" } })
+    const cut = screen.getByRole("spinbutton", { name: "Segment 2 cut point (s)" })
+    fireEvent.change(cut, { target: { value: "18.25" } })
+    expect(screen.getByRole("button", { name: /save source/i })).toBeDisabled()
+    fireEvent.change(cut, { target: { value: "13" } })
     fireEvent.click(screen.getByRole("button", { name: /save source/i }))
-    expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({ duration_sec: 30, segment_starts: [0, 18.25] }),
-    )
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ duration_sec: 28, segment_starts: [0, 13] }))
   })
 
   it("opens rules only after all references are approved and saves per-segment details", () => {

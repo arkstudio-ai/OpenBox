@@ -25,6 +25,7 @@ import {
   MIN_SEGMENT_SECONDS,
   fittingDuration,
   segmentSeconds,
+  cutLengths,
   validTemplateDuration,
   segmentCount,
   type Draft,
@@ -68,11 +69,19 @@ function validTrim(
 ) {
   const { start, duration, cuts } = values
   const starts = [start, ...cuts]
-  const lengths = segmentSeconds(Number(duration))
+  const lengths = cutLengths(Number(duration), starts.map(Number))
   return Boolean(
     duration !== "" &&
     (validTemplateDuration(Number(duration)) || Number(duration) === saved) &&
-    starts.length === lengths.length &&
+    starts.length === segmentSeconds(Number(duration)).length &&
+    // Cut points are whole seconds from the start, and every segment is 4 to 15 seconds.
+    (lengths.length < 2 ||
+      lengths.every(
+        (length, index) =>
+          Number.isInteger(Number(starts[index]) - Number(start)) &&
+          length >= MIN_SEGMENT_SECONDS &&
+          length <= SEGMENT_SECONDS,
+      )) &&
     starts.every(
       (cut, index) =>
         cut !== "" &&
@@ -272,7 +281,10 @@ function SegmentWhiteboxes({
             title={t("segments.number", { number })}
             hint={t("segments.cutRange", {
               start,
-              end: start + (segmentSeconds(draft.duration_sec)[index] ?? SEGMENT_SECONDS),
+              end:
+                start +
+                (cutLengths(draft.duration_sec ?? SEGMENT_SECONDS, draft.segment_starts)[index] ??
+                  SEGMENT_SECONDS),
             })}
           >
             {box?.media_url && (
@@ -368,13 +380,13 @@ export function SourceStage({
     else void save(patch)
   }
   // Generating uses what is on screen: unsaved changes (the model included) are saved first.
-  const startAction = (segments: number) =>
-    ({ action: "start_whitebox", ...(segments > 1 ? { segment: 1 } : {}) }) as const
+  // A multi-segment template makes every segment's whitebox, one after another.
+  const startAction = () => ({ action: "start_whitebox" }) as const
   const generate = () => {
     if (!editing || !valid) return
-    if (!changed) return run(startAction(savedCount))
+    if (!changed) return run(startAction())
     if (clears) setPending({ patch, start: true })
-    else void save(patch, startAction(count))
+    else void save(patch, startAction())
   }
   useEffect(() => {
     if (!arrival?.measured || !arrival.asset || arrival.asset !== asset || handled.current === arrival) return
@@ -612,7 +624,7 @@ export function SourceStage({
         confirm={() => {
           setPending(null)
           if (!pending || !editing) return
-          if (pending.start) void save(pending.patch, startAction(segmentCount(pending.patch.duration_sec)))
+          if (pending.start) void save(pending.patch, startAction())
           else void save(pending.patch)
         }}
       />

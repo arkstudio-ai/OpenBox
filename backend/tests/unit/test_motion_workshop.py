@@ -1171,6 +1171,17 @@ def test_chat_fills_one_sample_part_per_segment():
     assert sample["continuity"] == "店员穿白衬衫，在小面馆里。" and sample["prompt"] == ""
     assert [part["mapping"] for part in sample["segments"]] == [{"all": "扛托盘"}, {"all": "扛托盘", "late": "举起碗"}]
     assert sample["segments"][0]["no_speech"] and sample["segments"][1]["spoken_lines"] == [{"speaker": "hero", "text": "来咯"}]
+    spoken = fill.model_copy(update={"segments": [
+        chat._SamplePart(mapping={"all": "扛托盘"}, prompt=prompt, lines=["欢迎光临", "今天的面刚出锅"]),
+        chat._SamplePart(mapping={"all": "扛托盘", "late": "举起碗"}, prompt=prompt, lines=[]),
+    ]})
+    parts = chat._filled_sample(rules, spoken, 2)["segments"]
+    assert parts[0]["no_speech"] is False and [line["text"] for line in parts[0]["spoken_lines"]] == ["欢迎光临", "今天的面刚出锅"]
+    assert parts[1]["no_speech"] is True and parts[1]["spoken_lines"] == []
+    single = chat._filled_sample({"skeleton": [{"key": "all", "fact": "全程扛着"}]},
+                                 chat._Sample(idea="一段", mapping={"all": "扛托盘"}, prompt=prompt, lines=["来咯"]), 1)
+    assert single["spoken_lines"] == [{"speaker": "hero", "text": "来咯"}] and single["no_speech"] is False
+    assert single["prompt"] == prompt
     with pytest.raises(ValueError):  # the second segment's own point is missing
         chat._filled_sample(rules, fill.model_copy(update={"segments": [fill.segments[0], fill.segments[0]]}), 2)
     with pytest.raises(ValueError):  # one part per segment

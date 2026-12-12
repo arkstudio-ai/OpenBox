@@ -454,7 +454,15 @@ async def test_workshop_pause_defers_only_untouched_parts(client, scenario, monk
     assembly = AsyncMock(return_value=SimpleNamespace(id=finished))
     monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(assemble=assembly), raising=False)
     if case != "last_gate":
-        monkeypatch.setenv(motion_admissions.ENV, "1")
+        reserve = motion_workshop._advance_sample_images
+
+        async def reserve_then_pause(*args):
+            reserved = await reserve(*args)
+            assert reserved["status"] == "submitting"
+            monkeypatch.setenv(motion_admissions.ENV, "1")
+            return reserved
+
+        monkeypatch.setattr(motion_workshop, "_advance_sample_images", reserve_then_pause)
     draft = await act(client, draft, "refresh")
     assert not paid_keys and draft["active"]["status"] == "in_progress"
     assert not any("dispatch_deferred" in part for part in draft["active"]["parts"])

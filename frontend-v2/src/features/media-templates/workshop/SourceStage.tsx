@@ -1,5 +1,5 @@
 import { useWorkshopText } from "./text"
-import { useId, useRef, useState, type FormEvent } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { button, field, useMediaText } from "../shared"
 import {
   Busy,
@@ -330,6 +330,10 @@ export function SourceStage({
     null,
   )
   const [detected, setDetected] = useState<SourceFacts | null>(null)
+  // A newly chosen file is saved once it has uploaded and been measured, so the preview
+  // and the assistant can see it straight away.
+  const [arrival, setArrival] = useState<{ asset?: string; measured: boolean } | null>(null)
+  const handled = useRef<typeof arrival>(null)
   const { asset, prompt, start, duration, ratio, cuts, retainAudio, model } = values
   const count = segmentCount(Number(duration))
   const savedCount = segmentCount(draft.duration_sec)
@@ -372,6 +376,15 @@ export function SourceStage({
     if (clears) setPending({ patch, start: true })
     else void save(patch, startAction(count))
   }
+  useEffect(() => {
+    if (!arrival?.measured || !arrival.asset || arrival.asset !== asset || handled.current === arrival) return
+    handled.current = arrival
+    if (!editing || !changed || !valid) return
+    // The upload and the measurement finish on their own; this runs once both have landed in state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (clears) setPending({ patch, start: false })
+    else void save(patch)
+  }, [arrival, asset, editing, changed, valid, clears, patch, save])
   useCommit(commit, current && part === "source", () => {
     if (!editing || !changed) return true
     if (!canSave) {
@@ -398,18 +411,23 @@ export function SourceStage({
                     accept="video/*"
                     name={t("sourceFile")}
                     value={asset}
-                    onChange={(asset) => update({ asset })}
+                    onChange={(asset) => {
+                      update({ asset })
+                      setArrival((now) => now && { ...now, asset })
+                    }}
                     upload={upload}
                     disabled={!editing}
-                    onFile={(file) =>
+                    onFile={(file) => {
+                      setArrival({ measured: false })
                       void probeSource(file).then((facts) => {
                         setDetected(facts)
                         if (facts) {
                           setTrim("0", String(fittingDuration(facts.seconds)))
                           update({ ratio: facts.ratio })
                         }
+                        setArrival((now) => now && { ...now, measured: true })
                       })
-                    }
+                    }}
                   />
                   {asset && (
                     <button

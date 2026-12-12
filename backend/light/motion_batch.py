@@ -173,7 +173,7 @@ def _complete(takes: list[dict], jobs: dict) -> bool:
 async def submit(ctx, form: dict) -> ToolResult:
     from billing.media import InsufficientMediaCredits, hold_for_submit
     from core.identifier import ascending
-    from light import motion_render, production
+    from light import motion_admissions, motion_render, production
     from tool import video_production as video
 
     approved = motion.state(form).get("approved_request") or {}
@@ -182,12 +182,20 @@ async def submit(ctx, form: dict) -> ToolResult:
     if not takes:
         raise motion_render.ApprovalRequired("请先确认所有片段及合计积分。")
 
+    def paused_receipt(parent):
+        if parent:
+            return _receipt(parent)
+        return ToolResult.failure("动作模板暂时暂停", motion_admissions.MESSAGE, motion_admissions.CODE,
+                                  submission_outcome="not_sent")
+
     async with get_db_session() as db:
         row = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
         current = motion.state(row.light_production)
         if current.get("approved_request") != approved or row.light_production["run"]["job_prefix"] != prefix:
             raise motion_render.ApprovalRequired("改编已更改，请在当前会话确认后再提交。")
         parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix)
+        if motion_admissions.paused():
+            return paused_receipt(parent)
         jobs = await jobs_for(db, ctx.session_id, ctx.user_id, prefix, takes)
         if parent and (parent.status == "completed" or (parent.result_data or {}).get("dispatching") or (
             parent.status == "cancelled" and (parent.result_data or {}).get("cancelled_approval") == video.content_hash(approved)
@@ -231,6 +239,8 @@ async def submit(ctx, form: dict) -> ToolResult:
                 if current.get("approved_request") != approved or row.light_production["run"]["job_prefix"] != prefix:
                     raise motion_render.ApprovalRequired("改编已更改，请在当前会话确认后再提交。")
                 parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix, lock=True)
+                if motion_admissions.paused():
+                    return paused_receipt(parent)
                 now = datetime.now(timezone.utc)
                 if parent and (parent.status == "completed" or (parent.result_data or {}).get("dispatching") or (
                     parent.status == "cancelled" and (parent.result_data or {}).get("cancelled_approval") == video.content_hash(approved)

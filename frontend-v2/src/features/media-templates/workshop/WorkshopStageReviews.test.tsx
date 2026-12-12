@@ -440,11 +440,35 @@ describe("Workshop review and existing results", () => {
     expect(keepAudio).not.toBeChecked()
     expect(keepAudio).toHaveAccessibleDescription(/cause a bystander to say a line/)
     fireEvent.click(keepAudio)
-    expect(screen.getByRole("button", { name: /regenerate/i })).toBeDisabled()
     fireEvent.click(screen.getByRole("button", { name: "Save source settings" }))
     expect(save).not.toHaveBeenCalled()
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ retain_source_audio: true }))
+  })
+
+  it("saves unsaved source settings, after confirming, before regenerating", () => {
+    const save = vi.fn().mockResolvedValue(true)
+    const run = vi.fn()
+    mount(
+      <SourceStage
+        part="source"
+        draft={draft}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={run}
+        upload={vi.fn()}
+      />,
+    )
+    fireEvent.change(screen.getByLabelText(/Whitebox model/), { target: { value: "Metaso-MiniMax-H3" } })
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate reference with H3" }))
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ whitebox_model: "Metaso-MiniMax-H3" }), {
+      action: "start_whitebox",
+    })
+    expect(run).not.toHaveBeenCalled()
   })
 
   it.each([false, true])(

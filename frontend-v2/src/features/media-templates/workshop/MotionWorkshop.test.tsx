@@ -772,6 +772,21 @@ describe("Motion workshop", () => {
     ])
   })
 
+  it("saves an unsaved model choice before generating with it", async () => {
+    const { actions, patches } = fixture({
+      source_asset_id: "source-asset",
+      whitebox_prompt: "Use a gray mannequin.",
+    })
+    mount()
+    const model = await screen.findByLabelText(/Whitebox model/)
+    await waitFor(() => expect(model).toBeEnabled())
+    fireEvent.change(model, { target: { value: "Metaso-MiniMax-H3" } })
+    await press("Generate reference with H3")
+    await waitFor(() => expect(actions.map((action) => action.action)).toEqual(["start_whitebox"]))
+    expect(patches).toEqual([expect.objectContaining({ whitebox_model: "Metaso-MiniMax-H3" })])
+    expect(actions[0].revision).toBe(2)
+  })
+
   it.each([
     ["listed", "Open a revision draft", "reopen", "Withdraw from review"],
     ["pending", "Withdraw from review", "withdraw", "Open a revision draft"],
@@ -934,7 +949,9 @@ describe("Motion workshop", () => {
     await waitFor(() =>
       expect(upload).toHaveBeenCalledWith(workshopSession, replacement, expect.any(Function)),
     )
-    expect(screen.getByRole("button", { name: "Regenerate reference" })).toBeDisabled()
+    // Generating now saves the replacement first, which asks before clearing the old reference.
+    await press("Regenerate reference with Wan 3.0")
+    expect(await screen.findByText(/will clear this draft’s whitebox/)).toBeVisible()
   })
 
   it("hides the entry and launch forms when the workspace is ineligible", async () => {

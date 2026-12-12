@@ -11,7 +11,8 @@ export const label = "text-n700 grid min-w-0 gap-1.5 text-sm font-medium"
 export interface StageProps {
   draft: Draft
   busy: boolean
-  save: (patch: DraftPatch) => Promise<boolean>
+  /** Saves the patch; `then` is sent right after with the revision the save returned. */
+  save: (patch: DraftPatch, then?: Action) => Promise<boolean>
   run: (action: Action) => void
   /** Registers what "save and continue" does on this step; it answers whether the author may move on. */
   commit: (save: Commit | null) => void

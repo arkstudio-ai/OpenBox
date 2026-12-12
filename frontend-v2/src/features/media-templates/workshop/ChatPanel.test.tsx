@@ -50,7 +50,7 @@ describe("Workshop chat", () => {
   it("keeps the whole conversation across turns and puts a suggestion into the form on request", async () => {
     const sent: { messages: unknown[]; on_screen: unknown; step: string; seen: string[] }[] = []
     const answers = [
-      { reply: "Clothes or bags?", seen: ["whitebox"] },
+      { reply: "Clothes or bags?", seen: ["whitebox"], heard: ["source", "demo.mp4"] },
       { reply: "Written for the bags.", rules },
     ]
     vi.stubGlobal(
@@ -72,8 +72,14 @@ describe("Workshop chat", () => {
       { role: "assistant", content: "Clothes or bags?" },
       { role: "user", content: "Bags. Fill it in" },
     ])
-    expect(sent[1]).toMatchObject({ step: "rules", on_screen: { core: "On screen" }, seen: ["whitebox"] })
+    expect(sent[1]).toMatchObject({
+      step: "rules",
+      on_screen: { core: "On screen" },
+      seen: ["whitebox"],
+      heard: ["source", "demo.mp4"],
+    })
     expect(screen.getByText("Watched: whitebox")).toBeVisible()
+    expect(screen.getByText("Listened to: original, demo.mp4".replace(", ", "、"))).toBeVisible()
     expect(fill).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Put into adaptation rules" }))
     expect(fill).toHaveBeenCalledWith(rules)

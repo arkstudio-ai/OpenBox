@@ -81,8 +81,10 @@ interface Turn {
   applied?: boolean
   /** Clips the assistant has watched by this turn; sent back so it keeps what it saw. */
   seen?: string[]
+  /** Audio the assistant has had transcribed: "source", "sample" or an attached video's name. */
+  heard?: string[]
 }
-type Answer = { reply: string } & Pick<Turn, "rules" | "sample" | "dropped" | "seen">
+type Answer = { reply: string } & Pick<Turn, "rules" | "sample" | "dropped" | "seen" | "heard">
 const KEPT = 40
 
 function stored(id: string): Turn[] {
@@ -151,6 +153,7 @@ export function ChatPanel({
         sample_id: sampleId ?? null,
         on_screen: (kind && targets[kind]?.read()) ?? null,
         seen: [...new Set(said.flatMap((turn) => turn.seen ?? []))],
+        heard: [...new Set(said.flatMap((turn) => turn.heard ?? []))],
       }),
     onSuccess: ({ reply, ...suggested }) =>
       setTurns((existing) => [...existing, { role: "assistant", content: reply, ...suggested }]),
@@ -240,6 +243,15 @@ export function ChatPanel({
               {!!turn.seen?.length && (
                 <span className="text-n600 text-xs">
                   {t("chatSaw", { clips: turn.seen.map((clip) => t(`chatClip.${clip}`)).join("、") })}
+                </span>
+              )}
+              {!!turn.heard?.length && (
+                <span className="text-n600 text-xs">
+                  {t("chatHeard", {
+                    clips: turn.heard
+                      .map((clip) => (clip === "source" || clip === "sample" ? t(`chatClip.${clip}`) : clip))
+                      .join("、"),
+                  })}
                 </span>
               )}
             </div>

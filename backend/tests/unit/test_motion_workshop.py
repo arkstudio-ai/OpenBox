@@ -1177,6 +1177,45 @@ def test_chat_fills_one_sample_part_per_segment():
         chat._filled_sample(rules, fill.model_copy(update={"segments": fill.segments[:1]}), 2)
 
 
+def test_chat_times_the_originals_lines_from_the_part_the_template_uses():
+    from light import motion_workshop_chat as chat
+
+    data = {"duration_sec": 28, "start_sec": 2, "segment_starts": [2, 18.7]}
+    sentences = [{"from_sec": 0.5, "to_sec": 1.5, "text": "片头"}, {"from_sec": 3, "to_sec": 5, "text": "来碗面"},
+                 {"from_sec": 19.7, "to_sec": 21, "text": "好嘞"}, {"from_sec": 40, "to_sec": 41, "text": "片尾"}]
+    assert chat._source_sentences(data, sentences) == [
+        {"from_sec": 1, "to_sec": 3, "text": "来碗面", "segment": 1, "segment_from_sec": 1},
+        {"from_sec": 16, "to_sec": 17.3, "text": "好嘞", "segment": 2, "segment_from_sec": 1},
+    ]
+
+
+async def test_chat_listens_to_the_original_when_asked(client, scenario, monkeypatch):
+    from light import motion_workshop_assist as assist
+
+    draft, _session, _video = await _sample_draft(client, scenario, monkeypatch)
+    transcribe = AsyncMock(return_value={"job_id": "stt", "status": "completed", "text": "来碗面",
+                                         "sentences": [{"from_sec": 1, "to_sec": 2, "text": "来碗面"}]})
+    monkeypatch.setattr(media, "transcribe", transcribe)
+    seen = []
+
+    async def ask(ctx, instruction, material, model, messages=None):
+        seen.append(material)
+        if not material["heard"]:
+            return model.model_validate({"reply": "我听一下原片。", "listen": ["source", "whitebox"]})
+        return model.model_validate({"reply": "原片说的是「来碗面」。"})
+
+    monkeypatch.setattr(assist, "_ask", ask)
+    talk = [{"role": "user", "content": "原片说了什么"}]
+    answer = await client.post(f"{BASE}/{draft['id']}/chat", json={"messages": talk, "step": "samples"})
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["reply"] == "原片说的是「来碗面」。" and answer.json()["heard"] == ["source"]
+    assert "whitebox" not in seen[0]["can_listen"] and "source" in seen[0]["can_listen"]
+    assert seen[-1]["heard"]["source"]["text"] == "来碗面"
+    assert transcribe.await_count == 1  # the silent whitebox is never sent to transcription
+    again = await client.post(f"{BASE}/{draft['id']}/chat", json={"messages": talk, "step": "samples", "heard": ["source"]})
+    assert again.status_code == 200 and len(seen) == 3 and seen[-1]["heard"]["source"]["text"] == "来碗面"
+
+
 async def test_chat_reads_attached_pictures_and_documents(client, scenario, monkeypatch):
     import io
 

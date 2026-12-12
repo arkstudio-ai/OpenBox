@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from core.log import create_logger
 from db.base import get_db_session
 from light import motion_workshop as workshop, motion_workshop_assist as assist, motion_workshop_media as media, taxonomy
-from light.media_motion_spec import MAX_REFERENCE_IMAGES, MAX_SEGMENTS
+from light.media_motion_spec import LEGACY_IMAGE_KEYS, MAX_REFERENCE_IMAGES, MAX_SEGMENTS
 from light.mode import LightError
 
 log = create_logger("light.motion_workshop_chat")
@@ -115,7 +115,15 @@ CHAT = (
     "utterance in order, the exact words in the language spoken, plain text without tags or quotes; it fills "
     "the form's spoken-lines box, and [] ticks no-speech, so give the lines whenever someone should talk. Do "
     "not repeat the words in prompt: the system writes them into the video prompt from lines. Only the "
-    "protagonist can speak in a sample. The form changes only through the rules or sample you give in an "
+    "protagonist can speak in a sample. "
+    'Both sample shapes also take "pictures": null keeps the form\'s picture choices; otherwise give one '
+    '{"key":"<key>","source":"...","file":null} per picture you set, key from reference_pictures: source '
+    '"upload" uses a picture the author attached in this conversation, with file its exact file name from '
+    'attached_pictures; "generate" has the workshop draw it from the prompt before the video; "model" gives '
+    "no picture and lets the video model cast it from the whitebox and the prompt. When the author attaches a "
+    "photo of their product, a person or a place for this sample, set it as the matching picture. "
+    "Never use upload without a file from attached_pictures. "
+    "The form changes only through the rules or sample you give in an "
     "answer: never say you changed, ticked or filled something unless this answer carries it."
 )
 
@@ -187,6 +195,13 @@ class _SamplePart(assist._Model):
     lines: list[Spoken] = Field(default_factory=list, max_length=32)
 
 
+class _SamplePicture(assist._Model):
+    key: Annotated[str, StringConstraints(min_length=1, max_length=64)]
+    source: Literal["upload", "generate", "model"]
+    # The file name of a picture the author attached, for an upload.
+    file: Heard | None = None
+
+
 class _Sample(assist._Model):
     """One sample: a single prompt, or one part per segment with what they share."""
     idea: assist.Short
@@ -195,6 +210,8 @@ class _Sample(assist._Model):
     continuity: str = Field(default="", max_length=2000)
     lines: list[Spoken] = Field(default_factory=list, max_length=32)
     segments: list[_SamplePart] | None = Field(default=None, max_length=MAX_SEGMENTS)
+    # null keeps the pictures as the form has them.
+    pictures: list[_SamplePicture] | None = Field(default=None, max_length=MAX_REFERENCE_IMAGES)
 
 
 class _Answer(assist._Model):
@@ -297,7 +314,7 @@ def _segment_material(data: dict, rules: dict) -> dict:
 
 
 def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict, attachments: dict,
-              sounds: dict[str, str], heard: dict) -> dict:
+              sounds: dict[str, str], heard: dict, images: dict[str, str]) -> dict:
     tax = taxonomy.taxonomy()
     rules = data.get("rules") or {}
     plans = {plan.get("id"): plan for plan in data.get("sample_plans", [])}
@@ -309,13 +326,15 @@ def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict
         "duration_sec": data.get("duration_sec"), "aspect_ratio": data.get("aspect_ratio"),
         **_segment_material(data, rules),
         **({"attachments": attachments} if attachments else {}),
+        **({"attached_pictures": list(images)} if images else {}),
         "industries": [tax.label(industry) for industry in data.get("industries") or tax.industry_ids()],
         "whitebox_prompt": data.get("whitebox_prompt"), "whitebox_approved": bool((data.get("whitebox") or {}).get("approved")),
         "saved_rules": rules and {
             "motion_description": rules.get("action"), "speaking_windows": rules.get("speech", []),
             "core": rules.get("core"), "points": {item["key"]: item["fact"] for item in rules.get("skeleton", [])},
             "directions": rules.get("directions", []), "industry_examples": rules.get("industry_hints", {}),
-            "reference_pictures": {key: (rules.get("need_names") or {}).get(key, key) for key in rules.get("needs", {})},
+            "reference_pictures": {key: {"name": (rules.get("need_names") or {}).get(key, key), "need": need}
+                                   for key, need in rules.get("needs", {}).items()},
         },
         "saved_samples": [{
             "id": sample_id, **{key: plan.get(key) for key in ("idea", "prompt", "mapping", "spoken_lines", "no_speech")},
@@ -409,13 +428,32 @@ def _filled_sample(rules: dict, fill: _Sample, count: int) -> dict:
                                             fill.lines)}
     if not fill.segments or len(fill.segments) != count:
         raise ValueError("one part per segment is needed")
+    if not fill.continuity.strip():  # the form cannot save a segmented sample without what the parts share
+        raise ValueError("continuity missing")
     return {"idea": fill.idea, "continuity": fill.continuity.strip(), "prompt": "", "mapping": {},
             "spoken_lines": [], "no_speech": False,
             "segments": [_part(part.mapping, part.prompt, _segment_keys(rules, number), part.lines)
                          for number, part in enumerate(fill.segments, start=1)]}
 
 
-def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
+def _sample_pictures(rules: dict, pictures: list[_SamplePicture], images: dict[str, str]) -> dict:
+    """Plan fields for the pictures the model set; one it cannot place keeps what the form has."""
+    out: dict = {}
+    extra: dict = {}
+    for picture in pictures:
+        if picture.key not in (rules.get("needs") or {}):
+            continue
+        asset = images.get(picture.file or "") if picture.source == "upload" else None
+        if picture.source == "upload" and not asset:
+            continue
+        if picture.key in LEGACY_IMAGE_KEYS:
+            out |= {f"{picture.key}_mode": picture.source, f"{picture.key}_id": asset}
+        else:
+            extra[picture.key] = {"mode": picture.source, "asset_id": asset}
+    return out | ({"extra_images": extra} if extra else {})
+
+
+def _suggestion(data: dict, body: Chat, answer: _Answer, images: dict[str, str] | None = None) -> dict:
     """The answer's form content, in the shape the form takes; a part that does not fit is left out."""
     out: dict = {}
     saved = data.get("rules")
@@ -427,6 +465,8 @@ def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
             out["rules"] = workshop._parse(workshop.Rules, filled).model_dump(mode="json")
         if answer.sample and body.step == "samples" and saved:
             out["sample"] = _filled_sample(saved, answer.sample, len(workshop.segment_seconds(data)))
+            if answer.sample.pictures:
+                out["sample"] |= _sample_pictures(saved, answer.sample.pictures, images or {})
     except Exception as error:  # the reply still stands without the part that did not fit
         log.warning("Workshop chat suggestion dropped error=%s", type(error).__name__)
         out["dropped"] = True
@@ -465,7 +505,7 @@ async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) ->
     from db.models.file_asset import FileAsset
 
     if not wanted:
-        return {}, {}
+        return {}, {}, {}
     found = {asset.id: asset for asset in await db.scalars(
         owned_ready_query(row.owner_id, row.workspace_id).where(FileAsset.id.in_(wanted)))}
     if any(asset_id not in found for asset_id in wanted):
@@ -473,11 +513,13 @@ async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) ->
     reports: dict = {}
     pictures: dict[str, str] = {}
     videos: dict[str, str] = {}
+    labels: dict[str, str] = {}
     for asset_id in wanted:
         asset = found[asset_id]
         name = asset.name or asset_id
-        if name in reports:  # two files with one name keep both reports
+        if name in labels.values():  # two files with one name stay apart
             name = f"{name} ({asset_id[-6:]})"
+        labels[asset_id] = name
         try:
             if asset.size > 30 * 1024 * 1024 and not asset.mime.startswith("video/"):
                 reports[name] = {"unavailable": "文件太大，超过 30MB。"}
@@ -494,13 +536,13 @@ async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) ->
             log.warning("Workshop chat could not read attachment error=%s", type(error).__name__)
             reports[name] = {"unavailable": "这个文件没能读取。"}
     for message in messages:
-        names = [found[asset_id].name or asset_id for asset_id in message.get("attachments", [])]
+        names = [labels[asset_id] for asset_id in message.get("attachments", [])]
         images = [pictures[asset_id] for asset_id in message.get("attachments", []) if asset_id in pictures]
         if names:
             message["content"] = f"{message['content']}\n[附件：{'、'.join(names)}]"
         if images:
             message["_images"] = images
-    return reports, videos
+    return reports, videos, {labels[asset_id]: asset_id for asset_id in pictures}
 
 
 async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> dict:
@@ -522,7 +564,7 @@ async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> di
     try:
         async with asyncio.timeout(LOOK_TIMEOUT_SECONDS):
             async with get_db_session() as db:
-                attached, attached_videos = await _attachments(db, row, ctx, messages, wanted)
+                attached, attached_videos, images = await _attachments(db, row, ctx, messages, wanted)
             for message in messages:
                 message.pop("attachments", None)
             # The whitebox is silent by design, so only the original, the sample and attached videos are heard.
@@ -530,7 +572,7 @@ async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> di
             videos, heard = await asyncio.gather(_watch(ctx, clips, body.seen), _listen(ctx, data, sounds, body.heard))
 
             def material():
-                return _material(title, data, body, clips, videos, attached, sounds, heard)
+                return _material(title, data, body, clips, videos, attached, sounds, heard, images)
 
             answer = await assist._ask(ctx, CHAT, material(), _Answer, messages)
             look = [name for name in answer.look if name in clips and name not in videos]
@@ -544,4 +586,4 @@ async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> di
     seen = [name for name, report in videos.items() if "unavailable" not in report]
     listened = [name for name, report in heard.items() if "unavailable" not in report]
     return {"reply": answer.reply, **({"seen": seen} if seen else {}), **({"heard": listened} if listened else {}),
-            **_suggestion(data, body, answer)}
+            **_suggestion(data, body, answer, images)}

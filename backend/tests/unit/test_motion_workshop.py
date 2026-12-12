@@ -1184,6 +1184,8 @@ def test_chat_fills_one_sample_part_per_segment():
     assert single["prompt"] == prompt
     with pytest.raises(ValueError):  # the second segment's own point is missing
         chat._filled_sample(rules, fill.model_copy(update={"segments": [fill.segments[0], fill.segments[0]]}), 2)
+    with pytest.raises(ValueError):  # what the parts share is needed
+        chat._filled_sample(rules, fill.model_copy(update={"continuity": " "}), 2)
     with pytest.raises(ValueError):  # one part per segment
         chat._filled_sample(rules, fill.model_copy(update={"segments": fill.segments[:1]}), 2)
 
@@ -1227,6 +1229,46 @@ async def test_chat_listens_to_the_original_when_asked(client, scenario, monkeyp
     assert again.status_code == 200 and len(seen) == 3 and seen[-1]["heard"]["source"]["text"] == "来碗面"
 
 
+async def test_chat_sets_the_samples_pictures_from_attached_photos(client, scenario, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from light import motion_workshop_assist as assist
+
+    draft, session, _video = await _sample_draft(client, scenario, monkeypatch)
+    photo = await asset(scenario, session, "image/png")
+    png = io.BytesIO()
+    Image.new("RGB", (40, 40), "blue").save(png, "PNG")
+
+    async def get_object(key, **_):
+        return png.getvalue()
+
+    monkeypatch.setattr(scenario.objects, "get_object", get_object, raising=False)
+    seen = []
+
+    async def ask(ctx, instruction, material, model, messages=None):
+        seen.append(material)
+        return model.model_validate({"reply": "用你的照片当商品图。", "sample": {
+            "idea": "夜市灯笼", "mapping": {"carried": "灯笼"}, "prompt": "跟随 <Video 1> 的动作，主角提着灯笼走过夜市。",
+            "lines": [], "pictures": [
+                {"key": "product_image", "source": "upload", "file": "result.png"},
+                {"key": "hero_image", "source": "model"},
+                {"key": "hero_image_2", "source": "generate"},
+            ]}})
+
+    monkeypatch.setattr(assist, "_ask", ask)
+    talk = [{"role": "user", "content": "这是我的灯笼，用它", "attachments": [photo]}]
+    answer = await client.post(f"{BASE}/{draft['id']}/chat", json={"messages": talk, "step": "samples"})
+    assert answer.status_code == 200, answer.text
+    sample = answer.json()["sample"]
+    assert sample["product_image_mode"] == "upload" and sample["product_image_id"] == photo
+    assert sample["hero_image_mode"] == "model" and sample["hero_image_id"] is None
+    assert "extra_images" not in sample and sample["no_speech"] is True
+    assert seen[0]["attached_pictures"] == ["result.png"]
+    assert seen[0]["saved_rules"]["reference_pictures"]["product_image"]["need"] == "required"
+
+
 async def test_chat_reads_attached_pictures_and_documents(client, scenario, monkeypatch):
     import io
 
@@ -1256,12 +1298,14 @@ async def test_chat_reads_attached_pictures_and_documents(client, scenario, monk
     answer = await client.post(url, json={"messages": talk, "step": "samples"})
     assert answer.status_code == 200, answer.text
     material, messages = seen[-1]
-    assert messages[0]["content"].endswith("[附件：result.png、result.png]") and "attachments" not in messages[0]
+    # Two files with one name stay apart, so a picture can be named exactly.
+    assert messages[0]["content"].endswith(f"[附件：result.png、result.png ({script[-6:]})]") and "attachments" not in messages[0]
     image = messages[0]["_images"][0]
     assert image.startswith("data:image/jpeg;base64,")
     import base64
     assert Image.open(io.BytesIO(base64.b64decode(image.split(",", 1)[1]))).size == (1600, 533)
-    assert material["attachments"] == {"result.png": {"text": "第一句：来碗面。"}}
+    assert material["attachments"] == {f"result.png ({script[-6:]})": {"text": "第一句：来碗面。"}}
+    assert material["attached_pictures"] == ["result.png"]
 
     other = await client.post(url, json={"messages": [{**talk[0], "attachments": ["asset_missing"]}], "step": "samples"})
     assert other.status_code == 422

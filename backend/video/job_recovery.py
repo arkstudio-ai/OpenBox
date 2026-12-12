@@ -167,6 +167,12 @@ async def sweep() -> int:
     except Exception as exc:
         log.warning(f"Motion batch soundtrack recovery sweep failed: {type(exc).__name__}")
     try:
+        from light.motion_workshop import sweep_soundtrack_samples
+
+        await sweep_soundtrack_samples()
+    except Exception as exc:
+        log.warning(f"Motion workshop soundtrack recovery sweep failed: {type(exc).__name__}")
+    try:
         parents = await motion_batch.recover_stale_admissions()
     except Exception as exc:
         log.warning(f"Motion batch admission recovery sweep failed: {type(exc).__name__}")
@@ -372,6 +378,10 @@ MOTION_BATCH_FINAL_PROMPT = (
     '系统提示：动作模板整条成片已完成。调用 video_generate(action="status", job_id="{job_id}") '
     '挂载完整成片并简短交付。'
 )
+MOTION_BATCH_DELIVERY_FAILED_PROMPT = (
+    '系统提示：动作模板整条成片未能交付。调用 video_generate(action="status", job_id="{job_id}") '
+    '读取并告知原因。已生成的片段仍保留，请不要提交新的付费任务。'
+)
 MOTION_BATCH_RESUME_PROMPT = (
     '系统提示：已确认的动作模板片段有了结果。调用 video_generate(action="await_ready", job_id="{job_id}")，'
     '服务端会交付完成的整条视频，或返回具体失败的片段。请按结果简短告知用户。'
@@ -432,7 +442,11 @@ async def resume_conversation(job, prompt: str = RESUME_PROMPT, *, wake_inbox: b
                 return False
             prompt = MOTION_BATCH_RESUME_PROMPT
         elif (getattr(job, "request_data", None) or {}).get("motion_batch"):
-            prompt = MOTION_BATCH_RESUME_PROMPT if job.status == "failed" else MOTION_BATCH_FINAL_PROMPT
+            if job.status == "failed":
+                delivery_failed = (job.result_data or {}).get("assembly_delivery_failure")
+                prompt = MOTION_BATCH_DELIVERY_FAILED_PROMPT if delivery_failed else MOTION_BATCH_RESUME_PROMPT
+            else:
+                prompt = MOTION_BATCH_FINAL_PROMPT
         if video_ready.managed(job) and await _session_busy(session_id):
             # An active agent consumes this receipt in await_ready. The durable
             # pending flag is swept again if that turn exits before delivery.

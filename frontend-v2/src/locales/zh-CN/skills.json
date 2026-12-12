@@ -272,6 +272,9 @@
       "refSample": "这条样片的成片",
       "refEmpty": "上传原片后，这里会一直显示对照画面。",
       "refFacts": "{{seconds}} 秒 · {{ratio}}",
+      "refNotYet": "还没有",
+      "refWhiteboxN": "白模 · 第 {{number}} 段",
+      "refSampleN": "样片 {{number}} · {{idea}}",
       "stageSourceHint": "上传一条原片，截出要借用动作的那一段，再生成去掉人物和场景的白模。",
       "stageWhiteboxHint": "对照左边的白模，确认动作和运镜跟原片一致。",
       "stageRulesHint": "写清楚这条模板哪些必须照做、哪些商家可以换。",
@@ -329,6 +332,17 @@
         "retry": "重试未完成的片段",
         "rerunOne": "只重做第 {{number}} 段",
         "rerunOneHint": "其他段沿用现在的成片，只重新生成这一段，再拼成整条样片。"
+      },
+      "submitted": {
+        "title": "实际提交给视频模型的内容",
+        "segment": "第 {{number}} 段",
+        "roles": {
+          "reference_video": "参考视频（白模）",
+          "reference_image": "参考图",
+          "first_frame": "首帧",
+          "last_frame": "尾帧",
+          "reference_audio": "参考音频"
+        }
       },
       "sourceDetected": "已识别原片：{{seconds}} 秒，画幅 {{ratio}}。请选择适合原片长度的模板时长。",
       "assetUploadedNamed": "已上传：{{name}}",

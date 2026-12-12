@@ -272,6 +272,9 @@
       "refSample": "Thành phẩm của mẫu này",
       "refEmpty": "Sau khi tải video gốc lên, video đối chiếu sẽ luôn hiển thị ở đây.",
       "refFacts": "{{seconds}} giây · {{ratio}}",
+      "refNotYet": "Chưa có",
+      "refWhiteboxN": "Bản trắng · đoạn {{number}}",
+      "refSampleN": "Mẫu {{number}} · {{idea}}",
       "stageSourceHint": "Tải video gốc lên, cắt đoạn có động tác muốn mượn, rồi tạo bản mô hình trắng không có người và bối cảnh.",
       "stageWhiteboxHint": "So sánh bản mô hình trắng bên trái với video gốc: động tác và chuyển động máy phải khớp.",
       "stageRulesHint": "Ghi rõ phần nào bắt buộc giữ, phần nào cửa hàng được thay đổi.",
@@ -329,6 +332,17 @@
         "retry": "Thử lại các đoạn chưa hoàn thành",
         "rerunOne": "Chỉ làm lại đoạn {{number}}",
         "rerunOneHint": "Giữ nguyên các đoạn khác, chỉ tạo lại đoạn này rồi ghép lại mẫu."
+      },
+      "submitted": {
+        "title": "Nội dung thực sự gửi cho mô hình video",
+        "segment": "Đoạn {{number}}",
+        "roles": {
+          "reference_video": "Video tham chiếu (bản trắng)",
+          "reference_image": "Ảnh tham chiếu",
+          "first_frame": "Khung đầu",
+          "last_frame": "Khung cuối",
+          "reference_audio": "Âm thanh tham chiếu"
+        }
       },
       "sourceDetected": "Đã nhận diện video gốc dài {{seconds}} giây với tỷ lệ {{ratio}}. Chọn thời lượng mẫu phù hợp.",
       "assetUploadedNamed": "Đã tải lên: {{name}}",

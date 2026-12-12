@@ -605,3 +605,46 @@ async def test_one_segment_of_a_finished_sample_can_be_made_again(client, scenar
     refused = await act(client, draft, "start_sample", sample_id="one", segment=2, expected=409)
     assert "第 1 段" in str(refused)
     assert accepted == [1, 2, 2]
+
+
+async def test_a_sample_shows_what_each_segment_sent_to_the_video_model(client, scenario, monkeypatch):
+    from db.models.video_job import VideoJob
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    box_a, box_b, first, second, joined = [await asset(scenario, session, "video/mp4") for _ in range(5)]
+    photo = await asset(scenario, session, "image/png")
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {
+            **row.data, "duration_sec": 30,
+            "whiteboxes": {str(number): {"approved": True, "asset_id": box, "status": "completed"}
+                           for number, box in enumerate([box_a, box_b], start=1)},
+        }
+        stamp = datetime.now(timezone.utc)
+        for number, box in ((1, box_a), (2, box_b)):
+            db.add(VideoJob(id=f"video_part_{number}", user_id=session.user_id, session_id=session.id, kind="segment",
+                            idempotency_key=uuid4().hex, status="completed", model="Metaso-MiniMax-H3",
+                            prompt=f"<Picture 1> 商品\n第 {number} 段提示词", created_at=stamp, updated_at=stamp,
+                            request_data={"roles": ["reference_video", "reference_image"], "input_asset_ids": [box, photo],
+                                          "duration": 15, "resolution": "768p"}))
+    draft = await patch(client, await client_get(client, draft), rules={
+        **RULES, "segments": [{"action": "进店"}, {"action": "放下物品"}], "needs": {},
+    }, sample_plans=[{
+        "id": "one", "idea": "包裹进门", "continuity": "The same courier wearing red.",
+        "segments": [{"prompt": text, "mapping": {"carried": "box"}, "no_speech": True}
+                     for text in ("Enter the shop.", "Put down the box.")],
+    }])
+
+    async def start_sample(*_args, segment, **_kwargs):
+        return {"status": "completed", "job_id": f"video_part_{segment}", "asset_id": [first, second][segment - 1]}
+
+    monkeypatch.setattr(media, "start_sample", start_sample)
+    monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(assemble=AsyncMock(return_value=SimpleNamespace(id=joined))),
+                        raising=False)
+    draft = await act(client, draft, "start_sample", sample_id="one")
+    sent = draft["samples"][0]["submitted"]
+    assert [take["segment"] for take in sent] == [1, 2]
+    assert sent[1]["prompt"] == "<Picture 1> 商品\n第 2 段提示词" and sent[1]["duration"] == 15
+    assert [(item["role"], item["asset_id"]) for item in sent[1]["inputs"]] == [
+        ("reference_video", box_b), ("reference_image", photo)]
+    assert all(item["media_url"] for item in sent[1]["inputs"])

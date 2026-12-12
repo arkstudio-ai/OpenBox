@@ -271,6 +271,23 @@ describe("Workshop review and existing results", () => {
           status: "completed",
           approved: false,
           segments_kept: true,
+          submitted: [
+            {
+              segment: 2,
+              job_id: "video_2",
+              model: "Metaso-MiniMax-H3",
+              prompt: "<Picture 1> the courier\nLeave the yard",
+              duration: 15,
+              inputs: [
+                {
+                  role: "reference_video",
+                  asset_id: "box-2",
+                  mime: "video/mp4",
+                  media_url: "https://media.invalid/box-2.mp4",
+                },
+              ],
+            },
+          ],
           parts: [
             { segment: 1, status: "completed" },
             { segment: 2, status: "completed" },
@@ -294,6 +311,9 @@ describe("Workshop review and existing results", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remake segment 2 only" }))
     expect(run).toHaveBeenCalledWith({ action: "start_sample", sample_id: segmented.id, segment: 2 })
     expect(screen.getByRole("button", { name: "Remake segment 1 only" })).toBeEnabled()
+    const sent = within(screen.getByRole("region", { name: "Segment 2" }))
+    expect(sent.getByText(/Leave the yard/)).toBeInTheDocument()
+    expect(sent.getByText("Reference video (whitebox)")).toBeInTheDocument()
   })
 
   it("adds two details with distinct hidden keys and shows the same details after reloading", () => {

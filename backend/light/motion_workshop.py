@@ -315,6 +315,42 @@ async def _assets(db, row, requested: dict[str, str], *, lock=False) -> dict:
     return found
 
 
+async def _submitted(db, row, data) -> dict[str, list[dict]]:
+    """What each sample actually sent to the video model: the prompt and the reference files, by segment."""
+    from db.models.video_job import VideoJob
+
+    jobs: dict[str, tuple[str, int]] = {}
+    kept = data.get("sample_segment_results", {})
+    for sample_id, record in (data.get("samples") or {}).items():
+        parts = next((parts for parts in (record.get("parts"), (kept.get(sample_id) or {}).get("parts"))
+                      if parts and any(part.get("job_id") for part in parts)), [])
+        if parts:
+            jobs |= {part["job_id"]: (sample_id, part["segment"]) for part in parts if part.get("job_id")}
+        elif record.get("job_id"):
+            jobs[record["job_id"]] = (sample_id, 1)
+    if not jobs:
+        return {}
+    rows = await db.scalars(select(VideoJob).where(VideoJob.id.in_(jobs), VideoJob.user_id == row.owner_id,
+                                                   VideoJob.session_id == row.session_id))
+    found = {job.id: job for job in rows}
+    names = {asset.id: asset for asset in await db.scalars(owned_ready_query(row.owner_id, row.workspace_id).where(
+        FileAsset.id.in_({asset for job in found.values() for asset in (job.request_data or {}).get("input_asset_ids", [])})))}
+    out: dict[str, list[dict]] = {}
+    for job_id, (sample_id, segment) in jobs.items():
+        if not (job := found.get(job_id)):
+            continue
+        request = job.request_data or {}
+        inputs = [{"role": role, "asset_id": asset, "mime": names[asset].mime, "name": names[asset].name}
+                  for role, asset in zip(request.get("roles", []), request.get("input_asset_ids", []), strict=False)
+                  if asset in names]
+        out.setdefault(sample_id, []).append({
+            "segment": segment, "job_id": job.id, "model": job.model, "prompt": job.prompt or "",
+            "duration": request.get("duration"), "resolution": request.get("resolution"), "inputs": inputs})
+    for takes in out.values():
+        takes.sort(key=lambda take: take["segment"])
+    return out
+
+
 async def _show(db, row) -> dict:
     data = row.data
     boxes = whiteboxes(data)
@@ -333,6 +369,8 @@ async def _show(db, row) -> dict:
             .order_by(MediaTemplateReview.created_at.desc()).limit(1)
         )
     ids = {record["asset_id"] for record in [*boxes, *samples.values()] if record and record.get("asset_id")}
+    submitted = await _submitted(db, row, data)
+    ids |= {item["asset_id"] for takes in submitted.values() for take in takes for item in take["inputs"]}
     if source_id:
         ids.add(source_id)
     if voice_id:
@@ -359,7 +397,10 @@ async def _show(db, row) -> dict:
                       "approved": bool(record.get("approved") and record.get("dialogue_override"))}
         # A segmented sample whose parts were kept can have a single segment made again.
         kept = sample_id in data.get("sample_segment_results", {}) and record.get("asset_id")
-        return {"sample_id": sample_id, **preview(record), **({"segments_kept": True} if kept else {})}
+        sent = [{**take, "inputs": [{**item, "media_url": signed.get(item["asset_id"])} for item in take["inputs"]]}
+                for take in submitted.get(sample_id, [])]
+        return {"sample_id": sample_id, **preview(record), **({"segments_kept": True} if kept else {}),
+                **({"submitted": sent} if sent else {})}
 
     active = data.get("active")
     sample_images = {}
@@ -962,7 +1003,7 @@ def _part_key(operation, number):
 
 
 def _part_view(part):
-    return {key: part[key] for key in ("segment", "status", "error", "failure_code") if key in part}
+    return {key: part[key] for key in ("segment", "status", "error", "failure_code", "job_id") if key in part}
 
 
 def _video_sample_args(data, plan, operation, number=1, *, spec=None):

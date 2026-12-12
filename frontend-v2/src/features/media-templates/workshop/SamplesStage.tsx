@@ -349,6 +349,50 @@ function SegmentRemakes({
   ))
 }
 
+/** The prompt and reference files each segment of this sample really sent to the video model. */
+function SubmittedTakes({ sample }: { sample?: Sample }) {
+  const t = useWorkshopText()
+  if (!sample?.submitted?.length) return null
+  return (
+    <details className="border-hair rounded-lg border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">{t("submitted.title")}</summary>
+      <div className="mt-3 grid gap-4">
+        {sample.submitted.map((take) => (
+          <section
+            key={take.job_id}
+            className="grid gap-2"
+            aria-label={t("submitted.segment", { number: take.segment })}
+          >
+            <p className="text-n700 text-xs font-semibold">
+              {t("submitted.segment", { number: take.segment })}
+              {" · "}
+              {[take.model, take.duration && `${take.duration}s`, take.resolution]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+            <pre className="bg-hairsoft max-h-72 overflow-auto rounded-lg p-2 text-xs break-words whitespace-pre-wrap">
+              {take.prompt}
+            </pre>
+            <div className="grid grid-cols-3 gap-2">
+              {take.inputs.map((item, index) => (
+                <figure key={`${item.asset_id}-${index}`} className="grid gap-1">
+                  <Preview
+                    thumbnail={false}
+                    media={{ mime: item.mime, media_url: item.media_url, name: item.name ?? item.role }}
+                  />
+                  <figcaption className="text-n600 truncate text-xs" title={item.name ?? undefined}>
+                    {t(`submitted.roles.${item.role}`, { defaultValue: item.role })}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    </details>
+  )
+}
+
 function SampleReview({
   sample,
   enabled,
@@ -534,6 +578,7 @@ function SampleReview({
         )}
       </div>
       {blocked && enabled && <p className="text-n600 text-xs">{t(blocked)}</p>}
+      <SubmittedTakes sample={sample} />
     </div>
   )
 }

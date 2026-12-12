@@ -8,7 +8,7 @@ import { ApiError, http } from "@/shared/api/http"
 import { cn } from "@/shared/lib/cn"
 import { paths } from "@/shared/router/paths"
 import { Dialog } from "@/shared/ui/Dialog"
-import { button, field, Preview, primary, useMediaText } from "../shared"
+import { button, field, primary, useMediaText } from "../shared"
 import { useMediaScope } from "../api"
 import { TemplateDeleteButton } from "../TemplateDeleteButton"
 import {
@@ -326,33 +326,60 @@ function StepFooter({
 }
 
 /** The clip the author checks this step against; it stays in view while the form scrolls. */
-function ReferencePane({ draft, step, sampleId }: { draft: Draft; step: Step; sampleId?: string }) {
+function ReferenceClip({ name, url, active }: { name: string; url?: string | null; active?: boolean }) {
   const t = useWorkshopText()
-  const whitebox = draft.whitebox?.media_url
-  const shownId = sampleId ?? draft.sample_plans[0]?.id
-  const sample =
-    step === "samples" ? draft.samples.find((row) => row.sample_id === shownId && row.media_url) : undefined
-  const shown =
-    step === "source" || !whitebox
-      ? { name: t("refSource"), url: draft.source_media_url }
-      : sample
-        ? { name: t("refSample"), url: sample.media_url }
-        : { name: t("refWhitebox"), url: whitebox }
   return (
-    <aside className="grid content-start gap-2 lg:sticky lg:top-0" aria-label={t("refLabel")}>
-      <p className="text-n700 text-xs font-semibold">{shown.name}</p>
-      {shown.url ? (
-        <Preview key={shown.url} media={{ mime: "video/mp4", media_url: shown.url, name: shown.name }} />
+    <figure className={cn("grid gap-1 rounded-lg p-1", active && "ring-a700 ring-2")}>
+      <figcaption className="text-n700 text-xs font-semibold">{name}</figcaption>
+      {url ? (
+        <video
+          key={url}
+          controls
+          preload="metadata"
+          src={url}
+          aria-label={name}
+          className="bg-n900 max-h-56 w-full rounded-lg"
+        />
       ) : (
-        <p className="bg-hairsoft text-n600 grid min-h-40 place-items-center rounded-lg p-4 text-center text-xs">
-          {t("refEmpty")}
+        <p className="bg-hairsoft text-n600 grid min-h-16 place-items-center rounded-lg p-2 text-center text-xs">
+          {t("refNotYet")}
         </p>
       )}
+    </figure>
+  )
+}
+
+/** Every reference in fixed places, whatever the step: the source, each segment's whitebox and each sample. */
+function ReferencePane({ draft, sampleId }: { draft: Draft; sampleId?: string }) {
+  const t = useWorkshopText()
+  const boxes = draft.whiteboxes?.length ? draft.whiteboxes : [draft.whitebox ?? null]
+  const shownId = sampleId ?? draft.sample_plans[0]?.id
+  return (
+    <aside
+      className="grid content-start gap-3 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-13rem)] lg:overflow-y-auto"
+      aria-label={t("refLabel")}
+    >
+      <ReferenceClip name={t("refSource")} url={draft.source_media_url} />
       {draft.duration_sec != null && draft.aspect_ratio && (
-        <p className="text-n600 text-xs">
+        <p className="text-n600 -mt-2 px-1 text-xs">
           {t("refFacts", { seconds: draft.duration_sec, ratio: draft.aspect_ratio })}
         </p>
       )}
+      {boxes.map((box, index) => (
+        <ReferenceClip
+          key={`box-${index}`}
+          name={boxes.length > 1 ? t("refWhiteboxN", { number: index + 1 }) : t("refWhitebox")}
+          url={box?.media_url}
+        />
+      ))}
+      {draft.sample_plans.map((plan, index) => (
+        <ReferenceClip
+          key={plan.id}
+          name={t("refSampleN", { number: index + 1, idea: plan.idea })}
+          url={draft.samples.find((row) => row.sample_id === plan.id)?.media_url}
+          active={plan.id === shownId && draft.sample_plans.length > 1}
+        />
+      ))}
     </aside>
   )
 }
@@ -545,7 +572,7 @@ function DraftStages({
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <div ref={body} className="scr min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
           <div className="grid items-start gap-5 lg:grid-cols-[16rem_minmax(0,1fr)]">
-            <ReferencePane draft={draft} step={currentStep} sampleId={sampleId} />
+            <ReferencePane draft={draft} sampleId={sampleId} />
             <div className="grid min-w-0 content-start gap-4">
               <RunningJob draft={draft} edits={edits} />
               {draft.rejection_reason && (

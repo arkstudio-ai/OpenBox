@@ -102,10 +102,21 @@ export interface Whitebox extends Job {
 }
 
 export type SegmentProgress = { segment: number; status: string; error?: string; failure_code?: string }
+/** What one segment actually sent to the video model. */
+export type SubmittedTake = {
+  segment: number
+  job_id: string
+  model?: string | null
+  prompt: string
+  duration?: number | null
+  resolution?: string | null
+  inputs: { role: string; asset_id: string; mime: string; name?: string | null; media_url?: string | null }[]
+}
 export interface Sample extends Job {
   parts?: SegmentProgress[]
   /** The finished parts are kept, so one segment can be made again on its own. */
   segments_kept?: boolean
+  submitted?: SubmittedTake[]
   sample_id: string
   image_sources?: Record<string, SampleImageSource>
   image_error?: SampleImageError

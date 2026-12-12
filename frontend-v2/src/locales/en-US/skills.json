@@ -272,6 +272,9 @@
       "refSample": "This sample's result",
       "refEmpty": "Once you upload a source clip, the reference stays here.",
       "refFacts": "{{seconds}} s · {{ratio}}",
+      "refNotYet": "Not yet",
+      "refWhiteboxN": "Whitebox · segment {{number}}",
+      "refSampleN": "Sample {{number}} · {{idea}}",
       "stageSourceHint": "Upload a source clip, trim the part whose motion you want, then generate a whitebox without people or scenery.",
       "stageWhiteboxHint": "Compare the whitebox on the left with the source: motion and camera should match.",
       "stageRulesHint": "Spell out what every video must keep and what a merchant may change.",
@@ -329,6 +332,17 @@
         "retry": "Retry unfinished segments",
         "rerunOne": "Remake segment {{number}} only",
         "rerunOneHint": "Keep the other segments as they are, make this one again and join the sample anew."
+      },
+      "submitted": {
+        "title": "What was actually sent to the video model",
+        "segment": "Segment {{number}}",
+        "roles": {
+          "reference_video": "Reference video (whitebox)",
+          "reference_image": "Reference image",
+          "first_frame": "First frame",
+          "last_frame": "Last frame",
+          "reference_audio": "Reference audio"
+        }
       },
       "sourceDetected": "Source detected: {{seconds}} seconds, {{ratio}}. Choose a template length that fits the source.",
       "assetUploadedNamed": "Uploaded: {{name}}",

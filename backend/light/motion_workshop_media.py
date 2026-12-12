@@ -363,8 +363,10 @@ async def _job_view(ctx: ToolContext, job: VideoJob) -> dict:
 
 
 async def _submit(ctx: ToolContext, args) -> dict:
+    from light import motion_admissions
     from tool.video_production import execute_generate
 
+    motion_admissions.require_open()
     result = await execute_generate(args, _private_context(ctx))
     if job_id := result.metadata.get("job_id"):
         return await _job_view(ctx, await _job(ctx, job_id))

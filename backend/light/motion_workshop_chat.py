@@ -94,7 +94,7 @@ CHAT = (
     '{"motion":"","speaking":[...]} per segment in order with seconds counted from that segment\'s start, and '
     "leave motion and speaking null. Set a part to null only to keep exactly what on_screen has. Each name and "
     "example is a few words. "
-    'sample: {"idea":"...","mapping":{"<key>":"..."},"prompt":"..."}. mapping has every key under points. '
+    'sample: {"idea":"...","mapping":{"<key>":"..."},"prompt":"...","lines":[]}. mapping has every key under points. '
     "prompt is short: one sentence that the video follows <Video 1> exactly for motion, blocking, framing, camera "
     "and cuts at the template's duration and aspect ratio, then who each figure is (a few words of look and "
     "wardrobe), what each object is, and the place in a phrase. When the look changes from shot to shot (an "
@@ -103,7 +103,7 @@ CHAT = (
     "one short line each (Shot 1: what each figure wears; Shot 2: ...), with clearly different outfits so the "
     "cut reads as a change; ask the author how many cuts the whitebox has if you do not know. "
     "When duration_sec is over 15 the template has several segments, each with its own whitebox clip, and the "
-    'sample is {"idea":"...","continuity":"...","segments":[{"mapping":{"<key>":"..."},"prompt":"..."}]} with '
+    'sample is {"idea":"...","continuity":"...","segments":[{"mapping":{"<key>":"..."},"prompt":"...","lines":[]}]} with '
     "one entry per segment in order (segment_seconds gives their lengths): continuity says in a sentence who "
     "each figure is, what they wear and the place, shared by every segment; each segment's prompt follows that "
     "segment's own <Video 1> exactly, says only what is particular to it (its objects, its lines) at that "
@@ -111,8 +111,12 @@ CHAT = (
     "The author may attach files to a message: pictures you see directly with the message, and for videos and "
     "documents the attachments field holds a report or the text, by file name. Use them as the author's "
     "material (a product photo, a reference look, a script) and say what you took from them. "
-    "A spoken line is written once as "
-    "<d>[Chinese] 台词</d> with the real language name; with nothing spoken, say nobody speaks and write no <d> tag."
+    "lines (for the sample, or for each segment) is what the protagonist says out loud, one entry per "
+    "utterance in order, the exact words in the language spoken, plain text without tags or quotes; it fills "
+    "the form's spoken-lines box, and [] ticks no-speech, so give the lines whenever someone should talk. Do "
+    "not repeat the words in prompt: the system writes them into the video prompt from lines. Only the "
+    "protagonist can speak in a sample. The form changes only through the rules or sample you give in an "
+    "answer: never say you changed, ticked or filled something unless this answer carries it."
 )
 
 
@@ -173,9 +177,14 @@ class _Rules(assist._Model):
     segments: list[_Part] | None = Field(default=None, max_length=MAX_SEGMENTS)
 
 
+Spoken = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class _SamplePart(assist._Model):
     mapping: dict[str, assist.Line] = Field(default_factory=dict)
     prompt: str = Field(min_length=20, max_length=7000)
+    # What the protagonist says, one entry per utterance; empty means nobody speaks.
+    lines: list[Spoken] = Field(default_factory=list, max_length=32)
 
 
 class _Sample(assist._Model):
@@ -184,6 +193,7 @@ class _Sample(assist._Model):
     mapping: dict[str, assist.Line] = Field(default_factory=dict)
     prompt: str | None = Field(default=None, max_length=7000)
     continuity: str = Field(default="", max_length=2000)
+    lines: list[Spoken] = Field(default_factory=list, max_length=32)
     segments: list[_SamplePart] | None = Field(default=None, max_length=MAX_SEGMENTS)
 
 
@@ -381,10 +391,11 @@ def _segment_keys(rules: dict, number: int) -> list[str]:
     return [item["key"] for item in rules["skeleton"] if item.get("segment") in (None, number)]
 
 
-def _part(mapping: dict, prompt: str, keys: list[str]) -> dict:
+def _part(mapping: dict, prompt: str, keys: list[str], spoken: list[str]) -> dict:
     if missing := [key for key in keys if not mapping.get(key)]:
         raise ValueError(f"mapping lacks {missing}")
-    lines = assist.dialogue(prompt)
+    # Tagged words in the prompt are the lines; otherwise the lines box carries them and the system tags them later.
+    lines = assist.dialogue(prompt) or [line for line in spoken if not any(mark in line for mark in "<>")]
     return {"prompt": prompt, "mapping": {key: mapping[key] for key in keys},
             "spoken_lines": [{"speaker": "hero", "text": line} for line in lines], "no_speech": not lines}
 
@@ -394,12 +405,13 @@ def _filled_sample(rules: dict, fill: _Sample, count: int) -> dict:
     if count == 1:
         if not fill.prompt or len(fill.prompt) < 20:
             raise ValueError("prompt missing")
-        return assist._sample(rules, assist._SampleFill(idea=fill.idea, mapping=fill.mapping, prompt=fill.prompt))
+        return {"idea": fill.idea, **_part(fill.mapping, fill.prompt, [item["key"] for item in rules["skeleton"]],
+                                            fill.lines)}
     if not fill.segments or len(fill.segments) != count:
         raise ValueError("one part per segment is needed")
     return {"idea": fill.idea, "continuity": fill.continuity.strip(), "prompt": "", "mapping": {},
             "spoken_lines": [], "no_speech": False,
-            "segments": [_part(part.mapping, part.prompt, _segment_keys(rules, number))
+            "segments": [_part(part.mapping, part.prompt, _segment_keys(rules, number), part.lines)
                          for number, part in enumerate(fill.segments, start=1)]}
 
 

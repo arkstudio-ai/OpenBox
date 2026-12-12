@@ -3226,6 +3226,11 @@ async def _existing_submission_result(job, asset, ctx) -> ToolResult:
 
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
     if args.action == "submit_motion":
+        from light import motion_admissions
+
+        if motion_admissions.paused():
+            return ToolResult.failure("动作模板暂时暂停", motion_admissions.MESSAGE, motion_admissions.CODE,
+                                      submission_outcome="not_sent")
         if args.model_dump(exclude={"action"}, exclude_defaults=True):
             return ToolResult.failure("无法提交动作模板", "只需调用 video_generate(action=submit_motion)。",
                                       "motion_use_approved_request", validation_failed=True)

@@ -105,6 +105,7 @@
   "MOTION_WORKSHOP_REQUEST": "{{detail}}",
   "MOTION_WORKSHOP_UNREADABLE_MEDIA": "{{detail}}",
   "MOTION_WORKSHOP_TRIM": "{{detail}}",
+  "MOTION_ADMISSIONS_PAUSED": "New motion template generation and publishing are temporarily paused. You can still check the progress of submitted jobs.",
   "MOTION_WORKSHOP_UNKNOWN_OUTCOME": "{{detail}}",
   "MOTION_WORKSHOP_VIDEO_REFUSED": "{{detail}}",
   "MOTION_WORKSHOP_SAMPLE_SPEC": "{{detail}}",

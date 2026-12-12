@@ -22,13 +22,6 @@ from db.models.user import User
 from light.mode import LightError
 from light import production_usage, video_language
 
-MODEL = "qwen-audio-3.1-tts-flash"
-PRESETS = {
-    "zh": ("anmingyuan_v3.1", "yezhiqing_v3.1", "xiaxiaochen_v3.1", "longshu_v3.1"),
-    "en": ("Brian_v3.1", "Emily_v3.1", "Luna_v3.1", "Eric_v3.1"),
-    "vi": ("longanhuan_v3.1", "longanlingxin_v3.1", "longanfengyue_v3.1", "xunanchuan_v3.1"),
-    "th": ("qwen-audio-3.1-tts-flash-sailom_th",),
-}
 STYLE = ("documentary", "bright", "energetic", "steady")
 SAMPLE = {
     "zh": "欢迎来到塞外朵莱娜，一起来看看今天的招牌菜。",
@@ -46,13 +39,30 @@ def language(value: str | None) -> str:
     return video_language.language_code(value) or value.split("-", 1)[0].lower()
 
 
+def system_presets(locale: str | None) -> dict[str, str]:
+    presets = get_config().production_voice.presets.get(language(locale), {})
+    return {style: presets[style] for style in STYLE if presets.get(style)}
+
+
+def system_model() -> str:
+    return get_config().production_voice.model
+
+
+def _base_url() -> str:
+    return (os.getenv("OPENBOX_TTS_BASE_URL") or get_config().production_voice.base_url).rstrip("/")
+
+
+def synthesis_identity(model: str, voice: str) -> tuple[str, str, str]:
+    return _base_url(), model, voice
+
+
 def _error(code: str, message: str, status: int = 422) -> LightError:
     return LightError(code, message, status)
 
 
 async def _call(path: str, model: str, data: dict, *, receipt: bool = False) -> dict:
     config = get_config().video_transcription
-    base = (os.getenv("OPENBOX_TTS_BASE_URL") or "https://dashscope.aliyuncs.com").rstrip("/")
+    base = _base_url()
     key = os.getenv("OPENBOX_TTS_API_KEY") or os.getenv("DASHSCOPE_API_KEY") or config.api_key
     if not key:
         raise _error("PRODUCTION_VOICE_UNAVAILABLE", "Voice synthesis is unavailable.", 503)
@@ -121,21 +131,21 @@ async def _status(user: str, row: dict) -> dict:
 async def catalogue(user: str, locale: str | None) -> dict:
     lang = language(locale)
     mine = await asyncio.gather(*(_status(user, row) for row in await _records(user)))
-    styles = STYLE[:len(PRESETS.get(lang, ()))]
-    return {"system": [{"id": f"system:{style}", "style": style, "status": "ready"} for style in styles],
+    return {"system": [{"id": f"system:{style}", "style": style, "status": "ready"} for style in system_presets(lang)],
             "mine": [_public(row) for row in mine]}
 
 
 async def create(user: str, name: str, audio: bytes, mime: str, key: str, locale: str | None) -> dict:
     lang = language(locale)
-    record = {"id": f"voice:{key}", "name": name, "language": lang, "model": MODEL,
+    model = system_model()
+    record = {"id": f"voice:{key}", "name": name, "language": lang, "model": model,
               "status": "processing", "sample_sha": hashlib.sha256(audio).hexdigest(), "reservation": uuid4().hex}
     saved = await _update(user, record, reserve=True)
     if saved["reservation"] != record["reservation"]:
         return _public(await _status(user, saved))
     try:
         response = await _call("customization", "voice-enrollment", {
-            "action": "create_voice", "target_model": MODEL, "prefix": f"ob{key[:8]}",
+            "action": "create_voice", "target_model": model, "prefix": f"ob{key[:8]}",
             "audio": f"data:{mime};base64,{base64.b64encode(audio).decode('ascii')}",
             "language_hints": [lang], "enable_volume_normalization": "true",
         })
@@ -150,12 +160,10 @@ async def create(user: str, name: str, audio: bytes, mime: str, key: str, locale
 
 
 async def resolve(user: str, voice: str, locale: str | None) -> tuple[str, str]:
-    lang = language(locale)
     if voice.startswith("system:"):
         style = voice.partition(":")[2]
-        presets = PRESETS.get(lang, ())
-        if style in STYLE[:len(presets)]:
-            return MODEL, presets[STYLE.index(style)]
+        if preset := system_presets(locale).get(style):
+            return system_model(), preset
     else:
         row = next((row for row in await _records(user) if row["id"] == voice), None)
         if row is not None:
@@ -163,6 +171,15 @@ async def resolve(user: str, voice: str, locale: str | None) -> tuple[str, str]:
             if row["status"] == "ready" and row.get("provider_id"):
                 return row["model"], row["provider_id"]
     raise _error("PRODUCTION_VOICE_UNAVAILABLE", "Choose an available voice.")
+
+
+async def resolve_timeline_voice(user: str, selected: str | None, locale: str | None) -> tuple[str, str]:
+    config = get_config().production_voice
+    if selected is None:
+        presets = system_presets(locale)
+        style = config.default_style if config.default_style in presets else next(iter(presets), "")
+        selected = f"system:{style}"
+    return await resolve(user, config.legacy_voice_aliases.get(selected, selected), locale)
 
 
 async def _synthesize(model: str, voice: str, text: str, locale: str | None) -> dict:
@@ -220,7 +237,8 @@ async def render_clip(*, user: str, workspace: str, session: str | None, model: 
                       text: str, locale: str | None) -> str:
     from billing import media
 
-    digest = hashlib.sha256(f"{workspace}\0{model}\0{voice}\0{locale}\0{text}".encode()).hexdigest()
+    source = "\0".join(synthesis_identity(model, voice))
+    digest = hashlib.sha256(f"{workspace}\0{source}\0{locale}\0{text}".encode()).hexdigest()
     key = f"assets/{user}/production-voice/{digest}.wav"
     oss = get_oss()
     async with production_usage.once(f"synthesis:{user}:{digest}"):

@@ -662,6 +662,7 @@ async def _create_pending_job(
     prompt_hash: str | None = None,
     reserve_output: bool = True,
     queue_h3: bool = False,
+    queue_hyperframes: bool = False,
 ) -> tuple[Any, Any, bool]:
     """Reserve job+asset before a paid/remote call; return existing on a race."""
     from assets.watermark import delivery_link, requires_delivery_watermark
@@ -827,6 +828,10 @@ async def _create_pending_job(
                 from video.h3_queue import enqueue
 
                 await enqueue(db, job, ctx)
+            elif queue_hyperframes:
+                from video.hyperframes_tasks import enqueue
+
+                await enqueue(db, job, ctx.workspace_id)
             from trajectory.jobs import record_job_in_tx
             await record_job_in_tx(db, job, submitted=True)
             await db.commit()

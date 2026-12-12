@@ -319,17 +319,18 @@ def _audio_clips(index: int, item: AudioClip, timeline: Timeline, total: float |
         end = total
     if item.voiceover is not None:
         voice = item.voiceover
-        if voice.voice not in cat.KNOWN_VOICES:
-            problems.append(f"{where}.voiceover.voice: unknown voice {voice.voice!r}; IMS would refuse or fall back silently")
-        elif voice.voice not in cat.VERIFIED_VOICES:
-            warnings.append(f"{where}.voiceover.voice: {voice.voice!r} is listed by IMS but not yet verified in a real job")
+        name = voice.voice or "zhiyuan"
+        if name not in cat.KNOWN_VOICES:
+            problems.append(f"{where}.voiceover.voice: unknown voice {name!r}; IMS would refuse or fall back silently")
+        elif name not in cat.VERIFIED_VOICES:
+            warnings.append(f"{where}.voiceover.voice: {name!r} is listed by IMS but not yet verified in a real job")
         if end is not None:
             need = speech_seconds(voice.text, voice.speech_rate)
             if need > (end - item.from_sec) + _SPEECH_SLACK_SEC:
                 warnings.append(f"{where}.voiceover: {len(_spoken_chars(voice.text))} characters need about {need}s of speech "
                                 f"but the span is {round(end - item.from_sec, 2)}s; the end of the line may be cut off")
         clip = {
-            "Type": "AI_TTS", "Content": voice.text, "Voice": voice.voice,
+            "Type": "AI_TTS", "Content": voice.text, "Voice": name,
             "SpeechRate": voice.speech_rate, "PitchRate": voice.pitch_rate,
             "TimelineIn": _sec(item.from_sec), "TimelineOut": _sec(end),
         }

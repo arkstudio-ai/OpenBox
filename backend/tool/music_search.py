@@ -66,7 +66,9 @@ async def search(args: MusicSearchArgs, _ctx: ToolContext) -> ToolResult:
          "beat_seconds": item.beats[:16], "default_in_sec": item.start_sec}
         for item in curated[:5]
     ]
-    if not choices:
+    from video import hyperframes
+
+    if not choices and not await hyperframes.enabled_for(_ctx.session_id):
         fallback = [t for t in await bgm_library.tracks() if t.sec >= args.duration_sec and t.id not in excluded]
         fallback.sort(key=lambda t: t.label.casefold() not in moods and t.tag not in moods)
         choices = [{"track_id": t.id, "title": t.name, "moods": [t.label],

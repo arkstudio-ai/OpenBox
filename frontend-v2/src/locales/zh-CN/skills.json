@@ -275,6 +275,7 @@
       "refNotYet": "还没有",
       "refWhiteboxN": "白模 · 第 {{number}} 段",
       "refSampleN": "样片 {{number}} · {{idea}}",
+      "refSampleSegment": "样片 {{number}} · 第 {{segment}} 段",
       "stageSourceHint": "上传一条原片，截出要借用动作的那一段，再生成去掉人物和场景的白模。",
       "stageWhiteboxHint": "对照左边的白模，确认动作和运镜跟原片一致。",
       "stageRulesHint": "写清楚这条模板哪些必须照做、哪些商家可以换。",

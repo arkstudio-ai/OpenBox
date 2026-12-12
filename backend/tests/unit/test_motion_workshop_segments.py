@@ -624,6 +624,7 @@ async def test_a_sample_shows_what_each_segment_sent_to_the_video_model(client, 
         for number, box in ((1, box_a), (2, box_b)):
             db.add(VideoJob(id=f"video_part_{number}", user_id=session.user_id, session_id=session.id, kind="segment",
                             idempotency_key=uuid4().hex, status="completed", model="Metaso-MiniMax-H3",
+                            output_asset_id=[first, second][number - 1],
                             prompt=f"<Picture 1> 商品\n第 {number} 段提示词", created_at=stamp, updated_at=stamp,
                             request_data={"roles": ["reference_video", "reference_image"], "input_asset_ids": [box, photo],
                                           "duration": 15, "resolution": "768p"}))
@@ -648,3 +649,47 @@ async def test_a_sample_shows_what_each_segment_sent_to_the_video_model(client, 
     assert [(item["role"], item["asset_id"]) for item in sent[1]["inputs"]] == [
         ("reference_video", box_b), ("reference_image", photo)]
     assert all(item["media_url"] for item in sent[1]["inputs"])
+    assert sent[0]["output_asset_id"] == first and sent[0]["output_url"]
+
+
+async def test_segmented_sample_pictures_are_made_once_and_kept_for_a_single_segment(client, scenario, monkeypatch):
+    from light import motion_workshop_images as images
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    box_a, box_b, *clips = [await asset(scenario, session, "video/mp4") for _ in range(10)]
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {
+            **row.data, "duration_sec": 30,
+            "whiteboxes": {str(number): {"approved": True, "asset_id": box, "status": "completed"}
+                           for number, box in enumerate([box_a, box_b], start=1)},
+        }
+    draft = await patch(client, await client_get(client, draft), rules={
+        **RULES, "segments": [{"action": "进店"}, {"action": "放下物品"}],
+        "needs": {"product_image": "required"},
+    }, sample_plans=[{
+        "id": "one", "idea": "招牌菜", "continuity": "The same chef in white.",
+        "segments": [{"prompt": text, "mapping": {"carried": "box"}, "no_speech": True}
+                     for text in ("Enter the shop.", "Put down the dish.")],
+    }])
+    sent = []
+
+    async def start_sample(*args, segment, **_kwargs):
+        sent.append((segment, {role: image.get("asset_id") for role, image in args[6].items()}))
+        return {"status": "completed", "asset_id": clips.pop(0)}
+
+    monkeypatch.setattr(media, "start_sample", start_sample)
+    monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(
+        assemble=AsyncMock(side_effect=lambda *_a, **_k: SimpleNamespace(id=clips.pop()))), raising=False)
+
+    draft = await act(client, draft, "start_sample", sample_id="one")
+    assert images.start_image.await_count == 1
+    picture = sent[0][1]
+    assert picture["product_image"]
+    draft = await act(client, draft, "start_sample", sample_id="one", segment=2)
+    assert not draft.get("step_error") and draft["samples"][0]["status"] == "completed"
+    assert images.start_image.await_count == 1
+    assert [segment for segment, _ in sent] == [1, 2, 2] and sent[2][1] == picture
+    # A whole new take also reuses the picture already made for this brief.
+    draft = await act(client, draft, "start_sample", sample_id="one")
+    assert images.start_image.await_count == 1 and sent[-1][1] == picture

@@ -275,6 +275,7 @@
       "refNotYet": "Not yet",
       "refWhiteboxN": "Whitebox · segment {{number}}",
       "refSampleN": "Sample {{number}} · {{idea}}",
+      "refSampleSegment": "Sample {{number}} · segment {{segment}}",
       "stageSourceHint": "Upload a source clip, trim the part whose motion you want, then generate a whitebox without people or scenery.",
       "stageWhiteboxHint": "Compare the whitebox on the left with the source: motion and camera should match.",
       "stageRulesHint": "Spell out what every video must keep and what a merchant may change.",

@@ -345,7 +345,8 @@ async def _submitted(db, row, data) -> dict[str, list[dict]]:
                   if asset in names]
         out.setdefault(sample_id, []).append({
             "segment": segment, "job_id": job.id, "model": job.model, "prompt": job.prompt or "",
-            "duration": request.get("duration"), "resolution": request.get("resolution"), "inputs": inputs})
+            "duration": request.get("duration"), "resolution": request.get("resolution"), "inputs": inputs,
+            **({"output_asset_id": job.output_asset_id} if job.output_asset_id else {})})
     for takes in out.values():
         takes.sort(key=lambda take: take["segment"])
     return out
@@ -371,6 +372,7 @@ async def _show(db, row) -> dict:
     ids = {record["asset_id"] for record in [*boxes, *samples.values()] if record and record.get("asset_id")}
     submitted = await _submitted(db, row, data)
     ids |= {item["asset_id"] for takes in submitted.values() for take in takes for item in take["inputs"]}
+    ids |= {take["output_asset_id"] for takes in submitted.values() for take in takes if take.get("output_asset_id")}
     if source_id:
         ids.add(source_id)
     if voice_id:
@@ -397,7 +399,8 @@ async def _show(db, row) -> dict:
                       "approved": bool(record.get("approved") and record.get("dialogue_override"))}
         # A segmented sample whose parts were kept can have a single segment made again.
         kept = sample_id in data.get("sample_segment_results", {}) and record.get("asset_id")
-        sent = [{**take, "inputs": [{**item, "media_url": signed.get(item["asset_id"])} for item in take["inputs"]]}
+        sent = [{**take, "inputs": [{**item, "media_url": signed.get(item["asset_id"])} for item in take["inputs"]],
+                 **({"output_url": signed.get(take["output_asset_id"])} if take.get("output_asset_id") else {})}
                 for take in submitted.get(sample_id, [])]
         return {"sample_id": sample_id, **preview(record), **({"segments_kept": True} if kept else {}),
                 **({"submitted": sent} if sent else {})}
@@ -923,7 +926,8 @@ def _image_context(data, plan) -> str:
 
 def _cached_images(data, plan) -> dict:
     cached = data.get("generated_sample_images", {}).get(plan["id"])
-    if cached and (data.get("whitebox") or {}).get("asset_id") and cached["context"] == _image_context(data, plan):
+    # A segmented draft keeps its references under "whiteboxes"; the legacy single slot may be empty.
+    if cached and _whitebox(data, 1).get("asset_id") and cached["context"] == _image_context(data, plan):
         return cached["roles"]
     return {}
 
@@ -1049,10 +1053,14 @@ async def _prepare_sample_images(db, row, data, operation):
     image_tasks = {}
     rules = data.get("rules") or {}
     names = rules.get("need_names") or {}
+    kept_images = _kept_images(data, plan, operation["sample_id"]) if operation.get("only_segment") else {}
     for key in rules.get("needs", default_needs()):
         chosen = plan.image(key)
         mode = chosen.mode
-        if mode == "model":
+        if kept_images:
+            # Remaking one segment: no new pictures, the kept segments' ones.
+            image_tasks[key] = kept_images[key]
+        elif mode == "model":
             image_tasks[key] = {"status": "ready", "source": "none"}
         elif asset_id := chosen.asset_id:
             image_tasks[key] = {"status": "ready", "asset_id": asset_id,
@@ -1230,6 +1238,26 @@ def _part_fingerprint(data, plan, operation, number, spec):
     ])
 
 
+def _kept_images(data, plan, sample_id) -> dict[str, dict]:
+    """The pictures the kept segments were made with; a segment made again must use the very same ones."""
+    results = data["sample_segment_results"][sample_id]
+    if results["identity"]["content"] != _image_context(data, plan.model_dump(mode="json")):
+        raise _error("这条样片的配图说明变了，其他段不能沿用，请整条重新生成。")
+    images = results["identity"]["images"]
+    sources = (data.get("samples", {}).get(sample_id) or {}).get("image_sources") or {}
+    tasks = {}
+    for key in (data.get("rules") or {}).get("needs", default_needs()):
+        chosen = plan.image(key)
+        kept = images.get(key)
+        if chosen.mode == "model" and kept is None:
+            tasks[key] = {"status": "ready", "source": "none"}
+        elif kept and (chosen.asset_id == kept or (chosen.mode != "model" and not chosen.asset_id)):
+            tasks[key] = {"status": "ready", "asset_id": kept, "source": sources.get(key, "generated")}
+        else:
+            raise _error("这条样片的配图换过了，其他段不能沿用，请整条重新生成。")
+    return tasks
+
+
 def _kept_parts(data, plan, sample_id, only: int) -> dict[int, dict]:
     """The finished parts of the last sample that can stay while segment `only` is made again."""
     results = data.get("sample_segment_results", {}).get(sample_id)
@@ -1246,6 +1274,7 @@ def _kept_parts(data, plan, sample_id, only: int) -> dict[int, dict]:
         if not part or part.get("fingerprint") != _part_fingerprint(data, plan, probe, number, spec):
             raise _error(f"第 {number} 段的提示词、台词或设置改过了，不能沿用，请整条重新生成。")
         kept[number] = part
+    _kept_images(data, plan, sample_id)
     return kept
 
 

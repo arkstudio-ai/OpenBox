@@ -99,6 +99,24 @@ async def _start(workshop):
     return await media.start_whitebox(workshop.ctx, workshop.ids["source"], "长街尽头停下。", 15, "16:9", "whitebox-1", start_sec=2)
 
 
+async def test_workshop_video_pause_after_preparation_stops_provider_submission(workshop, monkeypatch):
+    from light import motion_admissions
+
+    prepare = media._prepare
+
+    async def pause_after_prepare(*args, **kwargs):
+        prepared = await prepare(*args, **kwargs)
+        monkeypatch.setenv(motion_admissions.ENV, "1")
+        return prepared
+
+    monkeypatch.setattr(media, "_prepare", pause_after_prepare)
+    with pytest.raises(LightError) as refused:
+        await _start(workshop)
+    assert refused.value.code == motion_admissions.CODE
+    workshop.encoder.assert_awaited_once()
+    workshop.sent.assert_not_awaited()
+
+
 async def _complete(job_id):
     async with get_db_session() as db:
         row = await db.get(VideoJob, job_id)

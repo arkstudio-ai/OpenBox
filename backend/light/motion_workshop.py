@@ -42,6 +42,7 @@ Ratio = Literal["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]
 Stage = Literal["start_whitebox", "refresh", "review_whitebox", "draft_rules", "start_sample",
                 "transcribe_sample", "review_sample", "cancel", "abandon_unknown", "submit", "reopen", "withdraw"]
 GENERATION = {"start_whitebox", "start_sample"}
+DRAIN_ACTIONS = {"refresh", "cancel", "abandon_unknown"}
 GENERATION_RESERVATION_GRACE_SECONDS = 60
 IMAGE_WAIT_SECONDS = 10 * 60
 IMAGE_POLL_LEASE_SECONDS = 60
@@ -402,10 +403,12 @@ async def create(user_id: str, workspace_id: str, body: CreateDraft) -> dict:
 
     async with get_db_session() as db:
         await _permit(db, workspace_id)
+        motion_admissions.require_open()
     draft_id = ascending("motion-ws")
 
     async def bind(db, session):
         await _permit(db, workspace_id)
+        motion_admissions.require_open()
         stamp = datetime.now(timezone.utc)
         db.add(MotionWorkshop(id=draft_id, workspace_id=workspace_id, owner_id=user_id, session_id=session.id,
                               title=body.title, revision=1, created_at=stamp, updated_at=stamp,
@@ -427,6 +430,7 @@ async def soft_delete_locked(db, row: MotionWorkshop, *, edition_id: str | None 
 
     if row.deleted_at:
         return
+    motion_admissions.require_open()
     if row.data.get("active"):
         raise LightError("MOTION_WORKSHOP_DELETE_ACTIVE", "请先完成或取消当前步骤，再删除草稿。", 409)
     stamp = (await soft_delete_family(db, f"mf_{row.id}", edition_id or row.edition_id)
@@ -637,6 +641,7 @@ async def _voice_change(user_id, workspace_id, draft_id, body: EditDraft) -> dic
 
 
 async def _require_editable(db, row, revision) -> None:
+    motion_admissions.require_open()
     _check_revision(row, revision)
     if await _edition_status(db, row) != "draft" or row.data.get("active"):
         raise _error("请先完成或取消当前步骤，再修改草稿。")
@@ -1046,7 +1051,7 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
         async with get_db_session() as db:
             row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
             current = _matching_image_operation(row, operation_key)
-            if not current:
+            if not current or motion_admissions.paused():
                 return None
             tasks = current["image_tasks"]
             if all(task["status"] == "ready" for task in tasks.values()):
@@ -1065,7 +1070,8 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
             ctx = await _ctx(db, row)
             lease = uuid4().hex
             role_key = "ws-img-" + hashlib.sha256(f"{operation_key}:{role}".encode()).hexdigest()
-            task = {**tasks[role], "status": "in_progress", "lease": lease, "role_key": role_key,
+            previous_task = tasks[role]
+            task = {**previous_task, "status": "in_progress", "lease": lease, "role_key": role_key,
                     "lease_at": datetime.now(timezone.utc).isoformat(),
                     "lease_seconds": IMAGE_WAIT_SECONDS if start else IMAGE_POLL_LEASE_SECONDS}
             plan = _plan(row.data, current["sample_id"])
@@ -1097,8 +1103,11 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
         attempt_id = current["request_id"]
         # Release the draft lock during external I/O so cancel and abandon can
         # retire the attempt even while a query or image download is in flight.
+        defer_start = start and motion_admissions.paused()
         try:
-            if start:
+            if defer_start:
+                result = None
+            elif start:
                 image_prompt = f"{media.image_role(role, task.get('name')).generation_prompt}\n{prompt}"
                 result = await images.start_image(ctx, image_prompt, role_key, record_receipt)
             else:
@@ -1111,6 +1120,10 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
             row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
             current = _matching_image_operation(row, operation_key)
             if not current or current["image_tasks"][role].get("lease") != lease:
+                return None
+            if defer_start:
+                # No request was sent. Give this exact role back to refresh.
+                _save(row, {**row.data, "active": _with_image_task(current, role, previous_task)})
                 return None
             task = {key: value for key, value in current["image_tasks"][role].items()
                     if key not in {"lease", "lease_at", "lease_seconds"}}
@@ -1168,6 +1181,7 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
     identity = {"content": operation["image_context"], "images": _sample_assets(operation)["images"]}
     prior = data.get("sample_segment_attempts", {}).get(sample_id) or {}
     parts = operation.get("parts")
+    first_dispatch = dispatch and not parts and operation.get("status") != "outcome_unknown"
     if not parts:
         numbers = range(1, len(plan.segments) + 1)
         fingerprints = {number: _part_fingerprint(data, plan, operation, number, spec) for number in numbers}
@@ -1189,6 +1203,7 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
             return part
         number = part["segment"]
         key = _part_key(operation, number)
+        may_send = part["status"] == "submitting" and (first_dispatch or part.get("dispatch_deferred") is True)
         try:
             known = part if part.get("job_id") else await media.existing(ctx, key)
             if known and known.get("job_id"):
@@ -1198,7 +1213,9 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
                     result = await (media.cancel(ctx, known["job_id"]) if cancel else media.status(ctx, known["job_id"]))
             elif cancel and part["status"] != "outcome_unknown":
                 result = {"status": "cancelled"}
-            elif dispatch:
+            elif may_send and not cancel:
+                if motion_admissions.paused():
+                    return {**part, "dispatch_deferred": True}
                 result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation, number, spec=spec),
                                                   **_sample_kwargs(data, plan, operation, number))
             elif _seconds_since(operation.get("reserved_at")) < GENERATION_RESERVATION_GRACE_SECONDS:
@@ -1207,16 +1224,19 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
                 result = {"status": "outcome_unknown", "failure_code": "MOTION_WORKSHOP_UNKNOWN_OUTCOME",
                           "error": "暂未确认服务商是否受理，请先检查原作业。"}
         except LightError as exc:
-            if not dispatch:
+            if not (dispatch or may_send):
                 raise
             # The tool reserves a job before any provider call. If it wrote a
             # receipt, preserve it and let normal status recovery check it.
             result = await media.existing(ctx, key)
             if not result:
+                if exc.code == motion_admissions.CODE and may_send and not cancel:
+                    return {**part, "dispatch_deferred": True}
                 result = {"status": "outcome_unknown" if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME" else "failed",
                           "error": str(exc), "failure_code": exc.code}
         saved = {**part, **{key: result[key] for key in ("status", "job_id", "asset_id", "error", "failure_code")
                            if key in result}}
+        saved.pop("dispatch_deferred", None)
         if saved["status"] == "completed" and not saved.get("asset_id"):
             saved.update(status="failed", error="该片段没有可用的成片素材。")
         return saved
@@ -1440,7 +1460,13 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
             return
         elif cancel:
             result = {"status": "cancelled"}
-        elif not dispatch:
+        elif motion_admissions.paused():
+            if dispatch:
+                # This owner has the dispatch claim and has made no POST.
+                # A later refresh may resume this key after the pause.
+                _save(row, {**data, "active": {**operation, "dispatch_deferred": True}})
+            return
+        elif not dispatch and not operation.get("dispatch_deferred"):
             if operation.get("status") == "outcome_unknown":
                 return
             reserved_at = operation.get("reserved_at")
@@ -1467,6 +1493,7 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                 track["soundtrack"] = {"asset_id": data["source_asset_id"], "start_sec": data["start_sec"]}
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
                                               **_sample_kwargs(data, plan, operation), **track)
+        operation = {key: value for key, value in operation.items() if key != "dispatch_deferred"}
         if name == "start_sample" and "image_tasks" in operation:
             result = {**result, **_sample_assets(operation)}
         if name == "start_whitebox" and result.get("status") == "completed" and result.get("asset_id"):
@@ -1479,6 +1506,8 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
             _finish(data, operation["request_id"])
     elif name == "draft_rules":
         if not cancel:
+            if motion_admissions.paused():
+                return
             suggested = await media.draft_rules(ctx, data["source_asset_id"], data["whitebox"]["asset_id"],
                                                duration_sec=data["duration_sec"], source_start_sec=data["start_sec"])
             if suggested.get("status") in {"queued", "in_progress"}:
@@ -1494,6 +1523,8 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
     elif name == "transcribe_sample":
         record = data["samples"][sample_id]
         if not cancel and not data.get("use_original_soundtrack"):
+            if motion_admissions.paused():
+                return
             transcript = await media.transcribe(ctx, record["asset_id"])
             if transcript.get("status") in {"queued", "submitting", "in_progress"}:
                 return
@@ -1563,7 +1594,7 @@ def _request_seen(data, request_id):
 
 
 async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
-    if body.action in GENERATION | {"draft_rules", "transcribe_sample", "submit"} and motion_admissions.paused():
+    if body.action not in DRAIN_ACTIONS and motion_admissions.paused():
         async with get_db_session() as db:
             row = await _owned(db, user_id, workspace_id, draft_id)
             if _request_seen(row.data, body.request_id):
@@ -1587,6 +1618,10 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             data["active"] = current
         _check_revision(row, body.revision)
         name = body.action
+        if name not in DRAIN_ACTIONS:
+            motion_admissions.require_open()
+        if name == "refresh" and current.get("status") == "preparing_images" and motion_admissions.paused():
+            return await _show(db, row)
         status = await _edition_status(db, row)
         if name in {"reopen", "withdraw"}:
             if name == "withdraw":
@@ -1733,7 +1768,11 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
                 await _run(db, row, current, dispatch=dispatch, cancel=body.action == "cancel")
             except LightError as exc:
                 data = dict(row.data)
-                if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME":
+                if current["action"] in GENERATION and exc.code == motion_admissions.CODE:
+                    # Media preparation finished during the pause. Its final
+                    # gate refused the provider call, so the same key can wait.
+                    _save(row, {**data, "active": {**current, "dispatch_deferred": True}})
+                elif exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME":
                     _result(data, current, {"status": "outcome_unknown", "error": str(exc)})
                     _save(row, data)
                 elif (current["action"] in {"start_whitebox", "start_sample"} and not current.get("job_id")

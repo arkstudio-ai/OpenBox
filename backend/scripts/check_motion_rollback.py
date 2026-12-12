@@ -7,9 +7,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
 
+from light import motion_workshop
 from light.media_templates import _motion_spec
+from light.media_motion_spec import MOTION_OSS_PREFIX, MotionSpec
+from light.media_video_spec import VideoSpec
 from light.mode import LightError
-from light.motion_workshop import Stage
 from tool.video_production import MotionTake, VideoInputRef, content_hash
 
 
@@ -19,12 +21,15 @@ def rows(directory, name):
             yield json.loads(line)
 
 
-def check_workshop(row, segments, soundtrack):
+def check_workshop(row, segments, soundtrack, voice):
     data = row["data"]
     active = data.get("active") or {}
-    if active and (active.get("action") not in get_args(Stage)
+    if active and (active.get("action") not in get_args(motion_workshop.Stage)
                    or not active.get("key") or not active.get("request_id")):
         yield "active operation is missing its action, key or request ID"
+    if (active.get("dispatch_deferred") or any(part.get("dispatch_deferred") for part in active.get("parts", []))):
+        if not hasattr(motion_workshop, "DRAIN_ACTIONS"):
+            yield "deferred workshop operation requires pause-aware dispatch"
     if (data.get("whiteboxes") or len(data.get("segment_starts") or []) > 1
             or data.get("sample_segment_attempts") or active.get("parts")
             or (data.get("duration_sec") or 0) > 15) and not segments:
@@ -35,6 +40,54 @@ def check_workshop(row, segments, soundtrack):
             yield "original soundtrack draft requires soundtrack support"
         elif processing and not valid_retry_dates(processing):
             yield "soundtrack operation has invalid retry or lease dates"
+    if data.get("voice_reference") and not voice:
+        yield "voice selection requires voice support"
+
+
+def check_pin(pin, editions):
+    edition = editions.get(pin.get("id"))
+    if edition is None:
+        yield "pinned motion edition has no readable stored specification"
+    try:
+        if pin.get("video_spec") is not None and VideoSpec.model_validate(pin["video_spec"]).mode != "motion":
+            yield "saved pin has the wrong video mode"
+        snapshot = pin.get("motion_spec")
+        if snapshot is not None:
+            # The session snapshot intentionally excludes the private object keys.
+            # Restore placeholders strictly for the candidate's schema checks.
+            restored = {**snapshot,
+                        "segments": [{"whitebox_key": f"{MOTION_OSS_PREFIX}check/whitebox-{idx}.mp4", **segment}
+                                     for idx, segment in enumerate(snapshot["segments"])],
+                        "samples": [{"output_key": f"{MOTION_OSS_PREFIX}check/sample-{idx}.mp4", **sample}
+                                    for idx, sample in enumerate(snapshot["samples"])]}
+            if edition is not None and edition.source is not None:
+                restored.setdefault("source", edition.source.model_dump(mode="json"))
+            MotionSpec.model_validate(restored)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        yield "saved motion pin cannot be decoded by this image"
+
+
+def check_voice_asset(row, voice):
+    if not voice:
+        yield "stored private voice or merchant recording requires voice support"
+        return
+    from light import motion_voice
+
+    if row["id"].startswith("asset_motion_voice_"):
+        key_prefix = f"assets/{row['user_id']}/{row['id']}/"
+        if (row["mime"] not in motion_voice.FORMATS or not row["transient"]
+                or not row["session_id"] or not row["workspace_id"] or not row["oss_key"].startswith(key_prefix)):
+            yield "private voice asset has invalid scope or format"
+    if row["recording"] is not None:
+        try:
+            asset = SimpleNamespace(**row, meta={motion_voice.MERCHANT_FACTS: row["recording"]})
+            checked = motion_voice.merchant_facts(asset)
+            if checked:
+                motion_voice.asset_format(asset)
+                if checked["facts"]["mime"] != asset.mime or len(checked["sha256"]) != 64:
+                    yield "merchant recording has invalid format or checksum"
+        except (AttributeError, KeyError, TypeError, ValueError):
+            yield "merchant recording has invalid metadata or ownership"
 
 
 def valid_retry_dates(state):
@@ -68,7 +121,8 @@ def check_job(row, edition_ids, segments, soundtrack):
             yield "motion batch or clip review requires segment support"
         elif (review or result.get("motion_failure") == "clip_check_unavailable") and not row["provider_task_id"]:
             yield "clip review is missing its original provider task ID"
-    processing = result.get("soundtrack_processing")
+    # Completed/cancelled jobs can retain assembly counters as history.
+    processing = result.get("soundtrack_processing") if row["status"] in {"in_progress", "failed"} else None
     if request.get("motion_soundtrack") or processing or result.get("soundtrack_fallback"):
         if not soundtrack:
             yield "soundtrack job requires soundtrack support"
@@ -85,24 +139,35 @@ def main():
     args = parser.parse_args()
     segments = bool(find_spec("light.motion_batch") and find_spec("light.motion_clip_review"))
     soundtrack = bool(find_spec("light.motion_soundtrack"))
-    edition_ids = set()
+    voice = bool(find_spec("light.motion_voice") and "voice_reference" in MotionSpec.model_fields)
+    editions = {}
     errors = []
     for row in rows(args.snapshots, "editions"):
         if row["status"] in {"withdrawn", "superseded"} and row["motion_spec"] is None:
             continue
         try:
-            _motion_spec(SimpleNamespace(**row))
+            decoded = _motion_spec(SimpleNamespace(**row))
         except LightError as exc:
             errors.append(("edition", row["id"], exc.code))
         else:
-            edition_ids.add(row["id"])
+            if decoded is not None:
+                editions[row["id"]] = decoded
+                if getattr(decoded, "voice_reference", None) and not voice:
+                    errors.append(("edition", row["id"], "voice reference requires voice support"))
+    for row in rows(args.snapshots, "session-pins"):
+        for field in ("pin", "draft_pin"):
+            if row.get(field):
+                errors.extend((f"session {field}", row["id"], issue) for issue in check_pin(row[field], editions))
     for row in rows(args.snapshots, "workshops"):
-        errors.extend(("workshop", row["id"], issue) for issue in check_workshop(row, segments, soundtrack))
+        errors.extend(("workshop", row["id"], issue) for issue in check_workshop(row, segments, soundtrack, voice))
     for row in rows(args.snapshots, "jobs"):
-        errors.extend(("job", row["id"], issue) for issue in check_job(row, edition_ids, segments, soundtrack))
+        errors.extend(("job", row["id"], issue) for issue in check_job(row, editions, segments, soundtrack))
+    for row in rows(args.snapshots, "voice-assets"):
+        errors.extend(("voice asset", row["id"], issue) for issue in check_voice_asset(row, voice))
     for kind, identifier, issue in errors:
         print(f"{kind} {identifier}: {issue}")
-    print(f"Segment support: {segments}. Soundtrack support: {soundtrack}. Incompatible records: {len(errors)}.")
+    print(f"Voice support: {voice}. Segment support: {segments}. Soundtrack support: {soundtrack}. "
+          f"Incompatible records: {len(errors)}.")
     return bool(errors)
 
 

@@ -1997,11 +1997,12 @@ docker compose exec -T backend python -c 'from light.motion_admissions import pa
 docker compose ps backend
 ```
 
-核对所有后端实例的开关和健康状态。在隔离环境演练工坊的新白模、新样片、规则起草、转写、送审和审核上架，以及商家提交新动作成片。
+核对所有后端实例的开关和健康状态。在隔离环境演练工坊新建、编辑、重开、送审和上架，新白模、样片、规则起草和转写，以及商家选模板、改编确认、录音上传和提交成片。
 新请求应返回 `MOTION_ADMISSIONS_PAUSED`，普通视频应可提交。用原请求重查已受理的作业仍可取回回执。
-已受理的任务可以对账、完成或取消，已待派发的任务仍由原消费者处理。
-暂停期间同时冻结运维脚本 `import_motion_template.py --apply`，该脚本独立于后端实例执行并能写入正式版本。
-保留当前消费者，清点已受理、待发送和受理不明的任务。涉及数据库快照和镜像替换时，再在维护窗口内暂停对应写入进程，避免同时运行两套消费者。
+已受理的任务可以对账、完成或取消，已待派发的任务仍由原消费者处理。只有开始准备图片的样片等到恢复开关后才继续付费步骤。
+暂停期间独立运维命令应在同样设置 `OPENBOX_MOTION_ADMISSIONS_PAUSED=1` 的进程内运行，`import_motion_template.py --apply` 会拒绝写入。
+已经签发的 OSS PUT 地址仍可向原对象写字节，动作会话内的上传完成登记和材料选用会被拦截。暂停窗口内冻结外部 OSS 管理写入。
+保留当前消费者直到完成在途任务盘点。生成最终快照前停止会改变快照的后端和队列写入进程，锁定当前运维导入窗口，再从同一个一致性副本导出和验收。恢复时只启动一套消费者。
 
 保存数据库快照，并在隔离副本中盘点动作版本、草稿、会话和任务。导出文件可能含私有素材路径，
 放在权限受限的目录中。以下查询使用副本连接。
@@ -2011,10 +2012,22 @@ umask 077
 psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
   "SELECT json_build_object('id', id, 'status', status, 'video_spec', video_spec, 'motion_spec', motion_spec)
    FROM media_template_editions WHERE video_spec->>'mode' = 'motion' ORDER BY id" > motion-editions.jsonl
-psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
-  "SELECT s.id, e.id, s.status FROM sessions s
-   JOIN media_template_editions e ON e.id = s.light_production->'media_template'->>'id'
-   WHERE e.video_spec->>'mode' = 'motion' AND NOT s.is_deleted" > motion-session-pins.tsv
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "WITH pins AS (
+     SELECT id, light_production->'media_template' AS live,
+                light_production #> '{_mobile_draft,baseline,media_template}' AS baseline
+     FROM sessions WHERE NOT is_deleted
+   ), motion AS (
+     SELECT pins.id,
+       CASE WHEN live->'video_spec'->>'mode' = 'motion' OR live::jsonb ? 'motion_spec'
+                  OR e.video_spec->>'mode' = 'motion' THEN live END AS pin,
+       CASE WHEN baseline->'video_spec'->>'mode' = 'motion' OR baseline::jsonb ? 'motion_spec'
+                  OR b.video_spec->>'mode' = 'motion' THEN baseline END AS draft_pin
+     FROM pins
+     LEFT JOIN media_template_editions e ON e.id = live->>'id'
+     LEFT JOIN media_template_editions b ON b.id = baseline->>'id'
+   ) SELECT json_build_object('id', id, 'pin', pin, 'draft_pin', draft_pin)
+     FROM motion WHERE pin IS NOT NULL OR draft_pin IS NOT NULL ORDER BY id" > motion-session-pins.jsonl
 psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
   "SELECT json_build_object('id', id, 'edition_id', edition_id, 'revision', revision,
                             'deleted_at', deleted_at, 'data', data)
@@ -2029,6 +2042,12 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
       OR session_id IN (SELECT session_id FROM motion_workshops)
       OR session_id IN (SELECT id FROM sessions WHERE light_production->'media_template'->'video_spec'->>'mode' = 'motion')
    ORDER BY id" > motion-jobs.jsonl
+psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
+  "SELECT json_build_object('id', id, 'user_id', user_id, 'workspace_id', workspace_id, 'session_id', session_id,
+                            'oss_key', oss_key, 'mime', mime, 'size', size, 'transient', transient,
+                            'recording', meta->'motion_merchant_recording')
+   FROM file_assets WHERE NOT is_deleted AND deleted_at IS NULL
+     AND (starts_with(id, 'asset_motion_voice_') OR meta::jsonb ? 'motion_merchant_recording') ORDER BY id" > motion-voice-assets.jsonl
 psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
   "SELECT version_num FROM alembic_version;
    SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'
@@ -2041,7 +2060,9 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
 ```
 
 用拟回退镜像中的源码和依赖运行下列命令。工作目录为镜像的 `/app`，将导出目录只读挂载到 `/rollback-snapshot`。
-探针验证版本规格、草稿进行中操作的标识、待发送任务的确认快照，以及裁定和原声恢复所需的状态。
+探针验证版本规格、会话和移动草稿恢复点的模板快照、工坊进行中操作、待发送任务的确认快照、私有音色和商家录音，以及裁定和原声恢复所需的状态。
+下架或被取代的版本若已清空数据库规格，单独的归档行可保留。仍引用它的使用中会话会列为不兼容。
+已完成任务保留的拼接重试计数仅供追溯，当前依赖原声音轨或回退结果的任务仍须使用能识别该规格的镜像。
 只要有一条不兼容记录就以非零状态退出，输出记录 ID 和失败原因。按上一节的能力层级核对探针报告。
 
 ```bash

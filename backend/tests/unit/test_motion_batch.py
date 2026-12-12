@@ -566,14 +566,16 @@ async def test_assembly_recovers_after_retry_state_cannot_be_written(motion, mon
     assert motion.provider.await_count == 2
 
 
-@pytest.mark.parametrize("existing", ["none", "complete", "partial"])
-async def test_paused_batch_returns_only_existing_receipts_and_never_adds_a_take(motion, monkeypatch, existing):
+@pytest.mark.parametrize("existing", ["none", "admitted", "complete", "partial", "redo"])
+async def test_pause_distinguishes_an_existing_receipt_from_new_takes(motion, monkeypatch, existing):
     from tool.tool import ToolResult
 
     monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
     monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "0")
-    await _confirmed_two(motion, monkeypatch)
+    draft, _ = await _confirmed_two(motion, monkeypatch)
+    command = video.VideoGenerateArgs(action="submit_motion")
     admitted = None
+    status = "in_progress"
     if existing != "none":
         execute = video.execute_generate
 
@@ -585,22 +587,121 @@ async def test_paused_batch_returns_only_existing_receipts_and_never_adds_a_take
         with monkeypatch.context() as patch:
             if existing == "partial":
                 patch.setattr(video, "execute_generate", omit_unsubmitted_take)
-            admitted = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+            admitted = await video.execute_generate(command, motion.ctx)
 
-    submitted = {"none": 0, "complete": 2, "partial": 1}[existing]
+    if existing in {"complete", "redo"}:
+        first, second = await _children(motion)
+        await _settle(first, "completed")
+        await _settle(second, "completed" if existing == "complete" else "failed")
+        async with get_db_session() as db:
+            asset = await db.get(FileAsset, first.output_asset_id)
+        monkeypatch.setattr(motion_assembly, "assemble", AsyncMock(return_value=asset))
+        monkeypatch.setattr(video, "_attach_completed", AsyncMock())
+        await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=admitted.metadata["job_id"]), motion.ctx)
+        status = "completed" if existing == "complete" else "failed"
+        if existing == "redo":
+            redo = {**draft["segments"][1], "prompt": "Baker places the tray down."}
+            await _answer(motion, await _offer({"segments": [redo]}, motion, monkeypatch))
+
+    submitted = {"none": 0, "admitted": 2, "complete": 2, "partial": 1, "redo": 2}[existing]
     assert motion.provider.await_count == len(await _children(motion)) == submitted
-    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
     validate = AsyncMock(side_effect=AssertionError("paused requests must not revalidate a take"))
-    monkeypatch.setattr(video, "validate_motion", validate)
-    for _ in range(2):
-        receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
-        if admitted is None:
+    with monkeypatch.context() as paused:
+        paused.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        paused.setattr(video, "validate_motion", validate)
+        for _ in range(2):
+            receipt = await video.execute_generate(command, motion.ctx)
+            if existing in {"admitted", "complete"}:
+                assert receipt.metadata == {"job_id": admitted.metadata["job_id"], "status": status}
+                continue
             assert receipt.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
-            assert receipt.metadata["submission_outcome"] == "not_sent" and "job_id" not in receipt.metadata
-        else:
-            assert receipt.metadata == admitted.metadata and receipt.output == admitted.output
+            assert receipt.metadata["submission_outcome"] == "not_sent" and receipt.metadata["do_not_resubmit"]
+            assert receipt.metadata["paused_shots"] == ([1, 2] if admitted is None else [2])
+            assert "本次未发送片段" in receipt.output
+            if admitted:
+                assert receipt.metadata["job_id"] == admitted.metadata["job_id"]
+                assert receipt.metadata["status"] == status
+                assert f"job_id={admitted.metadata['job_id']} status={status}" in receipt.output
+            else:
+                assert "job_id" not in receipt.metadata
     assert motion.provider.await_count == len(await _children(motion)) == submitted
     validate.assert_not_awaited()
+    original_jobs = {job.id for job in await _children(motion)}
+    continued = await video.execute_generate(command, motion.ctx)
+    assert "failure_code" not in continued.metadata
+    if admitted:
+        assert continued.metadata["job_id"] == admitted.metadata["job_id"]
+    children = await _children(motion)
+    assert original_jobs.issubset({job.id for job in children})
+    assert motion.provider.await_count == len(children) == (3 if existing == "redo" else 2)
+
+
+async def test_pause_after_validation_takes_precedence_over_insufficient_balance(motion, monkeypatch):
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "0")
+    await _confirmed_two(motion, monkeypatch)
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    async with get_db_session() as db:
+        account = await lock_balance(db, motion.ctx.workspace_id)
+        await ensure_period_allowance(db, account)
+        account.balance = Decimal(0)
+    validate = video.validate_motion
+
+    async def pause_after_quote(args, ctx):
+        result = await validate(args, ctx)
+        if args.shot == 2:
+            monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        return result
+
+    monkeypatch.setattr(video, "validate_motion", pause_after_quote)
+    result = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    assert result.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+    assert result.metadata["paused_shots"] == [1, 2] and not await _children(motion)
+    motion.provider.assert_not_awaited()
+
+
+async def test_pause_during_fanout_does_not_consume_the_unsent_take(motion, monkeypatch):
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "0")
+    await _confirmed_two(motion, monkeypatch)
+    command = video.VideoGenerateArgs(action="submit_motion")
+    execute = video.execute_generate
+    first_sent = asyncio.Event()
+
+    async def pause_before_second(args, ctx, **kwargs):
+        if isinstance(args, video.MotionTake) and args.action == "submit":
+            if args.shot == 2:
+                await asyncio.wait_for(first_sent.wait(), timeout=5)
+                monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+            result = await execute(args, ctx, **kwargs)
+            if args.shot == 1:
+                first_sent.set()
+            return result
+        return await execute(args, ctx, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(video, "execute_generate", pause_before_second)
+        interrupted = await execute(command, motion.ctx)
+
+    assert interrupted.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+    assert interrupted.metadata["submission_outcome"] == "partial" and interrupted.metadata["paused_shots"] == [2]
+    parent_id = interrupted.metadata["job_id"]
+    [first] = await _children(motion)
+    assert motion.provider.await_count == 1
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        assert not parent.result_data["admission_errors"]
+        assert not parent.result_data["dispatching"] and not parent.request_data["motion_balance_holds"]
+    still_paused = await execute(command, motion.ctx)
+    assert still_paused.metadata["job_id"] == parent_id
+    assert still_paused.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "0")
+    assert (await execute(command, motion.ctx)).metadata["job_id"] == parent_id
+    children = await _children(motion)
+    assert len(children) == motion.provider.await_count == 2 and children[0].id == first.id
 
 
 async def _queue_two(motion, monkeypatch):

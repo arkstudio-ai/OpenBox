@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from light import motion_adaptation as motion, motion_voice
+from light import motion_adaptation as motion, motion_admissions, motion_voice
 from db.models.file_asset import MOTION_VOICE_REFERENCE_ID_PREFIX
 from light.media_motion_spec import whitebox_prompt_with_rhythm
 from light.mode import LightError
@@ -141,6 +141,8 @@ async def _answer(db, session, row, payload: dict, option: dict | None) -> dict:
         return {"title": "模板已更新", "output": "The production changed. End this turn and wait for the latest form."}
     if option is None:
         return {"title": "已取消", "output": "The merchant dismissed this card. End the turn without submitting any video."}
+    if motion_admissions.paused():
+        return {"title": "动作模板暂时暂停", "output": motion_admissions.MESSAGE}
     current = motion.state(form)
     base = {**{key: current[key] for key in ("failure_feedback", "rejected_request_hash") if key in current},
             "revision": form["revision"], "edition_id": edition["id"]}
@@ -192,6 +194,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
             edition = motion.pinned(form)
             if row.light_entry != "video" or not edition or (form.get("run") or {}).get("action") != "render":
                 raise LightError("MOTION_PRODUCTION_REQUIRED", "请先在做一条视频中选用动作参考模板并开始制作。", 409)
+            motion_admissions.require_open()
             if unattended(row, ctx.session_id) or row.parent_id:
                 raise LightError("MOTION_CONFIRMATION_REQUIRED", "动作参考模板需要商家在当前会话中确认。", 409)
             if edition["motion_spec"].get("use_original_soundtrack") and await motion_voice.selected_upload(

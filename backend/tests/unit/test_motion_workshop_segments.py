@@ -13,7 +13,7 @@ from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from db.models.media_template import MediaTemplateEdition
 from db.models.motion_workshop import MotionWorkshop
-from light import (media_templates, motion_soundtrack, motion_voice, motion_workshop,
+from light import (media_templates, motion_admissions, motion_soundtrack, motion_voice, motion_workshop,
                    motion_workshop_media as media, motion_workshop_publish)
 from light.mode import LightError
 from light.motion_soundtrack import Soundtrack
@@ -402,3 +402,95 @@ async def test_resuming_a_multisegment_sample_preserves_completed_clips(client, 
     assert draft["samples"][0]["asset_id"] == finished
     assert accepted == ([1, 2] if recover == "assembly" else [1, 2, 2])
     assert assembly.await_args.args[1] == [first, second]
+
+
+@pytest.mark.parametrize("case", ["deferred", "known", "cancel", "ambiguous", "unknown", "last_gate"])
+async def test_workshop_pause_defers_only_untouched_parts(client, scenario, monkeypatch, case):
+    monkeypatch.setenv(motion_admissions.ENV, "0")
+    draft, session = await setup(client, scenario, monkeypatch)
+    box_a, box_b, first, second, finished = [await asset(scenario, session, "video/mp4") for _ in range(5)]
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {
+            **row.data, "duration_sec": 30,
+            "whiteboxes": {str(number): {"approved": True, "asset_id": box, "status": "completed"}
+                           for number, box in enumerate([box_a, box_b], start=1)},
+        }
+    draft = await patch(client, await client_get(client, draft), rules={
+        **RULES, "segments": [{"action": "进店"}, {"action": "放下物品"}], "needs": {},
+    }, sample_plans=[{
+        "id": "one", "idea": "包裹进门", "continuity": "The same courier wearing red.",
+        "segments": [{"prompt": text, "mapping": {"carried": "box"}, "no_speech": True}
+                     for text in ("Enter the shop.", "Put down the box.")],
+    }])
+    draft = await act(client, draft, "start_sample", sample_id="one", advance=False)
+    async with get_db_session() as db:
+        key = (await db.get(MotionWorkshop, draft["id"])).data["active"]["key"]
+    expected_keys = {number: f"{key}:segment-{number}" for number in (1, 2)}
+    known = case in {"known", "cancel"}
+    if known:
+        async def existing(_ctx, request_key):
+            if request_key == expected_keys[1]:
+                return {"status": "in_progress", "job_id": "accepted-first"}
+        monkeypatch.setattr(media, "existing", existing)
+    status = AsyncMock(return_value={"status": "in_progress", "job_id": "accepted-first"})
+    cancel = AsyncMock(return_value={"status": "cancelled", "job_id": "accepted-first"})
+    monkeypatch.setattr(media, "status", status)
+    monkeypatch.setattr(media, "cancel", cancel)
+    paid_keys = []
+    gate_race = case == "last_gate"
+
+    async def start_sample(_ctx, _whitebox, _spec, _prompt, _mapping, _lines, _images, request_key, *, segment, **_kw):
+        nonlocal gate_race
+        if gate_race:
+            gate_race = False
+            monkeypatch.setenv(motion_admissions.ENV, "1")
+            raise LightError(motion_admissions.CODE, motion_admissions.MESSAGE, 503)
+        paid_keys.append(request_key)
+        return {"status": "completed", "asset_id": [first, second][segment - 1]}
+
+    start = AsyncMock(side_effect=start_sample)
+    monkeypatch.setattr(media, "start_sample", start)
+    assembly = AsyncMock(return_value=SimpleNamespace(id=finished))
+    monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(assemble=assembly), raising=False)
+    if case != "last_gate":
+        monkeypatch.setenv(motion_admissions.ENV, "1")
+    draft = await act(client, draft, "refresh")
+    assert not paid_keys and draft["active"]["status"] == "in_progress"
+    assert not any("dispatch_deferred" in part for part in draft["active"]["parts"])
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        active = row.data["active"]
+        parts = active["parts"]
+        assert [part.get("dispatch_deferred", False) for part in parts] == [not known, True]
+        # Even after the reservation's normal uncertainty window, only known-unsent parts can resume.
+        if case == "ambiguous":
+            parts = [parts[0], {field: value for field, value in parts[1].items() if field != "dispatch_deferred"}]
+        elif case == "unknown":
+            parts = [parts[0], {**parts[1], "status": "outcome_unknown"}]
+        row.data = {**row.data, "active": {**active, "parts": parts, "reserved_at":
+            (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()}}
+    draft = await act(client, await client_get(client, draft), "refresh")
+    assert not paid_keys and start.await_count == int(case == "last_gate")
+    if case == "cancel":
+        draft = await act(client, draft, "cancel")
+        cancel.assert_awaited_once()
+        assert cancel.await_args.args[1] == "accepted-first"
+        assert draft["active"] is None and draft["samples"][0]["status"] == "cancelled"
+        return
+    if known:
+        assert [call.args[1] for call in status.await_args_list] == ["accepted-first", "accepted-first"]
+        status.return_value = {"status": "completed", "job_id": "accepted-first", "asset_id": first}
+    monkeypatch.setenv(motion_admissions.ENV, "0")
+    draft = await act(client, draft, "refresh")
+    if case in {"ambiguous", "unknown"}:
+        assert paid_keys == [expected_keys[1]]
+        assert draft["active"]["status"] == "outcome_unknown"
+        assembly.assert_not_awaited()
+    else:
+        assert sorted(paid_keys) == ([expected_keys[2]] if known else list(expected_keys.values()))
+        assert draft["active"] is None and draft["samples"][0]["asset_id"] == finished
+        assert assembly.await_args.args[1] == [first, second]
+        repeated = await act(client, draft, "refresh")
+        assert repeated["samples"][0]["asset_id"] == finished
+        assembly.assert_awaited_once()

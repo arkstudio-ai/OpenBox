@@ -183,11 +183,28 @@ async def submit(ctx, form: dict) -> ToolResult:
     if not takes:
         raise motion_render.ApprovalRequired("请先确认所有片段及合计积分。")
 
-    def paused_receipt(parent):
-        if parent:
+    def paused_receipt(parent, shots, *, partially_sent=False):
+        prior = _receipt(parent) if parent else None
+        numbers = "、".join(map(str, shots))
+        output = f"{motion_admissions.MESSAGE}\n本次未发送片段 {numbers}。暂停期间无需重试。"
+        if prior:
+            output += f"\n已有批次 {prior.output}"
+        return ToolResult.failure(
+            "动作模板暂时暂停", output, motion_admissions.CODE, paused_shots=shots,
+            submission_outcome="partial" if partially_sent else "not_sent", do_not_resubmit=True,
+            **(prior.metadata if prior else {}),
+        )
+
+    def prior_or_paused_receipt(parent, missing):
+        if parent and (not missing or parent.status == "completed" or (
+            parent.status == "cancelled" and (parent.result_data or {}).get("cancelled_approval") == video.content_hash(approved)
+        )):
             return _receipt(parent)
-        return ToolResult.failure("动作模板暂时暂停", motion_admissions.MESSAGE, motion_admissions.CODE,
-                                  submission_outcome="not_sent")
+        if motion_admissions.paused():
+            return paused_receipt(parent, [take["request"]["shot"] for take in missing])
+        if parent and (parent.result_data or {}).get("dispatching"):
+            return _receipt(parent)
+        return None
 
     async with get_db_session() as db:
         row = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
@@ -195,14 +212,10 @@ async def submit(ctx, form: dict) -> ToolResult:
         if current.get("approved_request") != approved or row.light_production["run"]["job_prefix"] != prefix:
             raise motion_render.ApprovalRequired("改编已更改，请在当前会话确认后再提交。")
         parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix)
-        if motion_admissions.paused():
-            return paused_receipt(parent)
         jobs = await jobs_for(db, ctx.session_id, ctx.user_id, prefix, takes)
-        if parent and (parent.status == "completed" or (parent.result_data or {}).get("dispatching") or (
-            parent.status == "cancelled" and (parent.result_data or {}).get("cancelled_approval") == video.content_hash(approved)
-        )):
-            return _receipt(parent)
-    missing = _missing_takes(approved, prefix, jobs, parent)
+        missing = _missing_takes(approved, prefix, jobs, parent)
+        if receipt := prior_or_paused_receipt(parent, missing):
+            return receipt
     # The remaining budget applies to the whole fan-out, not each parallel observer.
     remaining = await video.remaining_daily_submits(ctx) if missing else None
     if remaining is not None and len(missing) > remaining:
@@ -218,6 +231,8 @@ async def submit(ctx, form: dict) -> ToolResult:
             raise motion_render.QuoteChanged("分段报价已更新，请重新确认本次要生成的片段。")
 
     async def new_cost(db):
+        if motion_admissions.paused():
+            return Decimal(0)
         current_parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix)
         if current_parent and ((current_parent.result_data or {}).get("dispatching") or current_parent.status == "completed"):
             return Decimal(0)
@@ -240,15 +255,11 @@ async def submit(ctx, form: dict) -> ToolResult:
                 if current.get("approved_request") != approved or row.light_production["run"]["job_prefix"] != prefix:
                     raise motion_render.ApprovalRequired("改编已更改，请在当前会话确认后再提交。")
                 parent = await parent_for(db, ctx.session_id, ctx.user_id, prefix, lock=True)
-                if motion_admissions.paused():
-                    return paused_receipt(parent)
-                now = datetime.now(timezone.utc)
-                if parent and (parent.status == "completed" or (parent.result_data or {}).get("dispatching") or (
-                    parent.status == "cancelled" and (parent.result_data or {}).get("cancelled_approval") == video.content_hash(approved)
-                )):
-                    return _receipt(parent)
                 current_jobs = await jobs_for(db, ctx.session_id, ctx.user_id, prefix, takes)
                 missing = _missing_takes(approved, prefix, current_jobs, parent)
+                if receipt := prior_or_paused_receipt(parent, missing):
+                    return receipt
+                now = datetime.now(timezone.utc)
                 if parent is None:
                     parent = VideoJob(id=ascending(PARENT_ID_PREFIX.rstrip("_")), user_id=ctx.user_id, session_id=ctx.session_id,
                                       project_id=ctx.project_id or None, kind="render", idempotency_key=final_key(prefix),
@@ -274,23 +285,34 @@ async def submit(ctx, form: dict) -> ToolResult:
     child_ctx = replace(ctx, transient_output=True, _on_output=None)
 
     async def dispatch(take):
-        key = take_key(prefix, take)
-        result = await video.execute_generate(video.MotionTake(action="submit", idempotency_key=key, **take["request"]), child_ctx)
-        return key, result.output
+        return await video.execute_generate(
+            video.MotionTake(action="submit", idempotency_key=take_key(prefix, take), **take["request"]), child_ctx,
+        )
 
     # SQLite test and desktop builds can share a single writer (or connection).
     # The production PostgreSQL path sends the independent clips concurrently.
-    errors = dict(await asyncio.gather(*(dispatch(take) for take in missing)) if concurrent
-                  else [await dispatch(take) for take in missing])
+    results = (await asyncio.gather(*(dispatch(take) for take in missing)) if concurrent
+               else [await dispatch(take) for take in missing])
     async with get_db_session() as db:
         parent = await db.get(VideoJob, parent_id, with_for_update=True)
         if (parent.result_data or {}).get("dispatching") != dispatch_id:
             return _receipt(parent)
         jobs = await jobs_for(db, ctx.session_id, ctx.user_id, prefix, takes)
-        failures = {**(parent.result_data or {}).get("admission_errors", {}),
-                    **{key: message for key, message in errors.items() if message and key not in jobs}}
+        failures = dict((parent.result_data or {}).get("admission_errors", {}))
+        paused_shots = []
+        for take, result in zip(missing, results, strict=True):
+            key = take_key(prefix, take)
+            if key not in jobs:
+                if result.metadata.get("failure_code") == motion_admissions.CODE:
+                    # The existing approval still authorizes this take once admissions resume.
+                    paused_shots.append(take["request"]["shot"])
+                elif result.output:
+                    failures[key] = result.output
         parent.result_data = {**(parent.result_data or {}), "admission_errors": failures, "dispatching": False}
         _set_holds(parent, {})
+        if paused_shots:
+            return paused_receipt(parent, paused_shots,
+                                  partially_sent=any(take_key(prefix, take) in jobs for take in missing))
         return _receipt(parent)
 
 

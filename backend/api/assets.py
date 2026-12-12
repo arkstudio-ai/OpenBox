@@ -31,6 +31,7 @@ from core.log import create_logger
 from core.oss import OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX
+from light import motion_admissions
 
 log = create_logger("api.assets")
 
@@ -104,6 +105,20 @@ async def _session_project(
     return project_id
 
 
+async def _check_motion_asset_write(db, session_id: str | None, user_id: str, workspace_id: str) -> None:
+    if not session_id or not motion_admissions.paused():
+        return
+    from db.models.session import Session as SessionRow
+    from light.motion_adaptation import pinned
+
+    session = (await db.execute(select(SessionRow.light_entry, SessionRow.light_production).where(
+        SessionRow.id == session_id, SessionRow.user_id == user_id, SessionRow.workspace_id == workspace_id,
+        SessionRow.is_deleted.is_(False),
+    ))).one_or_none()
+    if session and (session.light_entry == "motion_workshop" or pinned(session.light_production)):
+        raise HTTPException(503, detail={"code": motion_admissions.CODE, "message": motion_admissions.MESSAGE})
+
+
 @router.post("")
 async def create_asset(
     body: CreateAssetBody,
@@ -126,6 +141,7 @@ async def create_asset(
         session_project = await _session_project(
             db, body.session_id, user_id, current_user["workspace_id"]
         )
+        await _check_motion_asset_write(db, body.session_id, user_id, current_user["workspace_id"])
         if session_project and body.project_id and session_project != body.project_id:
             raise HTTPException(409, detail="Attachment project must match its Session")
         project_id = session_project or body.project_id
@@ -371,6 +387,7 @@ async def complete_asset(
         )
         if row.watermark:
             raise HTTPException(409, detail="This delivery is finalized by the server")
+        await _check_motion_asset_write(db, row.session_id, row.user_id, row.workspace_id)
     head = await oss.head(row.oss_key)
     if not head:
         raise HTTPException(409, detail="Object not found in OSS — upload did not complete")
@@ -379,6 +396,7 @@ async def complete_asset(
         # Recheck access and deletion after the remote check, before committing.
         row = await _owned_asset(
             db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True)
+        await _check_motion_asset_write(db, row.session_id, row.user_id, row.workspace_id)
         # Never trust the size declared when the ticket was opened: a caller
         # can PUT a larger object to the same signed key. Enforce the ceiling
         # against the object OSS actually received.
@@ -606,6 +624,7 @@ async def rename_asset(
         row = await _owned_asset(
             db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True,
         )
+        await _check_motion_asset_write(db, row.session_id, row.user_id, row.workspace_id)
         if body.name is not None:
             row.name = _clean_name(body.name)
         if body.description is not None:
@@ -635,6 +654,7 @@ async def delete_asset(
         row = await _owned_asset(
             db, asset_id, current_user["user_id"], current_user["workspace_id"], for_update=True
         )
+        await _check_motion_asset_write(db, row.session_id, row.user_id, row.workspace_id)
         keys = {row.oss_key}
         if recording_key := merchant_recording_key_for_delete(row):
             keys.add(recording_key)

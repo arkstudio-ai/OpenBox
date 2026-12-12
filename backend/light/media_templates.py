@@ -25,7 +25,7 @@ from db.models.user_skill import UserSkill
 from db.models.video_job import VideoJob
 from db.models.video_template import VideoTemplateEdition
 from db.models.workspace import Workspace
-from light import examples, media_video_spec, media_workflow, motion_recommend, taxonomy, video_templates
+from light import examples, media_video_spec, media_workflow, motion_admissions, motion_recommend, taxonomy, video_templates
 from light.media_motion_spec import MOTION_OWNER_ID, MOTION_WORKSPACE_ID, MotionSpec
 from light.mode import LightError
 from light.production_form import EntryId, RETIRED_VIDEO_TEMPLATES
@@ -156,6 +156,7 @@ async def delete_edition(edition_id: str, *, owner: tuple[str, str] | None = Non
         selected = (await db.execute(statement)).first()
         if selected is None or (selected.video_spec or {}).get("mode") != "motion":
             raise missing()
+        motion_admissions.require_open()
         # Workshop submissions acquire the draft lock before the family lock.
         draft = await db.scalar(select(MotionWorkshop).where(
             MotionWorkshop.session_id == selected.source_session_id,
@@ -256,6 +257,11 @@ async def restore_pin(db, form):
     return form
 
 
+def _require_mutable_edition(edition):
+    if (edition.video_spec or {}).get("mode") == "motion":
+        motion_admissions.require_open()
+
+
 def _media_matches(entry, mime):
     return mime.startswith("image/" if entry in {"menu", "poster"} else "video/")
 
@@ -325,7 +331,8 @@ async def save_draft(db, user_id, workspace_id, session_id, body: Draft, *, work
         media_workflow.bind_prompts(workflow, body.workflow_prompts)
     await db.scalar(select(User.id).where(User.id == user_id).with_for_update())
     if body.revises_edition_id:
-        _, family = await owned(db, user_id, workspace_id, body.revises_edition_id, lock=True)
+        revised, family = await owned(db, user_id, workspace_id, body.revises_edition_id, lock=True)
+        _require_mutable_edition(revised)
         if body.entry_id != family.entry_id:
             raise conflict("模板版本须沿用原有一级分类。")
     else:
@@ -358,6 +365,7 @@ async def reopen(user_id, workspace_id, edition_id):
     """Copy the family's rejected or withdrawn latest version into a new draft."""
     async with get_db_session() as db:
         edition, family = await owned(db, user_id, workspace_id, edition_id, lock=True)
+        _require_mutable_edition(edition)
         latest = await db.scalar(select(Edition).where(Edition.template_id == family.id)
                                  .order_by(Edition.version.desc()).limit(1))
         if edition.status not in REOPENABLE:
@@ -586,6 +594,7 @@ async def _trial_output(db, row, edition, entry_id):
 async def confirm(user_id, workspace_id, edition_id, session_id, output_id):
     async with get_db_session() as db:
         edition, family = await owned(db, user_id, workspace_id, edition_id, lock=True)
+        _require_mutable_edition(edition)
         await _require_current_draft(db, edition)
         trial, asset, snapshot = await _trial_evidence(db, family, edition, session_id)
         if asset.id != output_id:
@@ -634,6 +643,7 @@ async def submit(user_id, workspace_id, edition_id, session_id, scene, industrie
                     and scenes_of(edition) == taxonomy.taxonomy().typed_under(family.entry_id, chosen)
                     and edition.industries == taxonomy.taxonomy().filed_under(list(industries))):
                 return item(edition, family, private=True)
+        _require_mutable_edition(edition)
         await _require_current_draft(db, edition)
         known = await taxonomy.refresh(force=True)
         if known.typed_under(family.entry_id, chosen) is None or known.filed_under(list(industries)) is None:
@@ -782,6 +792,7 @@ async def _admin_trial_output(db, edition, family, reviewer_id, workspace_id, se
 async def confirm_admin_trial(reviewer_id, workspace_id, edition_id, session_id, output_id):
     async with get_db_session() as db:
         edition, family = await _review_edition(db, edition_id, lock=True)
+        _require_mutable_edition(edition)
         _require_pending(edition)
         trial, asset = await _admin_trial_output(db, edition, family, reviewer_id, workspace_id, session_id)
         if asset.id != output_id:
@@ -847,16 +858,13 @@ async def decide(edition_id, reviewer_id, workspace_id, decision, reason, admin_
 
     async with get_db_session() as db:
         edition, family = await _review_edition(db, edition_id, lock=True)
+        _require_mutable_edition(edition)
         expected = "listed" if decision == "withdrawn" else "pending"
         if edition.status != expected:
             raise conflict("模板审核状态已变化，请刷新。")
         submission = await db.get(Submission, edition.id)
         admin_trial = None
         if decision == "listed":
-            if (edition.video_spec or {}).get("mode") == "motion":
-                from light import motion_admissions
-
-                motion_admissions.require_open()
             if not edition.preview_key:
                 raise conflict("审核所需的成品已不可用。")
             admin_trial, asset = await _admin_trial_output(db, edition, family, reviewer_id, workspace_id,

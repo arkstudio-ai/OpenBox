@@ -199,11 +199,14 @@ def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
 
 
 async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> dict:
+    from light import motion_admissions
+
     if body.messages[-1].role != "user":
         raise workshop._error("请先说点什么。", 422)
     await taxonomy.refresh()
     async with get_db_session() as db:
         row = await workshop._owned(db, user_id, workspace_id, draft_id)
+        motion_admissions.require_open()
         data, title = dict(row.data), row.title
         ctx = await workshop._ctx(db, row)
     clips = _clips(data, body)

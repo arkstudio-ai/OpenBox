@@ -769,7 +769,7 @@ async def test_template_names_its_own_reference_pictures(client, scenario, monke
     assert video.await_args.args[6] == {} and draft["samples"][0]["image_sources"] == {}
 
 
-@pytest.mark.parametrize("exit_action", ["cancel", "abandon_unknown", "second_tab"])
+@pytest.mark.parametrize("exit_action", ["cancel", "abandon_unknown", "second_tab", "pause"])
 async def test_sample_image_poll_releases_lock_and_late_result_cannot_relaunch(client, scenario, monkeypatch, exit_action):
     draft, session, video = await _sample_draft(client, scenario, monkeypatch)
     hero, product = [await asset(scenario, session, "image/png") for _ in range(2)]
@@ -791,6 +791,11 @@ async def test_sample_image_poll_releases_lock_and_late_result_cannot_relaunch(c
             other_tab = await asyncio.wait_for(act(client, reloaded, "refresh"), timeout=5)
             assert other_tab["active"]["status"] == "preparing_images"
             assert images.poll_image.await_count == 1
+        elif exit_action == "pause":
+            monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+            other_tab = await asyncio.wait_for(act(client, reloaded, "refresh"), timeout=5)
+            assert other_tab["active"] == reloaded["active"]
+            assert images.poll_image.await_count == 1
         else:
             if exit_action == "abandon_unknown":
                 await act(client, reloaded, exit_action, resolution_reason="未返回图片。", expected=409)
@@ -809,6 +814,15 @@ async def test_sample_image_poll_releases_lock_and_late_result_cannot_relaunch(c
         assert final["active"] is None and final["samples"][0]["status"] == "completed"
         assert images.poll_image.await_count == 2
         video.assert_awaited_once()
+    elif exit_action == "pause":
+        assert final["active"]["status"] == "preparing_images"
+        assert final["sample_images"]["take"][0]["asset_id"] == hero
+        video.assert_not_awaited()
+        monkeypatch.delenv("OPENBOX_MOTION_ADMISSIONS_PAUSED")
+        done = await act(client, final, "refresh")
+        assert done["active"] is None and done["samples"][0]["status"] == "completed"
+        video.assert_awaited_once()
+        assert submit.await_count == 2
     else:
         assert final["active"] is None and final["samples"][0]["status"] == "cancelled"
         video.assert_not_awaited()
@@ -844,9 +858,21 @@ async def test_pause_blocks_workshop_admissions_and_keeps_prior_generation_recov
     monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
     replay = await act(client, draft, "start_whitebox", request_id=request_id)
     assert replay["revision"] == draft["revision"] and replay["active"] == draft["active"]
-    for action in ("start_whitebox", "start_sample", "draft_rules", "transcribe_sample", "submit"):
+    for action in ("start_whitebox", "start_sample", "draft_rules", "transcribe_sample", "submit",
+                   "reopen", "withdraw", "review_whitebox", "review_sample"):
         blocked = await act(client, draft, action, expected=503)
         assert blocked["detail"]["code"] == "MOTION_ADMISSIONS_PAUSED"
+    url = f"{BASE}/{draft['id']}"
+    for method, endpoint, options in (
+        ("POST", BASE, {"json": {"title": "暂停期间的新工坊"}}),
+        ("PATCH", url, {"json": {"revision": draft["revision"], "title": "暂停期间的编辑"}}),
+        ("DELETE", url, {}),
+        ("POST", f"{url}/assist", {"json": {"target": "rules"}}),
+        ("POST", f"{url}/chat", {"json": {"step": "source", "messages": [{"role": "user", "content": "调整节奏"}]}}),
+    ):
+        blocked = await client.request(method, endpoint, **options)
+        assert blocked.status_code == 503, blocked.text
+        assert blocked.json()["detail"]["code"] == "MOTION_ADMISSIONS_PAUSED"
     current = await client_get(client, draft)
     assert current["active"] is not None
     poll.assert_not_awaited()
@@ -854,6 +880,119 @@ async def test_pause_blocks_workshop_admissions_and_keeps_prior_generation_recov
     assert done["active"] is None and done["whitebox"]["asset_id"] == whitebox
     start.assert_awaited_once()
     poll.assert_awaited_once()
+
+
+async def test_pause_keeps_queued_image_attempt_readable_and_cancellable(client, scenario, monkeypatch):
+    draft, _session, video = await _sample_draft(client, scenario, monkeypatch)
+    submit = _image_provider(monkeypatch, AsyncMock())
+    request_id = uuid4().hex
+    operation = await act(client, draft, "start_sample", sample_id="take", request_id=request_id, advance=False)
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    tabs = await asyncio.gather(*(act(client, operation, "refresh") for _ in range(2)))
+    assert all(tab == operation for tab in tabs)
+    replay = await act(client, operation, "start_sample", sample_id="take", request_id=request_id, advance=False)
+    assert replay == operation
+    submit.assert_not_awaited()
+    images.poll_image.assert_not_awaited()
+    cancelled = await act(client, operation, "cancel")
+    monkeypatch.delenv("OPENBOX_MOTION_ADMISSIONS_PAUSED")
+    refreshed = await act(client, cancelled, "refresh")
+    assert refreshed["active"] is None and refreshed["samples"][0]["status"] == "cancelled"
+    submit.assert_not_awaited()
+    video.assert_not_awaited()
+
+
+async def test_pause_after_image_claim_restores_its_unsent_role(client, scenario, monkeypatch):
+    draft, session, video = await _sample_draft(client, scenario, monkeypatch, hero_image_mode="model")
+    product = await asset(scenario, session, "image/png")
+    submit = _image_provider(monkeypatch, AsyncMock(return_value={"status": "ready", "asset_id": product}))
+    draft = await act(client, draft, "start_sample", sample_id="take", advance=False)
+    context = motion_workshop._ctx
+
+    async def context_then_pause(db, row):
+        ctx = await context(db, row)
+        monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        return ctx
+
+    monkeypatch.setattr(motion_workshop, "_ctx", context_then_pause)
+    parked = await act(client, draft, "refresh")
+    assert parked["active"]["image_tasks"] == draft["active"]["image_tasks"]
+    submit.assert_not_awaited()
+    images.poll_image.assert_not_awaited()
+    video.assert_not_awaited()
+    monkeypatch.setattr(motion_workshop, "_ctx", context)
+    monkeypatch.delenv("OPENBOX_MOTION_ADMISSIONS_PAUSED")
+
+    accepted = await act(client, parked, "refresh")
+    assert accepted["active"]["status"] == "preparing_images"
+    submit.assert_awaited_once()
+    finished = await act(client, accepted, "refresh")
+    assert finished["active"] is None and finished["samples"][0]["status"] == "completed"
+    submit.assert_awaited_once()
+    video.assert_awaited_once()
+
+
+@pytest.mark.parametrize("boundary", ["reserved", "provider"])
+async def test_pause_between_video_reservation_and_dispatch_resumes_the_same_request(
+    client, scenario, monkeypatch, boundary,
+):
+    draft, _session, video = await _sample_draft(client, scenario, monkeypatch, hero_image_mode="model",
+                                                product_image_mode="model")
+    submit = _image_provider(monkeypatch, AsyncMock())
+    reserve = motion_workshop._advance_sample_images
+
+    async def reserve_then_pause(*args):
+        reserved = await reserve(*args)
+        assert reserved["status"] == "submitting"
+        monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        return reserved
+
+    async def pause_on_provider(*_args, **_kwargs):
+        monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        motion_workshop.motion_admissions.require_open()
+
+    if boundary == "reserved":
+        monkeypatch.setattr(motion_workshop, "_advance_sample_images", reserve_then_pause)
+    else:
+        monkeypatch.setattr(media, "start_sample", pause_on_provider)
+    request_id = uuid4().hex
+    draft = await act(client, draft, "start_sample", sample_id="take", request_id=request_id, advance=False)
+    deferred = await act(client, draft, "refresh")
+    assert deferred["active"]["status"] == "submitting"
+    assert "dispatch_deferred" not in deferred["active"]
+    assert await act(client, deferred, "refresh") == deferred
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, deferred["id"])
+        key = row.data["active"]["key"]
+        assert row.data["active"]["dispatch_deferred"] and key.endswith(request_id)
+    submit.assert_not_awaited()
+    video.assert_not_awaited()
+
+    monkeypatch.delenv("OPENBOX_MOTION_ADMISSIONS_PAUSED")
+    monkeypatch.setattr(media, "start_sample", video)
+    finished = await act(client, deferred, "refresh")
+    assert finished["active"] is None and finished["samples"][0]["status"] == "completed"
+    assert await act(client, finished, "refresh") == finished
+    video.assert_awaited_once()
+    assert video.await_args.args[7] == key
+
+
+async def test_paused_refresh_does_not_restart_workshop_rules_or_transcription(client, scenario, monkeypatch):
+    draft, _session, _video = await _sample_draft(client, scenario, monkeypatch,
+                                                  hero_image_mode="model", product_image_mode="model")
+    rules = AsyncMock(return_value={"status": "queued"})
+    transcript = AsyncMock(return_value={"status": "in_progress"})
+    monkeypatch.setattr(media, "draft_rules", rules)
+    monkeypatch.setattr(media, "transcribe", transcript)
+    draft = await act(client, draft, "start_sample", sample_id="take")
+    for action, call in (("draft_rules", rules), ("transcribe_sample", transcript)):
+        running = await act(client, draft, action, sample_id="take")
+        monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        assert await act(client, running, "refresh") == running
+        call.assert_awaited_once()
+        draft = await act(client, running, "cancel")
+        assert draft["active"] is None
+        monkeypatch.delenv("OPENBOX_MOTION_ADMISSIONS_PAUSED")
 
 
 async def test_assist_lists_options_then_fills_the_picked_one(client, scenario, monkeypatch):

@@ -150,6 +150,16 @@ describe("private composer asset audience", () => {
 })
 
 describe("ordinary shared uploads", () => {
+  it("does not fall back to the sandbox when maintenance rejected an asset", async () => {
+    createReply = async () => json({ detail: { code: "MOTION_ADMISSIONS_PAUSED" } }, 503)
+    const { result } = hook(shared)
+    await waitFor(() => expect(result.current.containerId).toBe(desktop.id))
+    act(() => result.current.attachments.addFiles([file()]))
+    await waitFor(() => expect(result.current.attachments.items[0]?.status).toBe("error"))
+    expect(uploadCalls().map(({ path }) => path)).toEqual(["/api/assets"])
+    expect(putToOss).not.toHaveBeenCalled()
+  })
+
   it("finishes a direct transfer even when desktop availability changes while waiting for the ticket", async () => {
     client.setQueryData(containerKeys.all(actor.id), { containers: [] })
     let reply!: (response: Response) => void

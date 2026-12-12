@@ -24,7 +24,10 @@ export function probeSource(file: File): Promise<SourceFacts | null> {
   return new Promise((resolve) => {
     const video = document.createElement("video")
     const url = URL.createObjectURL(file)
+    let finished = false
     const done = (facts: SourceFacts | null) => {
+      if (finished) return
+      finished = true
       URL.revokeObjectURL(url)
       resolve(facts)
     }
@@ -40,6 +43,8 @@ export function probeSource(file: File): Promise<SourceFacts | null> {
       })
     }
     video.onerror = () => done(null)
+    // Some files never report metadata; the author can still fill length and ratio by hand.
+    setTimeout(() => done(null), 8000)
     video.src = url
   })
 }

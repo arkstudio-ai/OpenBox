@@ -177,10 +177,38 @@ def test_rollback_checks_session_snapshot_voice_capability_and_completed_history
                              "etag": "object-etag", "sha256": "a" * 64, "facts": {"mime": "audio/wav"}}
     assert not list(rollback.check_voice_asset(recording, True))
     assert list(rollback.check_voice_asset({**recording, "workspace_id": "different"}, True))
-    row = {"status": "completed", "request_data": {"motion_batch": "batch"},
-           "result_data": {"soundtrack_processing": {"delivery_failures": 2}}}
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_rollback_ignores_historical_soundtrack_flags(status):
+    from scripts import check_motion_rollback as rollback
+
+    row = {"status": status, "batch_uses_original_soundtrack": True,
+           "request_data": {"motion_batch": "batch", "motion_soundtrack": {"start_sec": 0}},
+           "result_data": {"soundtrack_fallback": True, "soundtrack_processing": {"soundtrack_failures": 2}}}
     assert not list(rollback.check_job(row, {}, True, False))
-    assert list(rollback.check_job({**row, "status": "in_progress"}, {}, True, False))
+    historical_batch = {"status": status, "request_data": {"motion_batch": "batch"},
+                        "result_data": {"soundtrack_processing": {"asset_ids": ["a"], "delivery_failures": 2}}}
+    assert not list(rollback.check_job(historical_batch, {}, True, False))
+
+
+def test_rollback_requires_actual_live_soundtrack_state():
+    from scripts import check_motion_rollback as rollback
+
+    ordinary = {"status": "in_progress", "request_data": {"motion_batch": "batch"},
+                "result_data": {"soundtrack_processing": {"asset_ids": ["a"], "delivery_failures": 2}}}
+    assert not list(rollback.check_job(ordinary, {}, True, False))
+    active = [
+        {**ordinary, "batch_uses_original_soundtrack": True},
+        {**ordinary, "request_data": {"motion_soundtrack": {"start_sec": 0}}},
+        {**ordinary, "result_data": {"soundtrack_fallback": True}},
+        {**ordinary, "result_data": {"soundtrack_processing": {"soundtrack_failures": 1}}},
+    ]
+    for row in active:
+        assert list(rollback.check_job(row, {}, True, False)) == ["active soundtrack job requires soundtrack support"]
+        assert not list(rollback.check_job(row, {}, True, True))
+    bad_retry = {**ordinary, "result_data": {"soundtrack_processing": {"next_retry_at": "invalid"}}}
+    assert list(rollback.check_job(bad_retry, {}, True, True)) == ["soundtrack job has invalid retry or lease dates"]
 
 
 async def test_repeat_import_preserves_edition_and_public_projection(import_db, seed, monkeypatch):

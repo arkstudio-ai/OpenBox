@@ -2035,7 +2035,12 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
 psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -v ON_ERROR_STOP=1 -c \
   "SELECT json_build_object('id', id, 'session_id', session_id, 'status', status, 'model', model,
                             'provider_task_id', provider_task_id, 'output_asset_id', output_asset_id,
-                            'request_data', request_data, 'result_data', result_data)
+                            'request_data', request_data, 'result_data', result_data,
+                            'batch_uses_original_soundtrack', EXISTS (
+                              SELECT 1 FROM sessions s WHERE s.id = video_jobs.session_id AND NOT s.is_deleted
+                                AND s.light_production #>> '{run,job_prefix}' = video_jobs.request_data->>'motion_batch'
+                                AND s.light_production #>> '{media_template,motion_spec,use_original_soundtrack}' = 'true'
+                            ))
    FROM video_jobs
    WHERE request_data::jsonb ?| ARRAY['motion_batch','motion_queue_approval','motion_soundtrack','motion_approval_hash']
       OR result_data::jsonb ?| ARRAY['motion_failure','soundtrack_processing','soundtrack_fallback','clip_review']
@@ -2062,7 +2067,7 @@ psql "$ROLLBACK_CLONE_DATABASE_URL" -X -At -F $'\t' -v ON_ERROR_STOP=1 -c \
 用拟回退镜像中的源码和依赖运行下列命令。工作目录为镜像的 `/app`，将导出目录只读挂载到 `/rollback-snapshot`。
 探针验证版本规格、会话和移动草稿恢复点的模板快照、工坊进行中操作、待发送任务的确认快照、私有音色和商家录音，以及裁定和原声恢复所需的状态。
 下架或被取代的版本若已清空数据库规格，单独的归档行可保留。仍引用它的使用中会话会列为不兼容。
-已完成任务保留的拼接重试计数仅供追溯，当前依赖原声音轨或回退结果的任务仍须使用能识别该规格的镜像。
+已完成、失败和取消任务里保留的原声字段及计数用于追溯。进行中的作业按实际原声请求、当前批次绑定的模板以及原声处理状态判断。普通拼接的租约和交付重试计数可以独立存在。当前仍依赖原声处理的作业须使用支持这项能力的镜像。
 只要有一条不兼容记录就以非零状态退出，输出记录 ID 和失败原因。按上一节的能力层级核对探针报告。
 
 ```bash

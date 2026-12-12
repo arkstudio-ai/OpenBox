@@ -283,6 +283,44 @@ async def _confirmed_two(motion, monkeypatch):
     return draft, offer["payload"]
 
 
+@pytest.mark.parametrize("existing", ["none", "complete", "partial"])
+async def test_paused_batch_returns_only_existing_receipts_and_never_adds_a_take(motion, monkeypatch, existing):
+    from tool.tool import ToolResult
+
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "0")
+    await _confirmed_two(motion, monkeypatch)
+    admitted = None
+    if existing != "none":
+        execute = video.execute_generate
+
+        async def omit_unsubmitted_take(args, ctx, **kwargs):
+            if isinstance(args, video.MotionTake) and args.action == "submit" and args.shot == 2:
+                return ToolResult()
+            return await execute(args, ctx, **kwargs)
+
+        with monkeypatch.context() as patch:
+            if existing == "partial":
+                patch.setattr(video, "execute_generate", omit_unsubmitted_take)
+            admitted = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+
+    submitted = {"none": 0, "complete": 2, "partial": 1}[existing]
+    assert motion.provider.await_count == len(await _children(motion)) == submitted
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    validate = AsyncMock(side_effect=AssertionError("paused requests must not revalidate a take"))
+    monkeypatch.setattr(video, "validate_motion", validate)
+    for _ in range(2):
+        # This is the same dispatcher action=submit_motion uses to resolve a batch.
+        receipt = await video._load_motion_take(motion.ctx)
+        if admitted is None:
+            assert receipt.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+            assert receipt.metadata["submission_outcome"] == "not_sent" and "job_id" not in receipt.metadata
+        else:
+            assert receipt.metadata == admitted.metadata and receipt.output == admitted.output
+    assert motion.provider.await_count == len(await _children(motion)) == submitted
+    validate.assert_not_awaited()
+
+
 async def _queue_two(motion, monkeypatch):
     from sqlalchemy.schema import CreateSchema
     from task_queue.store import SCHEMA, TaskBase, TaskRequest

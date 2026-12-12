@@ -679,6 +679,60 @@ async def test_cancelled_motion_assembly_releases_its_own_lease_without_using_bu
     assert media_work.await_count == motion.provider.await_count == 2
 
 
+@pytest.mark.parametrize("committed", [False, True])
+async def test_stop_before_assembly_claim_returns_only_releases_its_own_token(motion, monkeypatch, committed):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+    prior_lease = uuid4().hex
+    if not committed:
+        async with get_db_session() as db:
+            parent = await db.get(VideoJob, parent_id)
+            parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                "asset_ids": [first.output_asset_id, second.output_asset_id], "lease": prior_lease,
+                "lease_until": (datetime.now(timezone.utc) + motion_soundtrack.MIX_LEASE).isoformat(),
+            }}
+    claiming = asyncio.Event()
+    real_claim = motion_batch._claim_assembly
+
+    async def stop_before_return(ctx, job_id, approved, asset_ids, token):
+        assert token != prior_lease
+        if committed:
+            attempts, _ = await real_claim(ctx, job_id, approved, asset_ids, token)
+            assert attempts["lease"] == token
+            async with get_db_session() as db:
+                stored = await db.get(VideoJob, job_id)
+                assert stored.result_data["soundtrack_processing"]["lease"] == token
+        claiming.set()
+        await asyncio.Future()
+
+    media_work = AsyncMock()
+    monkeypatch.setattr(motion_assembly, "assemble", media_work)
+    monkeypatch.setattr(motion_batch, "_claim_assembly", stop_before_return)
+    command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    run = asyncio.create_task(video.execute_generate(command, motion.ctx))
+    await asyncio.wait_for(claiming.wait(), timeout=5)
+    run.cancel("stop before claim returns")
+    with pytest.raises(asyncio.CancelledError, match="stop before claim returns"):
+        await run
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        processing = parent.result_data["soundtrack_processing"]
+        assert processing.get("lease") == (None if committed else prior_lease)
+        assert "delivery_failures" not in processing
+        delivered = await db.get(FileAsset, first.output_asset_id)
+    media_work.assert_not_awaited()
+    if not committed:
+        await motion_batch._release_assembly(parent_id, prior_lease, pending=True)
+    monkeypatch.setattr(motion_batch, "_claim_assembly", real_claim)
+    media_work.return_value = delivered
+    assert (await video.execute_generate(command, motion.ctx)).metadata["asset_id"] == delivered.id
+    assert motion.provider.await_count == 2
+
+
 async def test_stop_during_normal_assembly_cleanup_preserves_the_recorded_backoff(motion, monkeypatch):
     await _confirmed_two(motion, monkeypatch)
     receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)

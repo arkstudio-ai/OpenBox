@@ -363,7 +363,7 @@ def _schedule_delivery_failure(attempts: dict, code: str, now: datetime) -> bool
     return retrying
 
 
-async def _claim_assembly(ctx, parent_id, approved, asset_ids):
+async def _claim_assembly(ctx, parent_id, approved, asset_ids, claim):
     from light import motion_soundtrack, production
 
     async with get_db_session() as db:
@@ -380,7 +380,7 @@ async def _claim_assembly(ctx, parent_id, approved, asset_ids):
             return None, parent
         # An expired claim alone says nothing about the last render outcome.
         attempts.pop("lease_outcome", None)
-        attempts.update(lease=uuid4().hex, lease_until=(now + motion_soundtrack.MIX_LEASE).isoformat(),
+        attempts.update(lease=claim, lease_until=(now + motion_soundtrack.MIX_LEASE).isoformat(),
                         next_retry_at=now.isoformat())
         _save_assembly_attempts(parent, attempts)
         parent.status, parent.error, parent.completed_at = "in_progress", None, None
@@ -619,10 +619,11 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
             message = "\n".join(f"第 {item['shot']} 段：{item['reason']}" for item in failures)
             return ToolResult.failure("部分片段未完成", message, "motion_segments_failed", preserve_output=True,
                                       job_id=parent.id, segments=failures)
+        claim = uuid4().hex
         lease, pending, release, interrupted = None, False, True, False
         try:
             try:
-                attempts, parent = await _claim_assembly(ctx, parent.id, approved, ordered_assets)
+                attempts, parent = await _claim_assembly(ctx, parent.id, approved, ordered_assets, claim)
                 if not attempts:
                     if parent.status == "completed" and not background:
                         await video._attach_completed(parent, ctx)
@@ -716,8 +717,10 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                 log.warning(f"Motion batch assembly {parent.id} retry state unavailable: {type(recovery_error).__name__}")
                 return _assembly_waiting(parent, retained_lease=True)
         finally:
-            if lease and release:
-                await _release_assembly_safely(parent.id, lease, pending=pending, interrupted=interrupted)
+            if release and (lease or interrupted):
+                # A stop can arrive after the transaction commits but before
+                # it returns. Only this attempt's token can release that row.
+                await _release_assembly_safely(parent.id, lease or claim, pending=pending, interrupted=interrupted)
         if parent.status == "cancelled":
             return _receipt(parent)
     if not background:

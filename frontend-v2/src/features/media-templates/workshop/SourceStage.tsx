@@ -244,6 +244,72 @@ function WhiteboxReview({
   )
 }
 
+/** One block per segment on the whitebox step; each generates with the saved settings. */
+function SegmentWhiteboxes({
+  draft,
+  ready,
+  editing,
+  run,
+  running,
+}: {
+  draft: Draft
+  ready: boolean
+  editing: boolean
+  run: StageProps["run"]
+  running: StageProps["running"]
+}) {
+  const t = useWorkshopText()
+  return (
+    <div className="grid gap-4">
+      {Array.from({ length: segmentCount(draft.duration_sec) }, (_, index) => {
+        const box = draft.whiteboxes?.[index]
+        const number = index + 1
+        const runPart: StageProps["run"] = (action) => run({ ...action, segment: number })
+        const start = draft.segment_starts?.[index] ?? (draft.start_sec ?? 0) + index * SEGMENT_SECONDS
+        return (
+          <Block
+            key={number}
+            title={t("segments.number", { number })}
+            hint={t("segments.cutRange", {
+              start,
+              end: start + (segmentSeconds(draft.duration_sec)[index] ?? SEGMENT_SECONDS),
+            })}
+          >
+            {box?.media_url && (
+              <video src={box.media_url} controls preload="metadata" className="max-h-64 w-full" />
+            )}
+            {box && (
+              <WhiteboxReview
+                key={box.job_id}
+                whitebox={box}
+                editing={editing}
+                run={runPart}
+                running={running?.segment === number ? running : null}
+              />
+            )}
+            <button
+              type="button"
+              className={button}
+              disabled={!ready}
+              onClick={() => runPart({ action: "start_whitebox" })}
+            >
+              <Busy on={doing(running, "start_whitebox", { segment: number })} text={t("waitSubmitting")}>
+                {t(box ? "rerunWhitebox" : "generateWhitebox", {
+                  model: whiteboxModelName(t, draft.whitebox_model),
+                })}
+              </Busy>
+            </button>
+          </Block>
+        )
+      })}
+    </div>
+  )
+}
+
+function whiteboxModelName(t: ReturnType<typeof useWorkshopText>, model: Draft["whitebox_model"]) {
+  return model === WHITEBOX_MODELS[1] ? t("whiteboxModelH3") : "Wan 3.0"
+}
+
 export function SourceStage({
   draft,
   busy,
@@ -259,7 +325,10 @@ export function SourceStage({
   const t = useWorkshopText()
   const audioHintId = useId()
   const [values, setValues] = useState(() => sourceFields(draft))
-  const [pending, setPending] = useState<ReturnType<typeof sourcePatch> | null>(null)
+  // A save that would clear artifacts waits for confirmation; `start` says whether generation follows it.
+  const [pending, setPending] = useState<{ patch: ReturnType<typeof sourcePatch>; start: boolean } | null>(
+    null,
+  )
   const [detected, setDetected] = useState<SourceFacts | null>(null)
   const { asset, prompt, start, duration, ratio, cuts, retainAudio, model } = values
   const count = segmentCount(Number(duration))
@@ -278,6 +347,8 @@ export function SourceStage({
   const valid = Boolean(asset && prompt.trim() && trimValid)
   const whitebox = draft.whitebox
   const canSave = editing && changed && (valid || (!asset && !!draft.source_asset_id))
+  // The whitebox step acts on what was saved, so it waits while the source step has unsaved edits.
+  const reviewing = editing && !changed
 
   const form = useRef<HTMLFormElement>(null)
   const clears = Boolean(
@@ -289,8 +360,17 @@ export function SourceStage({
   const saveSource = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!canSave) return
-    if (clears) setPending(patch)
+    if (clears) setPending({ patch, start: false })
     else void save(patch)
+  }
+  // Generating uses what is on screen: unsaved changes (the model included) are saved first.
+  const startAction = (segments: number) =>
+    ({ action: "start_whitebox", ...(segments > 1 ? { segment: 1 } : {}) }) as const
+  const generate = () => {
+    if (!editing || !valid) return
+    if (!changed) return run(startAction(savedCount))
+    if (clears) setPending({ patch, start: true })
+    else void save(patch, startAction(count))
   }
   useCommit(commit, current && part === "source", () => {
     if (!editing || !changed) return true
@@ -299,7 +379,7 @@ export function SourceStage({
       return false
     }
     if (clears) {
-      setPending(patch)
+      setPending({ patch, start: false })
       return false
     }
     return save(patch)
@@ -472,13 +552,13 @@ export function SourceStage({
                   <button
                     type="button"
                     className={`${button} ${action}`}
-                    disabled={!editing || !valid || changed}
-                    onClick={() =>
-                      run({ action: "start_whitebox", ...(savedCount > 1 ? { segment: 1 } : {}) })
-                    }
+                    disabled={!editing || !valid}
+                    onClick={generate}
                   >
                     <Busy on={doing(running, "start_whitebox")} text={t("waitSubmitting")}>
-                      {t(whitebox ? "rerunWhitebox" : "generateWhitebox")}
+                      {t(whitebox ? "rerunWhitebox" : "generateWhitebox", {
+                        model: whiteboxModelName(t, model),
+                      })}
                     </Busy>
                   </button>
                 </div>
@@ -489,55 +569,18 @@ export function SourceStage({
       </form>
       <div hidden={part !== "whitebox"}>
         {savedCount > 1 ? (
-          <div className="grid gap-4">
-            {Array.from({ length: savedCount }, (_, index) => {
-              const box = draft.whiteboxes?.[index]
-              const number = index + 1
-              const runPart: StageProps["run"] = (action) => run({ ...action, segment: number })
-              const start = draft.segment_starts?.[index] ?? (draft.start_sec ?? 0) + index * SEGMENT_SECONDS
-              return (
-                <Block
-                  key={number}
-                  title={t("segments.number", { number })}
-                  hint={t("segments.cutRange", {
-                    start,
-                    end: start + (segmentSeconds(draft.duration_sec)[index] ?? SEGMENT_SECONDS),
-                  })}
-                >
-                  {box?.media_url && (
-                    <video src={box.media_url} controls preload="metadata" className="max-h-64 w-full" />
-                  )}
-                  {box && (
-                    <WhiteboxReview
-                      key={box.job_id}
-                      whitebox={box}
-                      editing={editing && !changed}
-                      run={runPart}
-                      running={running?.segment === number ? running : null}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    className={button}
-                    disabled={!editing || !valid || changed}
-                    onClick={() => runPart({ action: "start_whitebox" })}
-                  >
-                    <Busy
-                      on={doing(running, "start_whitebox", { segment: number })}
-                      text={t("waitSubmitting")}
-                    >
-                      {t(box ? "rerunWhitebox" : "generateWhitebox")}
-                    </Busy>
-                  </button>
-                </Block>
-              )
-            })}
-          </div>
+          <SegmentWhiteboxes
+            draft={draft}
+            ready={reviewing && valid}
+            editing={reviewing}
+            run={run}
+            running={running}
+          />
         ) : whitebox ? (
           <WhiteboxReview
             key={whitebox.job_id}
             whitebox={whitebox}
-            editing={editing && !changed}
+            editing={reviewing}
             run={run}
             running={running}
           />
@@ -550,7 +593,9 @@ export function SourceStage({
         cancel={() => setPending(null)}
         confirm={() => {
           setPending(null)
-          if (pending && editing) void save(pending)
+          if (!pending || !editing) return
+          if (pending.start) void save(pending.patch, startAction(segmentCount(pending.patch.duration_sec)))
+          else void save(pending.patch)
         }}
       />
     </div>

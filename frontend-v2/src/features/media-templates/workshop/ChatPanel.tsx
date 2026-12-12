@@ -91,7 +91,7 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
   return (
     <aside
       aria-label={t("chatTitle")}
-      className="border-hair bg-card flex min-h-0 w-full flex-col border-t lg:w-[22rem] lg:shrink-0 lg:border-t-0 lg:border-l"
+      className="border-hair bg-card flex min-h-0 w-full min-w-0 flex-col overflow-hidden border-t lg:w-[22rem] lg:shrink-0 lg:border-t-0 lg:border-l"
     >
       <header className="border-hair flex items-center justify-between gap-2 border-b px-4 py-3">
         <p className="text-ink flex items-center gap-1.5 text-sm font-semibold">
@@ -180,9 +180,13 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
             }
           }}
         />
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-n600 text-xs">{t("chatSeesText")}</span>
-          <button type="submit" className={primary} disabled={!words.trim() || ask.isPending}>
+        <div className="flex items-start justify-between gap-3">
+          <span className="text-n600 min-w-0 flex-1 text-xs leading-relaxed">{t("chatSeesText")}</span>
+          <button
+            type="submit"
+            className={`${primary} shrink-0 whitespace-nowrap`}
+            disabled={!words.trim() || ask.isPending}
+          >
             {t("chatSend")}
           </button>
         </div>

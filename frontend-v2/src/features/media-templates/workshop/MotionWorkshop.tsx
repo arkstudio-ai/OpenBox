@@ -103,8 +103,17 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
     onSettled: finishedWriting,
   })
   const command = useMutation({
-    mutationFn: async ({ action, signal }: { action: Action; signal?: AbortSignal }) => {
-      const body = { ...action, revision: draft.revision }
+    mutationFn: async ({
+      action,
+      signal,
+      revision,
+    }: {
+      action: Action
+      signal?: AbortSignal
+      /** The revision a save just returned, before this render has caught up with it. */
+      revision?: number
+    }) => {
+      const body = { ...action, revision: revision ?? draft.revision }
       const storageKey = [WORKSHOP, scope[1], scope[2], draft.id].join(":")
       const request_id = pendingRequest(storageKey, JSON.stringify(body))
       let result: Draft
@@ -155,14 +164,14 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
   const resetSave = save.reset
   const send = command.mutate
   const run = useCallback(
-    (action: Action) => {
+    (action: Action, revision?: number) => {
       if (writing.current) return
       writing.current = true
       resetSave()
       if (action.action === "start_sample" || (action.action === "refresh" && preparingImages)) {
         waitingForImages.current = new AbortController()
       }
-      send({ action, signal: waitingForImages.current?.signal })
+      send({ action, signal: waitingForImages.current?.signal, revision })
     },
     [preparingImages, resetSave, send],
   )
@@ -191,17 +200,22 @@ function useWorkshopEdits(draft: Draft, select: (id: string) => void) {
     running: command.isPending ? (command.variables?.action ?? null) : null,
     imageExitBusy: imageExit.isPending,
     error: save.error || imageExit.error || command.error,
-    save: async (patch: DraftPatch) => {
+    save: async (patch: DraftPatch, then?: Action) => {
       if (writing.current) return false
       writing.current = true
+      let saved: Draft
       try {
         command.reset()
         imageExit.reset()
-        await save.mutateAsync(patch)
-        return true
+        saved = await save.mutateAsync(patch)
       } catch {
         return false
       }
+      if (then) {
+        writing.current = false
+        run(then, saved.revision)
+      }
+      return true
     },
     run,
     exitImages: (action: Action) => {

@@ -342,6 +342,10 @@
         "refresh": "Làm mới bản xem trước",
         "segment": "Đoạn {{number}}",
         "pending": "Chờ tạo",
+        "makeOne": "Tạo ảnh này",
+        "remakeOne": "Tạo lại ảnh này",
+        "makeOneNamed": "Tạo riêng {{role}}",
+        "remakeOneNamed": "Tạo lại riêng {{role}}",
         "leftToModel": "Để mô hình video tự tạo: {{roles}}",
         "soundtrack": "Dùng âm thanh gốc: sau khi tạo video sẽ thay bằng âm thanh của đoạn gốc."
       },

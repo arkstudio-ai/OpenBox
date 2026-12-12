@@ -74,5 +74,12 @@ describe("Submission preview", () => {
     expect(take.getByText(/Left to the video model/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Make the pictures only" }))
     expect(run).toHaveBeenCalledWith({ action: "start_sample", sample_id: "one", images_only: true })
+    fireEvent.click(take.getByRole("button", { name: "Make Signature dish on its own" }))
+    expect(run).toHaveBeenLastCalledWith({
+      action: "start_sample",
+      sample_id: "one",
+      images_only: true,
+      image_role: "product_image",
+    })
   })
 })

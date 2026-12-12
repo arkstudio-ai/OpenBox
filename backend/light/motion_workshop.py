@@ -262,6 +262,8 @@ class DraftAction(WorkshopFields):
     segment: int | None = Field(default=None, ge=1, le=MAX_SEGMENTS)
     # start_sample only: make the sample's pictures and stop before the video model is called.
     images_only: bool = False
+    # With images_only: make just this one picture again (a "帮我生成" slot); the others stay as they are.
+    image_role: Token | None = None
     approved: bool | None = None
     override_reason: str | None = Field(default=None, max_length=1000)
     resolution_reason: str | None = Field(default=None, max_length=1000)
@@ -1108,6 +1110,16 @@ async def _prepare_sample_images(db, row, data, operation):
     rules = data.get("rules") or {}
     names = rules.get("need_names") or {}
     kept_images = _kept_images(data, plan, operation["sample_id"]) if operation.get("only_segment") else {}
+    if role := operation.get("image_role"):
+        chosen = plan.image(role) if role in rules.get("needs", default_needs()) else None
+        if chosen is None:
+            raise _error("这条样片没有这个配图位。", 422)
+        if chosen.mode in {"model", "upload"} or chosen.asset_id:
+            raise _error("只有选了「帮我生成」的配图可以单独生成。", 422)
+        # Only this picture is made; the cache keeps the others for this brief.
+        task = {"status": "queued", "source": "generated", **({"name": names[role]} if role in names else {})}
+        return {**operation, "status": "preparing_images", "image_tasks": {role: task},
+                "image_context": _image_context(data, plan_data)}
     for key in rules.get("needs", default_needs()):
         chosen = plan.image(key)
         mode = chosen.mode
@@ -1778,6 +1790,8 @@ def _prepare(row, data, body):
     only = None
     if body.images_only and (name != "start_sample" or body.segment is not None):
         raise _error("只有整条样片可以先单独生成配图。", 422)
+    if body.image_role and not body.images_only:
+        raise _error("单独生成某张配图时只生成配图。", 422)
     if name == "start_sample" and body.segment is not None:
         if segment_count(data) == 1:
             raise _error("单段模板请整条重新生成。", 422)
@@ -1787,6 +1801,7 @@ def _prepare(row, data, body):
             **({"segment": number} if number is not None and segment_count(data) > 1 else {}),
             **({"only_segment": only} if only else {}),
             **({"images_only": True} if body.images_only else {}),
+            **({"image_role": body.image_role} if body.image_role else {}),
             "key": f"motion-workshop:{row.id}:{row.revision}:{body.request_id}",
             **({"reserved_at": datetime.now(timezone.utc).isoformat()} if name in GENERATION else {})}
 

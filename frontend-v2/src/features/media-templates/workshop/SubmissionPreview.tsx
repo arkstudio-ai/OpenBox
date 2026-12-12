@@ -9,9 +9,16 @@ const MIME: Record<string, string> = { reference_video: "video/mp4", reference_i
 export function TakeInputs({
   inputs,
   names,
+  generate,
+  generating,
+  disabled,
 }: {
   inputs: (PreviewInput & { mime?: string })[]
   names?: Record<string, string>
+  /** Make one "generate for me" picture (again) on its own. */
+  generate?: (slot: string) => void
+  generating?: string
+  disabled?: boolean
 }) {
   const t = useWorkshopText()
   return (
@@ -35,6 +42,21 @@ export function TakeInputs({
             <figcaption className="text-n600 truncate text-xs" title={label}>
               {label}
             </figcaption>
+            {generate && item.role === "reference_image" && item.source === "generated" && (
+              <button
+                type="button"
+                className="text-a700 justify-self-start text-xs underline disabled:opacity-50"
+                disabled={disabled}
+                aria-label={t(item.pending ? "preview.makeOneNamed" : "preview.remakeOneNamed", {
+                  role: label,
+                })}
+                onClick={() => generate(item.slot)}
+              >
+                {generating === item.slot
+                  ? t("waitSubmitting")
+                  : t(item.pending ? "preview.makeOne" : "preview.remakeOne")}
+              </button>
+            )}
           </figure>
         )
       })}
@@ -104,7 +126,27 @@ export function SubmissionPreview({
             <pre className="bg-hairsoft max-h-72 overflow-auto rounded-lg p-2 text-xs break-words whitespace-pre-wrap">
               {take.prompt}
             </pre>
-            <TakeInputs inputs={take.inputs} names={names} />
+            <TakeInputs
+              inputs={take.inputs}
+              names={names}
+              disabled={!enabled}
+              generating={
+                doing(running, "start_sample", { images_only: true })
+                  ? (running?.image_role ?? undefined)
+                  : undefined
+              }
+              generate={
+                take === preview.data?.takes[0]
+                  ? (slot) =>
+                      run({
+                        action: "start_sample",
+                        sample_id: sampleId,
+                        images_only: true,
+                        image_role: slot,
+                      })
+                  : undefined
+              }
+            />
             {!!take.left_to_model.length && (
               <p className="text-n600 text-xs">
                 {t("preview.leftToModel", {

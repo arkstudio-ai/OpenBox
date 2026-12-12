@@ -151,6 +151,8 @@ export type Action = {
   segment?: number
   /** start_sample only: make the pictures and stop before the video model. */
   images_only?: boolean
+  /** With images_only: make just this one "generate for me" picture again. */
+  image_role?: string
   approved?: boolean
   override_reason?: string
   resolution_reason?: string

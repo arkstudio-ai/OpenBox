@@ -342,6 +342,10 @@
         "refresh": "Refresh preview",
         "segment": "Segment {{number}}",
         "pending": "To be made",
+        "makeOne": "Make this one",
+        "remakeOne": "Make this one again",
+        "makeOneNamed": "Make {{role}} on its own",
+        "remakeOneNamed": "Make {{role}} again on its own",
         "leftToModel": "Left to the video model: {{roles}}",
         "soundtrack": "Original soundtrack: the source's audio replaces the generated sound afterwards."
       },

@@ -610,7 +610,7 @@ function DraftStages({
             </div>
           </div>
         </div>
-        {chat && <ChatPanel draft={draft} step={currentStep} sampleId={sampleId} />}
+        {chat && <ChatPanel draft={draft} step={currentStep} sampleId={sampleId} upload={uploadCurrent} />}
       </div>
       <StepFooter step={currentStep} locked={locked} moving={flow.moving} go={go} next={next} close={close} />
     </>

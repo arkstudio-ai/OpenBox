@@ -14,7 +14,8 @@ interface Option {
   title: string
   summary: string
 }
-export type FilledSample = Pick<SamplePlan, "idea" | "prompt" | "mapping" | "spoken_lines" | "no_speech">
+export type FilledSample = Pick<SamplePlan, "idea" | "prompt" | "mapping" | "spoken_lines" | "no_speech"> &
+  Partial<Pick<SamplePlan, "continuity" | "segments">>
 type Filled<T extends "rules" | "sample"> = T extends "rules" ? Rules : FilledSample
 
 /** Describe it in a sentence, pick one of the model's options, and the form below is filled in. */

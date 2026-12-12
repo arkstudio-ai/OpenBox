@@ -1158,6 +1158,67 @@ async def test_chat_decides_every_part_of_the_rules_form(client, scenario, monke
     assert kept["directions"] == filled["directions"] and kept["needs"] == filled["needs"]  # null keeps the form
 
 
+def test_chat_fills_one_sample_part_per_segment():
+    from light import motion_workshop_chat as chat
+
+    rules = {"skeleton": [{"key": "all", "fact": "全程扛着"}, {"key": "late", "fact": "结尾举起", "segment": 2}]}
+    prompt = "跟随 <Video 1> 的动作与镜头，主角是店员，扛着托盘。"
+    fill = chat._Sample(idea="托盘接力", continuity="店员穿白衬衫，在小面馆里。", segments=[
+        chat._SamplePart(mapping={"all": "扛托盘"}, prompt=prompt + "无人说话。"),
+        chat._SamplePart(mapping={"all": "扛托盘", "late": "举起碗"}, prompt=prompt + "店员说 <d>[Chinese] 来咯</d>"),
+    ])
+    sample = chat._filled_sample(rules, fill, 2)
+    assert sample["continuity"] == "店员穿白衬衫，在小面馆里。" and sample["prompt"] == ""
+    assert [part["mapping"] for part in sample["segments"]] == [{"all": "扛托盘"}, {"all": "扛托盘", "late": "举起碗"}]
+    assert sample["segments"][0]["no_speech"] and sample["segments"][1]["spoken_lines"] == [{"speaker": "hero", "text": "来咯"}]
+    with pytest.raises(ValueError):  # the second segment's own point is missing
+        chat._filled_sample(rules, fill.model_copy(update={"segments": [fill.segments[0], fill.segments[0]]}), 2)
+    with pytest.raises(ValueError):  # one part per segment
+        chat._filled_sample(rules, fill.model_copy(update={"segments": fill.segments[:1]}), 2)
+
+
+async def test_chat_reads_attached_pictures_and_documents(client, scenario, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from light import motion_workshop_assist as assist
+
+    draft, session, _video = await _sample_draft(client, scenario, monkeypatch)
+    url = f"{BASE}/{draft['id']}/chat"
+    picture, script = await asset(scenario, session, "image/png"), await asset(scenario, session, "text/plain")
+    png = io.BytesIO()
+    Image.new("RGB", (3000, 1000), "red").save(png, "PNG")
+    files = {picture: png.getvalue(), script: "第一句：来碗面。".encode()}
+
+    async def get_object(key, **_):
+        return files[key]
+
+    monkeypatch.setattr(scenario.objects, "get_object", get_object, raising=False)
+    seen = []
+
+    async def ask(ctx, instruction, material, model, messages=None):
+        seen.append((material, messages))
+        return model.model_validate({"reply": "看到了红色的图和台词。"})
+
+    monkeypatch.setattr(assist, "_ask", ask)
+    talk = [{"role": "user", "content": "参考这张图和台词", "attachments": [picture, script]}]
+    answer = await client.post(url, json={"messages": talk, "step": "samples"})
+    assert answer.status_code == 200, answer.text
+    material, messages = seen[-1]
+    assert messages[0]["content"].endswith("[附件：result.png、result.png]") and "attachments" not in messages[0]
+    image = messages[0]["_images"][0]
+    assert image.startswith("data:image/jpeg;base64,")
+    import base64
+    assert Image.open(io.BytesIO(base64.b64decode(image.split(",", 1)[1]))).size == (1600, 533)
+    assert material["attachments"] == {"result.png": {"text": "第一句：来碗面。"}}
+
+    other = await client.post(url, json={"messages": [{**talk[0], "attachments": ["asset_missing"]}], "step": "samples"})
+    assert other.status_code == 422
+    many = [f"asset_{index}" for index in range(7)]
+    assert (await client.post(url, json={"messages": [{**talk[0], "attachments": many}], "step": "samples"})).status_code == 422
+
+
 async def test_chat_reads_the_whole_page_and_watches_clips_on_request(client, scenario, monkeypatch):
     from types import SimpleNamespace
     from light import motion_workshop_assist as assist, motion_workshop_chat as chat

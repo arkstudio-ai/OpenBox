@@ -538,7 +538,8 @@ export function SamplesStage({
     setPlans((current) => current.map((item) => (item.id === id ? { ...item, ...patch } : item)))
   useChatTarget(
     "sample",
-    editing && count === 1
+    // A segmented template's sample comes back with one part per segment.
+    editing
       ? {
           read: () => shown,
           fill: (written) => {

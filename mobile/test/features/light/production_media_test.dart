@@ -456,7 +456,7 @@ void main() {
     }
 
     await choose('aspectRatio', '9:16');
-    await choose('duration', '15 秒');
+    await choose('duration', '60 秒');
     await choose('dialogue', '无对白');
     await choose('heroImage', '可选');
     await choose('productImage', '必需');
@@ -476,7 +476,7 @@ void main() {
       'entry_id': ['video'],
       'mode': ['motion'],
       'aspect_ratio': ['9:16'],
-      'duration_sec': ['15'],
+      'duration_sec': ['60'],
       'has_dialogue': ['false'],
       'hero_image': ['optional'],
       'product_image': ['required'],

@@ -13,6 +13,21 @@ from tool.video_jusuanhub import LIMITS, METASO_MODEL, RATIOS
 
 MOTION_OSS_PREFIX = "media-templates/motion/"
 WHITEBOX_AUDIO_GUIDANCE = "<Video 1> audio is for rhythm only. Do not repeat its speech or reproduce its soundtrack."
+SEGMENT_SECONDS = 15
+MAX_SEGMENTS = 4
+TEMPLATE_DURATIONS = tuple(SEGMENT_SECONDS * count for count in range(1, MAX_SEGMENTS + 1))
+
+
+def motion_segment_prompt(continuity: str, prompt: str) -> str:
+    """Use the same description in each independently generated segment."""
+    return (
+        "Character, clothing and location shared throughout the video (keep these consistent):\n"
+        f"{continuity.strip()}\n\n{prompt.strip()}"
+    )
+
+
+def rules_for_segment(skeleton, number: int):
+    return [item for item in skeleton if item.segment in (None, number)]
 
 ObjectKey = Annotated[str, Field(
     max_length=512, pattern=r"^media-templates/motion/(?:[a-zA-Z0-9][a-zA-Z0-9._-]*/)*[a-zA-Z0-9][a-zA-Z0-9._-]*$",
@@ -62,6 +77,7 @@ class SkeletonItem(_Spec):
     key: SkeletonKey
     fact: DirectionText
     physical: DirectionText | None = None
+    segment: int | None = Field(default=None, ge=1, le=MAX_SEGMENTS, exclude_if=lambda value: value is None)
     max_chars: int | None = Field(default=None, gt=0)
 
     @model_validator(mode="after")
@@ -110,11 +126,19 @@ class WorkshopSampleReview(_Spec):
     dialogue_override: DialogueOverride
 
 
+class SegmentExample(_Spec):
+    prompt: DirectionText
+    mapping: dict[SkeletonKey, DirectionText] = Field(default_factory=dict, max_length=64)
+
+
 class Sample(_Spec):
     output_key: ObjectKey
     prompt: DirectionText
     mapping: dict[SkeletonKey, DirectionText] = Field(min_length=1, max_length=64)
     model: Literal[METASO_MODEL]
+    continuity: DirectionText | None = Field(default=None, exclude_if=lambda value: value is None)
+    segments: list[SegmentExample] = Field(default_factory=list, max_length=MAX_SEGMENTS,
+                                          exclude_if=lambda value: not value)
     # Older experiments may be useful previews without modeling a complete adaptation.
     preview_only: bool = Field(default=False, exclude_if=lambda value: not value)
     workshop_review: WorkshopSampleReview | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -127,6 +151,10 @@ class Source(_Spec):
     original_key: ObjectKey | None = None
     whitebox_prompt: str | None = Field(default=None, min_length=1, max_length=12000)
     whitebox_model: str | None = Field(default=None, min_length=1, max_length=120)
+    soundtrack_start_sec: float | None = Field(default=None, ge=0, le=3600, exclude_if=lambda value: value is None)
+    segment_starts: list[Annotated[float, Field(ge=0, le=3600)]] = Field(
+        default_factory=list, max_length=MAX_SEGMENTS, exclude_if=lambda value: not value,
+    )
 
 
 class VoiceReference(_Spec):
@@ -140,7 +168,7 @@ class VoiceReference(_Spec):
 
 
 class MotionSpec(_Spec):
-    segments: list[Segment] = Field(min_length=1, max_length=1)
+    segments: list[Segment] = Field(min_length=1, max_length=MAX_SEGMENTS)
     skeleton: list[SkeletonItem] = Field(min_length=1, max_length=64)
     core: DirectionText
     directions: list[Direction] = Field(default_factory=list, max_length=32)
@@ -151,6 +179,7 @@ class MotionSpec(_Spec):
     handheld_shape: HandheldShape | None = Field(default=None, exclude_if=lambda value: value is None)
     samples: list[Sample] = Field(min_length=1, max_length=16)
     source: Source | None = None
+    use_original_soundtrack: bool = Field(default=False, exclude_if=lambda value: not value)
     voice_reference: VoiceReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -163,7 +192,42 @@ class MotionSpec(_Spec):
             raise ValueError("each sample mapping must cover every skeleton key")
         if all(sample.preview_only for sample in self.samples):
             raise ValueError("at least one sample must be usable as an adaptation example")
-        private_keys = {self.segments[0].whitebox_key}
+        count = len(self.segments)
+        if count > 1 and any(part.duration_sec != SEGMENT_SECONDS
+                             or part.aspect_ratio != self.segments[0].aspect_ratio for part in self.segments):
+            raise ValueError("multi-part motion templates require 15-second segments with one aspect ratio")
+        if any(item.segment is not None and item.segment > count for item in self.skeleton):
+            raise ValueError("a skeleton item refers to a nonexistent segment")
+        starts = self.source.segment_starts if self.source else []
+        if self.use_original_soundtrack:
+            from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR, check_contiguous
+            from video.minimax_h3 import dialogue
+
+            if self.voice_reference:
+                raise ValueError(VOICE_ERROR)
+            prompts = (text for sample in self.samples
+                       for text in (sample.prompt, sample.continuity or "", *(part.prompt for part in sample.segments)))
+            if any(segment.speech for segment in self.segments) or any(dialogue(prompt) for prompt in prompts):
+                raise ValueError(DIALOGUE_ERROR)
+            if (not self.source or not self.source.original_key or self.source.soundtrack_start_sec is None
+                    or (starts and self.source.soundtrack_start_sec != starts[0])):
+                raise ValueError(SOURCE_ERROR)
+            check_contiguous(starts)
+        if starts and (len(starts) != count or starts != sorted(set(starts))):
+            raise ValueError("source segment starts must be distinct and ordered")
+        expected_keys = [{item.key for item in rules_for_segment(self.skeleton, number)}
+                         for number in range(1, count + 1)]
+        for sample in self.samples:
+            if count == 1 and not (sample.segments or sample.continuity):
+                continue
+            if not sample.continuity or len(sample.segments) != count:
+                raise ValueError("each sample needs continuity and directions for every segment")
+            if any(part.mapping.keys() != applicable
+                   for part, applicable in zip(sample.segments, expected_keys, strict=True)):
+                raise ValueError("sample segment mappings must cover their applicable skeleton items")
+        private_keys = {part.whitebox_key for part in self.segments}
+        if len(private_keys) != count:
+            raise ValueError("each segment must have a distinct whitebox")
         if self.voice_reference:
             private_keys.add(self.voice_reference.key)
         if self.source and self.source.original_key:
@@ -176,10 +240,24 @@ class MotionSpec(_Spec):
             raise ValueError("public directions must not contain platform keys or the private whitebox prompt")
         return self
 
+    @property
+    def duration_sec(self) -> int:
+        return sum(segment.duration_sec for segment in self.segments)
+
+    @property
+    def has_dialogue(self) -> bool:
+        return any(segment.speech for segment in self.segments)
+
     def video_spec(self) -> dict:
         segment = self.segments[0]
-        return VideoSpec(mode="motion", duration_sec=segment.duration_sec, aspect_ratio=segment.aspect_ratio,
-                         shot_spans=[(0, segment.duration_sec)]).model_dump(mode="json")
+        offset = 0
+        spans = []
+        for part in self.segments:
+            end = offset + part.duration_sec
+            spans.append((offset, end))
+            offset = end
+        return VideoSpec(mode="motion", duration_sec=offset, aspect_ratio=segment.aspect_ratio,
+                         shot_spans=spans).model_dump(mode="json")
 
     def public_spec(self) -> dict:
         public = self.model_dump(mode="json", exclude_none=True, exclude={

@@ -1393,3 +1393,54 @@ async def test_templates_are_filed_under_industries(scenario):
     assert listed[""] & mine == mine
     assert listed["food"] & mine == {both["id"], everything["id"]}
     assert listed["beauty"] & mine == mine
+
+
+@pytest.mark.parametrize("seconds", [30, 45, 60])
+async def test_motion_catalog_counts_every_segment_and_finds_dialogue_in_last(scenario, seconds):
+    from db.models.media_template import MediaTemplate
+    from light.media_motion_spec import MotionSpec
+
+    count = seconds // 15
+    mapping = {"action": "Walk"}
+    segments = [
+        {"whitebox_key": f"media-templates/motion/catalog/box-{number}.mp4", "duration_sec": 15,
+         "aspect_ratio": "16:9", "action": "Keep walking"}
+        for number in range(1, count + 1)
+    ]
+    segments[-1]["speech"] = [{"from_sec": 2, "to_sec": 5, "speaker": "hero"}]
+    model = MotionSpec.model_validate({
+        "segments": segments, "skeleton": [{"key": "action", "fact": "Keep walking"}], "core": "A walk",
+        "samples": [{
+            "output_key": "media-templates/motion/catalog/sample.mp4", "model": "Metaso-MiniMax-H3",
+            "prompt": "Walk down the street", "mapping": mapping, "continuity": "The same walker",
+            "segments": [{"prompt": "Keep walking", "mapping": mapping} for _ in segments],
+        }],
+    })
+    owner = scenario.scopes[scenario.author]
+    session = await create_session(user_id=owner["user_id"], workspace_id=owner["workspace_id"], visibility="private")
+    source_asset = await asset(scenario, session, "video/mp4")
+    edition_id = f"mt_catalog_{seconds}"
+    async with get_db_session() as db:
+        family = MediaTemplate(id=f"mf_catalog_{seconds}", owner_id=owner["user_id"],
+                               workspace_id=owner["workspace_id"], entry_id="video")
+        db.add(family)
+        await db.flush()
+        db.add(MediaTemplateEdition(id=edition_id, template_id=family.id, version=1,
+                                    source_session_id=session.id, source_asset_id=source_asset,
+                                    title="A walk", recipe="Show a walk", status="listed", scene="story",
+                                    preview_key=model.samples[0].output_key, preview_mime="video/mp4",
+                                    created_at=datetime.now(timezone.utc),
+                                    video_spec=model.video_spec(), motion_spec=model.model_dump(mode="json")))
+    client = scenario.client
+    headers = {"x-test-user": scenario.other}
+    url = "/api/media-templates?entry_id=video"
+    unfiltered = await client.get(url, headers=headers)
+    card = next(card for card in unfiltered.json()["items"] if card["id"] == edition_id)
+    assert (card["duration_sec"], card["has_dialogue"]) == (seconds, True)
+    result = await client.get(f"{url}&mode=motion&duration_sec={seconds}&has_dialogue=true", headers=headers)
+    assert result.status_code == 200 and result.json()["items"] == [card]
+    for query in ("duration_sec=15", "has_dialogue=false"):
+        result = await client.get(f"{url}&mode=motion&{query}", headers=headers)
+        assert result.status_code == 200 and result.json()["items"] == []
+    invalid = await client.get(f"{url}&mode=motion&duration_sec=31", headers=headers)
+    assert invalid.status_code == 422

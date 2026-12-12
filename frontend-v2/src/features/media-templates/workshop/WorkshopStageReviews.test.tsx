@@ -5,6 +5,7 @@ import { type ReactNode } from "react"
 import { I18nextProvider } from "react-i18next"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import i18n from "@/shared/i18n"
+import { OriginalSoundtrackSetting } from "./OriginalSoundtrackSetting"
 import { PublishStage } from "./PublishStage"
 import { RulesStage } from "./RulesStage"
 import { SamplesStage } from "./SamplesStage"
@@ -118,6 +119,136 @@ describe("Workshop voice reference", () => {
 })
 
 describe("Workshop review and existing results", () => {
+  it("keeps 15-second segments and saves an adjusted cut for a 30-second template", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const run = vi.fn()
+    const clean = { ...draft, whitebox: null, rules: null, samples: [] }
+    mount(
+      <SourceStage
+        draft={clean}
+        busy={false}
+        commit={vi.fn()}
+        current
+        save={save}
+        run={run}
+        upload={vi.fn()}
+        part="source"
+      />,
+    )
+    const lengths = screen.getByRole("combobox", { name: "Clip duration (sec)" })
+    expect(
+      within(lengths)
+        .getAllByRole("option")
+        .map((choice) => choice.textContent),
+    ).toEqual(["15", "30", "45", "60"])
+    fireEvent.change(lengths, { target: { value: "30" } })
+    expect(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" })).toHaveValue(15)
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Segment 2 start (seconds)" }), {
+      target: { value: "18.25" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: /save source/i }))
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ duration_sec: 30, segment_starts: [0, 18.25] }),
+    )
+  })
+
+  it("opens rules only after all references are approved and saves per-segment details", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const long = {
+      ...draft,
+      duration_sec: 30,
+      whiteboxes: [draft.whitebox ?? null, null],
+      rules: null,
+      samples: [],
+      sample_plans: [],
+    }
+    const props = { busy: false, commit: vi.fn(), current: true, save, run: vi.fn() }
+    const view = mount(<RulesStage draft={long} {...props} />)
+    expect(screen.getByRole("button", { name: "Save rules" })).toBeDisabled()
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <RulesStage
+            draft={{ ...long, whiteboxes: [draft.whitebox ?? null, draft.whitebox ?? null] }}
+            {...props}
+          />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    fireEvent.change(screen.getByRole("textbox", { name: "Core story structure" }), {
+      target: { value: "Run and stop" },
+    })
+    fireEvent.change(screen.getByRole("textbox", { name: /^Detail$/ }), {
+      target: { value: "Stop suddenly" },
+    })
+    fireEvent.change(screen.getByRole("combobox", { name: "Applies to" }), { target: { value: "2" } })
+    const first = within(screen.getByRole("group", { name: "Segment 1" }))
+    const second = within(screen.getByRole("group", { name: "Segment 2" }))
+    fireEvent.change(first.getByRole("textbox", { name: "Action and camera movement" }), {
+      target: { value: "Run" },
+    })
+    fireEvent.change(second.getByRole("textbox", { name: "Action and camera movement" }), {
+      target: { value: "Stop" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save rules" }))
+    expect(save.mock.lastCall?.[0].rules).toMatchObject({
+      segments: [
+        { action: "Run", speech: [] },
+        { action: "Stop", speech: [] },
+      ],
+      skeleton: [{ key: "k1", fact: "Stop suddenly", segment: 2 }],
+    })
+  })
+
+  it("uses one shared continuity description and scopes sample mappings to their segments", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    const long: Draft = {
+      ...draft,
+      duration_sec: 30,
+      whiteboxes: [draft.whitebox ?? null, draft.whitebox ?? null],
+      rules: { ...draft.rules!, skeleton: [{ ...draft.rules!.skeleton[0], segment: 2 }] },
+      sample_plans: [
+        {
+          ...plans[1],
+          continuity: "Same jacket, same courtyard",
+          segments: [
+            { prompt: "Enter", mapping: {}, spoken_lines: [], no_speech: true },
+            { prompt: "Exit", mapping: { walk: "Leave" }, spoken_lines: [], no_speech: true },
+          ],
+          no_speech: false,
+        },
+      ],
+      samples: [],
+    }
+    mount(
+      <SamplesStage
+        draft={long}
+        busy={false}
+        commit={vi.fn()}
+        save={save}
+        run={vi.fn()}
+        current
+        upload={vi.fn()}
+        select={vi.fn()}
+      />,
+    )
+    const first = within(screen.getByRole("group", { name: "Segment 1" }))
+    const second = within(screen.getByRole("group", { name: "Segment 2" }))
+    expect(first.queryByRole("textbox", { name: "Keep walking" })).toBeNull()
+    expect(second.getByRole("textbox", { name: "Keep walking" })).toHaveValue("Leave")
+    fireEvent.change(first.getByRole("textbox", { name: "H3 sample prompt" }), {
+      target: { value: "Open the gate" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Save sample plans" }))
+    expect(save.mock.lastCall?.[0].sample_plans?.[0]).toMatchObject({
+      continuity: "Same jacket, same courtyard",
+      segments: [
+        { prompt: "Open the gate", mapping: {} },
+        { prompt: "Exit", mapping: { walk: "Leave" } },
+      ],
+    })
+  })
+
   it("adds two details with distinct hidden keys and shows the same details after reloading", () => {
     const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
     const newDraft = { ...draft, rules: null, sample_plans: [], samples: [] }
@@ -524,5 +655,65 @@ describe("Workshop review and existing results", () => {
       needs: { image_1: "optional", image_2: "optional" },
       need_names: { image_1: "Pursuer", image_2: "Second drink" },
     })
+  })
+})
+
+describe("Original soundtrack", () => {
+  it.each([false, true])("uses manual review and blocks failed mixing, fallback %s", (fallback) => {
+    const run = vi.fn()
+    const sample = {
+      ...samples[1],
+      approved: false,
+      transcript: "A song lyric",
+      dialogue_matches: false,
+      soundtrack_fallback: fallback,
+    }
+    mount(
+      <SamplesStage
+        draft={{ ...draft, use_original_soundtrack: true, sample_plans: [plans[1]], samples: [sample] }}
+        busy={false}
+        commit={vi.fn()}
+        save={vi.fn()}
+        run={run}
+        current
+        upload={vi.fn()}
+        select={vi.fn()}
+      />,
+    )
+    expect(screen.queryByRole("button", { name: /transcribe/i })).toBeNull()
+    expect(screen.queryByText("A song lyric")).toBeNull()
+    expect(
+      screen.getByText(fallback ? /Sound replacement did not complete/ : /check that no one speaks/),
+    ).toBeVisible()
+    const approve = screen.getByRole("button", { name: /^Approve$/ })
+    expect(approve).toBeDisabled()
+    fireEvent.click(screen.getByRole("checkbox", { name: /watched/i }))
+    if (fallback) {
+      expect(approve).toBeDisabled()
+    } else {
+      fireEvent.click(approve)
+      expect(run).toHaveBeenCalledWith({
+        action: "review_sample",
+        sample_id: sample.sample_id,
+        approved: true,
+      })
+    }
+  })
+
+  it("defaults off, shows commercial-use guidance and confirms before clearing samples", () => {
+    const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
+    mount(<OriginalSoundtrackSetting draft={draft} busy={false} save={save} />)
+    const toggle = screen.getByRole("checkbox", { name: "Use original sound in the finished video" })
+    expect(toggle).not.toBeChecked()
+    expect(toggle).toHaveAccessibleDescription(/commercial usage rights/)
+    fireEvent.click(toggle)
+    expect(save).not.toHaveBeenCalled()
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toHaveTextContent("Changing the original sound setting clears existing samples.")
+    fireEvent.click(within(dialog).getByRole("button", { name: /keep/i }))
+    expect(save).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Continue" }))
+    expect(save).toHaveBeenCalledExactlyOnceWith({ use_original_soundtrack: true })
   })
 })

@@ -120,7 +120,8 @@ class VideoInputRef(BaseModel):
 
 
 class VideoGenerateArgs(BaseModel):
-    action: Literal["models", "prepare_template", "validate", "submit", "submit_motion", "retry_rejected", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
+    action: Literal["models", "prepare_template", "validate", "submit", "submit_motion", "retry_rejected",
+                    "retry_assembly", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
@@ -237,11 +238,18 @@ class MotionTake(VideoGenerateArgs):
     motion_image_roles: dict[str, str] = Field(default_factory=dict, max_length=8)
 
 
+class WorkshopSoundtrack(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    asset_id: str = Field(min_length=1, max_length=64)
+    start_sec: float = Field(ge=0, le=3600)
+
+
 class WorkshopTake(VideoGenerateArgs):
     """Server-created take for a private creative-team workshop."""
 
     model_config = ConfigDict(extra="forbid")
     action: Literal["submit"] = "submit"
+    soundtrack: WorkshopSoundtrack | None = None
 
 
 class VideoTranscribeArgs(BaseModel):
@@ -486,12 +494,13 @@ def _safe_audio_filename(requested: str | None, job_id: str) -> str:
 
 async def _find_owned_asset(ref: str, ctx: ToolContext, *, ready: bool = True, private_voice: bool = False):
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset, MOTION_REFERENCE_ID_PREFIX, MOTION_VOICE_REFERENCE_ID_PREFIX
+    from db.models.file_asset import FileAsset, MOTION_CLIP_ID_PREFIX, MOTION_REFERENCE_ID_PREFIX, MOTION_VOICE_REFERENCE_ID_PREFIX
 
     value = ref.strip()
     if value.startswith("asset:"):
         value = value[6:]
     conditions = [FileAsset.user_id == ctx.user_id, FileAsset.is_deleted.is_(False),
+                  ~FileAsset.id.startswith(MOTION_CLIP_ID_PREFIX, autoescape=True),
                   or_(FileAsset.session_id == ctx.session_id,
                       ~FileAsset.id.startswith(MOTION_REFERENCE_ID_PREFIX, autoescape=True))]
     if not private_voice:
@@ -658,7 +667,7 @@ async def _create_pending_job(
     from assets.watermark import delivery_link, requires_delivery_watermark
     from core.identifier import ascending
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, MOTION_CLIP_ID_PREFIX
     from db.models.video_job import VideoJob
     from sandbox.assets import _session_project
 
@@ -727,7 +736,7 @@ async def _create_pending_job(
             ).scalar_one()
             return existing, None, False
 
-    asset_id = ascending("asset")
+    asset_id = ascending(MOTION_CLIP_ID_PREFIX.rstrip("_") if request_data.get("motion_batch") else "asset")
     name = (
         _safe_audio_filename(filename, job_id)
         if output_mime == "audio/mpeg"
@@ -750,15 +759,19 @@ async def _create_pending_job(
             form = getattr(session, "light_production", None) or {}
             scoped_motion = motion_render.guided_motion(ctx, form) or motion_render.reserved_key(form, idempotency_key)
             if motion_hash or scoped_motion:
-                state = motion_render.state(form)
-                run = form.get("run") or {}
-                if (not motion_hash or not motion_render.current_pin(form) or not state.get("approved_request")
-                        or session is None or session.is_deleted or session.user_id != ctx.user_id
+                if batch_prefix := request_data.get("motion_batch"):
+                    from light import motion_batch
+
+                    parent = await motion_batch.parent_for(db, ctx.session_id, ctx.user_id, batch_prefix, lock=True)
+                    credits = (request_data.get("billing_quote") or {}).get("credits")
+                    if (parent is None or parent.status != "in_progress" or not (parent.result_data or {}).get("dispatching")
+                            or not motion_batch.take_reserved_hold(parent, idempotency_key, credits)):
+                        raise _RequestError("本次分段制作未获准提交。")
+                    await _check_submit_budget(ctx)
+                credits = (request_data.get("billing_quote") or {}).get("credits")
+                if (not motion_hash or session is None or session.is_deleted or session.user_id != ctx.user_id
                         or session.workspace_id != ctx.workspace_id or session.light_entry != "video"
-                        or idempotency_key != run["job_prefix"] + motion_render.SUFFIX
-                        or content_hash(state["approved_request"]) != motion_hash
-                        or not motion_render.prices_equal(state.get("approved_credits"),
-                                                          (request_data.get("billing_quote") or {}).get("credits"))):
+                        or not motion_render.approval_matches(form, idempotency_key, motion_hash, credits)):
                     raise _RequestError("动作模板或确认内容已更改，请在当前会话确认后再提交。")
         project_id = ctx.project_id or await _session_project(db, ctx.session_id, ctx.user_id)
         watermark = None
@@ -1064,8 +1077,8 @@ async def _mark_asset(asset_id: str | None, *, status: str, size: int | None = N
 async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = None) -> bool:
     """``claimed_as``: the placeholder a direct delivery put in ``attached_message_id`` before it wrote its
     messages (video/job_recovery.py), so two sweeps never post the same video twice."""
-    from light import remake_case, wan_story
-    if remake_case.owns_job(job) and job.kind == "segment":
+    from light import motion_batch, remake_case, wan_story
+    if job.kind == "segment" and (motion_batch.is_child(job) or remake_case.owns_job(job)):
         return False
     if remake_case.owns_job(job) and any(f":{version}:" in job.idempotency_key for version in wan_story.VERSIONS) and ctx.message_id:
         from db.base import get_db_session
@@ -1111,7 +1124,14 @@ async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = N
         await _update_job(job.id, attached_message_id=None)
         return False
     intermediate = job.kind == "segment" and not (job.request_data or {}).get("motion_approval_hash")
+    caption = segment.script_text if segment else ((production.brief or production.title) if production else None)
     try:
+        if (getattr(job, "result_data", None) or {}).get("soundtrack_fallback"):
+            from core.ui_language import ui_language_for
+            from light.motion_soundtrack import fallback_notice
+
+            notice = fallback_notice(await ui_language_for(job.user_id))
+            caption = f"{caption}\n{notice}" if caption else notice
         await save_part(
             FilePart(
                 path=f"/workspace/generated_videos/{asset.name}",
@@ -1130,11 +1150,7 @@ async def _attach_completed(job, ctx: ToolContext, *, claimed_as: str | None = N
                     role="intermediate" if intermediate else "final",
                     kind="video_segment" if intermediate else "video_final",
                     label=(production.title if production else asset.name),
-                    caption=(
-                        segment.script_text
-                        if segment
-                        else ((production.brief or production.title) if production else None)
-                    ),
+                    caption=caption,
                     ordinal=(
                         segment.ordinal
                         if segment
@@ -1492,10 +1508,15 @@ def _provider_video_url(data: dict[str, Any], route: Any = None) -> str:
     return ""
 
 
-async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None) -> int:
+async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *, route=None, verify_size: bool = False,
+                                      soundtrack=None, soundtrack_window=None, on_soundtrack_failure=None) -> int:
     import httpx
 
-    put_url = oss.presign_put(key, "video/mp4", expires_sec=3600)
+    put_url = None if soundtrack else oss.presign_put(key, "video/mp4", expires_sec=3600)
+    if soundtrack:
+        existing = await oss.head_object_info(key, internal=True)
+        if existing and 0 < existing["size"] <= max_bytes:
+            return existing["size"]
     total = 0
     timeout = httpx.Timeout(120.0, read=1800.0)
     if route is not None:
@@ -1522,6 +1543,13 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
                         raise RuntimeError("provider video exceeds configured output size limit")
                     yield chunk
 
+            if soundtrack:
+                from light.motion_soundtrack import apply_stream
+
+                return await apply_stream(oss, chunks(), original_key=soundtrack.original_key,
+                                          start_sec=soundtrack.start_sec, output_key=key, max_bytes=max_bytes,
+                                          window_seconds=soundtrack_window, on_failure=on_soundtrack_failure)
+
             headers = {"Content-Type": "video/mp4"}
             if declared:
                 headers["Content-Length"] = str(declared)
@@ -1534,18 +1562,25 @@ async def _copy_provider_video_to_oss(url: str, oss, key: str, max_bytes: int, *
     head = await oss.head(key)
     if not head:
         raise RuntimeError("video is missing from OSS after upload")
+    if verify_size and (head["size"] != total or (declared and declared != total)):
+        raise RuntimeError("provider download and saved video sizes do not match")
     return head["size"] or total
 
 
-async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
+async def _stop_transfer_in_tx(db, job, now: datetime, *, reason: str = "retry_limit") -> None:
     """End an exhausted transfer while its job row is locked."""
     from db.models.file_asset import FileAsset
     from trajectory.jobs import record_job_in_tx
 
     result_data = dict(job.result_data or {})
     job.status, job.error, job.completed_at, job.updated_at = "failed", transfer.LIMIT_MESSAGE, now, now
+    if (job.request_data or {}).get("motion_batch"):
+        from light.motion_clip_review import pending_result
+
+        result_data = pending_result(result_data, now, reason=reason)
+        job.error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
     job.result_data = {**result_data, "transfer": {
-        **transfer.state(result_data), "stopped": True, "reason": "retry_limit", "next_retry_at": None}}
+        **transfer.state(result_data), "stopped": True, "reason": reason, "next_retry_at": None}}
     if video_ready.managed(job):
         job.result_data = {**job.result_data, "completion_delivery_pending": True}
     asset = await db.get(FileAsset, job.output_asset_id) if job.output_asset_id else None
@@ -1554,7 +1589,7 @@ async def _stop_transfer_in_tx(db, job, now: datetime) -> None:
     await record_job_in_tx(db, job)
 
 
-async def _stop_exhausted_transfer(job):
+async def _stop_exhausted_transfer(job, *, review_error: str | None = None):
     """The budget also ends recovery when provider status lookup is unavailable."""
     from db.base import get_db_session
     from db.models.video_job import VideoJob
@@ -1564,8 +1599,14 @@ async def _stop_exhausted_transfer(job):
             VideoJob.id == job.id, VideoJob.user_id == job.user_id,
         ).with_for_update())
         now = datetime.now(timezone.utc)
-        if stored and stored.status == "transfer_failed" and transfer.exhausted(stored.result_data, now):
-            await _stop_transfer_in_tx(db, stored, now)
+        if stored and stored.status == "transfer_failed":
+            if review_error is not None:
+                from light.motion_clip_review import KEY, retry_requested
+
+                if (retry_requested(stored) and (stored.result_data or {}).get(KEY) == (job.result_data or {}).get(KEY)):
+                    await _stop_transfer_in_tx(db, stored, now, reason=review_error)
+            elif transfer.exhausted(stored.result_data, now):
+                await _stop_transfer_in_tx(db, stored, now)
         return stored
 
 
@@ -1593,6 +1634,7 @@ async def _finalize_segment(
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
     from db.models.video_job import VideoJob
+    from light import motion_assembly
 
     if persist_guard is not None:
         await persist_guard()
@@ -1615,6 +1657,9 @@ async def _finalize_segment(
             asset.watermark = None
         attempt = transfer.begin(result_data, now)
         result_data = {**result_data, "provider_status": data.get("status"), "transfer": attempt}
+        motion_clip = bool((stored.request_data or {}).get("motion_batch"))
+        if motion_clip:
+            result_data["motion_failure"] = "clip_check_unavailable"
         stored.status, stored.result_data, stored.updated_at = "finalizing", result_data, now
         # The claim and attempt counter commit before any network I/O. A restart
         # cannot reset the budget, and a concurrent poll cannot bypass backoff.
@@ -1624,28 +1669,68 @@ async def _finalize_segment(
         oss = get_oss()
         watermark = asset.watermark
         output_key = watermark["original_key"] if watermark else asset.oss_key
+        postprocess = {}
+        if (stored.request_data or {}).get("motion_soundtrack") and not result_data.get("soundtrack_fallback"):
+            from light.motion_soundtrack import UnavailableSoundtrack, for_job, record_mix_failure
+
+            async def record_soundtrack_failure(error):
+                last_attempt = transfer.exhausted({"transfer": attempt})
+                if not record_mix_failure(result_data, error, last_attempt=last_attempt):
+                    return False
+                if persist_guard is not None:
+                    await persist_guard()
+                result_data["soundtrack_fallback"] = True
+                await _update_job(job.id, expected_statuses={"finalizing"}, result_data=result_data)
+                return True
+
+            try:
+                postprocess["soundtrack"] = await for_job(stored, ctx)
+            except UnavailableSoundtrack as exc:
+                await record_soundtrack_failure(exc)
+            else:
+                postprocess["soundtrack_window"] = stored.request_data.get("duration")
+                postprocess["on_soundtrack_failure"] = record_soundtrack_failure
         size = await _copy_provider_video_to_oss(
             source_url, oss, output_key, settings.max_provider_output_bytes,
             **({"route": route} if private_comfyui else {}),
+            **({"verify_size": True} if motion_clip else {}),
+            **postprocess,
         )
+        if motion_clip:
+            await motion_assembly.probe_clip(oss, output_key, settings.max_provider_output_bytes,
+                                             number=stored.request_data["shot"], expected_size=size)
         if watermark:
             size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
+    except motion_assembly.BadSegment as exc:
+        from light import motion_batch
+
+        if persist_guard is not None:
+            await persist_guard()
+        return await motion_batch.reject_bad_clip(stored, asset, reason=str(exc), code=exc.code, result=result_data)
     except Exception as exc:
         if persist_guard is not None:
             await persist_guard()
         failed_at = datetime.now(timezone.utc)
         recovery = transfer.failed(attempt, exc, failed_at)
         stopped = recovery["stopped"]
+        error = transfer.LIMIT_MESSAGE if recovery["reason"] == "retry_limit" else _public_error(exc)
+        if motion_clip and stopped:
+            from light.motion_clip_review import pending_result
+
+            result_data = pending_result(result_data, failed_at, reason=recovery["reason"])
+            error = motion_render.FAILURE_MESSAGES["clip_check_unavailable"]
         await _update_job(
             job.id,
             status="failed" if stopped else "transfer_failed",
-            error=transfer.LIMIT_MESSAGE if recovery["reason"] == "retry_limit" else _public_error(exc),
+            error=error,
             result_data={**result_data, "transfer": recovery,
                          **({"completion_delivery_pending": True} if stopped and video_ready.managed(job) else {})},
             completed_at=failed_at if stopped else None,
         )
         await _mark_asset(job.output_asset_id, status="failed" if stopped else "pending")
         return await _owned_job(job.id, ctx, "segment")
+    if motion_clip:
+        result_data.pop("motion_failure", None)
     if persist_guard is not None:
         await persist_guard()
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
@@ -1756,6 +1841,10 @@ def _job_lines(
 
         lines.append(f"credits={credits}")
         lines += billing_status_lines()
+    if (getattr(job, "result_data", None) or {}).get("soundtrack_fallback"):
+        from light.motion_soundtrack import fallback_notice
+
+        lines.append(f"delivery_notice={fallback_notice()}")
     if message := motion_render.failure_feedback(job) or job.error:
         lines.append(f"error={message}")
     if getattr(job, "kind", None) == "segment" and job.status == "completed" and production_id and segment_id:
@@ -2257,6 +2346,13 @@ async def _resolve_open_submission(
         generate_audio=bool(generate_audio), native_dialogue=native_h3,
         legacy_cloud=channel == "jusuanhub", output_language=output_language or "",
     )
+    if ((pinned_motion and pinned_motion["motion_spec"].get("use_original_soundtrack"))
+            or (isinstance(args, WorkshopTake) and args.soundtrack)):
+        from light.motion_soundtrack import SILENT_PERFORMANCE
+
+        prompt = f"{prompt}\n{SILENT_PERFORMANCE}"
+        if len(prompt) > 7000:
+            raise _RequestError("含无对白要求在内，秘塔 H3 提示词不得超过 7000 字。")
     if output_language and not native_h3:
         language_value = json.dumps(output_language, ensure_ascii=False)
         direction = f"Language of all visible copy and any spoken lines: {language_value}. "
@@ -2725,7 +2821,7 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
         quote = None
         if pinned_motion := approved.get("motion_pin"):
             price = await _quote_motion(approved, roles, ctx)
-            duration = motion_render.segment(pinned_motion)["duration_sec"]
+            duration = motion_render.segment(pinned_motion, approved["shot"])["duration_sec"]
             quote = {"credits": str(price.credits), "model_id": price.model_id, "tier": price.tier,
                      "reference_seconds": duration, "output_seconds": duration}
     except Exception as exc:
@@ -2795,8 +2891,9 @@ async def _execute_validate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRe
 
 
 async def _quote_motion(approved, roles, ctx):
+    options = {"number": approved["shot"]} if (approved.get("shot") or 1) > 1 else {}
     price = await motion_render.quote(ctx.session_id, approved["motion_pin"], approved["resolution"],
-                                     roles.count("reference_image"))
+                                     roles.count("reference_image"), **options)
     if price.credits is None:
         raise _RequestError("此动作模板的所选清晰度暂无积分报价，请换一个清晰度后重试。")
     if approval := approved.get("motion_approval"):
@@ -2810,7 +2907,8 @@ async def validate_motion(take: MotionTake, ctx: ToolContext) -> ToolResult:
     return await _execute_validate(take.model_copy(update={"action": "validate"}), ctx)
 
 
-async def _load_motion_take(ctx: ToolContext) -> MotionTake:
+async def _load_motion_take(ctx: ToolContext) -> MotionTake | ToolResult:
+    from light import motion_batch
     from tool.video_model_card import session_state, unattended
 
     await ctx.assert_run_current()
@@ -2822,6 +2920,8 @@ async def _load_motion_take(ctx: ToolContext) -> MotionTake:
             or session.light_entry != "video" or session.parent_id or unattended(session, ctx.session_id)
             or not motion_render.current_pin(form) or not state.get("approved_request")):
         raise motion_render.ApprovalRequired("请先确认当前动作模板的改编，再提交视频生成。")
+    if motion_batch.is_batch(motion_render.current_pin(form)):
+        return await motion_batch.submit(ctx, form)
     try:
         return MotionTake.model_validate({**state["approved_request"], "action": "submit",
                                           "idempotency_key": run["job_prefix"] + motion_render.SUFFIX})
@@ -2831,6 +2931,8 @@ async def _load_motion_take(ctx: ToolContext) -> MotionTake:
 
 async def _execute_fetch(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
     """Put an owned video asset into the workspace so bash tools can edit it."""
+    from light import motion_batch
+
     if not ctx.sandbox:
         return ToolResult(
             title="No sandbox",
@@ -2841,7 +2943,7 @@ async def _execute_fetch(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResul
         asset = await _find_owned_asset(args.asset_id, ctx)
     elif args.job_id:
         job = await _owned_job(args.job_id, ctx, "segment")
-        asset = await _job_asset(job) if job else None
+        asset = await _job_asset(job) if job and not motion_batch.is_child(job) else None
     if not asset or asset.status != "ready":
         return ToolResult(
             title="Asset not available",
@@ -2864,6 +2966,7 @@ async def _execute_attach(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResu
     No sandbox, no download token: the card carries the asset id and the
     client fetches a fresh signed URL when the user presses download.
     """
+    from light import motion_batch
     from tool.asset_delivery import attach_owned_asset, find_owned_ready_asset
 
     asset = None
@@ -2872,7 +2975,7 @@ async def _execute_attach(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResu
         asset = await find_owned_ready_asset(args.asset_id, ctx)
     if asset is None and args.job_id:
         job = await _owned_job_any_kind(args.job_id, ctx)
-        asset = await _job_asset(job) if job else None
+        asset = await _job_asset(job) if job and not motion_batch.is_child(job) else None
     if not asset or asset.status != "ready":
         return ToolResult(
             title="Asset not available",
@@ -3112,6 +3215,8 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
     for the storyboard again and could have paid to regenerate the rest
     (measured 2026-10-26: five shots completed upstream, one retrieved).
     """
+    from sqlalchemy import JSON, type_coerce
+
     from db.base import get_db_session
     from db.models.video_job import VideoJob
 
@@ -3121,6 +3226,7 @@ async def _execute_list(ctx: ToolContext) -> ToolResult:
         jobs = list((await db.execute(select(VideoJob).where(
             VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
             VideoJob.kind.in_(("segment", "render")),
+            or_(VideoJob.kind == "render", type_coerce(VideoJob.request_data, JSON)["motion_batch"].as_string().is_(None)),
         ).order_by(VideoJob.created_at.desc()).limit(_LIST_LIMIT))).scalars())
     jobs.reverse()
     if not jobs:
@@ -3224,15 +3330,46 @@ async def _existing_submission_result(job, asset, ctx) -> ToolResult:
     )
 
 
-async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
+async def _execute_retry_assembly(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
+    from db.base import get_db_session
+    from light import motion_batch, production
+    from light.mode import LightError
+
+    if args.model_dump(exclude={"action", "job_id"}, exclude_defaults=True):
+        return ToolResult.failure("无法重新拼接", "重新拼接只需要当前成片任务编号。", "motion_batch_retry_inputs")
+    await ctx.assert_run_current()
+    try:
+        async with get_db_session() as db:
+            session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
+            parent = await production._current_motion_parent(db, session, session.light_production)
+            if not parent or parent.id != args.job_id:
+                raise LightError("MOTION_BATCH_RETRY_UNAVAILABLE", "请使用当前动作模板制作的成片任务编号。", 409)
+            reset = await motion_batch.reset_delivery_retry(db, session, parent, now=datetime.now(timezone.utc))
+    except LightError as exc:
+        return ToolResult.failure("无法重新拼接", str(exc), exc.code)
+    receipt = motion_batch._receipt(parent)
+    if parent.status != "completed":
+        receipt.title = "已安排重新拼接" if reset else "重新拼接已在处理"
+        receipt.output += "\n这次拼接沿用已生成的片段。"
+    receipt.metadata["assembly_retry_scheduled"] = reset
+    return receipt
+
+
+async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_cancel: bool = False) -> ToolResult:
+    if args.action == "retry_assembly":
+        return await _execute_retry_assembly(args, ctx)
     if args.action == "submit_motion":
         if args.model_dump(exclude={"action"}, exclude_defaults=True):
             return ToolResult.failure("无法提交动作模板", "只需调用 video_generate(action=submit_motion)。",
                                       "motion_use_approved_request", validation_failed=True)
         try:
             args = await _load_motion_take(ctx)
+        except motion_render.QuoteChanged as exc:
+            return ToolResult.failure("动作模板报价已变更", str(exc), "motion_quote_changed", validation_failed=True)
         except motion_render.ApprovalRequired as exc:
             return ToolResult.failure("动作模板尚未确认", str(exc), "motion_approval_required", validation_failed=True)
+        if isinstance(args, ToolResult):
+            return args
     template = getattr(ctx, "fixed_video_template", None)
     if (args.template_slot or args.template_retry) and (not template or args.action not in {"submit", "validate"}):
         return ToolResult.failure("Template slot unavailable", "Open the current fixed-template render.", "invalid_template_slot")
@@ -3288,6 +3425,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
     if args.action == "status" and not args.job_id:
         return await _execute_list(ctx)
     if args.action == "await_ready":
+        from light import motion_batch
+
+        if (parent := await motion_batch.parent_for_wait(ctx, args)) is not None:
+            return await motion_batch.await_result(ctx, parent)
         previous = []
         confirmed_slots = {}
         if template:
@@ -3307,6 +3448,8 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
         if isinstance(jobs, ToolResult):
             return jobs
         jobs = previous + jobs
+        if any(motion_batch.is_child(job) for job in jobs):
+            return ToolResult.failure("片段属于另一条制作", "请从该动作模板制作查看整条视频。", "motion_batch_stale")
         from video import shot_review
         reviewed_ids = [job.id for job in jobs if (job.request_data or {}).get("background_review") and job.status == "completed"]
         reviews = await shot_review.owned(ctx, jobs=reviewed_ids) if reviewed_ids else {}
@@ -3317,6 +3460,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             if job.status == "completed":
                 attached = await _attach_completed(job, ctx)
                 receipt["asset_id"] = job.output_asset_id
+                if (job.result_data or {}).get("soundtrack_fallback"):
+                    from light.motion_soundtrack import fallback_notice
+
+                    receipt["delivery_notice"] = fallback_notice()
                 if attached and (job.request_data or {}).get("motion_approval_hash"):
                     receipt["delivered_as"] = "final"
                 if job.id in reviews:
@@ -3356,11 +3503,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
 
         accepted_task_id = ""
         rate_limit_retried = False
+        motion_send_started = False
         try:
             approved = await _resolve_open_submission(args, ctx)
             workshop_take = isinstance(args, WorkshopTake)
             motion_hash = None
-            if pinned_motion := approved.get("motion_pin"):
+            pinned_motion = approved.get("motion_pin")
+            grouped_motion = bool(pinned_motion and len(pinned_motion["motion_spec"]["segments"]) > 1)
+            if pinned_motion:
                 motion_hash = content_hash(motion_render.request_payload(args))
                 existing = await _existing_job_for_key(ctx, "segment", args.idempotency_key or "")
                 if existing:
@@ -3415,11 +3565,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     raise _RequestError("RunningHub video has no verified price for these parameters; no paid request was submitted")
                 if getattr(target, "channel", "ark") == "jusuanhub" and _quote.credits is None:
                     raise _RequestError("星海云 H3 尚未配置此规格的积分价格，当前请求未提交。")
-            rejected = await _run_rejected_submission(ctx, target)
-            if rejected is not None:
-                return _rejected_submission_result(
-                    rejected.id, rejected.result_data["submit_error"], blocked=True
-                )
+            if not grouped_motion:
+                rejected = await _run_rejected_submission(ctx, target)
+                if rejected is not None:
+                    return _rejected_submission_result(
+                        rejected.id, rejected.result_data["submit_error"], blocked=True
+                    )
             seed = approved.get("seed")
             if ratio not in _RATIOS:
                 raise RuntimeError(f"unsupported ratio: {ratio}")
@@ -3466,6 +3617,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             provider_content = _ark_reference_content(refs) if channel == "ark" else []
             h3_options = {key: approved[key] for key in ("h3_profile", "poster_motion_region")
                           if approved.get(key) is not None}
+            soundtrack = None
+            if workshop_take and args.soundtrack:
+                soundtrack = args.soundtrack.model_dump(mode="json")
+            elif (pinned_motion and len(pinned_motion["motion_spec"]["segments"]) == 1
+                  and pinned_motion["motion_spec"].get("use_original_soundtrack")):
+                soundtrack = {"edition_id": pinned_motion["id"]}
             request_data = {
                 "submit_run_id": getattr(ctx, "run_id", ""),
                 "roles": list(roles),
@@ -3485,11 +3642,16 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 "generate_audio": generate_audio,
                 "watermark": watermark,
                 **h3_options,
-                **({"motion_approval_hash": motion_hash, "motion_dialogue_check": True} if motion_hash else {}),
+                **({"motion_approval_hash": motion_hash,
+                    "motion_dialogue_check": not pinned_motion["motion_spec"].get("use_original_soundtrack", False)}
+                   if motion_hash else {}),
+                **({"motion_batch": args.idempotency_key.rsplit(":", 3)[0],
+                    "motion_dispatch_fence": not queue_h3} if grouped_motion else {}),
                 **({"motion_queue_approval": {"edition_id": pinned_motion["id"],
                                               "request": motion_render.request_payload(args)}}
                    if queue_h3 and pinned_motion else {}),
                 **({"motion_workshop": True} if workshop_take else {}),
+                **({"motion_soundtrack": soundtrack} if soundtrack else {}),
             }
             if approved.get("spoken_line"):
                 # What the take must say, for the transcript comparison later.
@@ -3523,7 +3685,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 }
             )
             prompt_hash = None
-            if getattr(settings, "dedupe", False):
+            if not grouped_motion and getattr(settings, "dedupe", False):
                 input_digests = await _input_content_digests(
                     inputs, get_oss(), **({"provider_keys": provider_image_keys} if pinned_motion else {}),
                 )
@@ -3544,6 +3706,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                             # different video; neither may collide in reuse.
                             "seed": seed,
                             "roles": list(roles),
+                            **({"motion_soundtrack": soundtrack} if soundtrack else {}),
                             **h3_options,
                         },
                     )
@@ -3595,10 +3758,19 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             # Same for the workspace balance: generation is charged when the
             # job finishes, so concurrent shots are admitted one at a time
             # against balance minus what is already in flight.
+            batch_parent_id = None
+            if grouped_motion:
+                from db.base import get_db_session
+                from light import motion_batch
+
+                async with get_db_session() as db:
+                    batch_parent = await motion_batch.parent_for(db, ctx.session_id, ctx.user_id, request_data["motion_batch"])
+                    batch_parent_id = batch_parent.id if batch_parent else None
+
             async with hold_for_submit(ctx.session_id, credits=_quote.credits, step="视频生成",
-                                       already_admitted=admitted is not None and retry_source is None), \
+                                       already_admitted=grouped_motion or (admitted is not None and retry_source is None)), \
                     _credit_cap.reserve(ctx.session_id, step="generation", credits=_quote.credits,
-                                        note=f"{target.model} {resolution} {duration}s",
+                                        note=f"{target.model} {resolution} {duration}s", exclude_job_id=batch_parent_id,
                                         already_admitted=admitted is not None and retry_source is None):
                 job, asset, created = await _create_pending_job(
                     ctx=ctx,
@@ -3696,7 +3868,7 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 return await video_providers.submit(target, submit_path, payload)
 
             async def submit_and_persist_provider_identity():
-                nonlocal accepted_task_id, rate_limit_retried
+                nonlocal accepted_task_id, rate_limit_retried, motion_send_started
                 from agent.trajectory import retain_derived_media_inputs, service_scope
                 retained_media = {}
                 asset_urls = {}
@@ -3708,6 +3880,10 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                         asset_urls[url] = row.id
                 async with service_scope(ctx, job=job,
                         asset_urls=asset_urls, **({"retained_media": retained_media} if retained_media else {})):
+                    if grouped_motion:
+                        motion_send_started = await motion_batch.claim_child_dispatch(ctx, job)
+                        if not motion_send_started:
+                            raise _RequestError("本次分段制作已结束，当前片段未提交。")
                     try:
                         submitted = await send_once()
                     except Exception as first_error:
@@ -3738,15 +3914,19 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                 stored_state = "in_progress" if submitted_state == "completed" else submitted_state
                 terminal = (_provider_failure(target, submitted, stored_state, job)
                             if stored_state in {"failed", "cancelled"} else {"error": None})
-                await _update_job(
+                persisted = await _update_job(
                     job.id,
+                    expected_statuses={"submitting", "queued"} if pool_prompt else {"submitting"},
                     provider_task_id=accepted_task_id,
                     status=stored_state,
                     attempt=1,
                     started_at=datetime.now(timezone.utc),
                     **terminal,
                 )
-                return submitted, submitted_state
+                if not persisted:
+                    log.warning("video submit receipt arrived after state changed job_id=%s provider_state=%s",
+                                job.id, submitted_state)
+                return submitted, submitted_state if persisted else None
 
             try:
                 await ctx.update_output(f"Submitting the asynchronous {target.model} video task…")
@@ -3832,22 +4012,26 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                     # the paid task reconcilable instead of converting a local
                     # persistence/transfer failure into an unrecoverable bill.
                     current = await _owned_job(job.id, ctx, "segment")
-                    if current and current.status != "completed":
-                        await _update_job(
+                    if current:
+                        reconciled = await _update_job(
                             job.id,
+                            expected_statuses={"submitting", "queued", "in_progress"},
                             provider_task_id=provider_task_id,
                             status="in_progress",
                             attempt=max(1, current.attempt or 0),
                             error=("Provider task accepted; local reconciliation pending. " + _public_error(exc)),
                         )
                         current = await _owned_job(job.id, ctx, "segment")
+                    else:
+                        reconciled = False
                     if current:
                         current_asset = await _job_asset(current)
                         return ToolResult(
                             title=(
                                 "Video segment ready"
                                 if current.status == "completed"
-                                else "Video generation accepted; reconciliation pending"
+                                else "Video generation accepted; reconciliation pending" if reconciled
+                                else "Video generation status"
                             ),
                             output="\n".join(await _tool_job_lines(current, ctx, current_asset)),
                             metadata={
@@ -3856,6 +4040,14 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
                                 "retry_after_seconds": 5,
                             },
                         )
+                if grouped_motion and not motion_send_started:
+                    message = motion_render.FAILURE_MESSAGES["not_sent"]
+                    await _update_job(job.id, expected_statuses={"submitting"}, status="failed", error=message,
+                                      result_data={"motion_failure": "not_sent", "completion_delivery_pending": True},
+                                      completed_at=datetime.now(timezone.utc))
+                    await _mark_asset(job.output_asset_id, status="failed")
+                    return ToolResult.failure("片段未提交", message, "motion_generation_not_sent",
+                                              job_id=job.id, status="failed", submission_outcome="not_sent")
                 rejection = video_providers.submission_rejection(exc, channel=getattr(target, "channel", None))
                 if (pinned_motion or workshop_take) and "critical_submit" in locals():
                     response = getattr(exc, "response", None)
@@ -3930,9 +4122,20 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             return ToolResult.failure("Video generation submit failed", _public_error(exc), code,
                                       validation_failed=isinstance(exc, _RequestError))
 
+    from light import motion_batch
+
+    if (not batch_cancel and args.action in {"status", "cancel", "wait"}
+            and (args.job_id or "").startswith(motion_batch.PARENT_ID_PREFIX)):
+        if args.action == "status":
+            parent = await _owned_job(args.job_id, ctx, "render")
+            if (parent and (parent.request_data or {}).get("motion_batch")
+                    and parent.session_id == getattr(ctx, "session_id", None)):
+                return await motion_batch.control(ctx, parent)
+        elif (parent := await motion_batch.parent_for_wait(ctx, args)) is not None:
+            return await motion_batch.control(ctx, parent, cancel=args.action == "cancel")
     job = await _owned_job(args.job_id or "", ctx, "segment")
-    if not job:
-        return ToolResult.failure("Video job not found", "No owned segment job has that job_id.", "video_job_not_found")
+    if not job or (motion_batch.is_child(job) and not (batch_cancel and args.action == "cancel")):
+        return ToolResult.failure("Video job not found", "Use the visible job ID for the finished production.", "video_job_not_found")
     if (job.request_data or {}).get("motion_workshop"):
         from light.motion_workshop_media import job_state
 
@@ -4012,10 +4215,12 @@ async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext) -> ToolRes
             if getattr(target, "channel", "ark") != "ark"
             else "cancelled"
         )
-        await _update_job(
-            job.id, status="cancelled", completed_at=datetime.now(timezone.utc), error=cancel_note
+        cancelled = await _update_job(
+            job.id, status="cancelled", completed_at=datetime.now(timezone.utc), error=cancel_note,
+            **({"expected_statuses": {"queued", "in_progress", "transfer_failed", "submitting"}} if batch_cancel else {}),
         )
-        await _mark_asset(job.output_asset_id, status="failed")
+        if not batch_cancel or cancelled:
+            await _mark_asset(job.output_asset_id, status="failed")
         job = await _owned_job(job.id, ctx, "segment")
         return ToolResult(title="Video generation cancelled", output="\n".join(await _tool_job_lines(job, ctx)))
 
@@ -4521,7 +4726,7 @@ Generate video. Use models for capabilities, validate for a free check, and prep
 Submit approved shots with stable keys, without a separate fee confirmation. Honor the selected model and input roles. \
 Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech for silent shots. Status without job_id recovers chat jobs. \
 Use await_ready for all outstanding jobs and reviews. A requested fresh take uses a new key. \
-retry_rejected requires explicit App authorization. fetch materializes an owned video; attach displays it. \
+retry_rejected requires App authorization. On request, retry_assembly reuses a motion batch's paid clips. fetch or attach delivers an owned asset. \
 For fixed templates follow the workflow skill. Use submit_motion alone for the confirmed motion take."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\

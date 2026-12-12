@@ -147,6 +147,14 @@ def _bind_media(manifest: Manifest, media_root: Path) -> tuple[MotionSpec, list[
         "samples": [bind(sample, "output_key", "samples") for sample in samples],
         "source": source,
     })
+    if motion.use_original_soundtrack:
+        from light.motion_soundtrack import SoundtrackError, validate_local_source
+
+        try:
+            validate_local_source(media[motion.source.original_key].path, motion.source.soundtrack_start_sec,
+                                  motion.segments[0].duration_sec)
+        except SoundtrackError as exc:
+            raise ValueError(str(exc)) from None
     private_keys = [motion.segments[0].whitebox_key]
     if motion.source and motion.source.original_key:
         private_keys.append(motion.source.original_key)

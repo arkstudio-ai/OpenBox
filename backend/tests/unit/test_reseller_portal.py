@@ -1,5 +1,6 @@
 """Exercise tenant and salesperson scope with the actual reseller routes."""
 from datetime import timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -135,6 +136,39 @@ async def test_read_only_customer_list_batches_quota_without_locking_rows(portal
     assert len(result.json()["items"]) == 2
     assert all("FOR UPDATE" not in statement for statement in statements)
     assert sum("FROM usage_events" in statement for statement in statements) == 1
+
+
+async def test_reseller_spend_nets_reversals_in_the_original_window(portal_fixture, monkeypatch):
+    from db.models.billing import CreditLedger
+    from reseller import portal
+
+    monkeypatch.setattr(portal, "video_ratio", lambda: Decimal(300))
+    at = now()
+    workspace = portal_fixture.buyers[0]["default_workspace_id"]
+    key = uuid4().hex
+    async with get_db_session() as db:
+        member = await db.get(ResellerMember, portal_fixture.first_id)
+        for name, age, debit, ratio, reversal_age in [
+            ("old-returned", 31, "7", 1, 1),
+            ("recent-returned", 29, "2.73", 1, 1),
+            ("good-old-units", 2, "1.25", 1, None),
+            ("good-new-units", 2, "100.50", 300, None),
+            ("future-return", 1, "3", 300, -1),
+        ]:
+            event = f"{key}:{name}"
+            db.add(CreditLedger(id=uuid4().hex, idempotency_key=f"usage:{event}", kind="usage", reference_id=event,
+                                workspace_id=workspace, meter="video", amount=-Decimal(debit), credits_per_cny=ratio,
+                                balance_after=Decimal(0), created_at=at - timedelta(days=age)))
+            if reversal_age is not None:
+                db.add(CreditLedger(id=uuid4().hex, idempotency_key=f"usage-reversal:{event}", kind="usage_reversal",
+                                    reference_id=event, workspace_id=workspace, meter="video",
+                                    amount=Decimal(debit) * 300 / ratio, credits_per_cny=300,
+                                    balance_after=Decimal(0), created_at=at - timedelta(days=reversal_age)))
+        await db.flush()
+        result = await portal.customer_rows(db, member, at, page=1, page_size=10)
+        assert Decimal(result["items"][0]["video_credits_used_30d"]) == Decimal("478.50")
+        after = await portal.customer_rows(db, member, at + timedelta(days=1), page=1, page_size=10)
+        assert Decimal(after["items"][0]["video_credits_used_30d"]) == Decimal("475.50")
 
 
 async def test_every_reseller_route_preserves_the_private_data_boundary(portal_fixture):

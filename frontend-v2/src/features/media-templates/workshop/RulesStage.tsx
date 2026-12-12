@@ -16,7 +16,17 @@ import {
 } from "./fields"
 import { useCategories } from "../api"
 import { RewriteButton } from "./AssistPanel"
-import type { Direction, ImageNeed, Rules, SkeletonItem, SpeechWindow } from "./api"
+import {
+  SEGMENT_SECONDS,
+  segmentCount,
+  whiteboxesReady,
+  type Direction,
+  type ImageNeed,
+  type Rules,
+  type SegmentRules,
+  type SkeletonItem,
+  type SpeechWindow,
+} from "./api"
 
 const emptyRules: Rules = {
   action: "",
@@ -43,7 +53,8 @@ function SkeletonEditor({
   change,
   add,
   draftId,
-}: RowsEditorProps<SkeletonItem> & { add: () => void; draftId: string }) {
+  count,
+}: RowsEditorProps<SkeletonItem> & { add: () => void; draftId: string; count: number }) {
   const t = useWorkshopText()
   const edit = (index: number, patch: Partial<SkeletonItem>) =>
     change(value.map((row, offset) => (offset === index ? { ...row, ...patch } : row)))
@@ -64,6 +75,23 @@ function SkeletonEditor({
             value={row.physical ?? ""}
             onChange={(physical) => edit(index, { physical })}
           />
+          {count > 1 && (
+            <label className={label}>
+              {t("segments.pointScope")}
+              <select
+                className={field}
+                value={row.segment ?? ""}
+                onChange={(event) => edit(index, { segment: Number(event.target.value) || undefined })}
+              >
+                <option value="">{t("segments.whole")}</option>
+                {Array.from({ length: count }, (_, offset) => (
+                  <option value={offset + 1} key={offset}>
+                    {t("segments.number", { number: offset + 1 })}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {row.key === "speech" && (
             <label className={label}>
               {t("maxChars")}
@@ -320,6 +348,15 @@ function ImageNeedsEditor({
   )
 }
 
+function normalizedSpeech(speech: SpeechWindow[]) {
+  return speech.map(({ from_sec, to_sec, speaker, chars }) => ({
+    from_sec,
+    to_sec,
+    speaker: speaker.trim(),
+    ...(chars ? { chars } : {}),
+  }))
+}
+
 function normalizedRules(rules: Rules, hints: Direction[]) {
   return {
     action: rules.action.trim(),
@@ -337,17 +374,21 @@ function normalizedRules(rules: Rules, hints: Direction[]) {
         .map(({ name, example }) => [name.trim(), example.trim()])
         .sort(([left], [right]) => left.localeCompare(right)),
     ),
-    speech: rules.speech.map(({ from_sec, to_sec, speaker, chars }) => ({
-      from_sec,
-      to_sec,
-      speaker: speaker.trim(),
-      ...(chars ? { chars } : {}),
-    })),
-    skeleton: rules.skeleton.map(({ key, fact, physical, max_chars }) => ({
+    speech: normalizedSpeech(rules.speech),
+    ...(rules.segments?.length
+      ? {
+          segments: rules.segments.map((part) => ({
+            action: part.action.trim(),
+            speech: normalizedSpeech(part.speech),
+          })),
+        }
+      : {}),
+    skeleton: rules.skeleton.map(({ key, fact, physical, max_chars, segment }) => ({
       key,
       fact: fact.trim(),
       ...(physical?.trim() ? { physical: physical.trim() } : {}),
       ...(key === "speech" && max_chars ? { max_chars } : {}),
+      ...(segment ? { segment } : {}),
     })),
   }
 }
@@ -360,16 +401,24 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
   const t = useWorkshopText()
   const reservedKeys = [
     ...(draft.rules?.skeleton.map(({ key }) => key) ?? []),
-    ...draft.sample_plans.flatMap(({ mapping }) => Object.keys(mapping)),
+    ...draft.sample_plans.flatMap(({ mapping, segments }) => [
+      ...Object.keys(mapping),
+      ...(segments?.flatMap((part) => Object.keys(part.mapping)) ?? []),
+    ]),
   ]
-  const [rules, setRules] = useState(
-    () => draft.rules ?? { ...emptyRules, skeleton: [{ key: nextPointKey(reservedKeys), fact: "" }] },
-  )
+  const count = segmentCount(draft.duration_sec)
+  const multi = count > 1
+  const [rules, setRules] = useState<Rules>(() => {
+    if (draft.rules) return draft.rules
+    const segments = multi ? Array.from({ length: count }, () => ({ action: "", speech: [] })) : undefined
+    return { ...emptyRules, segments, skeleton: [{ key: nextPointKey(reservedKeys), fact: "" }] }
+  })
   const [hints, setHints] = useState(() => ruleHints(draft.rules))
   const [showDetails, setShowDetails] = useState(false)
   const [fresh, setFresh] = useState(false)
   const [pending, setPending] = useState<{ rules: Rules } | "redraft" | null>(null)
-  const editing = draft.status === "draft" && !draft.active && !busy && draft.whitebox?.approved === true
+  const ready = whiteboxesReady(draft)
+  const editing = draft.status === "draft" && !draft.active && !busy && ready
   const hasSamples = draft.samples.some((sample) => sample.asset_id)
   const prepared = normalizedRules(rules, hints)
   const changed =
@@ -377,7 +426,7 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
     JSON.stringify(prepared) !== JSON.stringify(normalizedRules(draft.rules, ruleHints(draft.rules)))
   useChatTarget(
     "rules",
-    editing
+    editing && !multi
       ? {
           read: () => prepared,
           fill: (filled) => {
@@ -389,6 +438,11 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
       : null,
   )
   const change = (patch: Partial<Rules>) => setRules((current) => ({ ...current, ...patch }))
+  const changePart = (index: number, patch: Partial<SegmentRules>) =>
+    setRules((current) => ({
+      ...current,
+      segments: current.segments?.map((part, offset) => (offset === index ? { ...part, ...patch } : part)),
+    }))
   const addPoint = () =>
     setRules((current) => ({
       ...current,
@@ -424,14 +478,16 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
         title={t("steps.rules")}
         hint={t("stageRulesHint")}
         aside={
-          <button type="button" className={button} disabled={!editing} onClick={redraft}>
-            <Busy on={doing(running, "draft_rules")} text={t("waitSubmitting")}>
-              {t(draft.rules ? "redraftRules" : "draftRules")}
-            </Busy>
-          </button>
+          !multi && (
+            <button type="button" className={button} disabled={!editing} onClick={redraft}>
+              <Busy on={doing(running, "draft_rules")} text={t("waitSubmitting")}>
+                {t(draft.rules ? "redraftRules" : "draftRules")}
+              </Busy>
+            </button>
+          )
         }
       />
-      {!draft.whitebox?.approved && <p className="text-n600 text-sm">{t("needWhiteboxApproval")}</p>}
+      {!ready && <p className="text-n600 text-sm">{t("needWhiteboxApproval")}</p>}
       <form ref={form} onSubmit={updateRules} className="grid gap-4">
         <fieldset disabled={!editing} className="min-w-0">
           <Columns
@@ -456,6 +512,7 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                   change={(skeleton) => change({ skeleton })}
                   add={addPoint}
                   draftId={draft.id}
+                  count={count}
                 />
               </Block>
             }
@@ -474,28 +531,53 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                   title={t("blockRulesFixed")}
                   hint={t("blockRulesFixedHint")}
                   aside={
-                    <button
-                      type="button"
-                      aria-expanded={showDetails}
-                      className={`${button} min-h-8 px-3 text-xs`}
-                      onClick={() => setShowDetails((previous) => !previous)}
-                    >
-                      {t(showDetails ? "hideRuleDetails" : "showRuleDetails")}
-                    </button>
+                    !multi && (
+                      <button
+                        type="button"
+                        aria-expanded={showDetails}
+                        className={`${button} min-h-8 px-3 text-xs`}
+                        onClick={() => setShowDetails((previous) => !previous)}
+                      >
+                        {t(showDetails ? "hideRuleDetails" : "showRuleDetails")}
+                      </button>
+                    )
                   }
                 >
-                  <TextField
-                    name={t("actionDescription")}
-                    value={rules.action}
-                    onChange={(action) => change({ action })}
-                    rows={3}
-                  />
-                  {showDetails && (
-                    <SpeechEditor
-                      value={rules.speech}
-                      duration={draft.duration_sec ?? 15}
-                      change={(speech) => change({ speech })}
-                    />
+                  {multi ? (
+                    rules.segments?.map((part, index) => (
+                      <fieldset className="border-hair grid gap-3 rounded-lg border p-3" key={index}>
+                        <legend className="text-ink text-sm font-medium">
+                          {t("segments.number", { number: index + 1 })}
+                        </legend>
+                        <TextField
+                          name={t("actionDescription")}
+                          value={part.action}
+                          onChange={(action) => changePart(index, { action })}
+                          rows={3}
+                        />
+                        <SpeechEditor
+                          value={part.speech}
+                          duration={SEGMENT_SECONDS}
+                          change={(speech) => changePart(index, { speech })}
+                        />
+                      </fieldset>
+                    ))
+                  ) : (
+                    <>
+                      <TextField
+                        name={t("actionDescription")}
+                        value={rules.action}
+                        onChange={(action) => change({ action })}
+                        rows={3}
+                      />
+                      {showDetails && (
+                        <SpeechEditor
+                          value={rules.speech}
+                          duration={draft.duration_sec ?? 15}
+                          change={(speech) => change({ speech })}
+                        />
+                      )}
+                    </>
                   )}
                 </Block>
               </>

@@ -41,8 +41,10 @@ async def test_completed_delivery_scan_only_retries_pending_unattached_owned_job
         ))
     seen = []
 
-    async def resume(job):
-        seen.append(job.id)
+    async def resume(job, prompt=job_recovery.RESUME_PROMPT):
+        if job.session_id == sid:
+            assert prompt == job_recovery.RESUME_PROMPT
+            seen.append(job.id)
         return True
 
     monkeypatch.setattr(job_recovery, "resume_conversation", resume)

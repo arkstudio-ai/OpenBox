@@ -1074,6 +1074,7 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
     identity = {"content": operation["image_context"], "images": _sample_assets(operation)["images"]}
     prior = data.get("sample_segment_attempts", {}).get(sample_id) or {}
     parts = operation.get("parts")
+    first_dispatch = dispatch and not parts and operation.get("status") != "outcome_unknown"
     if not parts:
         numbers = range(1, len(plan.segments) + 1)
         fingerprints = {number: _part_fingerprint(data, plan, operation, number, spec) for number in numbers}
@@ -1095,6 +1096,7 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
             return part
         number = part["segment"]
         key = _part_key(operation, number)
+        may_send = part["status"] == "submitting" and (first_dispatch or part.get("dispatch_deferred") is True)
         try:
             known = part if part.get("job_id") else await media.existing(ctx, key)
             if known and known.get("job_id"):
@@ -1104,7 +1106,9 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
                     result = await (media.cancel(ctx, known["job_id"]) if cancel else media.status(ctx, known["job_id"]))
             elif cancel and part["status"] != "outcome_unknown":
                 result = {"status": "cancelled"}
-            elif dispatch:
+            elif may_send and not cancel:
+                if motion_admissions.paused():
+                    return {**part, "dispatch_deferred": True}
                 result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation, number, spec=spec),
                                                   **_sample_kwargs(data, plan, operation, number))
             elif _seconds_since(operation.get("reserved_at")) < GENERATION_RESERVATION_GRACE_SECONDS:
@@ -1113,16 +1117,19 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
                 result = {"status": "outcome_unknown", "failure_code": "MOTION_WORKSHOP_UNKNOWN_OUTCOME",
                           "error": "暂未确认服务商是否受理，请先检查原作业。"}
         except LightError as exc:
-            if not dispatch:
+            if not (dispatch or may_send):
                 raise
             # The tool reserves a job before any provider call. If it wrote a
             # receipt, preserve it and let normal status recovery check it.
             result = await media.existing(ctx, key)
             if not result:
+                if exc.code == motion_admissions.CODE and may_send and not cancel:
+                    return {**part, "dispatch_deferred": True}
                 result = {"status": "outcome_unknown" if exc.code == "MOTION_WORKSHOP_UNKNOWN_OUTCOME" else "failed",
                           "error": str(exc), "failure_code": exc.code}
         saved = {**part, **{key: result[key] for key in ("status", "job_id", "asset_id", "error", "failure_code")
                            if key in result}}
+        saved.pop("dispatch_deferred", None)
         if saved["status"] == "completed" and not saved.get("asset_id"):
             saved.update(status="failed", error="该片段没有可用的成片素材。")
         return saved

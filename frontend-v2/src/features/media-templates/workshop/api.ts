@@ -111,6 +111,8 @@ export type SubmittedTake = {
   duration?: number | null
   resolution?: string | null
   inputs: { role: string; asset_id: string; mime: string; name?: string | null; media_url?: string | null }[]
+  output_asset_id?: string | null
+  output_url?: string | null
 }
 export interface Sample extends Job {
   parts?: SegmentProgress[]

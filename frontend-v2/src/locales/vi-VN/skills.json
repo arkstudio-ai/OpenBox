@@ -275,6 +275,7 @@
       "refNotYet": "Chưa có",
       "refWhiteboxN": "Bản trắng · đoạn {{number}}",
       "refSampleN": "Mẫu {{number}} · {{idea}}",
+      "refSampleSegment": "Mẫu {{number}} · đoạn {{segment}}",
       "stageSourceHint": "Tải video gốc lên, cắt đoạn có động tác muốn mượn, rồi tạo bản mô hình trắng không có người và bối cảnh.",
       "stageWhiteboxHint": "So sánh bản mô hình trắng bên trái với video gốc: động tác và chuyển động máy phải khớp.",
       "stageRulesHint": "Ghi rõ phần nào bắt buộc giữ, phần nào cửa hàng được thay đổi.",

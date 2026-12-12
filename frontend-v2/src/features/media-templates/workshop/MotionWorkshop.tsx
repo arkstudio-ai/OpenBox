@@ -1,5 +1,6 @@
 import { ChatPanel } from "./ChatPanel"
 import { sampleImageRole, useWorkshopErrorMessage, useWorkshopText } from "./text"
+import { ReferencePane } from "./ReferencePane"
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "react-router"
@@ -326,64 +327,6 @@ function StepFooter({
 }
 
 /** The clip the author checks this step against; it stays in view while the form scrolls. */
-function ReferenceClip({ name, url, active }: { name: string; url?: string | null; active?: boolean }) {
-  const t = useWorkshopText()
-  return (
-    <figure className={cn("grid gap-1 rounded-lg p-1", active && "ring-a700 ring-2")}>
-      <figcaption className="text-n700 text-xs font-semibold">{name}</figcaption>
-      {url ? (
-        <video
-          key={url}
-          controls
-          preload="metadata"
-          src={url}
-          aria-label={name}
-          className="bg-n900 max-h-56 w-full rounded-lg"
-        />
-      ) : (
-        <p className="bg-hairsoft text-n600 grid min-h-16 place-items-center rounded-lg p-2 text-center text-xs">
-          {t("refNotYet")}
-        </p>
-      )}
-    </figure>
-  )
-}
-
-/** Every reference in fixed places, whatever the step: the source, each segment's whitebox and each sample. */
-function ReferencePane({ draft, sampleId }: { draft: Draft; sampleId?: string }) {
-  const t = useWorkshopText()
-  const boxes = draft.whiteboxes?.length ? draft.whiteboxes : [draft.whitebox ?? null]
-  const shownId = sampleId ?? draft.sample_plans[0]?.id
-  return (
-    <aside
-      className="grid content-start gap-3 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-13rem)] lg:overflow-y-auto"
-      aria-label={t("refLabel")}
-    >
-      <ReferenceClip name={t("refSource")} url={draft.source_media_url} />
-      {draft.duration_sec != null && draft.aspect_ratio && (
-        <p className="text-n600 -mt-2 px-1 text-xs">
-          {t("refFacts", { seconds: draft.duration_sec, ratio: draft.aspect_ratio })}
-        </p>
-      )}
-      {boxes.map((box, index) => (
-        <ReferenceClip
-          key={`box-${index}`}
-          name={boxes.length > 1 ? t("refWhiteboxN", { number: index + 1 }) : t("refWhitebox")}
-          url={box?.media_url}
-        />
-      ))}
-      {draft.sample_plans.map((plan, index) => (
-        <ReferenceClip
-          key={plan.id}
-          name={t("refSampleN", { number: index + 1, idea: plan.idea })}
-          url={draft.samples.find((row) => row.sample_id === plan.id)?.media_url}
-          active={plan.id === shownId && draft.sample_plans.length > 1}
-        />
-      ))}
-    </aside>
-  )
-}
-
 /** The job in flight: what is being waited for, how long so far, and the ways out. */
 function RunningJob({ draft, edits }: { draft: Draft; edits: ReturnType<typeof useWorkshopEdits> }) {
   const t = useWorkshopText()

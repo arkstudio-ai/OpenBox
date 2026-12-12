@@ -746,3 +746,48 @@ async def test_pictures_can_be_made_first_and_the_submission_previewed(client, s
     draft = await act(client, draft, "start_sample", sample_id="one")
     assert draft["samples"][0]["status"] == "completed" and images.start_image.await_count == 1
     await act(client, draft, "start_sample", sample_id="one", segment=1, images_only=True, expected=422)
+
+
+async def test_one_generated_picture_can_be_made_again_on_its_own(client, scenario, monkeypatch):
+    from light import motion_workshop_images as images
+
+    draft, session = await setup(client, scenario, monkeypatch)
+    box_a, box_b = [await asset(scenario, session, "video/mp4") for _ in range(2)]
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {
+            **row.data, "duration_sec": 30,
+            "whiteboxes": {str(number): {"approved": True, "asset_id": box, "status": "completed"}
+                           for number, box in enumerate([box_a, box_b], start=1)},
+        }
+    draft = await patch(client, await client_get(client, draft), rules={
+        **RULES, "segments": [{"action": "进店"}, {"action": "放下物品"}],
+        "needs": {"product_image": "required", "hero_image": "required"},
+    }, sample_plans=[{
+        "id": "one", "idea": "招牌菜", "continuity": "The same chef in white.",
+        "segments": [{"prompt": text, "mapping": {"carried": "box"}, "no_speech": True}
+                     for text in ("Enter the shop.", "Put down the dish.")],
+    }])
+    monkeypatch.setattr(media, "validate_sample", AsyncMock(side_effect=lambda *a, **_k: a[2]))
+    route = f"{BASE}/{draft['id']}/samples/one/preview"
+
+    def pictures(preview):
+        return {item["slot"]: item.get("asset_id") for item in preview["takes"][0]["inputs"][1:]}
+
+    # One picture alone, before the other exists.
+    draft = await act(client, draft, "start_sample", sample_id="one", images_only=True, image_role="hero_image")
+    assert images.start_image.await_count == 1
+    first = pictures((await client.get(route)).json())
+    assert first["hero_image"] and first["product_image"] is None
+
+    draft = await act(client, draft, "start_sample", sample_id="one", images_only=True)
+    both = pictures((await client.get(route)).json())
+    assert images.start_image.await_count == 2 and both["hero_image"] == first["hero_image"] and both["product_image"]
+
+    draft = await act(client, draft, "start_sample", sample_id="one", images_only=True, image_role="product_image")
+    again = pictures((await client.get(route)).json())
+    assert images.start_image.await_count == 3
+    assert again["hero_image"] == both["hero_image"] and again["product_image"] not in {None, both["product_image"]}
+
+    await act(client, draft, "start_sample", sample_id="one", images_only=True, image_role="picture_9", expected=422)
+    await act(client, draft, "start_sample", sample_id="one", image_role="hero_image", expected=422)

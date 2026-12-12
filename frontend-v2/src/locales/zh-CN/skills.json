@@ -342,6 +342,10 @@
         "refresh": "刷新预览",
         "segment": "第 {{number}} 段",
         "pending": "待生成",
+        "makeOne": "生成这张",
+        "remakeOne": "重新生成这张",
+        "makeOneNamed": "单独生成「{{role}}」",
+        "remakeOneNamed": "单独重新生成「{{role}}」",
         "leftToModel": "交给视频模型自己出：{{roles}}",
         "soundtrack": "使用原片原声：视频生成后会换上原片这一段的声音。"
       },

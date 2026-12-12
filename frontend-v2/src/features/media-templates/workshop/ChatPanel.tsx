@@ -55,6 +55,22 @@ const MAX_FILES = 6
 const ACCEPT =
   "image/*,video/*,text/plain,text/markdown,text/csv,application/json,application/pdf,.md,.csv,.txt"
 
+/** A pasted screenshot arrives as "image.png"; give it a name the author can tell apart. */
+function named(file: File) {
+  if (file.name && file.name !== "image.png") return file
+  const stamp = new Date().toTimeString().slice(0, 8).replaceAll(":", "")
+  const extension = file.type.split("/")[1]?.replace("jpeg", "jpg") || "png"
+  return new File([file], `pasted-${stamp}.${extension}`, { type: file.type })
+}
+
+/** Files pasted or dropped in; only the kinds the assistant can read. */
+function readable(list: FileList | null | undefined) {
+  return [...(list ?? [])].filter(
+    (file) =>
+      /^(image|video|text)\//.test(file.type) || ["application/pdf", "application/json"].includes(file.type),
+  )
+}
+
 interface Turn {
   role: "user" | "assistant"
   content: string
@@ -95,18 +111,21 @@ export function ChatPanel({
   const [turns, setTurns] = useState(() => stored(draft.id))
   useSyncExternalStore(subscribe, () => presence)
   const [words, setWords] = useState("")
-  const [files, setFiles] = useState<Attachment[]>([])
+  // Files waiting to go with the next message; a picture keeps a local preview until it is sent.
+  const [files, setFiles] = useState<(Attachment & { preview?: string })[]>([])
   const [uploading, setUploading] = useState(0)
   const [uploadFailed, setUploadFailed] = useState(false)
   const used = turns.reduce((total, turn) => total + (turn.files?.length ?? 0), 0) + files.length
   const attach = async (chosen: File[]) => {
     setUploadFailed(false)
-    for (const file of chosen.slice(0, Math.max(0, MAX_FILES - used))) {
+    for (const picked of chosen.slice(0, Math.max(0, MAX_FILES - used))) {
       if (!upload) return
+      const file = named(picked)
       setUploading((count) => count + 1)
       try {
         const id = await upload(file, () => {})
-        setFiles((existing) => [...existing, { id, name: file.name }])
+        const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined
+        setFiles((existing) => [...existing, { id, name: file.name, preview }])
       } catch {
         setUploadFailed(true)
       } finally {
@@ -139,7 +158,9 @@ export function ChatPanel({
   const send = () => {
     const content = words.trim()
     if (!content || ask.isPending || uploading) return
-    const said: Turn[] = [...turns, { role: "user", content, ...(files.length ? { files } : {}) }]
+    const sent = files.map(({ id, name }) => ({ id, name }))
+    files.forEach(({ preview }) => preview && URL.revokeObjectURL(preview))
+    const said: Turn[] = [...turns, { role: "user", content, ...(sent.length ? { files: sent } : {}) }]
     setTurns(said)
     setWords("")
     setFiles([])
@@ -234,6 +255,15 @@ export function ChatPanel({
       </div>
       <form
         className="border-hair grid gap-2 border-t px-4 py-3"
+        onDragOver={(event) => {
+          if (upload && event.dataTransfer.types.includes("Files")) event.preventDefault()
+        }}
+        onDrop={(event) => {
+          const dropped = readable(event.dataTransfer.files)
+          if (!dropped.length || !upload) return
+          event.preventDefault()
+          void attach(dropped)
+        }}
         onSubmit={(event) => {
           event.preventDefault()
           send()
@@ -246,6 +276,13 @@ export function ChatPanel({
           value={words}
           maxLength={4000}
           onChange={(event) => setWords(event.target.value)}
+          onPaste={(event) => {
+            const pasted = readable(event.clipboardData?.files)
+            if (!pasted.length || !upload) return
+            // A copied picture comes alone; text copied alongside a picture still pastes as text.
+            if (!event.clipboardData.getData("text/plain")) event.preventDefault()
+            void attach(pasted)
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault()
@@ -260,12 +297,18 @@ export function ChatPanel({
                 key={file.id}
                 className="bg-hairsoft text-ink flex max-w-full items-center gap-1 rounded-full py-0.5 pr-1 pl-2.5 text-xs"
               >
+                {file.preview && (
+                  <img src={file.preview} alt="" className="size-6 shrink-0 rounded object-cover" />
+                )}
                 <span className="truncate">{file.name}</span>
                 <button
                   type="button"
                   className="text-n600 hover:text-ink rounded-full p-0.5"
                   aria-label={t("chatRemoveFile", { name: file.name })}
-                  onClick={() => setFiles((existing) => existing.filter((item) => item.id !== file.id))}
+                  onClick={() => {
+                    if (file.preview) URL.revokeObjectURL(file.preview)
+                    setFiles((existing) => existing.filter((item) => item.id !== file.id))
+                  }}
                 >
                   <X size={12} aria-hidden="true" />
                 </button>

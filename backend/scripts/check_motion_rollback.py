@@ -83,8 +83,8 @@ def check_voice_asset(row, voice):
             asset = SimpleNamespace(**row, meta={motion_voice.MERCHANT_FACTS: row["recording"]})
             checked = motion_voice.merchant_facts(asset)
             if checked:
-                motion_voice.asset_format(asset)
-                if checked["facts"]["mime"] != asset.mime or len(checked["sha256"]) != 64:
+                kind = motion_voice.asset_format(asset)
+                if checked["facts"]["mime"] != motion_voice.MIME[kind] or len(checked["sha256"]) != 64:
                     yield "merchant recording has invalid format or checksum"
         except (AttributeError, KeyError, TypeError, ValueError):
             yield "merchant recording has invalid metadata or ownership"

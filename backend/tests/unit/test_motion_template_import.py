@@ -171,6 +171,12 @@ def test_rollback_checks_session_snapshot_voice_capability_and_completed_history
     assert not list(rollback.check_voice_asset(asset, True))
     assert list(rollback.check_voice_asset(asset, False))
     assert list(rollback.check_voice_asset({**asset, "oss_key": "assets/other/ref.wav"}, True))
+    recording = {**asset, "id": "merchant-upload", "mime": "audio/x-wav", "transient": False}
+    recording["recording"] = {"asset": {key: recording[key] for key in
+                                      ("id", "oss_key", "size", "mime", "workspace_id", "user_id")},
+                             "etag": "object-etag", "sha256": "a" * 64, "facts": {"mime": "audio/wav"}}
+    assert not list(rollback.check_voice_asset(recording, True))
+    assert list(rollback.check_voice_asset({**recording, "workspace_id": "different"}, True))
     row = {"status": "completed", "request_data": {"motion_batch": "batch"},
            "result_data": {"soundtrack_processing": {"delivery_failures": 2}}}
     assert not list(rollback.check_job(row, {}, True, False))

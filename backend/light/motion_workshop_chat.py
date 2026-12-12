@@ -21,6 +21,9 @@ from light.mode import LightError
 log = create_logger("light.motion_workshop_chat")
 Step = Literal["source", "whitebox", "rules", "samples", "submit"]
 Clip = Literal["source", "whitebox", "sample"]
+# What can be listened to: the original, the sample on screen, or an attached video by its file name.
+Heard = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+SENTENCES = 120
 LOOK_TIMEOUT_SECONDS = 240
 MAX_ATTACHMENTS = 6
 # Pictures go to the model with the message; the longest side is capped to keep the request small.
@@ -58,7 +61,14 @@ CHAT = (
     'to the clips you need, e.g. "look":["whitebox","sample"], with a one-sentence reply saying you are '
     "watching; you will be asked again with the reports. Never guess what a clip shows, and never set look for a "
     "clip that is already in videos. "
-    'Answer with JSON: {"reply":"...","look":[],"rules":null,"sample":null}. reply is what you say to the author. '
+    "Watching does not hear the sound. To know what is said, set listen to the names in can_listen you need "
+    '("source", "sample", or an attached video\'s file name), e.g. "listen":["source"], with a one-sentence '
+    "reply saying you are listening; heard then holds what was said, sentence by sentence with seconds. For the "
+    "source, the seconds count from the start of the part the template uses (segment gives the segment and "
+    "segment_from_sec the seconds within it). Listening costs the author a little, so do it only when the words "
+    "matter to the answer (the lines, who speaks when, whether a sample says the right thing), never for a clip "
+    "already in heard, and never guess spoken words you have not heard. "
+    'Answer with JSON: {"reply":"...","look":[],"listen":[],"rules":null,"sample":null}. reply is what you say to the author. '
     "Give rules or sample ONLY when the author asks you to write or change the form, and only for the step on "
     "screen (rules on the rules step, sample on the samples step); otherwise both are null. When you give one, "
     "it is the COMPLETE content, keeping whatever the author did not ask to change from on_screen (or the saved "
@@ -124,6 +134,8 @@ class Chat(BaseModel):
     on_screen: dict | None = None
     # Clips watched earlier in this conversation; their reports are cached, so reading them again is quick.
     seen: list[Clip] = Field(default_factory=list, max_length=3)
+    # Audio transcribed earlier in this conversation; the transcription is reused, not paid for again.
+    heard: list[Heard] = Field(default_factory=list, max_length=MAX_ATTACHMENTS + 2)
 
 
 class _Point(assist._Model):
@@ -178,6 +190,7 @@ class _Sample(assist._Model):
 class _Answer(assist._Model):
     reply: Words
     look: list[Clip] = Field(default_factory=list, max_length=3)
+    listen: list[Heard] = Field(default_factory=list, max_length=4)
     rules: _Rules | None = None
     sample: _Sample | None = None
 
@@ -222,6 +235,48 @@ async def _watch(ctx, clips: dict[str, str], names: list[str]) -> dict:
     return dict(await asyncio.gather(*(one(name) for name in dict.fromkeys(names) if name in clips)))
 
 
+def _source_sentences(data: dict, sentences: list[dict]) -> list[dict]:
+    """The original's sentences inside the part the template uses, timed from its start."""
+    seconds = workshop.segment_seconds(data)
+    starts = workshop.segment_starts(data)
+    out = []
+    for sentence in sentences:
+        middle = (sentence["from_sec"] + sentence["to_sec"]) / 2
+        for number, (start, length) in enumerate(zip(starts, seconds, strict=True), start=1):
+            if start <= middle < start + length:
+                offset = sum(seconds[:number - 1])
+                line = {"from_sec": round(sentence["from_sec"] - start + offset, 2),
+                        "to_sec": round(min(sentence["to_sec"], start + length) - start + offset, 2),
+                        "text": sentence["text"]}
+                if len(seconds) > 1:
+                    line |= {"segment": number, "segment_from_sec": round(sentence["from_sec"] - start, 2)}
+                out.append(line)
+                break
+    return out
+
+
+async def _listen(ctx, data: dict, sounds: dict[str, str], names: list[str]) -> dict:
+    """What is said in the named clips, from the workshop's own transcription (reused once done)."""
+    async def one(name: str):
+        try:
+            result = await media.transcribe(ctx, sounds[name])
+        except Exception as error:
+            log.warning("Workshop chat could not transcribe error=%s", type(error).__name__)
+            return name, {"unavailable": "这段音频暂时没能转写。"}
+        if result["status"] != "completed":
+            return name, {"unavailable": "还在转写，请稍后再问。"}
+        sentences = [{"from_sec": item["from_sec"], "to_sec": item["to_sec"], "text": item["text"]}
+                     for item in result["sentences"]]
+        if name == "source":
+            sentences = _source_sentences(data, sentences)
+            text = "".join(item["text"] for item in sentences)
+        else:
+            text = result["text"]
+        return name, {"text": text[:TEXT_CHARS], "sentences": sentences[:SENTENCES]} if text.strip() else {
+            "text": "", "note": "没有人声。"}
+    return dict(await asyncio.gather(*(one(name) for name in dict.fromkeys(names) if name in sounds)))
+
+
 def _segment_material(data: dict, rules: dict) -> dict:
     seconds = workshop.segment_seconds(data)
     if len(seconds) == 1:
@@ -231,13 +286,14 @@ def _segment_material(data: dict, rules: dict) -> dict:
                if rules.get("skeleton") else {})}
 
 
-def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict, attachments: dict) -> dict:
+def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict, attachments: dict,
+              sounds: dict[str, str], heard: dict) -> dict:
     tax = taxonomy.taxonomy()
     rules = data.get("rules") or {}
     plans = {plan.get("id"): plan for plan in data.get("sample_plans", [])}
     return {
         "step_on_screen": body.step, "current_sample_id": body.sample_id, "on_screen": _plain(body.on_screen),
-        "can_watch": list(clips), "videos": videos,
+        "can_watch": list(clips), "videos": videos, "can_listen": list(sounds), "heard": heard,
         **({"use_original_soundtrack": True} if data.get("use_original_soundtrack") else {}),
         "page": {"title": title, **_plain({key: value for key, value in data.items() if key not in _HIDDEN})},
         "duration_sec": data.get("duration_sec"), "aspect_ratio": data.get("aspect_ratio"),
@@ -390,20 +446,21 @@ def _document(raw: bytes, mime: str) -> str:
     return text[:TEXT_CHARS]
 
 
-async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) -> dict:
+async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) -> tuple[dict, dict[str, str]]:
     """Pictures go onto the message that carried them; videos and documents become reports by file name."""
     from assets.service import owned_ready_query
     from core.oss import get_oss
     from db.models.file_asset import FileAsset
 
     if not wanted:
-        return {}
+        return {}, {}
     found = {asset.id: asset for asset in await db.scalars(
         owned_ready_query(row.owner_id, row.workspace_id).where(FileAsset.id.in_(wanted)))}
     if any(asset_id not in found for asset_id in wanted):
         raise workshop._error("附件不存在，或不属于当前工作区，请重新上传。", 422)
     reports: dict = {}
     pictures: dict[str, str] = {}
+    videos: dict[str, str] = {}
     for asset_id in wanted:
         asset = found[asset_id]
         name = asset.name or asset_id
@@ -415,6 +472,7 @@ async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) ->
             elif asset.mime.startswith("image/"):
                 pictures[asset_id] = _picture(await get_oss().get_object(asset.oss_key))
             elif asset.mime.startswith("video/"):
+                videos[name] = asset_id
                 reports[name] = (await _watch(ctx, {"file": asset_id}, ["file"]))["file"]
             elif asset.mime.startswith("text/") or asset.mime in {"application/pdf", "application/json"}:
                 reports[name] = {"text": _document(await get_oss().get_object(asset.oss_key), asset.mime)}
@@ -430,7 +488,7 @@ async def _attachments(db, row, ctx, messages: list[dict], wanted: list[str]) ->
             message["content"] = f"{message['content']}\n[附件：{'、'.join(names)}]"
         if images:
             message["_images"] = images
-    return reports
+    return reports, videos
 
 
 async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> dict:
@@ -452,16 +510,26 @@ async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> di
     try:
         async with asyncio.timeout(LOOK_TIMEOUT_SECONDS):
             async with get_db_session() as db:
-                attached = await _attachments(db, row, ctx, messages, wanted)
+                attached, attached_videos = await _attachments(db, row, ctx, messages, wanted)
             for message in messages:
                 message.pop("attachments", None)
-            videos = await _watch(ctx, clips, body.seen)
-            answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos, attached), _Answer, messages)
-            wanted = [name for name in answer.look if name in clips and name not in videos]
-            if wanted:
-                videos = {**videos, **await _watch(ctx, clips, wanted)}
-                answer = await assist._ask(ctx, CHAT, _material(title, data, body, clips, videos, attached), _Answer, messages)
+            # The whitebox is silent by design, so only the original, the sample and attached videos are heard.
+            sounds = {name: asset for name, asset in clips.items() if name != "whitebox"} | attached_videos
+            videos, heard = await asyncio.gather(_watch(ctx, clips, body.seen), _listen(ctx, data, sounds, body.heard))
+
+            def material():
+                return _material(title, data, body, clips, videos, attached, sounds, heard)
+
+            answer = await assist._ask(ctx, CHAT, material(), _Answer, messages)
+            look = [name for name in answer.look if name in clips and name not in videos]
+            listen = [name for name in answer.listen if name in sounds and name not in heard]
+            if look or listen:
+                watched, listened = await asyncio.gather(_watch(ctx, clips, look), _listen(ctx, data, sounds, listen))
+                videos, heard = {**videos, **watched}, {**heard, **listened}
+                answer = await assist._ask(ctx, CHAT, material(), _Answer, messages)
     except TimeoutError as error:
         raise LightError("MOTION_WORKSHOP_ASSIST", "模型暂时没有返回结果，请重试。", 504) from error
     seen = [name for name, report in videos.items() if "unavailable" not in report]
-    return {"reply": answer.reply, **({"seen": seen} if seen else {}), **_suggestion(data, body, answer)}
+    listened = [name for name, report in heard.items() if "unavailable" not in report]
+    return {"reply": answer.reply, **({"seen": seen} if seen else {}), **({"heard": listened} if listened else {}),
+            **_suggestion(data, body, answer)}

@@ -469,6 +469,7 @@
       "sampleImageSources": "Nguồn ảnh của video mẫu",
       "sampleImageWillGenerate": "Xưởng sẽ tự tạo ảnh này nếu bạn để trống.",
       "chatSaw": "Đã xem: {{clips}}",
+      "chatHeard": "Đã nghe: {{clips}}",
       "chatClip": { "source": "video gốc", "whitebox": "mô hình trắng", "sample": "video mẫu" },
       "approveNeedsCheck": "Chưa thể duyệt: hãy bấm \"Chép và đối chiếu lời thoại\" trước. Mẫu không có lời thoại cũng cần đối chiếu một lần để chắc chắn không ai nói.",
       "approveNeedsReason": "Lời thoại khác với nội dung ý tưởng. Hãy tạo lại, hoặc ghi lý do ở trên để vẫn duyệt.",

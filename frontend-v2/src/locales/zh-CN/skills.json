@@ -469,6 +469,7 @@
       "sampleImageSources": "样片配图来源",
       "sampleImageWillGenerate": "留空时由工坊自动生成。",
       "chatSaw": "已看：{{clips}}",
+      "chatHeard": "已听：{{clips}}",
       "chatClip": { "source": "原片", "whitebox": "白模", "sample": "样片" },
       "approveNeedsCheck": "还不能通过：先点「转写并核对台词」。没有台词的样片也要核对一次，确认片子里确实没人说话。",
       "approveNeedsReason": "台词和立意里写的不一致。重新生成，或在上面写明原因后仍然通过。",

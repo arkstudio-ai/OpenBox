@@ -22,7 +22,7 @@ from light import production, production_usage, production_voice, video_language
 from light.mode import LightError
 from light.production_promotion import GUIDANCE as PROMOTION_GUIDANCE
 from tool.footage_analyze import MAX_CLIP_SECONDS, _prepare, matches_reading, snapshot_url
-from video import ims_client
+from video import hyperframes, hyperframes_tasks, ims_client
 from video.ims_compiler import compile_ims
 from video.timeline import AudioClip, Cue, Shot, Timeline
 
@@ -208,7 +208,7 @@ async def draft(user: str, workspace: str, sid: str, req: DraftRequest, locale: 
     promotion = form.get("promotion_brief")
     if "output_language" in form:
         language = video_language.language_code(video_language.output_name(form, locale))
-        if language not in production_voice.PRESETS:
+        if not language or not production_voice.system_presets(language):
             raise LightError("PRODUCTION_NARRATION_LANGUAGE",
                              "Replacement narration supports Chinese, English, Vietnamese and Thai.")
         locale = video_language.LOCALES[language]
@@ -334,6 +334,27 @@ def _timeline(shots, preview, *, visual_refs, host):
     )
 
 
+async def _render_queued_preview(workspace: str, sid: str, digest: str, timeline: Timeline, price) -> None:
+    payload = hyperframes_tasks.Preview(session_id=sid, preview_id=digest, timeline=timeline)
+    async with hyperframes_tasks.service() as tasks:
+        async with production_usage.admit(workspace, sid, price, "口播随画面试听"):
+            task_id = await tasks.submit(
+                hyperframes_tasks.PREVIEW, payload.model_dump(mode="json"), workspace_id=workspace,
+                business_id=sid, idempotency_key=f"{sid}:{digest}",
+            )
+        try:
+            async with asyncio.timeout(90):
+                while True:
+                    task = await tasks.status(task_id, workspace_id=workspace)
+                    if task.status == "succeeded" and (task.result or {}).get("status") == "completed":
+                        return
+                    if task.status in {"cancelled", "failed", "succeeded"}:
+                        raise LightError("PRODUCTION_NARRATION_PREVIEW", "The preview could not be rendered.")
+                    await asyncio.sleep(2)
+        except TimeoutError as exc:
+            raise LightError("PRODUCTION_NARRATION_PREVIEW", "The preview is still in the queue. Try playing it again shortly.", 503) from exc
+
+
 async def preview(user: str, workspace: str, sid: str, req: PreviewRequest, locale: str) -> dict:
     form, model, rows = await _snapshot(user, workspace, sid, req.revision)
     current = form.get("narration_draft") or {}
@@ -343,7 +364,8 @@ async def preview(user: str, workspace: str, sid: str, req: PreviewRequest, loca
             or current["materials"] != fingerprint(form) or len(req.lines) != len(shots) or not any(req.lines)):
         raise LightError("PRODUCTION_NARRATION_STATE", "Review the current shots and choose a voice first.", 409)
     locale = current.get("locale") or locale
-    digest = _digest([current["id"], selected, req.lines, locale])
+    voice_model, voice = await production_voice.resolve(user, selected, locale)
+    digest = _digest([current["id"], selected, req.lines, locale, production_voice.synthesis_identity(voice_model, voice)])
     prior = form.get("narration_preview") or {}
     if prior.get("id") == digest and prior.get("draft_id") == current["id"]:
         return _preview_view(prior)
@@ -364,8 +386,6 @@ async def preview(user: str, workspace: str, sid: str, req: PreviewRequest, loca
             raise LightError("PRODUCTION_NARRATION_PLAN", "Could not verify the updated lines. Try again.")
         if mismatch:
             raise LightError("PRODUCTION_NARRATION_MISMATCH", "This line does not match the shot.", shot=mismatch)
-    voice_model, voice = await production_voice.resolve(user, selected, locale)
-
     oss = get_oss()
     prefix = f"assets/{user}/production-narration/{sid}/{digest}"
     result = {"id": digest, "draft_id": current["id"], "voice_id": selected, "locale": locale,
@@ -388,15 +408,29 @@ async def preview(user: str, workspace: str, sid: str, req: PreviewRequest, loca
             timeline = _timeline(shots, result, visual_refs={row.id: f"https://{oss.host}/{row.oss_key}" for row in rows},
                                  host=oss.host)
             price = media.quote_compose(timeline.canvas.width, timeline.canvas.height, timeline.duration_sec)
-            if not await oss.head_object_info(result["video_key"]):
-                compiled = compile_ims(timeline, output_url=f"https://{oss.host}/{result['video_key']}", bitrate_kbps=950)
+            use_hyperframes = await hyperframes.enabled_for(sid)
+            if await oss.head_object_info(result["video_key"]):
+                pass  # An earlier request can return while its worker is still rendering.
+            elif use_hyperframes and hyperframes_tasks.enabled():
+                await _render_queued_preview(workspace, sid, digest, timeline, price)
+            else:
                 async with production_usage.admit(workspace, sid, price, "口播随画面试听"):
-                    job = await ims_client.submit_media_producing_job(
-                        timeline=json.dumps(compiled.timeline), output_media_config=json.dumps(compiled.output_media_config),
-                        client_token=compiled.client_token)
+                    if use_hyperframes:
+                        plan = hyperframes.compile_plan(timeline)
+                        job = await hyperframes.submit(plan, key=f"narration-{_digest([sid, digest])}",
+                                                       oss=oss, user=user)
+                    else:
+                        compiled = compile_ims(timeline, output_url=f"https://{oss.host}/{result['video_key']}", bitrate_kbps=950)
+                        job = await ims_client.submit_media_producing_job(
+                            timeline=json.dumps(compiled.timeline), output_media_config=json.dumps(compiled.output_media_config),
+                            client_token=compiled.client_token)
                 async with asyncio.timeout(90):
                     while True:
-                        state = await ims_client.get_media_producing_job(job)
+                        if use_hyperframes:
+                            state = await hyperframes.status(job, oss=oss, output_key=result["video_key"],
+                                                             canvas=timeline.canvas, duration_sec=plan.duration_sec)
+                        else:
+                            state = await ims_client.get_media_producing_job(job)
                         if state.status == "completed":
                             break
                         if state.status == "failed":

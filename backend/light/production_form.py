@@ -857,10 +857,10 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
     elif entry == "footage_edit":
         tools = "footage_analyze, music_search, video_compose"
         closing = (
-            "Use the supplied campaign call_to_action as one brief closing text in IMS timeline 'texts' "
+            "Use the supplied campaign call_to_action as one brief closing text in the timeline's 'texts' field "
             "when it is not already spoken. Keep other promotional lettering in designed images. "
             if (form.get("promotion_brief") or {}).get("call_to_action") else
-            "Leave IMS timeline 'texts' empty. Promotional headlines, shop names, and other graphic "
+            "Leave the timeline's 'texts' field empty. Promotional headlines, shop names, and other graphic "
             "lettering belong in designed images. "
         )
         task = (
@@ -876,10 +876,10 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
             "false, mute all original audio, including any separately placed cutaway audio. "
             "Time short speech captions from ASR on the edited timeline. Translate captions into the requested "
             "output language when needed, preserving meaning, names and timing without changing the original audio. "
-            f"Use supplied copy as editorial guidance. Reserve IMS captions for timed speech. {closing}"
+            f"Use supplied copy as editorial guidance. Reserve timeline captions for timed speech. {closing}"
             "Feature real product details "
             "by selecting close-up source ranges or applying a subtle zoom_in on a suitable non-speaking shot. "
-            "Use one or two purposeful action cuts or verified short IMS fades/wipes, avoiding overlap across "
+            "Use one or two purposeful action cuts or short fade or wipe transitions, avoiding overlap across "
             "speech. Do not invent names, prices, claims or voiceover. "
             "Unless the owner asks for no music, use music_search to find an instrumental track that suits "
             "this particular edit. Choose the track yourself and pass music={track_id, cut_after, volume} "
@@ -930,7 +930,7 @@ def render_prompt(entry: str, form: dict, job_prefix: str, existing: list[dict])
                     "original footage if a generated effect is unavailable or does not fit. "
                 )
         task += (
-            "Submit the finished vertical timeline to IMS video_compose with action=submit, which also "
+            "Submit the finished vertical timeline to video_compose with action=submit, which also "
             "validates it. Go straight to submit once the timeline is ready; only make another tool call "
             "to correct a concrete validation error. On delivery=automatic, end the turn so the watcher "
             "can attach the completed MP4. "

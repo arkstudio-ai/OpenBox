@@ -10,7 +10,7 @@ from httpx import HTTPError
 from core.log import create_logger
 from core.oss import OssError
 from light import shortcut_plan
-from video import bgm_library, music_catalog, netease_music
+from video import bgm_library, hyperframes, music_catalog, netease_music
 
 MusicStyle = Literal["auto", "upbeat", "calm", "energetic", "off"]
 log = create_logger("light.production_music")
@@ -108,6 +108,12 @@ async def mix(ctx, timeline, style: MusicStyle, template: str, host: str, *, tra
     if not track or track.sec < total:
         track = await _netease_track(ctx, query, total, exact_id=CAREFREE if shortcut and style == "auto" else None)
     offset = 0.0
+    use_hyperframes = await hyperframes.enabled_for(ctx.session_id)
+    if use_hyperframes and not track:
+        candidates = [item for item in music_catalog.catalogue() if item.sec >= total]
+        mood = tag.removeprefix("bgm-")
+        candidates.sort(key=lambda item: (item.id != track_id, mood not in item.moods))
+        track = next(iter(candidates), None)
     if track:
         from light.silk_road import MUSIC_REVEAL_SEC, TEMPLATE as SILK_ROAD
 
@@ -122,6 +128,8 @@ async def mix(ctx, timeline, style: MusicStyle, template: str, host: str, *, tra
                           attribution="Carefree — Kevin MacLeod (incompetech.com)")
         source, sec = "netease", track.sec
     else:
+        if use_hyperframes:
+            return edit, {**data, "music_source": "unavailable"}
         if original_bed and style == "auto":
             return timeline, {**data, "music_source": "template"}
         backup = next((item for item in bgm_library.snapshot() if item.tag == tag and item.sec >= total), None)

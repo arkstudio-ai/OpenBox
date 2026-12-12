@@ -514,15 +514,38 @@ class VideoAnalysisConfig(BaseModel):
     transcribe: bool = True
 
 
-class VideoComposeConfig(BaseModel):
-    """Cloud composition of an OpenBox timeline (docs/VIDEO_RENDER_ENGINE_SELECTION.md).
+class ProductionVoiceConfig(BaseModel):
+    """DashScope narration settings shared by the production voice catalogue and synthesis."""
 
-    The renderer is Aliyun IMS; assets are read from and the MP4 is written to
-    the configured OSS asset bucket, so nothing leaves the account. IMS must be
-    activated and authorised for OSS in the console once per account.
-    """
+    base_url: str = "https://dashscope.aliyuncs.com"
+    model: str = Field(default="qwen-audio-3.1-tts-flash", min_length=1)
+    default_style: Literal["documentary", "bright", "energetic", "steady"] = "documentary"
+    presets: dict[str, dict[str, str]] = Field(default_factory=lambda: {
+        "zh": {"documentary": "anmingyuan_v3.1", "bright": "yezhiqing_v3.1",
+               "energetic": "xiaxiaochen_v3.1", "steady": "longshu_v3.1"},
+        "en": {"documentary": "Brian_v3.1", "bright": "Emily_v3.1",
+               "energetic": "Luna_v3.1", "steady": "Eric_v3.1"},
+        "vi": {"documentary": "longanhuan_v3.1", "bright": "longanlingxin_v3.1",
+               "energetic": "longanfengyue_v3.1", "steady": "xunanchuan_v3.1"},
+        "th": {"documentary": "qwen-audio-3.1-tts-flash-sailom_th"},
+    })
+    legacy_voice_aliases: dict[str, str] = Field(default_factory=lambda: {
+        "zhiyuan": "system:documentary", "zhixiang": "system:steady", "zhitian_emo": "system:energetic",
+    })
+    commercial_male_fallback: dict[str, str] = Field(default_factory=lambda: {"vi": "qwen-audio-3.1-tts-flash-may_vi"})
+
+
+class VideoComposeConfig(BaseModel):
+    """Composition of an OpenBox timeline with assets and delivery in OSS."""
 
     provider: str = "ims"
+    footage_provider: Literal["ims", "hyperframes"] | None = None
+    hyperframes_task_queue: bool = False
+    hyperframes_queue_script: str = ""
+    hyperframes_ssh_config: str = ""
+    hyperframes_control_path: str = ""
+    hyperframes_gsap_file: str = ""
+    hyperframes_font_file: str = ""
     #: IMS region. Empty = the OSS bucket's region, which is the only choice
     #: that keeps reads and writes inside one region.
     region: str = ""
@@ -994,6 +1017,7 @@ class OpenBoxConfig(BaseModel):
     voice_input: VoiceInputConfig = VoiceInputConfig()
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     video_compose: VideoComposeConfig = VideoComposeConfig()
+    production_voice: ProductionVoiceConfig = Field(default_factory=ProductionVoiceConfig)
     video_analysis: VideoAnalysisConfig = VideoAnalysisConfig()
     hot_trends: HotTrendsConfig = HotTrendsConfig()
     desktop_publish: DesktopPublishConfig = DesktopPublishConfig()

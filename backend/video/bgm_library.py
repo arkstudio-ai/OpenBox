@@ -67,6 +67,10 @@ def _from_media_infos(items: list[dict]) -> list[Track]:
 
 async def tracks() -> list[Track]:
     """The library, from IMS at most once a day, else the snapshot."""
+    from video import hyperframes
+
+    if hyperframes.enabled():
+        return []
     global _cache
     now = time.monotonic()
     if _cache is not None and now - _cache[0] < CACHE_SECONDS:

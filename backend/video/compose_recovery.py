@@ -1,7 +1,7 @@
 """Re-drive composition jobs a crashed or aborted turn left in flight.
 
-Same contract as ``job_recovery`` for generation: only re-check IMS and apply
-its answer through the tool's own ``poll_compose_job``; never submit anything.
+Read worker-managed jobs from the database. Recheck directly submitted jobs
+through the tool's ``poll_compose_job``.
 A composition that settles here finished after its turn gave up waiting, so
 nobody would ever show it: the conversation is woken with a continuation that
 fetches (and thereby attaches) the result, or explains the failure. Jobs that
@@ -41,12 +41,13 @@ async def sweep() -> int:
 
     if db_base._engine is None:
         return 0
-    from sqlalchemy import JSON, or_, select, type_coerce
+    from sqlalchemy import JSON, and_, or_, select, type_coerce
 
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from light.wan_story import VERSION
     from tool.video_compose import KIND
+    from video import hyperframes_tasks
 
     now = datetime.now(timezone.utc)
     due = now.isoformat()
@@ -57,12 +58,13 @@ async def sweep() -> int:
     data = type_coerce(VideoJob.result_data, JSON)
     lease_until = data["watermark_lease_until"].as_string()
     retry_at = data["watermark_retry_at"].as_string()
+    task_id = type_coerce(VideoJob.request_data, JSON)[hyperframes_tasks.TASK_ID].as_string()
     try:
         async with asyncio.timeout(SWEEP_TIMEOUT_SECONDS), get_db_session() as db:
             job_ids = (await db.scalars(select(VideoJob.id).where(
                 VideoJob.kind == KIND,
-                VideoJob.status == "in_progress",
-                VideoJob.provider_task_id.isnot(None),
+                or_(and_(VideoJob.status == "in_progress", VideoJob.provider_task_id.isnot(None)),
+                    and_(VideoJob.status.in_(hyperframes_tasks.ACTIVE), task_id.isnot(None))),
                 VideoJob.updated_at >= now - timedelta(days=LOOKBACK_DAYS),
                 VideoJob.id.not_in(watched_ids),
                 or_(lease_until.is_(None), lease_until <= due),
@@ -163,6 +165,7 @@ async def _watch(job_id: str, *, immediate: bool = False, recovery: bool = False
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from tool.video_compose import poll_compose_job, watermark_delay
+    from video import hyperframes_tasks
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WATCH_LIMIT_SECONDS
@@ -175,14 +178,15 @@ async def _watch(job_id: str, *, immediate: bool = False, recovery: bool = False
                 job = await db.get(VideoJob, job_id)
             if job is None:
                 return
-            if job.status != "in_progress":
+            active = hyperframes_tasks.ACTIVE if hyperframes_tasks.owns(job) else {"in_progress"}
+            if job.status not in active:
                 break
             if loop.time() >= deadline and not (getattr(job, "result_data", None) or {}).get("watermark_rendered"):
                 return
             job = await poll_compose_job(job)
             if job is None:
                 return
-            if job.status != "in_progress":
+            if job.status not in active:
                 break
             if recovery and not (getattr(job, "result_data", None) or {}).get("watermark_rendered"):
                 return

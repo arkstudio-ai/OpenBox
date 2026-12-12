@@ -408,8 +408,10 @@ async def execute(args: FootageAnalyzeArgs, ctx: ToolContext) -> ToolResult:
         *(f"refused: {item}" for item in refused),
         "clips_json=" + json.dumps(clips, ensure_ascii=False),
     ]
+    from video import hyperframes
     from video.bgm_library import catalogue, tracks
-    music = catalogue(await tracks())
+
+    music = "" if await hyperframes.enabled_for(ctx.session_id) else catalogue(await tracks())
     if music:
         lines.append("music (name, length, library_id for audio[]; pick by type as the skill says):\n" + music)
     return ToolResult(title=f"素材分析 · {len(clips)} 段 · {total:.0f} 秒", output="\n".join(lines),

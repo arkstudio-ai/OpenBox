@@ -34,8 +34,9 @@ def managed(job: VideoJob) -> bool:
 
 def watch(job: VideoJob) -> None:
     from video.h3_queue import owns as owns_h3_job
+    from video.hyperframes_tasks import owns as owns_hyperframes_job
 
-    if owns_h3_job(job):
+    if owns_h3_job(job) or owns_hyperframes_job(job):
         return
     if not job.provider_task_id or job.status in TERMINAL:
         return
@@ -69,6 +70,7 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
     """Return all currently actionable receipts as soon as any requested job settles."""
     ids = list(dict.fromkeys(ids))
     from video.h3_queue import owns as owns_h3_job
+    from video.hyperframes_tasks import owns as owns_hyperframes_job
 
     query = select(VideoJob).where(VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
                                    VideoJob.kind == kind, VideoJob.id.in_(ids))
@@ -86,7 +88,7 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
         for key in ids:
             job = rows[key]
             uncertain = (job.status == "submitting" and not job.provider_task_id
-                         and (not owns_h3_job(job) or bool(job.error)))
+                         and (not (owns_h3_job(job) or owns_hyperframes_job(job)) or bool(job.error)))
             if job.status in TERMINAL or uncertain:
                 ready.append(job)
             else:

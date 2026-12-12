@@ -62,8 +62,10 @@ def meta_from_media_info(info: dict, media_id: str | None) -> dict:
 async def probe_object(oss_key: str) -> dict:
     """Register the object with IMS and read its media info."""
     from core.oss import get_oss
-    from video import ims_client as ims
+    from video import hyperframes, ims_client as ims
     oss = get_oss()
+    if hyperframes.enabled():
+        return await hyperframes.probe_object(oss, oss_key)
     url = f"https://{oss.host}/{oss_key}"
     registered = await ims._rpc("RegisterMediaInfo", {"InputURL": url, "MediaType": "video", "Overwrite": "true"})
     media_id = registered.get("MediaId")
@@ -105,11 +107,15 @@ async def _ensure_meta(asset_id: str, user_id: str) -> dict | None:
             return None
         if isinstance(row.meta, dict) and row.meta.get("duration_sec"):
             return row.meta
-        key = row.oss_key
+        key, session_id = row.oss_key, row.session_id
+    from core.oss import get_oss
+    from video import hyperframes
+
     try:
+        use_hyperframes = await hyperframes.enabled_for(session_id)
         for attempt in range(3):
             try:
-                meta = await probe_object(key)
+                meta = await hyperframes.probe_object(get_oss(), key) if use_hyperframes else await probe_object(key)
                 break
             except ImsError as exc:
                 if exc.code != "RequestsTooFrequent" or attempt == 2:

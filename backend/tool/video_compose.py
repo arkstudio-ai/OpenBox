@@ -1,4 +1,4 @@
-"""Compose an OpenBox timeline into a finished MP4 on Aliyun IMS.
+"""Compose an OpenBox timeline into a finished MP4.
 
 The agent describes the cut in the schema from ``video/timeline.py`` — shots
 it owns, captions, banners — and this tool does what only the backend can:
@@ -28,7 +28,7 @@ from assets.references import object_key, object_url, owned_assets_by_key
 from question.runtime import RunRevoked
 from core.log import create_logger
 from tool.tool import ToolContext, ToolResult, define_tool
-from video import ims_client
+from video import hyperframes, hyperframes_tasks, ims_client
 from video.ims_compiler import CompiledJob, TimelineCompileError, compile_ims
 from video.music_catalog import MusicSelection
 from video.timeline import Overlay, Shot, Timeline
@@ -141,11 +141,13 @@ async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Tim
     audio = []
     for index, item in enumerate(timeline.audio):
         if item.voiceover is not None:
-            audio.append(item)   # spoken by the renderer from text: nothing to own or resolve
+            audio.append(item)   # synthesized from text, with no input file to resolve here
             continue
         if item.library_id:
             from video.bgm_library import track
 
+            if await hyperframes.enabled_for(ctx.session_id):
+                raise ComposeRefusal("Choose a soundtrack from music_search using music.track_id.")
             found = await track(item.library_id)
             if found is None:
                 raise ComposeRefusal(f"audio[{index}].library_id {item.library_id!r} is not in the music library")
@@ -260,10 +262,17 @@ def _compile(timeline: Timeline, *, output_url: str) -> CompiledJob:
 
 # ── actions ──────────────────────────────────────────────────────────────────
 
-async def _execute_schema() -> ToolResult:
+async def _execute_schema(ctx: ToolContext) -> ToolResult:
     from video import ims_catalog as cat
 
     schema = Timeline.model_json_schema()
+    uses_hyperframes = await hyperframes.enabled_for(ctx.session_id)
+    voices = (
+        "Use an available production voice ID from the App catalogue, or omit voice to use the configured default."
+        if uses_hyperframes else
+        f"Verified IMS voices: {sorted(cat.VERIFIED_VOICES)}; documented voices: "
+        f"{', '.join(f'{k}={v}' for k, v in cat.KNOWN_VOICES.items())}."
+    )
     rules = [
         "units: seconds and canvas fractions (0..1); never pixels",
         "shots[].asset: a ready asset you own by asset_id, OSS URL, or object key",
@@ -273,12 +282,18 @@ async def _execute_schema() -> ToolResult:
         "shots[].move: a slow camera move — {\"preset\": zoom_in|zoom_out|pan_left|pan_right|pan_up|pan_down} or {\"start\": [x,y,w,h], \"end\": [x,y,w,h]} windows of the source frame; use on static or reveal shots, never on every shot",
         "shots[].filter / filter: a colour preset on one shot or the whole cut; shots[].backdrop=blur with fit=contain puts the same clip, blurred and filling the canvas, behind a landscape clip instead of black bars",
         "overlays[]: picture-in-picture or a logo over the main picture — asset, from_sec, to_sec, in_sec, x, y, width, height (canvas fractions), opacity, volume (muted by default); each on its own track",
-        "audio[].voiceover: narration spoken by the renderer's AI voice from text — {\"text\", \"voice\", \"speech_rate\", \"pitch_rate\"}; place it with from_sec/to_sec (the voice needs about 0.3 s per character at speech_rate 0; a shorter span is warned because the line's end may be cut off), volume 1; a bed with duck_under_voice=true drops while it speaks. Lay it only over shots in which nobody is seen talking (generated with no_speech=true and generate_audio=false): a presenter whose mouth moves to a dub never matches — such a shot speaks its own video_generate spoken_line instead",
+        "audio[].voiceover: narration synthesized from text with optional voice, speech_rate and pitch_rate. "
+        "Place it with from_sec/to_sec, leave time for the line and set volume 1. A bed with duck_under_voice=true "
+        "drops while it speaks. Use shots without a visible speaker. " + voices,
         "submit or validate: optional music={track_id, cut_after?, in_sec?, volume?}; "
         "choose track_id from music_search, and use one-based cut_after for nearby beat alignment of muted hard cuts. "
         "Do not also add a music bed to audio[]. For a music-only change call replace_music with music "
         "(no cut_after), idempotency_key, and optionally the completed same-chat job_id.\n"
-        "audio[]: optional sound beds (BGM, voice-over) on their own tracks: asset or library_id (a music-library track, icepublic-…), from_sec, to_sec, in_sec, volume (default 0.3), fade_in_sec, fade_out_sec, duck_under_captions + duck_volume (lower the bed while captions show); a library track shorter than its span repeats, a longer one is cut",
+        "audio[]: optional sound beds (BGM, voice-over) on their own tracks. "
+        + ("Use a ready audio asset or select music with music.track_id. " if uses_hyperframes else
+           "Use asset or library_id (an icepublic-… track). ")
+        + "Set from_sec, to_sec, in_sec, volume (default 0.3), fade_in_sec, fade_out_sec, "
+        "duck_under_captions and duck_volume as needed.",
         "transition_out sits on the shot it leads out of and overlaps the next shot",
         "texts[].align=center ignores x; y is the top edge of the text box",
         "captions render bottom-centred at caption_style.bottom_ratio, one track, non-overlapping",
@@ -286,7 +301,6 @@ async def _execute_schema() -> ToolResult:
         f"verified transitions: {sorted(cat.VERIFIED_TRANSITIONS)}; motion-in: {sorted(cat.VERIFIED_MOTION_IN)}; "
         f"motion-out: {sorted(cat.VERIFIED_MOTION_OUT)}; fonts: {sorted(cat.VERIFIED_FONTS)}; "
         f"filters: {sorted(cat.VERIFIED_FILTERS)}; moves: {sorted(cat.VERIFIED_MOVES)}; 花字 styles: {sorted(cat.VERIFIED_COLOR_STYLES)}; "
-        f"voices: {sorted(cat.VERIFIED_VOICES)} (all listed voices: {', '.join(f'{k}={v}' for k, v in cat.KNOWN_VOICES.items())})",
         "other documented values compile with a warning; unknown values are refused before submission",
         "use action=validate before action=submit; review the timeline content and warnings, without a pricing comparison or fee card",
     ]
@@ -410,7 +424,7 @@ async def _prepare_timeline(args: VideoComposeArgs, ctx: ToolContext, oss, *, in
         raise ComposeRefusal("Prepare the selected live track with music_search prepare_track_id first")
     if track is None:
         track = next((item for item in music_catalog.catalogue() if item.id == selection.track_id), None)
-    fallback = None if track else await bgm_library.track(selection.track_id)
+    fallback = None if track or await hyperframes.enabled_for(ctx.session_id) else await bgm_library.track(selection.track_id)
     if not track and not fallback:
         raise ComposeRefusal("Unknown music track; select a track returned by music_search")
     if len(timeline.audio) >= 6 or any(item.library_id for item in timeline.audio):
@@ -460,12 +474,109 @@ async def _replacement_source(job_id: str | None, ctx: ToolContext):
     return job
 
 
+async def _resolve_narration(timeline: Timeline, ctx: ToolContext) -> dict[int, tuple[str, str]]:
+    from light import production_voice
+
+    return {
+        index: await production_voice.resolve_timeline_voice(ctx.user_id, clip.voiceover.voice, ctx.production_output_language)
+        for index, clip in enumerate(timeline.audio) if clip.voiceover
+    }
+
+
+async def _submit_hyperframes(job, timeline, plan, originals, narration, ctx, oss) -> str:
+    from agent.trajectory import capture_service_dispatch, register_owned_media_inputs, service_scope
+    from light import production_voice
+
+    asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
+    asset_urls = {originals.get(url, url): asset_id for url, asset_id in asset_urls.items()}
+    async with service_scope(ctx, job=job, asset_urls=asset_urls):
+        voice_sources = {
+            index: await production_voice.render_clip(
+                user=ctx.user_id, workspace=ctx.workspace_id, session=ctx.session_id,
+                model=model, voice=voice, text=timeline.audio[index].voiceover.text,
+                locale=ctx.production_output_language,
+            )
+            for index, (model, voice) in narration.items()
+        }
+        async with capture_service_dispatch(
+            purpose="media_composition", provider=hyperframes.ENGINE, model=hyperframes.ENGINE,
+            operation="submit", body={"openbox_job": job.id}, profile="media_composition",
+            capture_level="adapter_input",
+        ) as capture:
+            provider_id = await hyperframes.submit(plan, key=job.id, oss=oss, user=ctx.user_id, voice_sources=voice_sources)
+            await capture.chunk({"response": {"output": {"job_id": provider_id}}})
+    return provider_id
+
+
+async def _enqueue_hyperframes(args, ctx, timeline, resolved, music_data, narration, request_hash) -> ToolResult:
+    from autopilot import ledger
+    from billing import credit_cap, media
+    from billing.footage import is_footage_session
+    from billing.partner import quote_compose_for_session
+    from tool import video_production as vp
+    from video.compose_recovery import watch
+
+    key = args.idempotency_key or ""
+    try:
+        existing = await vp._existing_job_for_key(ctx, KIND, key)
+        if existing is not None:
+            if existing.request_hash and existing.request_hash != request_hash:
+                raise vp.idempotency_conflict_error(key, existing)
+            return await _status_result(existing, await vp._job_asset(existing), ctx, is_wait=False, args=args,
+                                        title="Composition already submitted with this idempotency_key")
+
+        plan = hyperframes.compile_plan(timeline)
+        price = await quote_compose_for_session(ctx.session_id, timeline.canvas.width, timeline.canvas.height, plan.duration_sec)
+        note = f"{plan.duration_sec}s {price.tier}"
+        ledger.guard_paid_step(ctx.session_id, kind="compose", credits=price.credits or 0, note=note)
+        async with media.hold_for_submit(ctx.session_id, credits=price.credits, step="视频合成"), \
+                credit_cap.reserve(ctx.session_id, step="compose", credits=price.credits, note=note):
+            await ctx.assert_dispatch_allowed()
+            await ctx.assert_run_current()
+            job, asset, created = await vp._create_pending_job(
+                ctx=ctx, kind=KIND, idempotency_key=key, model=hyperframes.ENGINE, prompt=None,
+                filename=args.filename or None, request_hash=request_hash, queue_hyperframes=True,
+                request_data={
+                    "timeline": resolved, **music_data,
+                    "render_engine": hyperframes.ENGINE, "submit_run_id": ctx.run_id,
+                    "compile_warnings": plan.warnings, "duration_sec": plan.duration_sec,
+                    "narration_locale": ctx.production_output_language,
+                    "narration_voices": {str(index): list(voice) for index, voice in narration.items()},
+                    "billing_quote": {
+                        "model_id": price.model_id, "tier": price.tier, "quantity": price.minutes_billed,
+                        "credits": str(price.credits) if price.credits is not None else None, "snapshot": price.snapshot,
+                    },
+                },
+            )
+    except RunRevoked:
+        raise
+    except Exception as exc:
+        return ToolResult.failure("Composition refused", _public(exc), "composition_refused")
+
+    extra = [f"warning={warning}" for warning in plan.warnings]
+    if await is_footage_session(job.session_id):
+        watch(job.id, immediate=True)
+        extra.append("delivery=automatic: the worker renders this cut and delivers it to the chat. End this turn.")
+    elif video_ready.managed(job):
+        watch(job.id, immediate=True)
+        extra.append("background=true; await_ready(job_id) returns the finished cut for playback and review.")
+    title = "Composition queued" if created else "Composition already submitted with this idempotency_key"
+    return await _status_result(job, asset, ctx, is_wait=False, args=args, title=title, extra=extra)
+
+
 async def _execute_validate(args: VideoComposeArgs, ctx: ToolContext) -> ToolResult:
     try:
         oss = _oss_or_refuse()
         timeline, _music_data = await _prepare_timeline(args, ctx, oss)
+        use_hyperframes = await hyperframes.enabled_for(ctx.session_id)
+        if use_hyperframes:
+            timeline = await hyperframes.resolve_open_shots(timeline, oss)
         _require_target_duration(timeline, ctx)
-        compiled = _compile(timeline, output_url=f"https://{oss.host}/assets/{ctx.user_id}/validate/preview.mp4")
+        if use_hyperframes:
+            await _resolve_narration(timeline, ctx)
+            compiled = hyperframes.compile_plan(timeline)
+        else:
+            compiled = _compile(timeline, output_url=f"https://{oss.host}/assets/{ctx.user_id}/validate/preview.mp4")
     except Exception as exc:
         return ToolResult.failure("Timeline rejected", _public(exc), "composition_validation_failed",
                                   valid=False, validation_failed=True)
@@ -522,7 +633,11 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
 
         await precheck_compose(ctx.session_id)
         timeline, music_data = await _prepare_timeline(args, ctx, oss, inherited_music=inherited_music)
+        use_hyperframes = await hyperframes.enabled_for(ctx.session_id)
+        if use_hyperframes:
+            timeline = await hyperframes.resolve_open_shots(timeline, oss)
         _require_target_duration(timeline, ctx)
+        narration = await _resolve_narration(timeline, ctx) if use_hyperframes else {}
     except Exception as exc:
         return ToolResult.failure("Composition refused", _public(exc), "composition_refused")
 
@@ -538,9 +653,11 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
          "music_style": style, "track_id": args.music.track_id if args.music else None}
         if style else resolved
     )
+    if use_hyperframes and hyperframes_tasks.enabled():
+        return await _enqueue_hyperframes(args, ctx, timeline, resolved, music_data, narration, request_hash)
     try:
         job, asset, created = await vp._create_pending_job(
-            ctx=ctx, kind=KIND, idempotency_key=args.idempotency_key or "", model="ims",
+            ctx=ctx, kind=KIND, idempotency_key=args.idempotency_key or "", model=hyperframes.ENGINE if use_hyperframes else "ims",
             prompt=None, request_data={"timeline": resolved, **music_data}, filename=args.filename or None,
             request_hash=request_hash,
         )
@@ -554,8 +671,14 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         watermark = getattr(asset, "watermark", None)
         output_key = watermark["original_key"] if watermark else asset.oss_key
         render_timeline, originals = await _render_sources(timeline, ctx, oss)
-        compiled = _compile(render_timeline, output_url=f"https://{oss.host}/{output_key}")
-        visible = _compile(timeline, output_url=f"https://{oss.host}/{asset.oss_key}") if watermark or originals else compiled
+        if use_hyperframes:
+            compiled = hyperframes.compile_plan(render_timeline)
+            engine_request = {"render_engine": hyperframes.ENGINE}
+        else:
+            compiled = _compile(render_timeline, output_url=f"https://{oss.host}/{output_key}")
+            visible = _compile(timeline, output_url=f"https://{oss.host}/{asset.oss_key}") if watermark or originals else compiled
+            engine_request = {"ims_timeline": visible.timeline, "output_media_config": visible.output_media_config,
+                              "client_token": compiled.client_token}
     except Exception as exc:
         await vp._update_job(job.id, status="failed", error=_public(exc), completed_at=_now())
         await vp._mark_asset(asset.id, status="failed")
@@ -584,9 +707,7 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
                 "timeline": resolved,
                 "submit_run_id": getattr(ctx, "run_id", ""),
                 **music_data,
-                "ims_timeline": visible.timeline,
-                "output_media_config": visible.output_media_config,
-                "client_token": compiled.client_token,
+                **engine_request,
                 "compile_warnings": compiled.warnings,
                 "duration_sec": compiled.duration_sec,
                 "billing_quote": {
@@ -600,18 +721,22 @@ async def _execute_submit(args: VideoComposeArgs, ctx: ToolContext, *, inherited
         await vp._mark_asset(asset.id, status="failed")
         return ToolResult.failure("Composition refused", _public(exc), "composition_refused", job_id=job.id, budget_stop=True)
     try:
-        from agent.trajectory import service_scope, register_owned_media_inputs
-        asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
-        asset_urls = {originals.get(url, url): asset_id for url, asset_id in asset_urls.items()}
-        async with service_scope(ctx, job=job, asset_urls=asset_urls):
-            provider_job_id = await ims_client.submit_media_producing_job(
-                timeline=json.dumps(compiled.timeline, ensure_ascii=False, separators=(",", ":")),
-                output_media_config=json.dumps(compiled.output_media_config, separators=(",", ":")),
-                client_token=compiled.client_token,
-                user_data=json.dumps({"openbox_job": job.id})[:512],
-            )
+        if use_hyperframes:
+            provider_job_id = await _submit_hyperframes(job, timeline, compiled, originals, narration, ctx, oss)
+        else:
+            from agent.trajectory import service_scope, register_owned_media_inputs
+
+            asset_urls = await register_owned_media_inputs(ctx, [shot.asset for shot in timeline.shots])
+            asset_urls = {originals.get(url, url): asset_id for url, asset_id in asset_urls.items()}
+            async with service_scope(ctx, job=job, asset_urls=asset_urls):
+                provider_job_id = await ims_client.submit_media_producing_job(
+                    timeline=json.dumps(compiled.timeline, ensure_ascii=False, separators=(",", ":")),
+                    output_media_config=json.dumps(compiled.output_media_config, separators=(",", ":")),
+                    client_token=compiled.client_token,
+                    user_data=json.dumps({"openbox_job": job.id})[:512],
+                )
     except RunRevoked as exc:
-        # A refused dispatch never reached IMS: close the job, keep the refusal.
+        # Close a job refused by the dispatch fence.
         await vp._close_refused_submit(job.id, exc)
         raise
     except Exception as exc:
@@ -656,10 +781,15 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
         if job.status in _TERMINAL:
             return ToolResult(title="Composition already finished", output="\n".join(await vp._tool_job_lines(job, ctx, asset)),
                               metadata={"job_id": job.id, "status": job.status})
-        # IMS has no cancel for producing jobs; the render may still complete
-        # and land in OSS, but the job is closed and the asset stays hidden.
+        if hyperframes_tasks.owns(job) and await hyperframes_tasks.cancel_waiting(job.id, ctx.user_id, ctx.workspace_id):
+            job = await vp._owned_job(job.id, ctx, KIND)
+            return ToolResult(title="Composition cancelled", output="\n".join(await vp._tool_job_lines(job, ctx)),
+                              metadata={"job_id": job.id, "status": job.status})
+        # Closing delivery is shared by the renderers even when a submitted
+        # process cannot be interrupted.
+        renderer = "HyperFrames queue" if job.model == hyperframes.ENGINE else "IMS"
         await vp._update_job(job.id, status="cancelled", completed_at=_now(),
-                             error="cancelled locally; IMS cannot cancel a running composition")
+                             error=f"cancelled locally; {renderer} cannot cancel a running composition")
         await vp._mark_asset(job.output_asset_id, status="failed")
         job = await vp._owned_job(job.id, ctx, KIND)
         return ToolResult(title="Composition cancelled", output="\n".join(await vp._tool_job_lines(job, ctx)))
@@ -684,7 +814,7 @@ async def _execute_job_action(args: VideoComposeArgs, ctx: ToolContext) -> ToolR
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             break
-        await ctx.update_output(f"Composition is {job.status}; waiting for IMS…")
+        await ctx.update_output(f"Composition is {job.status}; waiting for the renderer…")
         await asyncio.sleep(min(interval, remaining))
     asset = await vp._job_asset(job)
     return await _status_result(job, asset, ctx, is_wait=is_wait, args=args)
@@ -749,7 +879,8 @@ async def _claim_watermark(job_id: str, state, processing_seconds: float, claim:
         data.pop("watermark_retry_at", None)
         data.update(watermark_attempts=attempt + 1, watermark_attempt=claim, watermark_rendered=True,
                     watermark_lease_until=(at + timedelta(seconds=processing_seconds + 30)).isoformat(),
-                    duration_sec=state.duration_sec, ims_status=state.raw_status)
+                    duration_sec=state.duration_sec)
+        data["render_status" if job.model == hyperframes.ENGINE else "ims_status"] = state.raw_status
         job.result_data, job.updated_at = data, at
         return job, True
 
@@ -949,11 +1080,13 @@ async def _update_compose_provider_state(job_id: str, state):
             # recorded the rendered result. Keep the newer claim and attempts.
             return current, False
         at = _now()
-        data["ims_status"] = state.raw_status
+        uses_hyperframes = current.model == hyperframes.ENGINE
+        data["render_status" if uses_hyperframes else "ims_status"] = state.raw_status
         failed = state.status == "failed"
         if failed:
             current.status, current.completed_at = "failed", at
-            current.error = f"IMS {state.code or 'Failed'}: {(state.message or '')[:300]}"
+            provider = "HyperFrames" if uses_hyperframes else "IMS"
+            current.error = f"{provider} {state.code or 'Failed'}: {(state.message or '')[:300]}"
             data["completion_delivery_pending"] = video_ready.managed(current)
             asset = await db.get(FileAsset, current.output_asset_id, with_for_update=True)
             if asset is not None:
@@ -963,26 +1096,47 @@ async def _update_compose_provider_state(job_id: str, state):
         return current, failed
 
 
-async def poll_compose_job(job):
+async def poll_compose_job(job, *, from_task_worker: bool = False):
     """Advance the renderer or delivery state. Shared with job recovery."""
     from core.oss import get_oss
     from db.base import get_db_session
     from db.models.video_job import VideoJob
     from tool import video_production as vp
 
+    rendered = job.result_data or {}
+    if hyperframes_tasks.owns(job) and not from_task_worker and not rendered.get("watermark_rendered"):
+        async with get_db_session() as db:
+            return await db.get(VideoJob, job.id)
     if not job.provider_task_id or job.status in _TERMINAL:
         return job
-    rendered = job.result_data or {}
+    uses_hyperframes = getattr(job, "model", None) == hyperframes.ENGINE
+    state_key = "render_status" if uses_hyperframes else "ims_status"
+    asset = None
     if rendered.get("watermark_rendered"):
-        state = ims_client.ImsJobState(job.provider_task_id, "completed", rendered.get("ims_status", "Success"),
-                                      None, rendered.get("duration_sec"), None, None)
+        state = hyperframes.RenderState(job.provider_task_id, "completed",
+                                        rendered.get(state_key, "Success"),
+                                        duration_sec=rendered.get("duration_sec"))
     else:
         from agent.trajectory import service_scope
         from video.job_recovery import _recovery_context
         async with service_scope(_recovery_context(job), job=job):
-            state = await ims_client.get_media_producing_job(job.provider_task_id)
+            if uses_hyperframes:
+                from video.timeline import Canvas
+
+                asset = await vp._job_asset(job)
+                if asset is None or asset.is_deleted:
+                    return job
+                request = job.request_data or {}
+                output_key = asset.watermark["original_key"] if asset.watermark else asset.oss_key
+                canvas = Canvas.model_validate(request["timeline"]["canvas"])
+                state = await hyperframes.status(
+                    job.provider_task_id, oss=get_oss(), output_key=output_key, canvas=canvas,
+                    duration_sec=request["duration_sec"],
+                )
+            else:
+                state = await ims_client.get_media_producing_job(job.provider_task_id)
     if state.status == "completed":
-        asset = await vp._job_asset(job)
+        asset = asset or await vp._job_asset(job)
         watermark = getattr(asset, "watermark", None)
         if watermark and asset.status != "ready":
             job, asset = await _publish_rendered_watermark(job, asset, state)
@@ -1009,7 +1163,7 @@ async def poll_compose_job(job):
             log.warning("compose %s: settlement failed (%s)", job.id, type(exc).__name__)
         await vp._update_job(job.id, expected_statuses={"in_progress"}, status="completed", completed_at=_now(),
                              result_data={"media_url": None if watermark or rendered.get("watermark_rendered") else state.media_url,
-                                          "duration_sec": duration, "ims_status": state.raw_status,
+                                          "duration_sec": duration, state_key: state.raw_status,
                                           "completion_delivery_pending": video_ready.managed(job),
                                           "credits": _credits(credits) if credits is not None else None,
                                           **{key: val for key, val in (job.result_data or {}).items()
@@ -1179,7 +1333,7 @@ async def execute_compose(args: VideoComposeArgs, ctx: ToolContext, *, inherited
             elif existing:
                 return await _status_result(existing, await vp._job_asset(existing), ctx, is_wait=False, args=args)
     if args.action == "schema":
-        return await _execute_schema()
+        return await _execute_schema(ctx)
     if args.action == "validate":
         return await _execute_validate(args, ctx)
     if args.action in {"submit", "replace_music"}:

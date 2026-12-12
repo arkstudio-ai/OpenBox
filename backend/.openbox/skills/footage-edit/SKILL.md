@@ -5,6 +5,7 @@ allowed-tools:
   - example_pick
   - footage_analyze
   - video_compose
+  - music_search
   - question
   - share_file
 ---
@@ -84,7 +85,7 @@ could make out in full) and `people` (`count`, `roles`: 店员 / 顾客 / 老板
 Read them before planning: the cut is built from what the clips
 actually show, not from the type's template. It also charges the 素材分析 fee for the whole batch and tells you
 the amount (`analysis_credits=`), and lists the music library by tag
-(`music`: name, length, library_id). Do not call it again for the same clips.
+when available. Analyze each set of clips once. Use `music_search` for a soundtrack.
 
 ## 3. The plan (`plan`)
 
@@ -302,13 +303,11 @@ and why, and ask whether to go on without it.
            {"text": "<店名>", "from_sec": <end - 3>, "to_sec": <end - 0.2>, "y": 0.76, "style": {"size": 60, "outline": 4}},
            {"text": "<地址或一句承诺>", "from_sec": <end - 3>, "to_sec": <end - 0.2>, "y": 0.84, "style": {"size": 40, "outline": 3}}],
  "filter": "warm",
- "audio": [{"library_id": "<icepublic-… from music>", "volume": 0.35, "duck_under_captions": true,
-            "duck_under_voice": true, "duck_volume": 0.1, "fade_in_sec": 1, "fade_out_sec": 2},
-           {"voiceover": {"text": "轮毂多久没洗了？三分钟还你新轮毂。", "voice": "zhiyuan"}, "from_sec": 0.5, "to_sec": 6.0, "volume": 1}]}
+ "audio": [{"voiceover": {"text": "轮毂多久没洗了？三分钟还你新轮毂。"}, "from_sec": 0.5, "to_sec": 6.0, "volume": 1}]}
 ```
 
-`style` is an object, not a string. `audio` has no `from_sec`/`to_sec`: the
-music runs the whole cut, repeating or cut to fit.
+Set `style` as an object. For music, pass `music.track_id` from `music_search`
+with the compose call. The renderer fits the selected track to the cut.
 
 Caption times are on the cut's timeline (add up the shots before it), not the
 source clip's.

@@ -12,7 +12,7 @@ from light.reference_plan import ShotPlan
 from tool.tool import ToolContext
 
 
-@pytest.mark.parametrize("chosen", ["openai/gpt-6.2-sol", "openai/gemini-4-neon-xhigh",
+@pytest.mark.parametrize("chosen", ["openai/gpt-6.3-astra", "openai/gemini-4-neon-xhigh",
                                     "openai/gemini-4-carbon-high", "openai/gemini-3.8-flash-tiered"])
 async def test_visual_schema_retry_uses_the_selected_model_and_keeps_the_original_request(monkeypatch, chosen):
     import litellm

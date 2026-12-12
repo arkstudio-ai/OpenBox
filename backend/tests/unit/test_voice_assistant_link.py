@@ -201,8 +201,8 @@ async def test_voice_turns_ignore_chat_overrides():
     await default.start(kept)
     async with get_db_session() as db:
         chosen, inherited = await db.get(AgentInboxItem, fast.inbox_id), await db.get(AgentInboxItem, kept.inbox_id)
-    assert (chosen.model, chosen.variant) == ("openai/gpt-6.2-sol", "medium")
-    assert (inherited.model, inherited.variant) == ("openai/gpt-6.2-sol", "medium")
+    assert (chosen.model, chosen.variant) == ("openai/gpt-6.3-astra", "medium")
+    assert (inherited.model, inherited.variant) == ("openai/gpt-6.3-astra", "medium")
 
 
 async def test_wait_reads_the_final_reply_cleaned_and_reports_the_message():

@@ -24,7 +24,7 @@ def voice_quote(rates, monkeypatch):
 
 
 def language_quote(kind, rates):
-    model = "qwen-audio-3.1-tts-flash" if kind == "voice_synthesis" else "gpt-6.2-sol"
+    model = "qwen-audio-3.1-tts-flash" if kind == "voice_synthesis" else "gpt-6.3-astra"
     return pricing.quote(model, {"input": 1000, "output": 100}, rates=rates, meter=meter_for_usage(kind))
 
 
@@ -145,7 +145,7 @@ async def test_v1_credit_cap_and_usage_bytes_preserve_legacy_values(monkeypatch)
     from session.session import create_session
 
     user = await PgUserRepo().create(id=uuid4().hex, username=uuid4().hex, password_hash="unused")
-    session = await create_session(user_id=user["id"], title="External", model="gpt-6.2-sol")
+    session = await create_session(user_id=user["id"], title="External", model="gpt-6.3-astra")
     cap = Decimal(10)
     await set_cap(session.id, cap)
     instant = datetime.now(timezone.utc)

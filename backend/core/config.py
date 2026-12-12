@@ -544,7 +544,12 @@ class VideoComposeConfig(BaseModel):
 ChatTier = Literal["high", "medium", "low", "standard", "creative", "deep", "fast"]
 
 DEFAULT_AGENT_MODEL = "anthropic/claude-sonnet-4-20250514"
-PRODUCT_CHAT_MODEL = "openai/gpt-6.2-sol"
+PRODUCT_CHAT_MODEL = "openai/gpt-6.3-astra"
+#: Earlier fixed routes. Sessions and partner configs may still name them, so
+#: they keep the product route's reasoning, context and output handling and
+#: partner presets fold them into the current route.
+PREVIOUS_PRODUCT_CHAT_MODELS = ("openai/gpt-6.2-sol",)
+PRODUCT_CHAT_ROUTE_MODELS = (PRODUCT_CHAT_MODEL, *PREVIOUS_PRODUCT_CHAT_MODELS)
 PRODUCT_CHAT_VARIANT = "medium"
 PRODUCT_CHAT_TIER = "standard"
 PRODUCT_CHAT_CONTEXT_LIMIT = 1_050_000
@@ -553,7 +558,7 @@ PRODUCT_CHAT_TIERS = (
     (PRODUCT_CHAT_TIER, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT, PRODUCT_CHAT_OUTPUT_LIMIT, PRODUCT_CHAT_CONTEXT_LIMIT),
 )
 PARTNER_LEGACY_CHAT_MODELS = (
-    PRODUCT_CHAT_MODEL,
+    *PRODUCT_CHAT_ROUTE_MODELS,
     "openai/gemini-4-neon-xhigh",
     "openai/gemini-4-carbon-high",
     "openai/gemini-3.8-flash-tiered",
@@ -1013,8 +1018,13 @@ class OpenBoxConfig(BaseModel):
             for tier, model, variant, output_limit, context_limit in PRODUCT_CHAT_TIERS:
                 tiers.append(ChatTierConfig(tier=tier, model=model, variant=variant))
                 if model not in known:
-                    models.append(ModelConfig(id=model, vision=True, max_tokens=output_limit,
+                    # A deployment written for an earlier fixed route declares
+                    # that route's gateway; the new route rides the same one.
+                    previous = next((row for row in models if row.id in PREVIOUS_PRODUCT_CHAT_MODELS), None)
+                    models.append(previous.model_copy(update={"id": model, "name": None}) if previous else
+                                  ModelConfig(id=model, vision=True, max_tokens=output_limit,
                                               context_limit=context_limit))
+                    known.add(model)
             self.models = models
             self.model_tiers.chat = tiers
             self.model = tiers[0].model

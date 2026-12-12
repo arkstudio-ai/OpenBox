@@ -41,7 +41,7 @@ def base_catalogue() -> dict:
         # Deployments can mount an older rate file. Add these new routes while
         # leaving explicitly configured prices and DB overrides authoritative.
         bundled = bundled_catalogue()["models"]
-        for model in ("gpt-6.2-sol", "gemini-4-neon-xhigh", "gemini-4-carbon-high",
+        for model in ("gpt-6.3-astra", "gpt-6.2-sol", "gemini-4-neon-xhigh", "gemini-4-carbon-high",
                       "gemini-3.8-flash-tiered", "qwen-audio-3.1-tts-flash"):
             data["models"].setdefault(model, bundled[model])
     _base_cache = (str(path), mtime, data)

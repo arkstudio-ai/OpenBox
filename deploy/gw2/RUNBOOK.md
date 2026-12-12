@@ -13,7 +13,9 @@ execution lease.
 ### Hong Kong LLM relay
 
 The production backend on Shanghai gw2 sends models configured with
-`provider: uee`, including `openai/gpt-6.2-sol`, through this route.
+`provider: uee`, including the product chat route `openai/gpt-6.3-astra` (formerly
+`openai/gpt-6.2-sol`), through this route. The Hong Kong token must be allowed
+the current product chat model; `/v1/models` lists what it can call.
 
 ```text
 backend → host.docker.internal:18155 → openbox-hk-newapi-tunnel.service
@@ -41,7 +43,7 @@ For a backend release, use the following checks.
    the candidate `backend` service, load the app's effective config and
    verify the `uee` URL is `http://host.docker.internal:18155/v1` and both
    environment overrides are empty. Use that config's credential for
-   `GET /v1/models` and a small streaming `gpt-6.2-sol` `POST /v1/responses`.
+   `GET /v1/models` and a small streaming `gpt-6.3-astra` `POST /v1/responses`.
    Expect HTTP 200 and `response.completed`. Print only the effective endpoint
    and probe result. Keep the credential and full resolved Compose config
    out of logs.
@@ -55,7 +57,7 @@ For a backend release, use the following checks.
    routing and environment. Use the DB backup for data recovery only.
 
 The failure signature when the Shanghai override resurfaces is HTTP 503
-`model_not_found` with no channel for `gpt-6.2-sol` in group `openbox`.
+`model_not_found` with no channel for the product chat model in group `openbox`.
 Check the effective URL and credential source before changing gateway channels.
 
 ### Prebuilt frontend releases

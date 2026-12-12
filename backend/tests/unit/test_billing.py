@@ -64,6 +64,7 @@ def test_product_rates_are_present_with_an_older_mounted_file(tmp_path, monkeypa
     mounted.write_text(json.dumps(old))
     monkeypatch.setenv("BILLING_RATES_FILE", str(mounted))
     assert base_catalogue()["models"]["gemini-3.8-flash"] == old["models"]["gemini-3.8-flash"]
+    assert quote("openai/gpt-6.3-astra", {"input": 1_000_000, "output": 0}).credits == Decimal("3.2")
     assert quote("openai/gpt-6.2-sol", {"input": 1_000_000, "output": 0}).credits == Decimal("4")
 
 

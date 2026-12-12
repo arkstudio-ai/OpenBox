@@ -89,12 +89,12 @@ def test_product_chat_presets_publish_fixed_effort_and_credit_prices():
     rates = pricing.base_catalogue()
     config = _config(model_tiers={"product_chat": True, "video": GOOD_TIERS["video"]})
     served = _model_tiers(config)
-    assert config.model == "openai/gpt-6.2-sol"
+    assert config.model == "openai/gpt-6.3-astra"
     assert served["product_chat"] and len(served["video"]) == len(GOOD_TIERS["video"])
     assert [(r["tier"], r["model"], r["variant"]) for r in served["chat"]] == [
-        ("standard", "openai/gpt-6.2-sol", "medium"),
+        ("standard", "openai/gpt-6.3-astra", "medium"),
     ]
-    assert served["chat"][0]["prices"]["output"] == "10"
+    assert served["chat"][0]["prices"]["output"] == "8"
     assert _get_variant_kwargs(config.model, None) == {"reasoning_effort": "medium"}
     assert rates["models"]["gemini-4-neon-xhigh"]["input"] == "3"
 
@@ -163,7 +163,7 @@ def test_config_route_ignores_legacy_chat_presets():
         {"tier": "high", "model": "openai/qwen3.8-max", "variant": "high"},
     ]}))
     [tier] = served["chat"]
-    assert (tier["tier"], tier["model"], tier["variant"]) == ("standard", "openai/gpt-6.2-sol", "medium")
+    assert (tier["tier"], tier["model"], tier["variant"]) == ("standard", "openai/gpt-6.3-astra", "medium")
 
 
 def test_config_route_fills_the_default_resolution():
@@ -200,7 +200,7 @@ def test_get_config_includes_tiers(monkeypatch):
 
     monkeypatch.setattr(config_mod, "_config", _config(model_tiers=GOOD_TIERS))
     payload = asyncio.run(metadata.get_config())
-    assert payload["model_tiers"]["chat"][0]["model"] == "openai/gpt-6.2-sol"
+    assert payload["model_tiers"]["chat"][0]["model"] == "openai/gpt-6.3-astra"
     assert payload["model_tiers"]["video"][1]["resolution"] == "720p"
     assert payload["model_tiers"]["video"][1]["prices"]["1080p"] == "750"
 
@@ -226,3 +226,17 @@ def test_fast_video_tier_has_its_own_model_default_and_authoritative_prices():
     # A fourth video tier must not create a fourth chat tier.
     with pytest.raises(ValidationError):
         _config(model_tiers={'chat': [{'tier': 'fast', 'model': 'openai/qwen3.8-flash'}]})
+
+
+def test_product_chat_route_inherits_the_previous_routes_gateway():
+    from core.config import PREVIOUS_PRODUCT_CHAT_MODELS, PRODUCT_CHAT_MODEL, OpenBoxConfig
+
+    previous = PREVIOUS_PRODUCT_CHAT_MODELS[0]
+    config = OpenBoxConfig.model_validate({
+        "model": previous,
+        "models": [{"id": previous, "name": "Old", "provider": "uee", "first_progress_timeout_seconds": 90}],
+        "model_tiers": {"product_chat": True},
+    })
+    route = next(row for row in config.models if row.id == PRODUCT_CHAT_MODEL)
+    assert (route.provider, route.first_progress_timeout_seconds, route.name) == ("uee", 90, None)
+    assert config.model == PRODUCT_CHAT_MODEL

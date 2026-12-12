@@ -30,6 +30,18 @@
         "source": "https://help.aliyun.com/zh/model-studio/model-pricing#qwen-audio-tts"
       }
     },
+    "gpt-6.3-astra": {
+      "vendor": "openai",
+      "currency": "USD",
+      "conversion": "gpt_numeric_1_to_1",
+      "input": "1.6",
+      "output": "8",
+      "cache_read": "0.08",
+      "cache_write": "2.00",
+      "long_context_above": 272000,
+      "verified_at": "2026-12-12",
+      "source": "provisional: 0.8 x gpt-6.2-sol per operator decision 2026-12-12"
+    },
     "gpt-6.2-sol": {
       "vendor": "openai",
       "currency": "USD",

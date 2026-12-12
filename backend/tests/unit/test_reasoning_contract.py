@@ -79,7 +79,7 @@ async def wire(monkeypatch):
 
 def assert_effort(wire, effort="medium"):
     assert wire
-    assert {(request["model"], request["reasoning_effort"]) for request in wire} == {("gpt-6.2-sol", effort)}
+    assert {(request["model"], request["reasoning_effort"]) for request in wire} == {("gpt-6.3-astra", effort)}
 
 
 async def run_accepted(session_id, receipt_id):

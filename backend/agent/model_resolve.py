@@ -49,10 +49,10 @@ def resolve_partner_turn(
     requested: str | None, variant: str | None, config, *, context: str = "", agent_model: str | None = None,
     stored_compaction: bool = False,
 ) -> tuple[str, str | None]:
-    from core.config import PARTNER_LEGACY_CHAT_MODELS, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_VARIANT
+    from core.config import PARTNER_LEGACY_CHAT_MODELS, PRODUCT_CHAT_ROUTE_MODELS, PRODUCT_CHAT_VARIANT
 
     partner = getattr(config, "partner_chat", None)
-    if requested == PRODUCT_CHAT_MODEL and (variant == PRODUCT_CHAT_VARIANT or (stored_compaction and variant is None)):
+    if requested in PRODUCT_CHAT_ROUTE_MODELS and (variant == PRODUCT_CHAT_VARIANT or (stored_compaction and variant is None)):
         # The fixed-route release saved this pair on API sessions and inbox
         # messages even though /v1 did not offer model or effort selection.
         requested, variant = None, None

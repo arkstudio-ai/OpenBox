@@ -557,3 +557,51 @@ async def test_whitebox_model_defaults_to_wan_and_h3_always_carries_sound(client
     for refused in (take(METASO_MODEL, False), take("happywan", True)):
         with pytest.raises(VideoRequestError):
             media.check_submission(ctx, refused, None)
+
+
+async def test_one_segment_of_a_finished_sample_can_be_made_again(client, scenario, monkeypatch):
+    draft, session = await setup(client, scenario, monkeypatch)
+    box_a, box_b, first, second, joined, second_again, joined_again = [
+        await asset(scenario, session, "video/mp4") for _ in range(7)]
+    async with get_db_session() as db:
+        row = await db.get(MotionWorkshop, draft["id"])
+        row.data = {
+            **row.data, "duration_sec": 30,
+            "whiteboxes": {str(number): {"approved": True, "asset_id": box, "status": "completed"}
+                           for number, box in enumerate([box_a, box_b], start=1)},
+        }
+    plan = {"id": "one", "idea": "包裹进门", "continuity": "The same courier wearing red.",
+            "segments": [{"prompt": text, "mapping": {"carried": "box"}, "no_speech": True}
+                         for text in ("Enter the shop.", "Put down the box.")]}
+    draft = await patch(client, await client_get(client, draft), rules={
+        **RULES, "segments": [{"action": "进店"}, {"action": "放下物品"}], "needs": {},
+    }, sample_plans=[plan])
+    outputs = {1: [first], 2: [second, second_again]}
+    accepted = []
+
+    async def start_sample(*_args, segment, **_kwargs):
+        accepted.append(segment)
+        return {"status": "completed", "asset_id": outputs[segment].pop(0)}
+
+    monkeypatch.setattr(media, "start_sample", start_sample)
+    assembly = AsyncMock(side_effect=[SimpleNamespace(id=joined), SimpleNamespace(id=joined_again)])
+    monkeypatch.setattr(light, "motion_assembly", SimpleNamespace(assemble=assembly), raising=False)
+
+    # Before any finished take there is nothing to keep.
+    await act(client, draft, "start_sample", sample_id="one", segment=2, expected=409)
+    draft = await act(client, draft, "start_sample", sample_id="one")
+    assert draft["samples"][0]["asset_id"] == joined and draft["samples"][0]["segments_kept"] is True
+    assert "sample_segment_results" not in draft
+
+    draft = await act(client, draft, "start_sample", sample_id="one", segment=2)
+    assert accepted == [1, 2, 2]
+    assert assembly.await_args.args[1] == [first, second_again]
+    assert draft["samples"][0]["asset_id"] == joined_again and not draft["active"]
+
+    # Segment 1 changed on the form: its kept clip no longer matches, so only a whole take will do.
+    plans = draft["sample_plans"]
+    plans[0]["segments"][0]["prompt"] = "Run into the shop."
+    draft = await patch(client, draft, sample_plans=plans)
+    refused = await act(client, draft, "start_sample", sample_id="one", segment=2, expected=409)
+    assert "第 1 段" in str(refused)
+    assert accepted == [1, 2, 2]

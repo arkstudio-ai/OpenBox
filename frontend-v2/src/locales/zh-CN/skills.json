@@ -326,7 +326,9 @@
         "continuity": "全片共用的人物、服装和场景",
         "continuityHelp": "同一段描述会用于每个片段。各段提示词填写该段发生的动作和台词。",
         "progress": "分段生成进度",
-        "retry": "重试未完成的片段"
+        "retry": "重试未完成的片段",
+        "rerunOne": "只重做第 {{number}} 段",
+        "rerunOneHint": "其他段沿用现在的成片，只重新生成这一段，再拼成整条样片。"
       },
       "sourceDetected": "已识别原片：{{seconds}} 秒，画幅 {{ratio}}。请选择适合原片长度的模板时长。",
       "assetUploadedNamed": "已上传：{{name}}",

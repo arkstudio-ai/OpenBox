@@ -326,7 +326,9 @@
         "continuity": "Nhân vật, trang phục và bối cảnh chung",
         "continuityHelp": "Mỗi đoạn dùng mô tả này. Hãy ghi hành động và lời thoại của từng đoạn vào câu lệnh tương ứng.",
         "progress": "Tiến độ từng đoạn",
-        "retry": "Thử lại các đoạn chưa hoàn thành"
+        "retry": "Thử lại các đoạn chưa hoàn thành",
+        "rerunOne": "Chỉ làm lại đoạn {{number}}",
+        "rerunOneHint": "Giữ nguyên các đoạn khác, chỉ tạo lại đoạn này rồi ghép lại mẫu."
       },
       "sourceDetected": "Đã nhận diện video gốc dài {{seconds}} giây với tỷ lệ {{ratio}}. Chọn thời lượng mẫu phù hợp.",
       "assetUploadedNamed": "Đã tải lên: {{name}}",

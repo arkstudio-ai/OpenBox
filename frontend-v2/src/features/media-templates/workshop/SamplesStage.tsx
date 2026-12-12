@@ -323,6 +323,32 @@ function SampleEditor({
   )
 }
 
+/** One button per segment of a finished segmented sample: that segment is made again, the rest are kept. */
+function SegmentRemakes({
+  sample,
+  disabled,
+  remake,
+}: {
+  sample?: Sample
+  disabled: boolean
+  remake: (segment: number) => void
+}) {
+  const t = useWorkshopText()
+  if (!sample?.segments_kept || sample.status !== "completed") return null
+  return (sample.parts ?? []).map(({ segment }) => (
+    <button
+      key={segment}
+      type="button"
+      className={button}
+      disabled={disabled}
+      title={t("segments.rerunOneHint")}
+      onClick={() => remake(segment)}
+    >
+      {t("segments.rerunOne", { number: segment })}
+    </button>
+  ))
+}
+
 function SampleReview({
   sample,
   enabled,
@@ -451,6 +477,11 @@ function SampleReview({
             )}
           </Busy>
         </button>
+        <SegmentRemakes
+          sample={sample}
+          disabled={!enabled}
+          remake={(segment) => run({ action: "start_sample", sample_id: sampleId, segment })}
+        />
         {sample?.media_url && (
           <>
             {!originalSoundtrack && (

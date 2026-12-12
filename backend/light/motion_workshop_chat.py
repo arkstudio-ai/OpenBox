@@ -31,7 +31,8 @@ PICTURE_SIDE = 1600
 TEXT_CHARS = 20000
 # Bookkeeping the author never sees on the page.
 _HIDDEN = {"active", "last_request", "generated_sample_images", "sample_image_attempts", "sample_fallbacks",
-           "whitebox_fallback", "last_unknown_resolution", "reopened", "rules", "sample_plans", "samples"}
+           "whitebox_fallback", "last_unknown_resolution", "reopened", "rules", "sample_plans", "samples",
+           "sample_segment_results"}
 Words = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 CHAT = (

@@ -104,6 +104,8 @@ export interface Whitebox extends Job {
 export type SegmentProgress = { segment: number; status: string; error?: string; failure_code?: string }
 export interface Sample extends Job {
   parts?: SegmentProgress[]
+  /** The finished parts are kept, so one segment can be made again on its own. */
+  segments_kept?: boolean
   sample_id: string
   image_sources?: Record<string, SampleImageSource>
   image_error?: SampleImageError

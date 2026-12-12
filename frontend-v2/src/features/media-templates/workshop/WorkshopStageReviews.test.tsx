@@ -248,6 +248,54 @@ describe("Workshop review and existing results", () => {
     })
   })
 
+  it("remakes one segment of a finished segmented sample on its own", () => {
+    const run = vi.fn()
+    const segmented: SamplePlan = {
+      ...plans[1],
+      continuity: "Same jacket, same courtyard",
+      segments: [
+        { prompt: "Enter", mapping: {}, spoken_lines: [], no_speech: true },
+        { prompt: "Exit", mapping: { walk: "Leave" }, spoken_lines: [], no_speech: true },
+      ],
+      no_speech: false,
+    }
+    const long: Draft = {
+      ...draft,
+      duration_sec: 30,
+      whiteboxes: [draft.whitebox ?? null, draft.whitebox ?? null],
+      rules: { ...draft.rules!, skeleton: [{ ...draft.rules!.skeleton[0], segment: 2 }] },
+      sample_plans: [segmented],
+      samples: [
+        {
+          ...samples[1],
+          status: "completed",
+          approved: false,
+          segments_kept: true,
+          parts: [
+            { segment: 1, status: "completed" },
+            { segment: 2, status: "completed" },
+          ],
+        },
+      ],
+    }
+    mount(
+      <SamplesStage
+        draft={long}
+        busy={false}
+        commit={vi.fn()}
+        save={vi.fn()}
+        run={run}
+        current
+        upload={vi.fn()}
+        selected={segmented.id}
+        select={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Remake segment 2 only" }))
+    expect(run).toHaveBeenCalledWith({ action: "start_sample", sample_id: segmented.id, segment: 2 })
+    expect(screen.getByRole("button", { name: "Remake segment 1 only" })).toBeEnabled()
+  })
+
   it("adds two details with distinct hidden keys and shows the same details after reloading", () => {
     const save = vi.fn<(patch: DraftPatch) => Promise<boolean>>().mockResolvedValue(true)
     const newDraft = { ...draft, rules: null, sample_plans: [], samples: [] }

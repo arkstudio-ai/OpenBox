@@ -45,7 +45,7 @@ async def test_regenerated_run_uses_its_selected_model_without_rewriting_the_pro
     from agent.driver import reserve_run
 
     original_model = "openai/gemini-3.8-flash-tiered"
-    selected_model = "openai/gpt-6.2-sol"
+    selected_model = "openai/gpt-6.3-astra"
     prompt = await create_user_message("s1", "Continue editing", model=original_model, user_id="u1")
     previous = await create_assistant_message("s1", prompt.id, model_id=original_model, user_id="u1")
     lease = await reserve_run("s1", "u1")

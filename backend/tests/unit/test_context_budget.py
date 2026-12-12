@@ -27,7 +27,7 @@ def test_eighty_percent_threshold_and_output_headroom(monkeypatch):
 
 
 def test_stage_summary_threshold_follows_the_billing_cutoff():
-    assert stage_summary_threshold("openai/gpt-6.2-sol") == 250_000
+    assert stage_summary_threshold("openai/gpt-6.3-astra") == 250_000
     assert stage_summary_threshold("test/unpriced") is None
 
 

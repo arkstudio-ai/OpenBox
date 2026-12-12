@@ -19,7 +19,9 @@ from agent.retry import RetryableError
 from agent.tool_payload import build_tool_definitions
 from agent.trajectory import RequestCapture, capture_billing, litellm_chunk_blocks, responses_chunk_blocks, public_value
 from billing.meter import GPT
-from core.config import PRODUCT_CHAT_CONTEXT_LIMIT, PRODUCT_CHAT_MODEL, PRODUCT_CHAT_OUTPUT_LIMIT, PRODUCT_CHAT_VARIANT
+from core.config import (
+    PRODUCT_CHAT_CONTEXT_LIMIT, PRODUCT_CHAT_OUTPUT_LIMIT, PRODUCT_CHAT_ROUTE_MODELS, PRODUCT_CHAT_VARIANT,
+)
 from tool.tool import ToolContext, ToolInfo
 from core.log import create_logger
 
@@ -59,7 +61,7 @@ class ReasoningProfile:
 
 _COMMON_REASONING_VARIANTS = ("low", "medium", "high")
 _NO_REASONING = ReasoningProfile()
-_PRODUCT_CHAT_MODEL_NAME = PRODUCT_CHAT_MODEL.split("/", 1)[1]
+_PRODUCT_CHAT_MODEL_NAMES = frozenset(model.split("/", 1)[1] for model in PRODUCT_CHAT_ROUTE_MODELS)
 
 
 #: What the Responses API actually accepts for an item id: `fc_`, then up to 61
@@ -198,7 +200,7 @@ def _get_max_output_tokens(model_id: str) -> int:
     GPT-5 / GPT-5-mini: 64K output tokens
     Other models: 32K default
     """
-    if model_id == PRODUCT_CHAT_MODEL:
+    if model_id in PRODUCT_CHAT_ROUTE_MODELS:
         from agent.compaction import get_model_context_limit
         from core.config import get_config
 
@@ -752,7 +754,7 @@ def reasoning_profile(model_id: str, *, partner_session: bool = False) -> Reason
     family = _model_family(model_id)
     provider = _detect_provider(model_id)
 
-    if model == _PRODUCT_CHAT_MODEL_NAME:
+    if model in _PRODUCT_CHAT_MODEL_NAMES:
         if partner_session:
             return ReasoningProfile(("low", "medium", "high", "xhigh"), "xhigh")
         return ReasoningProfile((PRODUCT_CHAT_VARIANT,), PRODUCT_CHAT_VARIANT)
@@ -837,7 +839,7 @@ def reasoning_profile(model_id: str, *, partner_session: bool = False) -> Reason
 def validate_reasoning_variant(model_id: str, variant: str | None, *, partner_session: bool = False) -> str | None:
     """Validate one explicit model-owned variant before provider I/O."""
 
-    if not partner_session and _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
+    if not partner_session and _bare_model_id(model_id) in _PRODUCT_CHAT_MODEL_NAMES:
         return PRODUCT_CHAT_VARIANT
     if variant is None:
         return None
@@ -865,7 +867,7 @@ def _reasoning_kwargs(model_id: str, variant: str) -> dict:
     family = _model_family(model_id)
     model = _bare_model_id(model_id)
 
-    if model == _PRODUCT_CHAT_MODEL_NAME:
+    if model in _PRODUCT_CHAT_MODEL_NAMES:
         return {"reasoning_effort": variant}
 
     if provider == "openai" and model in {"gemini-4-neon-xhigh", "gemini-4-carbon-high"}:
@@ -924,7 +926,7 @@ def _get_default_thinking_kwargs(model_id: str) -> dict:
 
 def vision_reasoning_variant(model_id: str) -> str | None:
     """Effort for direct visual inspection, selected by the server."""
-    if _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
+    if _bare_model_id(model_id) in _PRODUCT_CHAT_MODEL_NAMES:
         return "low"
     variants = reasoning_profile(model_id).variants
     return next((value for value in ("none", "off", "low") if value in variants), None)
@@ -938,7 +940,7 @@ def _get_variant_kwargs(model_id: str, variant: str | None, *, visual_inspection
     New API input is rejected earlier by :func:`validate_reasoning_variant`.
     """
 
-    if visual_inspection and _bare_model_id(model_id) == _PRODUCT_CHAT_MODEL_NAME:
+    if visual_inspection and _bare_model_id(model_id) in _PRODUCT_CHAT_MODEL_NAMES:
         return _reasoning_kwargs(model_id, "low")
     profile = reasoning_profile(model_id, partner_session=partner_session)
     selected = variant or profile.default_variant

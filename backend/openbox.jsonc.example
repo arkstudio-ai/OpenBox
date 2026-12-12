@@ -106,7 +106,7 @@
   "model_tiers": {
     "product_video": true,
     // Enable these four product tiers only with an OpenAI-compatible gateway
-    // that serves GPT-6.2 Sol, Gemini 4 Neon/Carbon, and Gemini 3.8 Flash.
+    // that serves GPT-6.3 Astra, Gemini 4 Neon/Carbon, and Gemini 3.8 Flash.
     // OPENBOX_PRODUCT_CHAT_TIERS=true also enables them for this deployment.
     "product_chat": false,
     "chat": [

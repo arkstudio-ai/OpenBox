@@ -529,7 +529,7 @@ async def test_light_chat_tier_is_ignored_on_the_same_assistant_session(monkeypa
         })
         assert queued.status_code == 200, queued.text
         session = await get_session(session_id, user_id=owner["id"])
-        assert (session.model, session.variant) == ("openai/gpt-6.2-sol", "medium")
+        assert (session.model, session.variant) == ("openai/gpt-6.3-astra", "medium")
         async with get_db_session() as db:
             item = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.session_id == session_id))
             assert (item.model, item.variant) == (session.model, session.variant)
@@ -592,7 +592,7 @@ async def test_menu_recognition_uses_fixed_model_and_keeps_retry_receipt(monkeyp
 
     owner = await _user()
     config = OpenBoxConfig(model_tiers={"product_chat": True})
-    standard, deep = ("openai/gpt-6.2-sol", "openai/gemini-4-carbon-high")
+    standard, deep = ("openai/gpt-6.3-astra", "openai/gemini-4-carbon-high")
     monkeypatch.setattr("core.config.get_config", lambda: config)
     prefs = PgPreferenceRepo()
     await prefs.upsert(owner["id"], default_model=deep)

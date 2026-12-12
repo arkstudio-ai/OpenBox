@@ -20,12 +20,12 @@ vi.mock("@/shared/api/auth-store", () => ({
 
 it("does not render model or reasoning selections even with a legacy chat catalogue", () => {
   const config: AppConfig = {
-    default_model: "openai/gpt-6.2-sol",
-    models: [{ id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol", variants: ["xhigh"] }],
+    default_model: "openai/gpt-6.3-astra",
+    models: [{ id: "openai/gpt-6.3-astra", name: "GPT-6.3 Astra", variants: ["xhigh"] }],
     model_tiers: {
       product_chat: true,
       chat: [
-        { tier: "standard", model: "openai/gpt-6.2-sol", variant: "xhigh", prices: { input: "2", output: "10" } },
+        { tier: "standard", model: "openai/gpt-6.3-astra", variant: "xhigh", prices: { input: "2", output: "10" } },
         { tier: "creative", model: "openai/gemini-4-neon-xhigh", variant: "xhigh" },
       ],
       video: [],

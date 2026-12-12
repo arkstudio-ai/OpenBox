@@ -225,7 +225,10 @@
       "rerunWhitebox": "Tạo lại mẫu chuyển động",
       "whiteboxReview": "Kiểm tra mẫu chuyển động",
       "measuredDuration": "Thời lượng đo được {{seconds}} giây",
+      "retainSourceAudio": "Giữ âm thanh video gốc",
+      "retainSourceAudioHint": "Giọng nói từ video gốc có thể làm lời thoại mới khó nghe hoặc khiến người qua đường nói lời thoại. Hãy kiểm tra các video mẫu trước khi gửi duyệt.",
       "noAudioTrack": "Không có rãnh âm thanh",
+      "hasAudioTrack": "Có rãnh âm thanh",
       "whiteboxFailedFacts": "Kiểm tra không đạt. Hãy kiểm tra thời lượng, tỷ lệ khung hình, âm thanh và phụ đề trước khi tạo lại.",
       "whiteboxWatched": "Tôi đã xem mẫu, xác nhận hành động và chuyển động máy quay khớp video gốc và không có chữ trên màn hình.",
       "markRejected": "Đánh dấu không đạt",
@@ -310,7 +313,20 @@
       "assistCanFill": "Mô hình có thể điền",
       "closeWorkshop": "Đóng",
       "stepOf": "Bước {{current}}/{{total}}",
-      "sourceDetected": "Đã nhận diện video gốc: {{seconds}} giây, khung hình {{ratio}}. Thời lượng và khung hình đã được điền sẵn, có thể sửa; mỗi đoạn tối đa 15 giây.",
+      "segments": {
+        "number": "Đoạn {{number}}",
+        "trimHelp": "Mỗi đoạn dài 15 giây. Bạn có thể chỉnh thời điểm bắt đầu theo điểm cắt của video gốc.",
+        "cutStart": "Đoạn {{number}} bắt đầu ở giây",
+        "cutRange": "Video gốc, giây {{start}}–{{end}}",
+        "cutError": "Hãy kiểm tra thời điểm bắt đầu từng đoạn và độ dài video gốc.",
+        "whole": "Toàn bộ video",
+        "pointScope": "Áp dụng cho",
+        "continuity": "Nhân vật, trang phục và bối cảnh chung",
+        "continuityHelp": "Mỗi đoạn dùng mô tả này. Hãy ghi hành động và lời thoại của từng đoạn vào câu lệnh tương ứng.",
+        "progress": "Tiến độ từng đoạn",
+        "retry": "Thử lại các đoạn chưa hoàn thành"
+      },
+      "sourceDetected": "Đã nhận diện video gốc dài {{seconds}} giây với tỷ lệ {{ratio}}. Chọn thời lượng mẫu phù hợp.",
       "assetUploadedNamed": "Đã tải lên: {{name}}",
       "chooseFile": "Chọn tệp",
       "replaceFile": "Chọn tệp khác",
@@ -321,6 +337,20 @@
       "needWhiteboxApproval": "Duyệt mẫu chuyển động để sửa quy tắc.",
       "actionDescription": "Hành động và chuyển động máy quay",
       "storyCore": "Cấu trúc cốt truyện",
+      "voiceReference": {
+        "title": "Giọng tham chiếu cho nhân vật chính (không bắt buộc)",
+        "rights": "Hãy chắc chắn bạn có quyền sử dụng giọng nói này. Dùng tệp WAV, MP3 hoặc M4A dài 2–15 giây và tối đa 15 MiB.",
+        "current": "Giọng tham chiếu đã lưu",
+        "method": "Nguồn giọng nói",
+        "upload": "Tải âm thanh lên",
+        "extract": "Trích xuất từ video gốc",
+        "file": "Tệp âm thanh",
+        "start": "Thời điểm bắt đầu (giây)",
+        "duration": "Thời lượng (giây)",
+        "save": "Lưu giọng tham chiếu",
+        "remove": "Gỡ giọng tham chiếu",
+        "clearSamples": "Khi đổi giọng tham chiếu, các video mẫu đã tạo và kết quả kiểm tra sẽ bị xóa."
+      },
       "skeleton": "Các điểm cần giữ nguyên",
       "skeletonHelp": "Những nội dung cửa hàng cần giữ nguyên khi chuyển thể, ví dụ góc máy, vật nhân vật chính đang cầm hoặc hành động cuối. Mỗi mục chỉ ghi một ý.",
       "skeletonFact": "Điểm cần giữ",
@@ -408,6 +438,14 @@
         "start_sample": "Đang tạo video mẫu",
         "draft_rules": "Đang soạn quy tắc",
         "transcribe_sample": "Đang chép lời video mẫu"
+      },
+      "originalSoundtrack": {
+        "sampleReview": "Hãy xem video mẫu và kiểm tra rằng không ai nói. Hệ thống bỏ qua việc chép lời thoại tự động.",
+        "unavailable": "Chưa thể thay âm thanh cho video mẫu này. Hãy kiểm tra khoảng thời gian đã chọn và tạo lại.",
+        "label": "Dùng âm thanh gốc trong video thành phẩm",
+        "hint": "Chỉ áp dụng cho mẫu không có lời thoại. Âm thanh gốc có thể chứa nhạc có bản quyền hoặc giọng nói của người khác. Hãy xác nhận quyền sử dụng thương mại.",
+        "clearSamples": "Đổi tùy chọn âm thanh gốc sẽ xóa các mẫu đã tạo. Hãy tạo và kiểm tra lại.",
+        "review": "Các mẫu dùng âm thanh gốc. Khi duyệt, hãy xác minh quyền sử dụng thương mại đối với nhạc và giọng nói."
       },
       "clearArtifactsTitle": "Xóa kết quả hiện có?",
       "clearSourceArtifacts": "Lưu thiết lập video gốc sẽ xóa bản mô phỏng, quy tắc chuyển thể và các video mẫu đã tạo trong bản nháp này.",
@@ -625,6 +663,8 @@
     "brief": "Ý tưởng và lời",
     "script": "Nội dung",
     "referenceCopy": "Ý tưởng tham chiếu",
+    "motionVoiceHint": "Để dùng giọng của bạn cho nhân vật chính, hãy thêm một bản ghi WAV, MP3 hoặc M4A dài 2–15 giây.",
+    "motionVoiceRights": "Hãy bảo đảm bạn được phép sử dụng giọng nói trong bản ghi.",
     "materials": "Tệp nguồn",
     "dishes": "Món ăn và giá",
     "name": "Tên",
@@ -645,6 +685,39 @@
     "trialResult": "Thành phẩm thử",
     "noEvidence": "Mục cũ này không có tư liệu chạy thử.",
     "authorDidNotTrial": "Tác giả đã bỏ qua bước chạy thử.",
+    "clipReview": {
+      "title": "Kiểm tra đoạn video",
+      "shot": "Đoạn {{shot}}",
+      "task": "Tác vụ gốc",
+      "noPreview": "Không thể xem trước đoạn gốc. Bạn vẫn có thể quyết định dựa trên thông tin hiện có.",
+      "alreadyHandled": "Đoạn này đã được xử lý. Hãy trở lại danh sách để xem kết quả mới nhất.",
+      "confirm": "Gửi quyết định",
+      "empty": "Không có đoạn video nào ở trạng thái này.",
+      "open": "Xem đoạn video",
+      "status": {
+        "pending": "Chờ kiểm tra",
+        "retry_requested": "Đã yêu cầu kiểm tra lại",
+        "bad": "Đã xác nhận đoạn lỗi"
+      },
+      "decision": {
+        "bad": "Xác nhận đoạn lỗi",
+        "retry": "Kiểm tra lại đoạn gốc"
+      },
+      "reason": {
+        "retry_limit": "Đoạn gốc đã đạt giới hạn kiểm tra tự động.",
+        "source_url_expired": "Liên kết tải đoạn gốc đã hết hạn.",
+        "provider_output_unavailable": "Dịch vụ video không thể cung cấp đoạn gốc."
+      }
+    },
+    "assemblyRetry": {
+      "continue": "Tiếp tục ghép video",
+      "title": "Ghép lại video",
+      "empty": "Hiện không có lô nào cần ghép lại.",
+      "reuse": "Video sẽ được ghép lại từ các đoạn đã thanh toán.",
+      "confirm": "Xác nhận ghép lại",
+      "queued": "Đã lên lịch ghép lại video.",
+      "alreadyQueued": "Lô này đã được lên lịch hoặc đã hoàn tất."
+    },
     "adminTrial": "Quản trị viên chạy thử",
     "startAdminTrial": "Thử phiên bản này",
     "retryAdminTrial": "Thử lại phiên bản này",

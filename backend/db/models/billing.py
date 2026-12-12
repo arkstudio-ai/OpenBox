@@ -42,7 +42,7 @@ class UsageEvent(Base):
     # rows from before the basis existed are never backfilled.
     cost_credits: Mapped[Decimal | None] = mapped_column(CREDITS, nullable=True)
     credits_per_cny: Mapped[Decimal] = mapped_column(DENOMINATION, nullable=False, server_default="1")
-    # charged | shadow | historical | unpriced. NULL price never means free.
+    # charged | shadow | historical | unpriced | reversed. NULL price never means free.
     status: Mapped[str] = mapped_column(String(24), nullable=False)
     pricing: Mapped[dict] = mapped_column(JSONType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(nullable=False)

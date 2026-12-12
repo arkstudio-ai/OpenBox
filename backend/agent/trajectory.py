@@ -264,8 +264,16 @@ async def _asset_media(trace, asset_urls: Mapping[str, str]) -> dict[str, dict]:
     """Owned assets as dispatch media references; each use is recorded as an artifact."""
     from sqlalchemy import select
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
     from trajectory.artifacts import capture_asset
+    media = {
+        url: {"media_id": "private-motion-voice", "reference": "private_template_voice",
+              "availability": "not_recorded"}
+        for url, asset_id in asset_urls.items() if asset_id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX)
+    }
+    asset_urls = {url: asset_id for url, asset_id in asset_urls.items() if url not in media}
+    if not asset_urls:
+        return media
     identifiers = list(dict.fromkeys(asset_urls.values()))
     try:
         async with get_db_session() as db:
@@ -279,7 +287,6 @@ async def _asset_media(trace, asset_urls: Mapping[str, str]) -> dict[str, dict]:
         asset = rows.get(asset_id)
         reference = await capture_asset(trace, asset, role="input") if asset is not None else None
         availability[asset_id] = (reference or {}).get("availability", "not_recorded")
-    media = {}
     for url, asset_id in asset_urls.items():
         asset = rows.get(asset_id)
         media[url] = {"media_id": asset_id, "asset_id": asset_id, "source_asset_id": asset_id,

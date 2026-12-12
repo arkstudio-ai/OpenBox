@@ -271,7 +271,21 @@ function fixture(
           expect(revision).toBe(draft.revision)
           patches.push(patch)
           if (options.patchError) return options.patchError
-          return store(patch)
+          const { voice_reference: voice, ...fields } = patch
+          return store({
+            ...fields,
+            ...(voice === null && { voice_reference: null }),
+            ...(voice?.kind === "upload" && { voice_reference: { ...voice, duration_sec: 4 } }),
+            ...(voice?.kind === "source" && {
+              voice_reference: {
+                kind: "source",
+                asset_id: "asset-cut",
+                start_sec: voice.start_sec,
+                window_sec: voice.duration_sec,
+                duration_sec: voice.duration_sec,
+              },
+            }),
+          })
         }
         return Response.json(draft)
       }

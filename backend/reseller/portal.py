@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from billing.denomination import video_ratio
 from billing.gpt_quota import quotas_for_workspaces
@@ -44,12 +45,25 @@ async def customer_rows(db: AsyncSession, member: ResellerMember, at: datetime, 
     ids = [row[0].workspace_id for row in rows]
     if workspace_id is not None and not ids:
         raise AttributionError("RESELLER_CUSTOMER_NOT_FOUND", 404)
-    spend = dict((await db.execute(select(
-        CreditLedger.workspace_id, -func.sum(CreditLedger.amount * video_ratio() / CreditLedger.credits_per_cny),
-    ).where(
-        CreditLedger.workspace_id.in_(ids), CreditLedger.meter == VIDEO, CreditLedger.kind == "usage",
-        CreditLedger.created_at > at - timedelta(days=30), CreditLedger.created_at <= at,
-    ).group_by(CreditLedger.workspace_id))).all()) if ids else {}
+    spend: dict[str, Decimal] = {}
+    if ids:
+        reversal = aliased(CreditLedger)
+        # Net a reversed charge in its original window, not the day the credits were returned.
+        reversed_charge = select(reversal.id).where(
+            reversal.idempotency_key == "usage-reversal:" + CreditLedger.reference_id,
+            reversal.workspace_id == CreditLedger.workspace_id, reversal.meter == VIDEO,
+            reversal.kind == "usage_reversal", reversal.amount > 0, reversal.created_at <= at,
+        ).exists()
+        debits = (await db.execute(select(
+            CreditLedger.workspace_id, CreditLedger.credits_per_cny, -func.sum(CreditLedger.amount),
+        ).where(
+            CreditLedger.workspace_id.in_(ids), CreditLedger.meter == VIDEO, CreditLedger.kind == "usage",
+            CreditLedger.created_at > at - timedelta(days=30), CreditLedger.created_at <= at,
+            ~reversed_charge,
+        ).group_by(CreditLedger.workspace_id, CreditLedger.credits_per_cny))).all()
+        ratio = video_ratio()
+        for workspace, original_ratio, credits in debits:
+            spend[workspace] = spend.get(workspace, Decimal(0)) + credits * ratio / original_ratio
     total = await db.scalar(select(func.count()).select_from(ResellerCustomer)
                             .join(Workspace, Workspace.id == ResellerCustomer.workspace_id).where(*scope))
     items = []

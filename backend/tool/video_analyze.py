@@ -23,10 +23,11 @@ import shlex
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Callable, Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, model_validator
 
+from assets.references import object_key, owned_assets_by_key
 from autopilot import ledger as autopilot_ledger
 from billing.denomination import video_ratio
 from billing.gpt_quota import admit_gpt_operation, admitted_scope
@@ -62,8 +63,8 @@ class VideoAnalyzeArgs(BaseModel):
     #: `screen_text` — only "is there any text in the picture?", sampled at
     #: about 1 fps, for checking a generated take before accepting it.
     action: Literal["analyze", "status", "screen_text", "retry"] = "analyze"
-    #: An owned asset_id (or asset name), a workspace path, or an https media
-    #: URL (direct mp4/m3u8 — not a web page).
+    #: An owned asset_id (or asset name), a workspace path, a registered OSS
+    #: object, or a direct media URL (mp4/m3u8, no web pages).
     source: str | None = Field(default=None, min_length=1, max_length=2048)
     #: Number of frames to sample; default from config (analyze) or about one
     #: per second of video (screen_text).
@@ -93,7 +94,7 @@ def _needs_sandbox(args: dict) -> bool:
     if args.get("action") == "status":
         return False
     source = args.get("source")
-    owned_asset = isinstance(source, str) and bool(source.strip()) and not source.startswith(("/", "https://", "http://", "oss://"))
+    owned_asset = isinstance(source, str) and bool(source.strip()) and not source.startswith("/") and "://" not in source
     visual_only = args.get("action") == "screen_text" or args.get("transcribe") is False
     return not (visual_only and owned_asset)
 
@@ -102,26 +103,37 @@ async def _resolve_source(source: str, ctx: ToolContext, *, cloud_asset=False) -
     """Return (kind, ffmpeg_input, digest_seed). kind: url | asset | path."""
     from tool.video_production import _find_owned_asset, _materialize_asset
 
-    if source.startswith("oss://") or source.startswith("https://") or source.startswith("http://"):
-        owned = _owned_bucket_key(source, ctx)
-        if owned is not None:
-            # The asset bucket is private: ffmpeg on the desktop needs a signed
-            # URL, and the cache key must stay the stable unsigned object.
-            from core.oss import get_oss
-            from sandbox.assets import _use_internal_oss
+    if source.startswith("/"):
+        return "path", source, f"path:{ctx.user_id}:{source}"
+    if "://" in source or source.startswith("assets/"):
+        from core.oss import get_oss
+        from db.base import get_db_session
+        from sandbox.assets import _use_internal_oss
 
-            oss = get_oss()
-            signed = oss.presign_get(owned, expires_sec=3600, internal=_use_internal_oss(oss))
-            return "url", signed, f"https://{oss.host}/{owned}"
-        host = urlsplit(source).netloc.lower()
-        if not host or not any(host.endswith(h) or h in host for h in _MEDIA_HOSTS):
+        oss = get_oss()
+        key = object_key(source, oss)
+        if key is not None:
+            async with get_db_session() as db:
+                rows = await owned_assets_by_key(db, {key}, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                                                 session_id=ctx.session_id)
+            row = rows.get(key)
+            if row is None:
+                raise AnalyzeRefusal("The object is not your asset or is not ready in this workspace.")
+            if not row.mime.startswith("video/"):
+                raise AnalyzeRefusal("Only video assets can be analysed.")
+            if cloud_asset:
+                return "asset", key, f"asset:{row.id}"
+            signed = oss.presign_get(key, expires_sec=3600, internal=_use_internal_oss(oss))
+            # Keep the prior unsigned cache identity for these videos.
+            return "url", signed, f"https://{oss.host}/{key}"
+        url = urlsplit(source)
+        host = (url.hostname or "").lower().rstrip(".")
+        if url.scheme not in {"https", "http"} or not any(host == h or host.endswith("." + h) for h in _MEDIA_HOSTS):
             raise AnalyzeRefusal(
-                f"{host or source!r} is not a known media host; pass an owned asset_id, a workspace path, "
+                "This is not a known media host; pass an owned asset_id, a workspace path, "
                 "or a direct media URL (web pages must be resolved by the browser first)"
             )
         return "url", source, source.split("?")[0]
-    if source.startswith("/"):
-        return "path", source, f"path:{ctx.user_id}:{source}"
     row = await _find_owned_asset(source, ctx)
     if not row:
         raise AnalyzeRefusal(f"{source!r} is not a ready asset owned by you, a workspace path, or a media URL")
@@ -133,34 +145,6 @@ async def _resolve_source(source: str, ctx: ToolContext, *, cloud_asset=False) -
         return "asset", row.oss_key, f"asset:{row.id}"
     path = await _materialize_asset(row, ctx)
     return "asset", path, f"asset:{row.id}"
-
-
-def _owned_bucket_key(ref: str, ctx: ToolContext) -> str | None:
-    """Object key when `ref` points into the configured asset bucket.
-
-    Returns None for any other URL (public CDN, another bucket, OSS not
-    configured). Refuses an object in our bucket that belongs to someone else:
-    a signed URL would otherwise let one person read another's private video.
-    """
-    from core.oss import OssNotConfigured, get_oss
-
-    try:
-        oss = get_oss()
-    except OssNotConfigured:
-        return None
-    if ref.startswith("oss://"):
-        bucket, _, key = ref[6:].partition("/")
-        if bucket != oss.bucket:
-            return None
-    else:
-        parts = urlsplit(ref)
-        if parts.netloc.lower() not in (oss.host.lower(), oss.internal_host.lower()):
-            return None
-        key = parts.path.lstrip("/")
-    key = unquote(key)
-    if not key.startswith(f"assets/{ctx.user_id}/"):
-        raise AnalyzeRefusal(f"{ref!r} is in the asset bucket but is not your asset")
-    return key
 
 
 def _digest(seed: str, frames: int, transcribe: bool, model: str) -> str:
@@ -387,8 +371,19 @@ async def _retain_media(ctx: ToolContext, *, kind: str, seed: str, job, media_ur
     if not enabled(ctx.user_id):
         return media_ctx, asset_urls, retained_media
     source_id = seed.removeprefix("asset:") if kind == "asset" else None
-    if source_id is None and _owned_bucket_key(seed, ctx) is not None:
-        source_id = (await register_owned_media_inputs(ctx, [seed])).get(seed)
+    if source_id is None and kind == "url":
+        from core.oss import get_oss
+        from db.base import get_db_session
+
+        prefix = f"https://{get_oss().host}/"
+        # An owned URL's legacy seed is the original key, already decoded.
+        if seed.startswith(prefix):
+            key = seed.removeprefix(prefix)
+            async with get_db_session() as db:
+                rows = await owned_assets_by_key(db, {key}, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                                                 session_id=ctx.session_id)
+            if row := rows.get(key):
+                source_id = row.id
     if source_id:
         retained_media = await retain_derived_media_inputs(ctx, media_urls, source_id)
         media_ctx._trajectory_media_urls = retained_media

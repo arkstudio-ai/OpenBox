@@ -136,6 +136,7 @@
     },
     "status": {
       "charged": "Charged",
+      "reversed": "Credits returned",
       "shadow": "Metered",
       "historical": "Historical estimate",
       "unpriced": "Awaiting price",

@@ -2,14 +2,17 @@
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
 
 from db.base import get_db_session
 from db.models.media_template import MediaTemplate, MediaTemplateEdition
+from db.models.part import Part
 from db.models.session import Session
 from db.models.video_job import VideoJob
+from light import motion_admissions
 from light.media_motion_spec import MotionSpec
 from question import question
 from question.continuation import apply_answers
@@ -20,8 +23,8 @@ from tests.unit.test_media_template_library import asset, isolated_media_db, sce
 from tool import motion_template_pick as pick
 
 
-@pytest.mark.parametrize("answer", ["pick", "manual", "edited", "withdrawn", "busy"])
-async def test_recommendation_answer(scenario, monkeypatch, answer):
+@pytest.fixture
+async def recommendation(scenario, monkeypatch):
     monkeypatch.setattr("agent.inbox.schedule_inbox_wake", lambda *_: None)
     author = scenario.author
     workspace = scenario.scopes[author]["workspace_id"]
@@ -51,8 +54,18 @@ async def test_recommendation_answer(scenario, monkeypatch, answer):
     assert response.status_code == 201
     form = response.json()
     session = SimpleNamespace(id=form["session_id"], workspace_id=scenario.scopes[owner]["workspace_id"])
-    result, request_id = await _call(session, owner, _tool=pick.KIND,
-                                    _run=lambda ctx: pick.execute(pick.Args(filters={"aspect_ratio": "9:16"}), ctx))
+    return session, owner, form
+
+
+async def _offer(session, owner):
+    return await _call(session, owner, _tool=pick.KIND,
+                       _run=lambda ctx: pick.execute(pick.Args(filters={"aspect_ratio": "9:16"}), ctx))
+
+
+@pytest.mark.parametrize("answer", ["pick", "manual", "edited", "withdrawn", "busy"])
+async def test_recommendation_answer(recommendation, answer):
+    session, owner, form = recommendation
+    result, request_id = await _offer(session, owner)
     assert request_id, result
     pending = await card(request_id)
     options = pending.continuation["card"]["options"]
@@ -83,3 +96,87 @@ async def test_recommendation_answer(scenario, monkeypatch, answer):
             assert row.light_example_id is None
         expected_job = "job_current" if answer == "busy" else None
         assert await db.scalar(select(VideoJob.id).where(VideoJob.session_id == row.id)) == expected_job
+
+
+@pytest.mark.parametrize("during_ranking", [False, True])
+async def test_pause_refuses_to_open_a_new_motion_card(recommendation, monkeypatch, during_ranking):
+    session, owner, _form = recommendation
+    recommend = pick.recommend
+
+    async def rank(*args, **kwargs):
+        cards = await recommend(*args, **kwargs)
+        monkeypatch.setenv(motion_admissions.ENV, "1")
+        return cards
+
+    ranked = AsyncMock(side_effect=rank)
+    monkeypatch.setattr(pick, "recommend", ranked)
+    if not during_ranking:
+        monkeypatch.setenv(motion_admissions.ENV, "1")
+    result, request_id = await _offer(session, owner)
+    assert request_id is None
+    assert result.metadata["failure_code"] == motion_admissions.CODE
+    assert ranked.await_count == int(during_ranking)
+
+
+@pytest.mark.parametrize("answer", ["pick", "late_pause", "manual", "dismiss"])
+async def test_existing_motion_card_closes_during_pause_without_changing_the_video(
+    scenario, recommendation, monkeypatch, answer,
+):
+    session, owner, form = recommendation
+    _result, request_id = await _offer(session, owner)
+    pending = await card(request_id)
+    options = pending.continuation["card"]["options"]
+    async with get_db_session() as db:
+        row = await db.get(Session, session.id)
+        before = row.light_production
+        assert row.light_example_id is None
+
+    if answer == "late_pause":
+        pin = pick.media_templates.pin
+
+        async def pin_then_pause(*args, **kwargs):
+            pinned = await pin(*args, **kwargs)
+            monkeypatch.setenv(motion_admissions.ENV, "1")
+            return pinned
+
+        monkeypatch.setattr(pick.media_templates, "pin", pin_then_pause)
+    else:
+        monkeypatch.setenv(motion_admissions.ENV, "1")
+    if answer == "dismiss":
+        await question.reject(request_id, owner)
+    else:
+        await question.reply(request_id, [[options[int(answer == "manual")]["label"]]], owner)
+    assert await apply_answers(session.id, owner) is not None
+    assert (await card(request_id)).applied is True
+
+    async with get_db_session() as db:
+        row = await db.get(Session, session.id)
+        tool = await db.get(Part, pending.part_id)
+        assert row.light_example_id is None and row.light_production == before
+        assert row.light_production["revision"] == form["revision"]
+        assert tool.data["status"] == "completed" and tool.data["metadata"]["template_id"] is None
+        if answer in {"pick", "late_pause"}:
+            assert tool.data["metadata"]["failure_code"] == motion_admissions.CODE
+            assert "普通视频" in tool.data["output"]
+        else:
+            assert tool.data["metadata"]["card"]["option"] is None
+        # The answered card queues a continuation. The fixture finishes it
+        # without running a model so the next edit uses the idle production.
+        assert row.status == "queued"
+        row.status = "idle"
+
+    endpoint = f"/api/light/productions/{session.id}"
+    headers = {"x-test-user": owner}
+    blocked = await scenario.client.patch(endpoint, headers=headers,
+                                          json={"revision": form["revision"], "reference_example_id": "mt_example"})
+    assert blocked.status_code == 503, blocked.text
+    assert blocked.json()["detail"]["code"] == motion_admissions.CODE
+    edited = await scenario.client.patch(endpoint, headers=headers, json={
+        "revision": form["revision"], "reference_example_id": "", "script": "普通视频文案",
+    })
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["revision"] == form["revision"] + 1
+    async with get_db_session() as db:
+        row = await db.get(Session, session.id)
+        assert row.light_example_id is None and row.light_production.get("media_template") is None
+        assert row.light_production["script"] == "普通视频文案"

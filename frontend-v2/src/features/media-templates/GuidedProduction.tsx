@@ -85,6 +85,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
   const [files, setFiles] = useState<File[]>([])
   const video = task.entry_id === "video"
   const motion = task.template_mode === "motion"
+  const offersVoiceReference = motion && !task.template_uses_original_soundtrack
   const footage = task.entry_id === "footage_edit"
   const poster = task.entry_id === "poster"
   const menu = task.entry_id === "menu"
@@ -160,6 +161,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
   }
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (current.assembly_retry_available) return
     setNotice("")
     run.mutate(requiresPlan && !prepared ? "prepare" : "render")
   }
@@ -283,7 +285,13 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           className={field}
           type="file"
           multiple={!gallery}
-          accept={menu || poster || gallery || motion ? "image/*" : "image/*,video/*"}
+          accept={
+            offersVoiceReference
+              ? "image/*,.wav,.mp3,.m4a"
+              : motion || menu || poster || gallery
+                ? "image/*"
+                : "image/*,video/*"
+          }
           required={inputs.assetIds.length === 0 && (footage || gallery || requiresPlan)}
           onChange={(event) => {
             setFiles(Array.from(event.target.files ?? []))
@@ -291,6 +299,12 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
           }}
         />
       </label>
+      {offersVoiceReference && (
+        <div className="text-n600 text-sm">
+          <p>{tx("motionVoiceHint")}</p>
+          <p>{tx("motionVoiceRights")}</p>
+        </div>
+      )}
       {current.materials
         .filter((asset) => inputs.assetIds.includes(asset.id))
         .map((asset) => (
@@ -396,21 +410,23 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
             {tx("prepare")}
           </button>
         )}
-        <button
-          className={primary}
-          type="submit"
-          disabled={run.isPending || (task.template_script_review && !keepScript)}
-        >
-          {tx(
-            run.isPending
-              ? "saving"
-              : requiresPlan && !prepared
-                ? "prepare"
-                : task.status === "failed"
-                  ? "retryRender"
-                  : "render",
-          )}
-        </button>
+        {!current.assembly_retry_available && (
+          <button
+            className={primary}
+            type="submit"
+            disabled={run.isPending || (task.template_script_review && !keepScript)}
+          >
+            {tx(
+              run.isPending
+                ? "saving"
+                : requiresPlan && !prepared
+                  ? "prepare"
+                  : task.status === "failed"
+                    ? "retryRender"
+                    : "render",
+            )}
+          </button>
+        )}
       </div>
     </form>
   )
@@ -458,6 +474,15 @@ export function GuidedProduction({
       }),
     onSuccess: (value) => cache.setQueryData([...scope, "production", sessionId], value),
   })
+  const continueAssembly = useMutation({
+    mutationFn: (task: Production) =>
+      http.post<Production>(`/api/light/productions/${task.session_id}/actions`, {
+        revision: task.revision,
+        action: "render",
+        request_id: crypto.randomUUID(),
+      }),
+    onSuccess: (value) => cache.setQueryData([...scope, "production", sessionId], value),
+  })
   const task = get.data
   const working = task && ["working", "blocked", "review"].includes(task.status)
   return (
@@ -471,6 +496,20 @@ export function GuidedProduction({
         <p role="alert" className="text-dangerink">
           {errorMessage(get.error)}
         </p>
+      )}
+      {task?.assembly_retry_available && (
+        <div className="border-hair grid gap-2 rounded-lg border p-3 text-sm">
+          <p>{t("assemblyRetry.reuse")}</p>
+          {continueAssembly.error && <p role="alert">{errorMessage(continueAssembly.error)}</p>}
+          <button
+            type="button"
+            className={`${primary} justify-self-start`}
+            disabled={continueAssembly.isPending}
+            onClick={() => continueAssembly.mutate(task)}
+          >
+            {t("assemblyRetry.continue")}
+          </button>
+        </div>
       )}
       {task?.status === "completed" && task.output ? (
         <>

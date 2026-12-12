@@ -18,7 +18,7 @@ from api.v1.public import iso_z
 from core.identifier import ascending
 from core.log import create_logger
 from db.base import get_db_session
-from db.models.file_asset import FileAsset
+from db.models.file_asset import FileAsset, MOTION_VOICE_REFERENCE_ID_PREFIX
 
 log = create_logger("api.v1.files")
 
@@ -141,6 +141,7 @@ async def _workspace_file(file_id: str, identity: dict) -> FileAsset:
             FileAsset.id == internal_id(file_id, "asset"),
             FileAsset.workspace_id == identity["workspace_id"],
             FileAsset.is_deleted.is_(False),
+            ~FileAsset.id.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX, autoescape=True),
         ))
     if row is None or row.status != "ready":
         raise ApiError(404, "NOT_FOUND", "File not found")
@@ -153,7 +154,7 @@ async def file_content(
     identity: dict = Depends(require_scope("files:read")),
 ):
     """``302`` to a signed download URL valid for 24 hours."""
-    oss = _oss_or_503()
     row = await _workspace_file(file_id, identity)
+    oss = _oss_or_503()
     url = oss.presign_get(row.oss_key, expires_sec=DOWNLOAD_URL_TTL_SECONDS, download_name=row.name)
     return RedirectResponse(url=url, status_code=302)

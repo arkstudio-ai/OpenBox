@@ -19,9 +19,11 @@ import json
 from datetime import datetime, timedelta, timezone
 from secrets import token_hex
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
+
+from assets.references import object_key, object_url, owned_assets_by_key
 
 from question.runtime import RunRevoked
 from core.log import create_logger
@@ -48,8 +50,7 @@ _WATERMARK_TRANSIENT_FAILURE = "DELIVERY_WATERMARK_FAILED"
 class VideoComposeArgs(BaseModel):
     action: Literal["schema", "validate", "submit", "replace_music", "status", "await_ready", "wait", "retry_delivery", "cancel"]
     #: An OpenBox timeline (action="schema" returns the exact format). Shots
-    #: reference assets you own by asset_id; oss:// and OSS https URLs are
-    #: accepted only when they point at your own objects.
+    #: reference ready assets you own by ID, OSS URL or object key.
     timeline: dict[str, Any] | None = None
     music: MusicSelection | None = None
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180)
@@ -104,40 +105,33 @@ def _parse_timeline(raw: dict[str, Any]) -> Timeline:
         raise ComposeRefusal(f"timeline is not valid: {problems}") from exc
 
 
-def _owned_oss_url(ref: str, ctx: ToolContext, oss) -> str | None:
-    """Return the https form of an oss:// or https OSS reference if it is the
-    caller's own object in the asset bucket; None if the reference is not an
-    OSS URL at all (so the caller may be naming an asset id instead)."""
-    if ref.startswith("oss://"):
-        bucket, _, key = ref[6:].partition("/")
-    else:
-        parts = urlsplit(ref)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            return None
-        bucket = parts.netloc.split(".", 1)[0]
-        key = parts.path.lstrip("/")
-    if bucket != oss.bucket:
-        raise ComposeRefusal(f"asset {ref!r} is outside the asset bucket; only your own uploaded or generated assets can be composed")
-    if not key.startswith(f"assets/{ctx.user_id}/"):
-        raise ComposeRefusal(f"asset {ref!r} is not owned by you")
-    return f"https://{oss.host}/{key}"
-
-
 async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Timeline:
+    from db.base import get_db_session
     from tool.video_production import _find_owned_asset
 
+    references = {clip.asset for clip in (*timeline.shots, *timeline.overlays, *timeline.audio) if clip.asset}
+    raw = {ref: object_key(ref, oss) for ref in references}
+    keys = {key for key in raw.values() if key is not None}
+    rows = {}
+    if keys:
+        async with get_db_session() as db:
+            rows = await owned_assets_by_key(db, keys, user_id=ctx.user_id, workspace_id=ctx.workspace_id,
+                                             session_id=ctx.session_id)
+
+    async def resolve(ref, field):
+        key = raw[ref]
+        if key is None and "://" in ref:
+            raise ComposeRefusal("Asset URL is outside the asset bucket.")
+        row = rows.get(key) if key is not None else await _find_owned_asset(ref, ctx)
+        if not row:
+            raise ComposeRefusal(f"{field}.asset is not a ready asset owned by you")
+        return row, object_url(row.oss_key, oss)
+
     async def visual(clip, field):
-        fields = {}
-        url = _owned_oss_url(clip.asset, ctx, oss)
-        if url is None:
-            row = await _find_owned_asset(clip.asset, ctx)
-            if not row:
-                raise ComposeRefusal(f"{field}.asset {clip.asset!r} is not a ready asset owned by you")
-            if row.mime not in _VIDEO_MIMES and not row.mime.startswith("image/"):
-                raise ComposeRefusal(f"{field}.asset is {row.mime}; visual clips must be video or image")
-            url = f"https://{oss.host}/{row.oss_key}"
-            if isinstance(clip, Overlay):
-                fields["kind"] = "image" if row.mime.startswith("image/") else "video"
+        row, url = await resolve(clip.asset, field)
+        if row.mime not in _VIDEO_MIMES and not row.mime.startswith("image/"):
+            raise ComposeRefusal(f"{field}.asset is {row.mime}; visual clips must be video or image")
+        fields = {"kind": "image" if row.mime.startswith("image/") else "video"} if isinstance(clip, Overlay) else {}
         return clip.model_copy(update={**fields, "asset": url})
 
     shots = [await visual(shot, f"shots[{i}]") for i, shot in enumerate(timeline.shots)]
@@ -157,22 +151,15 @@ async def _resolve_shot_assets(timeline: Timeline, ctx: ToolContext, oss) -> Tim
                 raise ComposeRefusal(f"audio[{index}].library_id {item.library_id!r} is not in the music library")
             audio.append(item.model_copy(update={"source_sec": found.sec}))
             continue
-        url = _owned_oss_url(item.asset, ctx, oss)
-        if url is None:
-            row = await _find_owned_asset(item.asset, ctx)
-            if not row:
-                raise ComposeRefusal(f"audio[{index}].asset {item.asset!r} is not a ready asset owned by you")
-            if not row.mime.startswith(("audio/", "video/")):
-                raise ComposeRefusal(f"audio[{index}].asset is {row.mime}; audio must be an audio or video file")
-            url = f"https://{oss.host}/{row.oss_key}"
+        row, url = await resolve(item.asset, f"audio[{index}]")
+        if not row.mime.startswith(("audio/", "video/")):
+            raise ComposeRefusal(f"audio[{index}].asset is {row.mime}; audio must be an audio or video file")
         audio.append(item.model_copy(update={"asset": url}))
     return timeline.model_copy(update={"shots": shots, "audio": audio, "overlays": overlays})
 
 
 async def _render_sources(timeline: Timeline, ctx: ToolContext, oss) -> tuple[Timeline, dict[str, str]]:
     """Use the original bytes only inside the trusted renderer's request."""
-    from urllib.parse import unquote
-
     from sqlalchemy import or_, select
     from db.base import get_db_session
     from db.models.file_asset import FileAsset
@@ -193,7 +180,7 @@ async def _render_sources(timeline: Timeline, ctx: ToolContext, oss) -> tuple[Ti
     originals = {}
     for asset in assets:
         if asset.watermark:
-            original = prefix + asset.watermark["original_key"]
+            original = object_url(asset.watermark["original_key"], oss)
             originals[asset.oss_key] = original
             originals[asset.watermark["preview_key"]] = original
     replacements = {url: originals[key] for url, key in keys.items() if key in originals}
@@ -233,13 +220,12 @@ async def _refuse_voiceover_over_spoken_shots(shots: list[Shot], audio: list, ct
     an AI voiceover of a different text. Shot spans are the naive cumulative lengths (transitions
     overlap a little); a shot of unknown length runs to the end of the cut.
     """
-    keys = [shot.asset.split(f"https://{oss.host}/", 1)[1] for shot in shots if shot.asset.startswith(f"https://{oss.host}/")]
-    spoken = await _spoken_lines_by_key(keys, ctx)
+    keys = [object_key(shot.asset, oss) for shot in shots]
+    spoken = await _spoken_lines_by_key([key for key in keys if key is not None], ctx)
     if not spoken:
         return
     cursor = 0.0
-    for index, shot in enumerate(shots):
-        key = shot.asset.split(f"https://{oss.host}/", 1)[1] if shot.asset.startswith(f"https://{oss.host}/") else ""
+    for index, (shot, key) in enumerate(zip(shots, keys, strict=True)):
         length = shot.timeline_sec
         start, end = cursor, (cursor + length if length is not None else None)
         if key in spoken:
@@ -280,7 +266,7 @@ async def _execute_schema() -> ToolResult:
     schema = Timeline.model_json_schema()
     rules = [
         "units: seconds and canvas fractions (0..1); never pixels",
-        "shots[].asset: an asset_id you own (from video_generate or share_file), or your own oss:// / OSS https object",
+        "shots[].asset: a ready asset you own by asset_id, OSS URL, or object key",
         "shots[].fit: cover (default, crops to fill) | contain (black bars) | fill (stretch); a landscape clip on a portrait canvas with cover is centre-cropped",
         "shots[].volume: the clip's own recorded sound, 1 as recorded (default), 0 muted",
         "shots[].speed: 0.25–4; in_sec/duration_sec stay source times, the shot plays duration_sec/speed on the timeline (0.5 = slow motion, 2 = twice as fast); caption and text times are on the timeline after speed",

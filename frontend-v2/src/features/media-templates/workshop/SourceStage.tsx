@@ -1,5 +1,5 @@
 import { useWorkshopText } from "./text"
-import { useRef, useState, type FormEvent } from "react"
+import { useId, useRef, useState, type FormEvent } from "react"
 import { button, field, useMediaText } from "../shared"
 import {
   Busy,
@@ -17,15 +17,25 @@ import {
   useCommit,
   type StageProps,
 } from "./fields"
-import { RATIOS, type Draft, type UploadAsset, type Whitebox } from "./api"
+import {
+  RATIOS,
+  SEGMENT_SECONDS,
+  TEMPLATE_DURATIONS,
+  segmentCount,
+  type Draft,
+  type UploadAsset,
+  type Whitebox,
+} from "./api"
 import { probeSource, type SourceFacts } from "./sourceProbe"
 
 function sourceFields(draft: Draft) {
   return {
     asset: draft.source_asset_id ?? "",
     prompt: draft.whitebox_prompt ?? "",
+    retainAudio: draft.retain_source_audio ?? false,
     start: String(draft.start_sec ?? 0),
-    duration: String(draft.duration_sec ?? 15),
+    duration: String(draft.duration_sec ?? SEGMENT_SECONDS),
+    cuts: draft.segment_starts?.slice(1).map(String) ?? [],
     ratio: draft.aspect_ratio ?? "16:9",
   }
 }
@@ -34,23 +44,35 @@ function sourcePatch(values: ReturnType<typeof sourceFields>) {
   return {
     source_asset_id: values.asset || null,
     whitebox_prompt: values.prompt.trim(),
+    retain_source_audio: values.retainAudio,
     start_sec: Number(values.start),
     duration_sec: Number(values.duration),
+    ...(segmentCount(Number(values.duration)) > 1
+      ? { segment_starts: [Number(values.start), ...values.cuts.map(Number)] }
+      : {}),
     aspect_ratio: values.ratio,
   }
 }
 
-function validSource(values: ReturnType<typeof sourceFields>) {
-  const { asset, prompt, start, duration } = values
+function validTrim(
+  values: ReturnType<typeof sourceFields>,
+  allowed: readonly number[],
+  detected: SourceFacts | null,
+) {
+  const { start, duration, cuts } = values
+  const starts = [start, ...cuts]
+  const length = segmentCount(Number(duration)) === 1 ? Number(duration) : SEGMENT_SECONDS
   return Boolean(
-    asset &&
-    prompt.trim() &&
-    start !== "" &&
-    Number(start) >= 0 &&
-    Number(start) <= 3600 &&
-    Number.isInteger(Number(duration)) &&
-    Number(duration) >= 5 &&
-    Number(duration) <= 15,
+    allowed.includes(Number(duration)) &&
+    starts.length === segmentCount(Number(duration)) &&
+    starts.every(
+      (cut, index) =>
+        cut !== "" &&
+        Number(cut) >= 0 &&
+        Number(cut) <= 3600 &&
+        (index === 0 || Number(cut) > Number(starts[index - 1])) &&
+        (!detected || Number(cut) + length <= detected.seconds + 0.15),
+    ),
   )
 }
 
@@ -160,7 +182,7 @@ function WhiteboxReview({
   const physical =
     facts?.duration_matches === true &&
     facts.ratio_matches === true &&
-    facts.has_audio === false &&
+    facts.has_audio === (whitebox.retain_source_audio ?? false) &&
     facts.has_subtitles === false
   // The frame text check is a model's reading, so the author may waive it with a reason.
   const textFound = physical && facts?.has_text === true
@@ -179,6 +201,7 @@ function WhiteboxReview({
               <p className="text-n600 text-sm">
                 {t("measuredDuration", { seconds: facts.duration_sec })}
                 {facts.has_audio === false && <> · {t("noAudioTrack")}</>}
+                {facts.has_audio === true && <> · {t("hasAudioTrack")}</>}
               </p>
             )}
             {facts && !physical && (
@@ -226,20 +249,39 @@ export function SourceStage({
   running,
 }: StageProps & { upload: UploadAsset; part: "source" | "whitebox" }) {
   const t = useWorkshopText()
+  const audioHintId = useId()
   const [values, setValues] = useState(() => sourceFields(draft))
   const [pending, setPending] = useState<ReturnType<typeof sourcePatch> | null>(null)
   const [detected, setDetected] = useState<SourceFacts | null>(null)
-  const { asset, prompt, start, duration, ratio } = values
+  const { asset, prompt, start, duration, ratio, cuts, retainAudio } = values
+  const count = segmentCount(Number(duration))
+  const savedCount = segmentCount(draft.duration_sec)
+  const allowed =
+    draft.duration_sec && draft.duration_sec < SEGMENT_SECONDS
+      ? [draft.duration_sec, ...TEMPLATE_DURATIONS]
+      : TEMPLATE_DURATIONS
+  const setTrim = (start: string, duration: string) => {
+    const cuts = Array.from({ length: segmentCount(Number(duration)) - 1 }, (_, index) =>
+      String(Number(start) + (index + 1) * SEGMENT_SECONDS),
+    )
+    update({ start, duration, cuts })
+  }
   const update = (patch: Partial<typeof values>) => setValues((previous) => ({ ...previous, ...patch }))
   const editing = draft.status === "draft" && !draft.active && !busy
   const patch = sourcePatch(values)
   const changed = JSON.stringify(patch) !== JSON.stringify(sourcePatch(sourceFields(draft)))
-  const valid = validSource(values)
+  const trimValid = validTrim(values, allowed, detected)
+  const valid = Boolean(asset && prompt.trim() && trimValid)
   const whitebox = draft.whitebox
   const canSave = editing && changed && (valid || (!asset && !!draft.source_asset_id))
 
   const form = useRef<HTMLFormElement>(null)
-  const clears = Boolean(whitebox?.asset_id || draft.rules || draft.samples.some((sample) => sample.asset_id))
+  const clears = Boolean(
+    whitebox?.asset_id ||
+    draft.whiteboxes?.some((box) => box?.asset_id) ||
+    draft.rules ||
+    draft.samples.some((sample) => sample.asset_id),
+  )
   const saveSource = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!canSave) return
@@ -278,8 +320,10 @@ export function SourceStage({
                     onFile={(file) =>
                       void probeSource(file).then((facts) => {
                         setDetected(facts)
-                        if (facts)
-                          update({ start: "0", duration: String(facts.duration), ratio: facts.ratio })
+                        if (facts) {
+                          setTrim("0", duration)
+                          update({ ratio: facts.ratio })
+                        }
                       })
                     }
                   />
@@ -304,22 +348,23 @@ export function SourceStage({
                         max={3600}
                         step={0.01}
                         value={start}
-                        onChange={(event) => update({ start: event.target.value })}
+                        onChange={(event) => setTrim(event.target.value, duration)}
                         required
                       />
                     </label>
                     <label className={label}>
                       {t("trimDuration")}
-                      <input
+                      <select
                         className={field}
-                        type="number"
-                        min={5}
-                        max={15}
-                        step={1}
                         value={duration}
-                        onChange={(event) => update({ duration: event.target.value })}
-                        required
-                      />
+                        onChange={(event) => setTrim(start, event.target.value)}
+                      >
+                        {allowed.map((seconds) => (
+                          <option key={seconds} value={seconds}>
+                            {seconds}
+                          </option>
+                        ))}
+                      </select>
                     </label>
                     <label className={label}>
                       {t("aspectRatio")}
@@ -336,9 +381,42 @@ export function SourceStage({
                       </select>
                     </label>
                   </div>
+                  {count > 1 && (
+                    <>
+                      <p className="text-n600 text-sm">{t("segments.trimHelp")}</p>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        {cuts.map((cut, index) => (
+                          <label key={index} className={label}>
+                            {t("segments.cutStart", { number: index + 2 })}
+                            <input
+                              className={field}
+                              type="number"
+                              min={0}
+                              max={3600}
+                              step={0.01}
+                              value={cut}
+                              required
+                              onChange={(event) =>
+                                update({
+                                  cuts: cuts.map((value, number) =>
+                                    number === index ? event.target.value : value,
+                                  ),
+                                })
+                              }
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </>
+                  )}
                   {detected && (
                     <p role="status" className="text-n600 text-xs">
                       {t("sourceDetected", { seconds: Math.round(detected.seconds), ratio: detected.ratio })}
+                    </p>
+                  )}
+                  {detected && asset && !trimValid && (
+                    <p role="alert" className="text-dangerink text-sm">
+                      {t("segments.cutError")}
                     </p>
                   )}
                 </Block>
@@ -354,6 +432,20 @@ export function SourceStage({
                   rows={9}
                   maxLength={12000}
                 />
+                <div className="grid gap-1">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={retainAudio}
+                      aria-describedby={audioHintId}
+                      onChange={(event) => update({ retainAudio: event.target.checked })}
+                    />
+                    {t("retainSourceAudio")}
+                  </label>
+                  <p id={audioHintId} className="text-n600 text-xs">
+                    {t("retainSourceAudioHint")}
+                  </p>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <button type="submit" className={button} disabled={!canSave}>
                     <Busy on={saving} text={t("waitSaving")}>
@@ -364,7 +456,9 @@ export function SourceStage({
                     type="button"
                     className={`${button} ${action}`}
                     disabled={!editing || !valid || changed}
-                    onClick={() => run({ action: "start_whitebox" })}
+                    onClick={() =>
+                      run({ action: "start_whitebox", ...(savedCount > 1 ? { segment: 1 } : {}) })
+                    }
                   >
                     <Busy on={doing(running, "start_whitebox")} text={t("waitSubmitting")}>
                       {t(whitebox ? "rerunWhitebox" : "generateWhitebox")}
@@ -377,7 +471,49 @@ export function SourceStage({
         </fieldset>
       </form>
       <div hidden={part !== "whitebox"}>
-        {whitebox ? (
+        {savedCount > 1 ? (
+          <div className="grid gap-4">
+            {Array.from({ length: savedCount }, (_, index) => {
+              const box = draft.whiteboxes?.[index]
+              const number = index + 1
+              const runPart: StageProps["run"] = (action) => run({ ...action, segment: number })
+              const start = draft.segment_starts?.[index] ?? (draft.start_sec ?? 0) + index * SEGMENT_SECONDS
+              return (
+                <Block
+                  key={number}
+                  title={t("segments.number", { number })}
+                  hint={t("segments.cutRange", { start, end: start + SEGMENT_SECONDS })}
+                >
+                  {box?.media_url && (
+                    <video src={box.media_url} controls preload="metadata" className="max-h-64 w-full" />
+                  )}
+                  {box && (
+                    <WhiteboxReview
+                      key={box.job_id}
+                      whitebox={box}
+                      editing={editing && !changed}
+                      run={runPart}
+                      running={running?.segment === number ? running : null}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className={button}
+                    disabled={!editing || !valid || changed}
+                    onClick={() => runPart({ action: "start_whitebox" })}
+                  >
+                    <Busy
+                      on={doing(running, "start_whitebox", { segment: number })}
+                      text={t("waitSubmitting")}
+                    >
+                      {t(box ? "rerunWhitebox" : "generateWhitebox")}
+                    </Busy>
+                  </button>
+                </Block>
+              )
+            })}
+          </div>
+        ) : whitebox ? (
           <WhiteboxReview
             key={whitebox.job_id}
             whitebox={whitebox}

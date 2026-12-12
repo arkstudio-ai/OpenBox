@@ -101,3 +101,13 @@ def test_old_motion_shapes_remain_unknown(motion_data):
     assert MotionFilters().matches(motion, [])
     assert not MotionFilters(handheld_shape="none").matches(motion, [])
     assert not MotionFilters(handheld_shape="long").matches(motion, [])
+
+
+def test_voice_reference_archive_is_never_in_merchant_spec(motion_data):
+    voice = {"key": "media-templates/motion/seed/voice.wav", "mime": "audio/wav", "duration_sec": 5}
+    spec = MotionSpec.model_validate({**motion_data, "voice_reference": voice})
+    assert spec.model_dump(mode="json")["voice_reference"] == voice
+    assert "voice_reference" not in spec.public_spec()
+    assert voice["key"] not in json.dumps(spec.video_spec())
+    with pytest.raises(ValidationError):
+        MotionSpec.model_validate({**motion_data, "voice_reference": {**voice, "duration_sec": 15.01}})

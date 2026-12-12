@@ -155,6 +155,7 @@ def _material(title, data: dict, body: Chat, clips: dict[str, str], videos: dict
     return {
         "step_on_screen": body.step, "current_sample_id": body.sample_id, "on_screen": _plain(body.on_screen),
         "can_watch": list(clips), "videos": videos,
+        **({"use_original_soundtrack": True} if data.get("use_original_soundtrack") else {}),
         "page": {"title": title, **_plain({key: value for key, value in data.items() if key not in _HIDDEN})},
         "duration_sec": data.get("duration_sec"), "aspect_ratio": data.get("aspect_ratio"),
         "industries": [tax.label(industry) for industry in data.get("industries") or tax.industry_ids()],
@@ -198,11 +199,14 @@ def _suggestion(data: dict, body: Chat, answer: _Answer) -> dict:
 
 
 async def chat(user_id: str, workspace_id: str, draft_id: str, body: Chat) -> dict:
+    from light import motion_admissions
+
     if body.messages[-1].role != "user":
         raise workshop._error("请先说点什么。", 422)
     await taxonomy.refresh()
     async with get_db_session() as db:
         row = await workshop._owned(db, user_id, workspace_id, draft_id)
+        motion_admissions.require_open()
         data, title = dict(row.data), row.title
         ctx = await workshop._ctx(db, row)
     clips = _clips(data, body)

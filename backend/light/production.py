@@ -25,7 +25,7 @@ from db.models.part import Part
 from db.models.question import QuestionCheckpoint
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light import media_templates, media_video_spec, motion_adaptation, production_form as forms, video_templates
+from light import media_templates, media_video_spec, motion_adaptation, motion_admissions, production_form as forms, video_templates
 from light import commercial_plan, examples, h3_recipes, product_story_plan, production_music, remake_case, shortcut_plan, shot_editor, silk_road, video_language, video_tiers, wan_story
 from light.mode import LightError
 from light.production_title import production_title
@@ -53,9 +53,12 @@ def _not_found():
     return LightError("LIGHT_PRODUCTION_NOT_FOUND", "Production not found", 404)
 
 
-async def _lock(db, session_id: str, user_id: str, workspace_id: str, *, run_fence=None):
+async def _lock(db, session_id: str, user_id: str, workspace_id: str, *, run_fence=None, write_started=False):
     try:
-        row = await prepare_agent_event_write(db, session_id=session_id, user_id=user_id, run_fence=run_fence)
+        row = await prepare_agent_event_write(
+            db, session_id=session_id, user_id=user_id, run_fence=run_fence,
+            **({"write_started": True} if write_started else {}),
+        )
     except LookupError as exc:
         raise _not_found() from exc
     return _require_form(row, workspace_id)
@@ -133,6 +136,8 @@ async def create(user_id: str, workspace_id: str, body: forms.StartForm, lang: s
     from agent.agent import default_agent_name
     from session.session import create_session
 
+    if motion_adaptation.pinned({"media_template": trial}):
+        motion_admissions.require_open()
     form, title, _ = await _start_form(user_id, workspace_id, body, lang, save=True)
     if draft_token:
         form[_DRAFT] = {"token": draft_token, "new": True}
@@ -176,7 +181,9 @@ async def _require_reference(db, entry_id: str, example_id: str):
         raise LightError("LIGHT_PRODUCTION_EXAMPLE_UNAVAILABLE", "This reference example is unavailable.", 409)
 
 
-async def _validate_fields(db, row: Session, changes: dict) -> None:
+async def _validate_fields(db, row: Session, changes: dict, *, checked_recording: dict | None = None) -> None:
+    if motion_adaptation.pinned(row.light_production) or motion_adaptation.pinned(changes):
+        motion_admissions.require_open()
     if row.light_production.get("media_template_trial") and {"template", "reference_example_id"} & changes.keys():
         raise LightError("MEDIA_TEMPLATE_STATE", "试做必须使用已选定的模板版本。", 409)
     if {"perfect_film", "video_duration"} & changes.keys() and row.light_entry != "video":
@@ -234,7 +241,28 @@ async def _validate_fields(db, row: Session, changes: dict) -> None:
     if "asset_ids" in changes:
         assets = (await db.scalars(owned_ready_query(row.user_id, row.workspace_id)
                                    .where(FileAsset.id.in_(changes["asset_ids"])))).all()
-        if len(assets) != len(changes["asset_ids"]) or any(not _media_matches(row.light_entry, a.mime) for a in assets):
+        voice_assets = [asset for asset in assets if asset.mime.startswith("audio/")]
+        if voice_assets and row.light_entry == "video" and motion_adaptation.after_edit(_form(row), changes):
+            from light import motion_voice
+
+            if len(voice_assets) != 1 or voice_assets[0].source != "user":
+                raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
+            recording = voice_assets[0]
+            if checked_recording:
+                current = await db.get(FileAsset, recording.id, with_for_update=True, populate_existing=True)
+                if (not current or current.is_deleted or current.status != "ready" or current.source != "user"
+                        or (current.user_id, current.workspace_id) != (row.user_id, row.workspace_id)):
+                    raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
+                motion_voice.save_merchant_facts(current, checked_recording)
+            elif (recording.id not in _form(row).get("asset_ids", [])
+                  and not motion_voice.merchant_facts(recording)):
+                raise LightError("LIGHT_PRODUCTION_VOICE_OWNER", "请在本次制作里选择一份自己上传的录音。", 422)
+            assets = [asset for asset in assets if asset not in voice_assets]
+        else:
+            voice_assets = []
+        if len(assets) + len(voice_assets) != len(changes["asset_ids"]) or any(
+            not _media_matches(row.light_entry, asset.mime) for asset in assets
+        ):
             raise LightError("LIGHT_PRODUCTION_ASSET", "A material is missing or unsupported")
 
 
@@ -427,8 +455,12 @@ def _output_candidates(row: Session, jobs: list, files: list, *, advanced_messag
     form = _form(row)
     run = form.get("run") or {}
     if motion_adaptation.pinned(form) and run.get("job_prefix"):
-        key = run["job_prefix"] + motion_adaptation.SUFFIX
-        return [job.output_asset_id for job in jobs if job.kind == "segment" and job.status == "completed"
+        from light import motion_batch
+
+        batch = motion_batch.is_batch(motion_adaptation.pinned(form))
+        key = motion_batch.final_key(run["job_prefix"]) if batch else run["job_prefix"] + motion_adaptation.SUFFIX
+        kind = "render" if batch else "segment"
+        return [job.output_asset_id for job in jobs if job.kind == kind and job.status == "completed"
                 and job.idempotency_key == key and job.output_asset_id]
     expected = "image/" if row.light_entry in forms.IMAGE_ENTRIES else "video/"
     edited_at = form.get("edited_at")
@@ -598,11 +630,14 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, includ
             }},
             **_work_view(row, receipts.get((form.get("run") or {}).get("id")), guide_jobs, output,
                          row.id in questions),
+            "assembly_retry_available": row.light_entry == "video" and _assembly_retry_available(form, guide_jobs),
             **({"template_duration": forms.template_duration(form, has_reference=bool(row.light_example_id)),
                 "duration_source": forms.duration_source(form, has_template=bool(form.get("template") or row.light_example_id)),
                 "template_duration_locked": forms.duration_locked(form),
                 **({"music_style": production_music.preference(form)} if spec else {}),
                 **({"template_mode": "motion"} if spec.get("mode") == "motion" else {}),
+                **({"template_uses_original_soundtrack": True}
+                   if (media_pin or {}).get("motion_spec", {}).get("use_original_soundtrack") else {}),
                 "template_aspect_ratio": spec.get("aspect_ratio"),
                 "template_requires_original": spec.get("mode") == "replace",
                 "template_script_review": _review_old_script(form)}
@@ -664,12 +699,47 @@ async def history(user_id: str, workspace_id: str, limit: int, offset: int, *, e
         return {"items": await _views(db, rows[:limit]), "has_more": len(rows) > limit}
 
 
+async def _preflight_recording(user_id, workspace_id, session_id, body: forms.EditForm) -> dict | None:
+    from light import motion_voice
+
+    if not body.asset_ids:
+        return None
+    async with get_db_session() as db:
+        row = await db.scalar(_owned(user_id, workspace_id).where(Session.id == session_id))
+        if not row:
+            raise _not_found()
+        _check_revision(row.light_production, body.revision)
+        if row.light_entry != "video":
+            return None
+        form = _form(row)
+        changes = body.model_dump(exclude_none=True, include={"reference_example_id", "template"})
+        reference = changes.get("reference_example_id") or ""
+        if reference.startswith(media_templates.PREFIX):
+            edition = await _require_reference(db, row.light_entry, reference)
+            changes["media_template"] = await media_templates.pin(db, edition, row.light_entry)
+        if not motion_adaptation.after_edit(form, changes):
+            return None
+        recording = await motion_voice.selected_upload(
+            db, user_id=user_id, workspace_id=workspace_id, form={"asset_ids": body.asset_ids})
+        if not recording or recording.id in form.get("asset_ids", []):
+            return None
+        checked = motion_voice.merchant_facts(recording)
+    if checked:
+        await motion_voice.require_merchant_source(recording, checked)
+        return checked
+    return await motion_voice.check_merchant_upload(recording)
+
+
 async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.EditForm, *,
                draft_token: str | None = None) -> dict:
+    checked_recording = (None if motion_admissions.paused()
+                         else await _preflight_recording(user_id, workspace_id, session_id, body))
     async with get_db_session() as db:
         row = await _lock(db, session_id, user_id, workspace_id)
         previous_title = production_title(row)
         _check_revision(row.light_production, body.revision)
+        if motion_adaptation.pinned(row.light_production):
+            motion_admissions.require_open()
         view = (await _views(db, [row]))[0]
         if view["status"] in _BUSY or view["status"] == "completed" or row.light_production.get("proposal"):
             raise LightError("LIGHT_PRODUCTION_STATE", "Finish the current production action before editing", 409)
@@ -699,6 +769,8 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
                 if reference_id.startswith(media_templates.PREFIX):
                     selected = await media_templates.pin(db, edition, row.light_entry)
                     changes.update(media_template=selected)
+                    if motion_adaptation.pinned(changes):
+                        motion_admissions.require_open()
                     if row.light_entry == "video":
                         changes["reference_duration"] = selected["video_spec"].get("duration_sec")
                 elif edition is not None:
@@ -768,7 +840,7 @@ async def edit(user_id: str, workspace_id: str, session_id: str, body: forms.Edi
             changes.setdefault("reference_copy", remake_case.reference_copy(form))
             changes.setdefault("script", "")
             changes["remake_prepared_for"] = None
-        await _validate_fields(db, row, changes)
+        await _validate_fields(db, row, changes, checked_recording=checked_recording)
         row.light_production = _draft_checkpoint(row, row.light_production, draft_token)
         _apply(row, changes)
         title = production_title(row)
@@ -825,6 +897,8 @@ async def decide_draft(user_id: str, workspace_id: str, session_id: str, body: f
                 return
             if checkpoint["token"] != token:
                 raise LightError("LIGHT_PRODUCTION_CHANGED", "Another editor changed this draft.", 409)
+            if motion_adaptation.pinned(form) or motion_adaptation.pinned(checkpoint.get("baseline")):
+                motion_admissions.require_open()
             run = form.get("run") or {}
             prepare_id = run.get("id") if run.get("action") == "prepare" else None
             prepared_by_this_edit = (prepare_id and checkpoint.get("prepare_id") == prepare_id
@@ -1252,6 +1326,48 @@ def _review_old_script(form):
                 and (previous.get("target_duration") != forms.target_duration(form) or spec.get("mode") == "replace"))
 
 
+def _motion_batch_prefix(form: dict) -> str | None:
+    from light import motion_batch, motion_render
+
+    return form["run"]["job_prefix"] if motion_batch.is_batch(motion_render.current_pin(form)) else None
+
+
+def _assembly_retry_available(form: dict, jobs: list[VideoJob]) -> bool:
+    from light.motion_batch import final_key
+
+    prefix = _motion_batch_prefix(form)
+    return bool(prefix and any(
+        job.kind == "render" and job.status == "failed" and job.idempotency_key == final_key(prefix)
+        and (job.request_data or {}).get("motion_batch") == prefix
+        and (job.result_data or {}).get("assembly_delivery_failure")
+        for job in jobs
+    ))
+
+
+async def _current_motion_parent(db, row: Session, form: dict) -> VideoJob | None:
+    from light import motion_batch
+
+    if row.light_entry == "video" and (prefix := _motion_batch_prefix(form)):
+        return await motion_batch.parent_for(db, row.id, row.user_id, prefix, lock=True)
+    return None
+
+
+async def _resume_motion_delivery(db, row: Session, form: dict) -> bool:
+    from light import motion_batch
+
+    parent = await _current_motion_parent(db, row, form)
+    if parent is None:
+        return False
+    if parent.status == "completed" and parent.output_asset_id:
+        return True
+    data = parent.result_data or {}
+    if ((parent.status == "failed" and data.get("assembly_delivery_failure"))
+            or (parent.status == "in_progress" and (data.get("soundtrack_processing") or {}).get("asset_ids"))):
+        await motion_batch.reset_delivery_retry(db, row, parent, now=_now())
+        return True
+    return False
+
+
 async def _retry_failed_motion(db, row: Session, form: dict) -> dict:
     from light import motion_render
 
@@ -1427,6 +1543,12 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
             queued = True
         else:
             _check_revision(form, body.revision)
+            if body.action == "render" and await _resume_motion_delivery(db, row, form):
+                # The failed page's Retry button can continue this paid batch.
+                # Keep the original approval and do not enqueue a generation turn.
+                return (await _views(db, [row], include_shots=True))[0]
+            if motion_adaptation.pinned(form):
+                motion_admissions.require_open()
             view = (await _views(db, [row], include_shots=body.action == "edit"))[0]
             _validate_action(row, view, body.action)
             if body.action == "prepare" and motion_adaptation.pinned(form):

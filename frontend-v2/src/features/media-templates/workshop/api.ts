@@ -5,6 +5,8 @@ import type { HandheldShape } from "../motion-filters"
 
 export const WORKSHOP = `${MEDIA}/workshop`
 export const RESOLUTIONS = ["480p", "768p", "1080p", "2k"] as const
+export const TEMPLATE_DURATIONS = [15, 30, 45, 60] as const
+export const SEGMENT_SECONDS = 15
 export const RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const
 
 export type Resolution = (typeof RESOLUTIONS)[number]
@@ -21,10 +23,18 @@ export type SampleImageTask = {
 }
 export type SampleImageError = { role: string; reason: string }
 export type SpeechLine = { speaker: "hero"; text: string }
-export type SkeletonItem = { key: string; fact: string; physical?: string; max_chars?: number }
+export type SkeletonItem = {
+  key: string
+  fact: string
+  physical?: string
+  max_chars?: number
+  segment?: number
+}
 export type SpeechWindow = { from_sec: number; to_sec: number; speaker: string; chars?: number }
 export type Direction = { name: string; example: string }
+export type SegmentRules = { action: string; speech: SpeechWindow[] }
 export interface Rules {
+  segments?: SegmentRules[]
   action: string
   speech: SpeechWindow[]
   skeleton: SkeletonItem[]
@@ -38,9 +48,17 @@ export interface Rules {
   need_names?: Record<string, string>
 }
 
+export type SamplePart = {
+  prompt: string
+  mapping: Record<string, string>
+  spoken_lines: SpeechLine[]
+  no_speech?: boolean
+}
 export interface SamplePlan {
   id: string
   idea: string
+  continuity?: string
+  segments?: SamplePart[]
   prompt: string
   mapping: Record<string, string>
   spoken_lines: SpeechLine[]
@@ -64,6 +82,7 @@ export interface Job {
 }
 
 export interface Whitebox extends Job {
+  retain_source_audio?: boolean
   facts?: {
     duration_sec?: number
     duration_matches?: boolean
@@ -79,12 +98,15 @@ export interface Whitebox extends Job {
   text_override?: DialogueOverride | null
 }
 
+export type SegmentProgress = { segment: number; status: string; error?: string; failure_code?: string }
 export interface Sample extends Job {
+  parts?: SegmentProgress[]
   sample_id: string
   image_sources?: Record<string, SampleImageSource>
   image_error?: SampleImageError
   transcript?: string | null
   transcription_error?: string | null
+  soundtrack_fallback?: boolean
   dialogue_matches?: boolean | null
   dialogue_override?: DialogueOverride | null
 }
@@ -108,6 +130,7 @@ export type ActionName =
 export type Action = {
   action: ActionName
   sample_id?: string
+  segment?: number
   approved?: boolean
   override_reason?: string
   resolution_reason?: string
@@ -126,12 +149,25 @@ export interface DraftSummary {
   status: MediaStatus
 }
 
+export type VoiceSelection =
+  { kind: "upload"; asset_id: string } | { kind: "source"; start_sec: number; duration_sec: number }
+
+export type SavedVoice = { asset_id: string; duration_sec: number } & (
+  { kind: "upload" } | { kind: "source"; start_sec: number; window_sec: number }
+)
+
 export interface Draft extends DraftSummary {
+  voice_reference?: SavedVoice | null
+  voice_reference_media_url?: string | null
   source_asset_id?: string | null
   source_media_url?: string | null
   whitebox_prompt?: string | null
+  retain_source_audio?: boolean
   start_sec?: number | null
+  use_original_soundtrack?: boolean
   duration_sec?: number | null
+  segment_starts?: number[]
+  whiteboxes?: (Whitebox | null)[]
   aspect_ratio?: string | null
   rules?: Rules | null
   sample_plans: SamplePlan[]
@@ -147,6 +183,8 @@ export interface Draft extends DraftSummary {
     action: ActionName
     request_id: string
     sample_id?: string | null
+    segment?: number
+    parts?: SegmentProgress[]
     job_id?: string
     status?: string
     image_tasks?: SampleImageTask[]
@@ -165,8 +203,11 @@ export type DraftPatch = Partial<
     | "title"
     | "source_asset_id"
     | "whitebox_prompt"
+    | "retain_source_audio"
     | "start_sec"
+    | "use_original_soundtrack"
     | "duration_sec"
+    | "segment_starts"
     | "aspect_ratio"
     | "rules"
     | "sample_plans"
@@ -176,7 +217,19 @@ export type DraftPatch = Partial<
     | "handheld_shape"
     | "tags"
   >
->
+> & { voice_reference?: VoiceSelection | null }
+
+export function segmentCount(duration?: number | null) {
+  return Math.max(1, Math.floor((duration ?? SEGMENT_SECONDS) / SEGMENT_SECONDS))
+}
+
+export function whiteboxesReady(draft: Draft) {
+  if (segmentCount(draft.duration_sec) === 1) return draft.whitebox?.approved === true
+  return (
+    draft.whiteboxes?.length === segmentCount(draft.duration_sec) &&
+    draft.whiteboxes.every((box) => box?.approved === true)
+  )
+}
 
 export function workshopPath(id: string) {
   return `${WORKSHOP}/${encodeURIComponent(id)}`

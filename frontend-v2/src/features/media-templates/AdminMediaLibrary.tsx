@@ -6,6 +6,8 @@ import { http } from "@/shared/api/http"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { cn } from "@/shared/lib/cn"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
+import { AdminMotionAssemblyRetries } from "./AdminMotionAssemblyRetries"
+import { AdminMotionClipReviews } from "./AdminMotionClipReviews"
 import {
   MEDIA,
   ENTRIES,
@@ -18,6 +20,7 @@ import {
   type Template,
 } from "./api"
 import { GuidedProduction } from "./GuidedProduction"
+import { TemplateDeleteButton } from "./TemplateDeleteButton"
 import {
   button,
   field,
@@ -146,6 +149,9 @@ function ReviewEvidence({ item }: { item: Review }) {
       {!!item.workshop_samples?.length && (
         <section className="border-hair grid gap-2 rounded-xl border p-3">
           <h3 className="font-medium">{t("workshop.steps.samples")}</h3>
+          {item.uses_original_soundtrack && (
+            <p className="text-n700 text-sm">{t("workshop.originalSoundtrack.review")}</p>
+          )}
           <div className="grid gap-2 sm:grid-cols-3">
             {item.workshop_samples.map((sample, index) => (
               <div className="min-w-0" key={index}>
@@ -284,6 +290,15 @@ function ReviewActions({
         <button className={button} onClick={() => choose("withdrawn")}>
           {t("withdraw")}
         </button>
+      )}
+      {item.source === "creator" && item.mode === "motion" && (
+        <TemplateDeleteButton
+          path={`${MEDIA}/admin/${encodeURIComponent(item.id)}`}
+          title={item.title}
+          status={item.status}
+          disabled={starting}
+          onRemoved={close}
+        />
       )}
     </div>
   )
@@ -499,7 +514,44 @@ interface AdminMediaLibraryProps {
   TaxonomyEditor: ComponentType<EditorActions & { open: boolean }>
 }
 
-export function AdminMediaLibrary({ LegacyExampleEditor, TaxonomyEditor }: AdminMediaLibraryProps) {
+export function AdminMediaLibrary(props: AdminMediaLibraryProps) {
+  const { tx: t } = useMediaText()
+  const [params, setParams] = useSearchParams()
+  const views = [
+    { id: null, label: "review" },
+    { id: "clip-reviews", label: "clipReview.title" },
+    { id: "assembly-retries", label: "assemblyRetry.title" },
+  ] as const
+  const currentView = views.find((view) => view.id === params.get("view"))?.id ?? null
+  const switchView = (view: string | null) => {
+    const next = new URLSearchParams(params)
+    if (view) next.set("view", view)
+    else next.delete("view")
+    setParams(next)
+  }
+  return (
+    <div className="grid min-w-0 gap-4">
+      <nav aria-label={t("review")} className="flex flex-wrap gap-2">
+        {views.map((view) => (
+          <button
+            key={view.label}
+            type="button"
+            className={currentView === view.id ? primary : button}
+            aria-pressed={currentView === view.id}
+            onClick={() => switchView(view.id)}
+          >
+            {t(view.label)}
+          </button>
+        ))}
+      </nav>
+      {currentView === "clip-reviews" && <AdminMotionClipReviews />}
+      {currentView === "assembly-retries" && <AdminMotionAssemblyRetries />}
+      {currentView === null && <AdminTemplateReviews {...props} />}
+    </div>
+  )
+}
+
+function AdminTemplateReviews({ LegacyExampleEditor, TaxonomyEditor }: AdminMediaLibraryProps) {
   const { tx: t } = useMediaText()
   const errorMessage = useApiErrorMessage()
   const scope = useMediaScope()

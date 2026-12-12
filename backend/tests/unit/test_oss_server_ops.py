@@ -119,6 +119,20 @@ def md5_b64(data: bytes) -> str:
     return base64.b64encode(hashlib.md5(data).digest()).decode()
 
 
+async def test_streaming_get_binds_to_head_etag():
+    fake = FakeOss(httpx.Response(200, content=b"recording"),
+                   httpx.Response(412, content=error_body("PreconditionFailed")))
+    client = client_for(fake)
+    async with client._http:
+        assert b"".join([chunk async for chunk in client.get_object_chunks("assets/voice.wav", if_match="digest-2")]) == b"recording"
+        with pytest.raises(OssError) as exc:
+            _ = [chunk async for chunk in client.get_object_chunks("assets/voice.wav", if_match="digest-2")]
+    assert exc.value.status == 412
+    for request in fake.requests:
+        assert request.headers["if-match"] == '"digest-2"'
+        assert_signed(request)
+
+
 def deleted_keys(request: httpx.Request) -> list[str]:
     root = ElementTree.fromstring(request.content)
     assert root.tag == "Delete" and root.findtext("Quiet") == "true"

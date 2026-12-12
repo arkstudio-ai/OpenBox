@@ -10,12 +10,14 @@ import { paths } from "@/shared/router/paths"
 import { Dialog } from "@/shared/ui/Dialog"
 import { button, field, Preview, primary, useMediaText } from "../shared"
 import { useMediaScope } from "../api"
+import { TemplateDeleteButton } from "../TemplateDeleteButton"
 import {
   WORKSHOP,
   useWorkshopDraft,
   useWorkshopList,
   useWorkshopScope,
   workshopPath,
+  whiteboxesReady,
   type Action,
   type Draft,
   type DraftPatch,
@@ -34,6 +36,8 @@ import {
 } from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
+import { OriginalSoundtrackSetting } from "./OriginalSoundtrackSetting"
+import { VoiceReferenceStage } from "./VoiceReferenceStage"
 import { SamplesStage } from "./SamplesStage"
 import { PublishStage } from "./PublishStage"
 
@@ -216,7 +220,7 @@ function initialStep(draft: Draft): Step {
     )
   if (draft.status !== "draft" || ready) return "submit"
   if (draft.active?.sample_id || draft.rules) return "samples"
-  if (draft.whitebox?.approved) return "rules"
+  if (whiteboxesReady(draft)) return "rules"
   return draft.whitebox ? "whitebox" : "source"
 }
 
@@ -392,6 +396,17 @@ function RunningJob({ draft, edits }: { draft: Draft; edits: ReturnType<typeof u
           ))}
         </ul>
       )}
+      {!!draft.active.parts?.length && (
+        <ul aria-label={t("segments.progress")} className="grid w-full gap-2 text-sm">
+          {draft.active.parts.map((part) => (
+            <li className="text-n700 flex flex-wrap gap-2" key={part.segment}>
+              <span className="font-medium">{t("segments.number", { number: part.segment })}</span>
+              <span>{t(`job.${part.status}`)}</span>
+              {part.error && <span className="text-dangerink break-words">{message(part.error)}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
       {(draft.active.status === "outcome_unknown" || (preparingImages && draft.active.can_abandon)) && (
         <AbandonRequest
           key={draft.active.request_id}
@@ -409,11 +424,13 @@ function DraftStages({
   select,
   upload,
   close,
+  onRemoved,
 }: {
   draft: Draft
   select: (id: string) => void
   upload: UploadWorkshopAsset
   close: () => void
+  onRemoved: () => void
 }) {
   const t = useWorkshopText()
   const { tx } = useMediaText()
@@ -455,14 +472,23 @@ function DraftStages({
               {tx(`states.${draft.status}`)}
             </span>
           </div>
-          <button
-            type="button"
-            className="text-n700 hover:bg-hairsoft -m-1.5 rounded-full p-1.5"
-            aria-label={t("closeWorkshop")}
-            onClick={close}
-          >
-            <X size={20} aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            <TemplateDeleteButton
+              path={workshopPath(draft.id)}
+              title={draft.title}
+              status={draft.status}
+              disabled={props.busy || Boolean(draft.active)}
+              onRemoved={onRemoved}
+            />
+            <button
+              type="button"
+              className="text-n700 hover:bg-hairsoft -m-1.5 rounded-full p-1.5"
+              aria-label={t("closeWorkshop")}
+              onClick={close}
+            >
+              <X size={20} aria-hidden="true" />
+            </button>
+          </div>
         </div>
         <nav className="flex flex-wrap items-center gap-x-1 gap-y-2" aria-label={t("steps.label")}>
           {steps.map((value, index) => (
@@ -526,8 +552,10 @@ function DraftStages({
                   key={JSON.stringify([
                     draft.source_asset_id,
                     draft.whitebox_prompt,
+                    draft.retain_source_audio,
                     draft.start_sec,
                     draft.duration_sec,
+                    draft.segment_starts,
                     draft.aspect_ratio,
                   ])}
                   {...stage(position < 2)}
@@ -535,11 +563,24 @@ function DraftStages({
                 />
               </div>
               <div hidden={currentStep !== "rules"}>
-                <RulesStage key={JSON.stringify(draft.rules)} {...stage(currentStep === "rules")} />
+                <RulesStage
+                  key={JSON.stringify([draft.duration_sec, draft.rules])}
+                  {...stage(currentStep === "rules")}
+                />
+                {currentStep === "rules" && <OriginalSoundtrackSetting {...stage(true)} />}
+                {currentStep === "rules" && whiteboxesReady(draft) && !draft.use_original_soundtrack && (
+                  <VoiceReferenceStage
+                    key={JSON.stringify(draft.voice_reference)}
+                    draft={draft}
+                    busy={props.busy || locked}
+                    save={edits.save}
+                    upload={uploadCurrent}
+                  />
+                )}
               </div>
               <div hidden={currentStep !== "samples"}>
                 <SamplesStage
-                  key={JSON.stringify([draft.sample_plans, draft.rules?.skeleton])}
+                  key={JSON.stringify([draft.duration_sec, draft.sample_plans, draft.rules?.skeleton])}
                   {...stage(currentStep === "samples")}
                   upload={uploadCurrent}
                   selected={sampleId}
@@ -618,7 +659,12 @@ export function MotionWorkshop({
   })
   const navigate = useNavigate()
   const close = () => void navigate(paths.mediaWorkshop())
+  const removed = () => {
+    close()
+    cache.removeQueries({ queryKey: [...scope, id], exact: true })
+  }
   const forbidden = list.error instanceof ApiError && list.error.status === 403
+  const missing = detail.error instanceof ApiError && detail.error.status === 404
   const error = detail.error || create.error || list.error
 
   return (
@@ -675,13 +721,14 @@ export function MotionWorkshop({
               explicitClose
               panelClassName="h-[92dvh] w-[104rem] overflow-hidden"
             >
-              {detail.data ? (
+              {detail.data && !missing ? (
                 <DraftStages
                   key={detail.data.id}
                   draft={detail.data}
                   select={select}
                   upload={upload}
                   close={close}
+                  onRemoved={removed}
                 />
               ) : (
                 <div className="grid flex-1 place-items-center gap-3 p-8">

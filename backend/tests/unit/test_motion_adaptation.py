@@ -10,6 +10,7 @@ from agent.tool_exposure import INTENT_PACKS
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
 from light import motion_adaptation, motion_render, production, production_form
+from light.media_motion_spec import WHITEBOX_AUDIO_GUIDANCE
 from question import cards, question
 from question.continuation import apply_answers
 from tests.unit.test_assistant_foundation import assistant_database  # noqa: F401
@@ -49,10 +50,14 @@ def test_motion_tool_is_exposed_and_resumable_only_in_guided_motion_workflow():
     assert tool.id not in production_form.restrict_guided_tools(tools, session, "render")
 
 
-async def test_merchant_idea_and_confirmation_use_plain_questions_with_quoted_request(monkeypatch):
+@pytest.mark.parametrize("has_audio", [False, True])
+async def test_merchant_idea_and_confirmation_use_plain_questions_with_quoted_request(monkeypatch, has_audio):
     monkeypatch.setattr("agent.inbox.schedule_inbox_wake", lambda *_: None)
     monkeypatch.setattr("core.ui_language.ui_language_for", AsyncMock(return_value="zh-CN"))
     form = _form()
+    if has_audio:
+        form["media_template"]["motion_spec"]["segments"][0]["has_audio"] = True
+    assert (WHITEBOX_AUDIO_GUIDANCE in motion_adaptation.instruction(form)) is has_audio
     owner, session = await _guided("video", light_production=form)
     async with get_db_session() as db:
         for image_id, name in (("motion-test-product", "桂花乌龙.png"), ("motion-test-hero", "店员照.png")):
@@ -84,6 +89,7 @@ async def test_merchant_idea_and_confirmation_use_plain_questions_with_quoted_re
     confirm = (await card(confirm_id)).questions[0]
     request = validate.await_args.args[0]
     assert request.action == "validate" and request.input_assets[0].asset_id == "whitebox-session-asset"
+    assert request.prompt == (f"{WHITEBOX_AUDIO_GUIDANCE}\n{adapt.prompt}" if has_audio else adapt.prompt)
     assert confirm["requires_confirmation"]
     for text in ("只剩一杯桂花乌龙", "街道尽头的门楼 → 商场连廊", "这是最后一杯！", "**预估积分 1350**"):
         assert text in confirm["question"]

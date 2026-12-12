@@ -5,10 +5,12 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, select
 
-from core.oss import get_oss
+from core.oss import OssError, OssNotConfigured, get_oss
+from db.base import get_db_session
 from db.models.media_template import MediaTemplate, MediaTemplateEdition, MediaTemplateSubmission
 from db.models.user import User
-from light import motion_workshop as workshop, taxonomy
+from light import motion_voice, motion_workshop as workshop, taxonomy
+from light.mode import LightError
 from light.media_motion_spec import MOTION_OSS_PREFIX, WorkshopSampleReview
 from notifications.inbox import add_inbox
 
@@ -32,44 +34,42 @@ async def withdraw_pending(db, row) -> None:
     edition.status = "withdrawn"
 
 
-async def submit(db, row, data) -> str:
-    whitebox = data.get("whitebox") or {}
-    if not whitebox.get("approved") or not workshop._physical_ok(whitebox):
+def _submission_assets(data):
+    whiteboxes = workshop.whiteboxes(data)
+    if not all(record and record.get("approved") and workshop._physical_ok(record) for record in whiteboxes):
         raise workshop._error("请先通过白模过检。")
     plans = [workshop._parse(workshop.SamplePlan, value) for value in data.get("sample_plans", [])]
     sample_prompts = {plan.id: plan.check_prompt_dialogue() for plan in plans}
     samples = data.get("samples", {})
+    original_soundtrack = bool(data.get("use_original_soundtrack"))
     if not 2 <= len(plans) <= 3 or any(
-        not samples.get(plan.id, {}).get("approved") or not workshop.dialogue_passed(plan, samples[plan.id])
+        not samples.get(plan.id, {}).get("approved")
+        or not workshop.dialogue_passed(plan, samples[plan.id], original_soundtrack=original_soundtrack)
         for plan in plans
     ):
         raise workshop._error("提交前需有 2–3 条不同立意的样片通过台词核对和人工检查。")
     plans = [plan.model_copy(update={"prompt": samples[plan.id].get("prompt") or sample_prompts[plan.id]})
              for plan in plans]
-    draft_spec = workshop.specification(data, plans)
-    await taxonomy.lock_edit(db)
-    known = await taxonomy.for_write(db)
-    scene = data.get("scene")
-    # The author files the template under any number of industries, like every other template.
-    # Drafts saved before that carried a single industry in the rules' scope.
-    chosen = data.get("industries") or ([] if draft_spec.scope == "general" else [draft_spec.scope])
-    filed = known.filed_under(list(chosen))
-    typed = known.typed_under("video", list(data.get("scenes") or ([scene] if scene else [])))
-    if typed is None or filed is None:
-        raise workshop._error("请选择有效的视频类型和适用行业。", 422)
-    data = {**data, "rules": {**data["rules"], "scope": filed[0] if len(filed) == 1 else "general"}}
-
-    src_id, whitebox_id = data.get("source_asset_id"), whitebox["asset_id"]
+    src_id = data.get("source_asset_id")
+    whitebox_ids = [record["asset_id"] for record in whiteboxes]
     sample_ids = {plan.id: samples[plan.id]["asset_id"] for plan in plans}
-    if not src_id or len({src_id, whitebox_id, *sample_ids.values()}) != len(plans) + 2:
+    asset_ids = [src_id, *whitebox_ids, *sample_ids.values()]
+    if not src_id or len(set(asset_ids)) != len(asset_ids):
         raise workshop._error("原片、白模和各条样片必须是不同的素材。")
-    owned = await workshop._assets(db, row, {key: "video" for key in (src_id, whitebox_id, *sample_ids.values())},
-                                   lock=True)
+    voice = data.get("voice_reference")
+    if voice and all(plan.is_silent() for plan in plans):
+        raise LightError("MOTION_WORKSHOP_VOICE_DIALOGUE_REQUIRED",
+                         "所有样片都没有对白，请先移除音色参考。", 422)
+    requested = {key: "video" for key in asset_ids}
+    if voice:
+        requested[voice["asset_id"]] = "audio"
+    return plans, src_id, whitebox_ids, sample_ids, requested
+
+
+async def _target(db, row, *, lock: bool = False):
     family_id = f"mf_{row.id}"
-    family = await db.get(MediaTemplate, family_id, with_for_update=True)
+    family = await db.get(MediaTemplate, family_id, with_for_update=lock)
     if family is None:
-        family = MediaTemplate(id=family_id, owner_id=row.owner_id, workspace_id=row.workspace_id, entry_id="video")
-        db.add(family)
         version = 1
     else:
         if (family.owner_id, family.workspace_id, family.entry_id) != (row.owner_id, row.workspace_id, "video"):
@@ -79,26 +79,128 @@ async def submit(db, row, data) -> str:
             raise workshop._error("前一个版本的审核状态已变化，请刷新。")
         version = (await db.scalar(select(func.max(MediaTemplateEdition.version)).where(
             MediaTemplateEdition.template_id == family.id))) + 1
+    return family_id, family, version
+
+
+def _voice_changed() -> LightError:
+    return LightError("MOTION_WORKSHOP_VOICE_CHANGED", "音色参考文件已变更，请重新选择并检查样片。", 409)
+
+
+async def _classification(db, data, plans):
+    draft_spec = workshop.specification(data, plans)
+    known = await taxonomy.for_write(db)
+    scene = data.get("scene")
+    # Older drafts stored a single industry in the rules' scope.
+    chosen = data.get("industries") or ([] if draft_spec.scope == "general" else [draft_spec.scope])
+    filed = known.filed_under(list(chosen))
+    typed = known.typed_under("video", list(data.get("scenes") or ([scene] if scene else [])))
+    if typed is None or filed is None:
+        raise workshop._error("请选择有效的视频类型和适用行业。", 422)
+    return filed, typed
+
+
+async def prepare_voice_archive(user_id, workspace_id, draft_id, body) -> dict | None:
+    async with get_db_session() as db:
+        row = await workshop._owned(db, user_id, workspace_id, draft_id)
+        data = row.data
+        voice = data.get("voice_reference")
+        if (not voice or body.request_id in {data.get("last_request"), (data.get("active") or {}).get("request_id")}
+                or body.request_id in data.get("sample_image_attempts", {})):
+            return None
+        await workshop._require_editable(db, row, body.revision)
+        plans, _, _, _, requested = _submission_assets(data)
+        await _classification(db, data, plans)
+        asset = (await workshop._assets(db, row, requested))[voice["asset_id"]]
+        _, _, version = await _target(db, row)
+        edition_id = f"mt_{row.id}_{version}"
+
+    checked, audio = await motion_voice.check_workshop_voice(asset)
+    if (any(voice[field] != checked[field] for field in ("duration_sec", "mime", "extension"))
+            or (voice.get("sha256") and voice["sha256"] != checked["sha256"])
+            or (voice.get("etag") and voice["etag"] != checked["etag"])):
+        raise _voice_changed()
+    key = f"{MOTION_OSS_PREFIX}{edition_id}/voice/{asset.id}-{checked['sha256']}.{checked['extension']}"
+    try:
+        oss = get_oss()
+        # The archive contains the exact bytes that were probed. Its OSS ETag
+        # may differ from the upload's multipart ETag even for identical bytes.
+        etag = await oss.put_object(key, audio, content_type=checked["mime"], forbid_overwrite=True, internal=True)
+        if not etag and await motion_voice.read_voice_bytes(oss, key, asset.size) != audio:
+            raise _voice_changed()
+    except (OssError, OssNotConfigured) as exc:
+        raise LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", motion_voice.UNAVAILABLE_ERROR, 503) from exc
+    return {"asset": motion_voice.asset_signature(asset), "edition_id": edition_id, "selection": voice,
+            "reference": {"key": key, "mime": checked["mime"], "duration_sec": checked["duration_sec"]}}
+
+
+def _soundtrack_selection(row, asset) -> tuple:
+    data = row.data
+    return (row.revision, row.session_id, asset.id, asset.oss_key, asset.mime, asset.size,
+            tuple(workshop.segment_starts(data)), data["duration_sec"])
+
+
+async def prepare_soundtrack_check(user_id, workspace_id, draft_id, body) -> tuple | None:
+    async with get_db_session() as db:
+        row = await workshop._owned(db, user_id, workspace_id, draft_id)
+        data = row.data
+        if (not data.get("use_original_soundtrack")
+                or body.request_id in {data.get("last_request"), (data.get("active") or {}).get("request_id")}
+                or body.request_id in data.get("sample_image_attempts", {})):
+            return None
+        await workshop._require_editable(db, row, body.revision)
+        await workshop._ctx(db, row)
+        _, src_id, _, _, _ = _submission_assets(data)
+        asset = (await workshop._assets(db, row, {src_id: "video"}))[src_id]
+        checked = _soundtrack_selection(row, asset)
+        oss_key = asset.oss_key
+    await workshop._check_soundtrack_asset(oss_key, data)
+    return checked
+
+
+async def submit(db, row, data, *, voice_archive: dict | None = None,
+                 soundtrack_check: tuple | None = None) -> str:
+    plans, src_id, whitebox_ids, sample_ids, requested = _submission_assets(data)
+    samples = data["samples"]
+    original_soundtrack = bool(data.get("use_original_soundtrack"))
+    if original_soundtrack:
+        await workshop._ctx(db, row)
+    await taxonomy.lock_edit(db)
+    filed, typed = await _classification(db, data, plans)
+    data = {**data, "rules": {**data["rules"], "scope": filed[0] if len(filed) == 1 else "general"}}
+    owned = await workshop._assets(db, row, requested, lock=True)
+    if original_soundtrack and soundtrack_check != _soundtrack_selection(row, owned[src_id]):
+        raise workshop._error("原片或音轨选区已变化，请刷新草稿后再提交。", 409)
+    family_id, family, version = await _target(db, row, lock=True)
+    if family is None:
+        db.add(MediaTemplate(id=family_id, owner_id=row.owner_id, workspace_id=row.workspace_id, entry_id="video"))
 
     edition_id = f"mt_{row.id}_{version}"
     prefix = f"{MOTION_OSS_PREFIX}{edition_id}"
     source = {"original_key": f"{prefix}/source/{src_id}", "whitebox_prompt": data["whitebox_prompt"],
               "whitebox_model": "wan3.0-video"}
-    keys = {"whitebox": f"{prefix}/whitebox/{whitebox_id}.mp4", "source": source,
+    if len(whitebox_ids) > 1:
+        source["segment_starts"] = workshop.segment_starts(data)
+    keys = {"whiteboxes": [f"{prefix}/whitebox/{asset_id}.mp4" for asset_id in whitebox_ids], "source": source,
             "samples": {plan_id: f"{prefix}/samples/{asset_id}.mp4" for plan_id, asset_id in sample_ids.items()}}
-    # Validate the final public/private projection before writing any OSS bytes.
+    if voice := data.get("voice_reference"):
+        if (not voice_archive or voice_archive["edition_id"] != edition_id or voice_archive["selection"] != voice
+                or voice_archive["asset"] != motion_voice.asset_signature(owned[voice["asset_id"]])):
+            raise _voice_changed()
+        keys["voice_reference"] = voice_archive["reference"]
+    # Validate the final public/private projection before archiving video assets.
     spec = workshop.specification(data, plans, keys=keys)
     for plan, sample in zip(plans, spec.samples, strict=True):
         record = samples[plan.id]
         sample.workshop_image_sources = record.get("image_sources", {})
-        if override := record.get("dialogue_override"):
+        if not original_soundtrack and (override := record.get("dialogue_override")):
             sample.workshop_review = WorkshopSampleReview(
-                sample_id=plan.id, idea=plan.idea, expected_dialogue=" ".join(line.text for line in plan.spoken_lines),
+                sample_id=plan.id, idea=plan.idea, expected_dialogue=plan.expected_dialogue(),
                 transcript=record["transcript"], dialogue_override=override,
             )
     oss = get_oss()
     await _copy(oss, owned[src_id], source["original_key"])
-    await _copy(oss, owned[whitebox_id], keys["whitebox"])
+    for asset_id, key in zip(whitebox_ids, keys["whiteboxes"], strict=True):
+        await _copy(oss, owned[asset_id], key)
     for plan_id, asset_id in sample_ids.items():
         await _copy(oss, owned[asset_id], keys["samples"][plan_id])
 

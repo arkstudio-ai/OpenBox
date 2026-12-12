@@ -54,6 +54,7 @@
   },
   "usageStatus": {
     "charged": "Charged",
+    "reversed": "Credits returned",
     "shadow": "Counted",
     "historical": "Historical estimate",
     "unpriced": "Awaiting price",
@@ -207,6 +208,7 @@
     "allowance": "Plan allowance",
     "topup": "Paid top-up",
     "usage": "Usage",
+    "usage_reversal": "Unusable clip credit reversal",
     "grant": "Credit grant",
     "signup_gift": "Welcome gift"
   },

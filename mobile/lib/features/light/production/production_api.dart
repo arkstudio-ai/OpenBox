@@ -207,6 +207,8 @@ class LightProduction {
       templateScriptReview = json['template_script_review'] == true,
       templateRequiresOriginal = json['template_requires_original'] == true,
       motionTemplate = json['template_mode'] == 'motion',
+      templateUsesOriginalSoundtrack =
+          json['template_uses_original_soundtrack'] == true,
       templateAspectRatio = json['template_aspect_ratio'] as String?,
       replaceSameDishes = json['replace_same_dishes'] == true,
       productVideo = json.containsKey('video_tier_options'),
@@ -279,6 +281,7 @@ class LightProduction {
   final int videoDuration;
   final bool templateFirst, templateSelected, templateDurationLocked;
   final bool templateScriptReview, templateRequiresOriginal, motionTemplate;
+  final bool templateUsesOriginalSoundtrack;
   final String? templateAspectRatio;
   final double? templateDuration;
   final bool replaceSameDishes;

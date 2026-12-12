@@ -1,14 +1,14 @@
 """SQL asset selection; listing never signs URLs or moves file bytes."""
 from sqlalchemy import and_, or_, select
 
-from db.models.file_asset import FileAsset
+from db.models.file_asset import FileAsset, public_motion_asset_filter
 from session.policy import asset_audience
 
 
 def owned_ready_query(user_id, workspace_id=None):
     return select(FileAsset).where(FileAsset.user_id == user_id,
         *([FileAsset.workspace_id == workspace_id] if workspace_id else []),
-        FileAsset.status == "ready", FileAsset.is_deleted.is_(False))
+        FileAsset.status == "ready", FileAsset.is_deleted.is_(False), public_motion_asset_filter(FileAsset.id))
 
 
 def resource_query(user_id, workspace_id, *, owned_only=False, include_recoverable=False):

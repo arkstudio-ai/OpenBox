@@ -1,3 +1,4 @@
+import { whiteboxesReady } from "./api"
 import { useWorkshopErrorMessage, useWorkshopText } from "./text"
 import { SuggestPublish } from "./AssistPanel"
 import { useState, type FormEvent } from "react"
@@ -13,7 +14,7 @@ function eligibleForReview(draft: Draft, approved: number) {
   return Boolean(
     scenesOf(draft).length &&
     draft.rules &&
-    draft.whitebox?.approved &&
+    whiteboxesReady(draft) &&
     count >= 2 &&
     approved === count &&
     draft.can_submit !== false,
@@ -58,7 +59,7 @@ export function PublishStage({ draft, busy, save, run, saving, running }: StageP
   const ready = editing && !changed && !invalidScope && eligibleForReview(draft, approved)
   const total = draft.sample_plans.length
   const checks: [string, boolean][] = [
-    [t("checkWhitebox"), draft.whitebox?.approved === true],
+    [t("checkWhitebox"), whiteboxesReady(draft)],
     [t("checkRules"), !!draft.rules],
     [t("checkSamples"), total >= 2 && approved === total],
     [t("checkClassify"), chosen.length > 0 && !changed],

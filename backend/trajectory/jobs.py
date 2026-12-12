@@ -6,9 +6,21 @@ import hashlib
 from trajectory import enabled, record
 from trajectory.producers import activity_context, paused_in_tx
 from trajectory.types import canonical
+from db.models.file_asset import MOTION_VOICE_REFERENCE_ID_PREFIX
 
 CONTEXT_KEY = "_trajectory_context"
 _TERMINAL = {"completed", "failed", "cancelled", "submitted", "published", "draft", "expired", "unknown", "timed_out"}
+
+
+def _public_job_input(value):
+    if isinstance(value, dict):
+        return {name: _public_job_input(item) for name, item in value.items()
+                if not name.startswith("_trajectory_") and name != "motion_queue_approval"}
+    if isinstance(value, list):
+        return [_public_job_input(item) for item in value]
+    if isinstance(value, str) and value.startswith(MOTION_VOICE_REFERENCE_ID_PREFIX):
+        return "[private template voice]"
+    return value
 
 
 async def record_job_in_tx(db, job, *, submitted=False, session_id: str | None = None):
@@ -47,7 +59,7 @@ async def record_job_in_tx(db, job, *, submitted=False, session_id: str | None =
             "provider_task_id": getattr(job, "provider_task_id", None),
             "provider_request_ids": metadata.get("_trajectory_request_ids", [])}
     if submitted:
-        data["input"] = {key: value for key, value in metadata.items() if not key.startswith("_trajectory_")}
+        data["input"] = _public_job_input(metadata)
         data["prompt"] = getattr(job, "prompt", getattr(job, "title", None))
     else:
         data["result"] = getattr(job, "result_data", None) or {

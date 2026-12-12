@@ -65,7 +65,7 @@ async def _watch_segment(job_id: str) -> None:
 
 
 async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str],
-                         ctx: ToolContext) -> list[VideoJob] | ToolResult:
+                         ctx: ToolContext, *, all_ready: bool = False) -> list[VideoJob] | ToolResult:
     """Return all currently actionable receipts as soon as any requested job settles."""
     ids = list(dict.fromkeys(ids))
     from video.h3_queue import owns as owns_h3_job
@@ -91,7 +91,7 @@ async def wait_for_ready(kind: Literal["segment", "compose"], ids: Sequence[str]
                 ready.append(job)
             else:
                 watch(job)
-        if ready:
+        if ready and (not all_ready or len(ready) == len(ids)):
             from video import shot_review
             reviewed_ids = [job.id for job in ready if job.status == "completed"
                             and (job.request_data or {}).get("background_review")]

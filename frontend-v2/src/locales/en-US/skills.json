@@ -439,6 +439,14 @@
         "draft_rules": "Drafting rules",
         "transcribe_sample": "Transcribing sample"
       },
+      "originalSoundtrack": {
+        "sampleReview": "Watch the sample and check that no one speaks. The system skips automatic dialogue transcription.",
+        "unavailable": "Sound replacement did not complete for this sample. Check the selected window and generate it again.",
+        "label": "Use original sound in the finished video",
+        "hint": "Only available for dialogue-free templates. The sound may include copyrighted music or other people's voices. Make sure you have commercial usage rights.",
+        "clearSamples": "Changing the original sound setting clears existing samples. Generate them again and review them.",
+        "review": "The samples use original sound. Verify commercial rights for the music and voices during review."
+      },
       "clearArtifactsTitle": "Clear existing results?",
       "clearSourceArtifacts": "Saving the source settings will clear this draft’s whitebox, adaptation rules, and generated samples.",
       "clearRuleArtifacts": "Changing the adaptation rules will clear all generated samples, including approved samples.",
@@ -700,6 +708,15 @@
         "source_url_expired": "The original download link has expired.",
         "provider_output_unavailable": "The video service could not provide the original clip."
       }
+    },
+    "assemblyRetry": {
+      "continue": "Continue assembly",
+      "title": "Reassemble",
+      "empty": "No batches need to be reassembled.",
+      "reuse": "Reassembly uses the clips already paid for.",
+      "confirm": "Confirm reassembly",
+      "queued": "Reassembly was scheduled.",
+      "alreadyQueued": "This batch is already scheduled or complete."
     },
     "adminTrial": "Admin trial",
     "startAdminTrial": "Test this version",

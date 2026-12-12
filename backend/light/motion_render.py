@@ -267,6 +267,13 @@ def validate_parameters(args, pinned: dict, *, ignore_dialogue_case: bool = Fals
         raise VideoRequestError(f"对应表必须为每个骨架项填写非空内容，且只能包含这些键：{', '.join(sorted(expected))}。")
     if args.spoken_line or bool(args.spoken_lines) == args.no_speech:
         raise VideoRequestError("请填写主角的逐句 spoken_lines，或设置 no_speech=true，两者只能选一个。")
+    if pinned["motion_spec"].get("use_original_soundtrack"):
+        from light.motion_soundtrack import DIALOGUE_ERROR, VOICE_ERROR
+
+        if not args.no_speech:
+            raise VideoRequestError(DIALOGUE_ERROR)
+        if any(ref.role == "reference_audio" for ref in args.input_assets):
+            raise VideoRequestError(VOICE_ERROR)
     text = [line.text for line in args.spoken_lines]
     tagged = dialogue(args.prompt or "")
     if ([_words(line, ignore_case=ignore_dialogue_case) for line in tagged]
@@ -346,6 +353,13 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> dict[str, s
         raise VideoRequestError("无对白的镜头无需音色参考。")
     async with get_db_session() as db:
         spec, key = await _sealed_spec(db, pinned, args.shot or 1)
+    if pinned["motion_spec"].get("use_original_soundtrack"):
+        from light.motion_soundtrack import UnavailableSoundtrack, sealed_source
+
+        try:
+            sealed_source(spec)
+        except UnavailableSoundtrack as exc:
+            raise VideoRequestError("此模板的原声已不可用，请联系模板作者。") from exc
     whitebox = inputs[roles.index("reference_video")]
     if not _matches_whitebox(ctx, whitebox, whitebox_id(ctx, pinned["id"], key)):
         raise VideoRequestError("请使用当前会话由所选动作模板下发的白模，不能换成其他参考视频。")

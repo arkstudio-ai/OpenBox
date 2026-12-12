@@ -106,6 +106,7 @@ export interface Sample extends Job {
   image_error?: SampleImageError
   transcript?: string | null
   transcription_error?: string | null
+  soundtrack_fallback?: boolean
   dialogue_matches?: boolean | null
   dialogue_override?: DialogueOverride | null
 }
@@ -163,6 +164,7 @@ export interface Draft extends DraftSummary {
   whitebox_prompt?: string | null
   retain_source_audio?: boolean
   start_sec?: number | null
+  use_original_soundtrack?: boolean
   duration_sec?: number | null
   segment_starts?: number[]
   whiteboxes?: (Whitebox | null)[]
@@ -203,6 +205,7 @@ export type DraftPatch = Partial<
     | "whitebox_prompt"
     | "retain_source_audio"
     | "start_sec"
+    | "use_original_soundtrack"
     | "duration_sec"
     | "segment_starts"
     | "aspect_ratio"

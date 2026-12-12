@@ -853,7 +853,13 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
   });
 
   Future<void> _pickVoiceReference() => _perform(() async {
-    if (_task?.motionTemplate != true || _task!.assets.length >= 10) return;
+    final task = _task;
+    if (task == null ||
+        !task.motionTemplate ||
+        task.templateUsesOriginalSoundtrack ||
+        task.assets.length >= 10) {
+      return;
+    }
     const formats = {
       'wav': 'audio/wav',
       'mp3': 'audio/mpeg',
@@ -1249,6 +1255,7 @@ class _ProductionPageState extends ConsumerState<ProductionPage> {
           ],
         ),
       if (task.motionTemplate &&
+          !task.templateUsesOriginalSoundtrack &&
           !task.materials.any((item) => item.mime.startsWith('audio/'))) ...[
         const SizedBox(height: 10),
         _materialSourceCard(

@@ -37,6 +37,10 @@ class Objects:
     async def head(self, key):
         return {"size": len(self.files[key])} if key in self.files else None
 
+    async def delete_object_key(self, key, *, internal):
+        assert internal
+        self.files.pop(key, None)
+
     async def put_object_file(self, key, path, *, content_type, forbid_overwrite, internal):
         assert (content_type, forbid_overwrite, internal) == ("video/mp4", True, True)
         assert key not in self.files
@@ -352,6 +356,156 @@ async def test_assembly_watermarks_the_merchant_final_once_and_keeps_the_clean_o
     assert (await assembly.assemble(ctx, assets, **params)).id == result.id
     assert len(oss.writes) == 2
     encode.assert_awaited_once()
+
+
+@pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="Requires local FFmpeg and ffprobe")
+async def test_assembly_replaces_audio_once_across_15_second_seam_without_publishing_source(motion, tmp_path):
+    from light.motion_soundtrack import Soundtrack
+
+    ctx, oss, add = motion
+    original = tmp_path / "source.mp4"
+    await assembly._exec(
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=blue:size=160x90:rate=10:duration=35",
+        "-f", "lavfi", "-i", "aevalsrc=sin(2*PI*(220*t+5*t*t)):s=48000:d=35",
+        "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(original),
+    )
+    oss.files["private-source"] = original.read_bytes()
+    parts = [await add(await _clip(tmp_path / f"{color}.mp4", color, 24, 800)) for color in ("red", "lime")]
+    options = dict(identity="soundtrack", duration=30, ratio="16:9", private=True)
+    track = Soundtrack("private-source", 2.5)
+    result = await assembly.assemble(ctx, parts, **options, soundtrack=track)
+    replay = await assembly.assemble(ctx, parts, **options, soundtrack=track)
+    assert result.id == replay.id and oss.reads.count("private-source") == 1 and oss.writes == [result.oss_key]
+    assert "private-source" not in str(result.meta) and "private-source" not in result.oss_key
+
+    with pytest.raises(LightError) as error:
+        await assembly.assemble(ctx, parts, **options, soundtrack=Soundtrack("private-source", 1.5))
+    assert error.value.code == "MOTION_ASSEMBLY_CONFLICT"
+
+    output = tmp_path / "output.mp4"
+    output.write_bytes(oss.files[result.oss_key])
+    video, audio = await assembly._streams(output)
+    assert audio and (video["nb_frames"], video["duration"]) == ("900", "30.000000")
+    pixels = await assembly._exec(
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(output), "-vf", r"select=eq(n\,449)+eq(n\,450),crop=2:2,scale=1:1",
+        "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    )
+    assert len(pixels) == 6 and pixels[0] > 200 and pixels[4] > 200
+
+    pcm = array("h", await assembly._exec("ffmpeg", "-nostdin", "-v", "error", "-i", str(output), "-vn",
+                                         "-ac", "1", "-ar", "8000", "-f", "s16le", "-"))
+    assert abs(len(pcm) / 8000 - 30) < 0.03
+    for second in (14.8, 15.1):
+        window = pcm[int(second * 8000):int((second + 0.1) * 8000)]
+        tone = 10 * sum(left < 0 <= right for left, right in zip(window, window[1:]))
+        assert tone == pytest.approx(220 + 10 * (2.5 + second), abs=12)
+
+
+async def test_assembly_soundtrack_failure_can_retry_the_same_segments_without_publishing_raw_picture(
+    motion, monkeypatch, stub_join,
+):
+    from light.motion_soundtrack import Soundtrack, SoundtrackError
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+
+    async def apply(_objects, picture, _track, output, *, window_seconds):
+        assert window_seconds == 30
+        output.write_bytes(picture.read_bytes() + b"|soundtrack")
+
+    encoder = AsyncMock(side_effect=SoundtrackError("原声处理失败。"))
+    monkeypatch.setattr(assembly, "apply_file", encoder)
+    options = dict(identity="recover-soundtrack", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1))
+    with pytest.raises(LightError) as error:
+        await assembly.assemble(ctx, parts, **options)
+    assert error.value.code == "MOTION_ASSEMBLY_SOUNDTRACK" and not oss.writes
+    encoder.side_effect = apply
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.status == "ready" and oss.files[result.oss_key] == b"one|two|soundtrack"
+    assert oss.writes == [result.oss_key] and encoder.await_count == 2
+
+
+async def test_assembly_counts_only_soundtrack_timeouts_and_delivers_the_native_mix_after_the_limit(
+    motion, monkeypatch, stub_join,
+):
+    from light.motion_soundtrack import MAX_MIX_FAILURES, Soundtrack, record_mix_failure
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+    attempts = {}
+
+    async def failure(error):
+        return record_mix_failure(attempts, error)
+
+    options = dict(identity="audio-timeout", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1), on_soundtrack_failure=failure)
+    encode = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(assembly, "apply_file", encode)
+    monkeypatch.setattr(assembly, "_streams", AsyncMock(return_value=({"width": 1280, "height": 720, "duration": "30"}, True)))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(assembly, "_download", AsyncMock(side_effect=TimeoutError))
+        with pytest.raises(LightError) as error:
+            await assembly.assemble(ctx, parts, **options)
+        assert error.value.code == "MOTION_ASSEMBLY_TIMEOUT" and not attempts
+    for count in range(1, MAX_MIX_FAILURES):
+        with pytest.raises(LightError) as error:
+            await assembly.assemble(ctx, parts, **options)
+        assert error.value.code == "MOTION_ASSEMBLY_SOUNDTRACK"
+        assert attempts["soundtrack_failures"] == count
+        [cache_key] = oss.writes
+        assert cache_key.startswith("media-templates/motion/assembly-cache/")
+
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.meta["soundtrack_fallback"] and oss.files[result.oss_key] == b"one|two"
+    assert (await assembly.assemble(ctx, parts, **options, soundtrack_fallback=True)).id == result.id
+    assert oss.writes == [cache_key, result.oss_key] and encode.await_count == MAX_MIX_FAILURES
+    assert oss.reads == [f"source/{part}.mp4" for part in parts] + [cache_key, cache_key]
+    assert cache_key not in oss.files and cache_key not in str(result.meta)
+
+
+async def test_permanent_soundtrack_failure_keeps_and_marks_the_assembled_native_track(motion, stub_join, monkeypatch):
+    from light.motion_soundtrack import Soundtrack, UnavailableSoundtrack
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+    mix = AsyncMock(side_effect=UnavailableSoundtrack("missing"))
+    monkeypatch.setattr(assembly, "apply_file", mix)
+    options = dict(identity="permanent-audio", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1))
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.status == "ready" and result.meta["soundtrack_fallback"] is True
+    assert oss.files[result.oss_key] == b"one|two"
+    replay = await assembly.assemble(ctx, parts, **options)
+    assert replay.id == result.id
+    mix.assert_awaited_once()
+
+
+async def test_native_fallback_does_not_reuse_a_mixed_upload_without_a_committed_asset(motion, stub_join, monkeypatch):
+    from light.motion_soundtrack import Soundtrack, UnavailableSoundtrack
+
+    ctx, oss, add = motion
+    parts = [await add(b"one"), await add(b"two")]
+    options = dict(identity="interrupted-mix", duration=30, ratio="16:9", private=True,
+                   soundtrack=Soundtrack("private-source", 1))
+
+    async def apply(_objects, picture, _track, output, **_):
+        output.write_bytes(picture.read_bytes() + b"|soundtrack")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(assembly, "apply_file", apply)
+        interrupted.setattr(assembly, "_published", AsyncMock(side_effect=[None, RuntimeError("lost before DB commit")]))
+        with pytest.raises(RuntimeError, match="lost before DB commit"):
+            await assembly.assemble(ctx, parts, **options)
+    [mixed_key] = oss.writes
+    assert oss.files[mixed_key] == b"one|two|soundtrack"
+
+    monkeypatch.setattr(assembly, "apply_file", AsyncMock(side_effect=UnavailableSoundtrack("missing")))
+    result = await assembly.assemble(ctx, parts, **options)
+    assert result.meta["soundtrack_fallback"] is True
+    assert result.oss_key != mixed_key
+    assert oss.files[result.oss_key] == b"one|two"
 
 
 @pytest.mark.skipif(not which("ffmpeg") or not which("ffprobe"), reason="Requires local FFmpeg and ffprobe")

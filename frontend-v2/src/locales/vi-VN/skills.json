@@ -439,6 +439,14 @@
         "draft_rules": "Đang soạn quy tắc",
         "transcribe_sample": "Đang chép lời video mẫu"
       },
+      "originalSoundtrack": {
+        "sampleReview": "Hãy xem video mẫu và kiểm tra rằng không ai nói. Hệ thống bỏ qua việc chép lời thoại tự động.",
+        "unavailable": "Chưa thể thay âm thanh cho video mẫu này. Hãy kiểm tra khoảng thời gian đã chọn và tạo lại.",
+        "label": "Dùng âm thanh gốc trong video thành phẩm",
+        "hint": "Chỉ áp dụng cho mẫu không có lời thoại. Âm thanh gốc có thể chứa nhạc có bản quyền hoặc giọng nói của người khác. Hãy xác nhận quyền sử dụng thương mại.",
+        "clearSamples": "Đổi tùy chọn âm thanh gốc sẽ xóa các mẫu đã tạo. Hãy tạo và kiểm tra lại.",
+        "review": "Các mẫu dùng âm thanh gốc. Khi duyệt, hãy xác minh quyền sử dụng thương mại đối với nhạc và giọng nói."
+      },
       "clearArtifactsTitle": "Xóa kết quả hiện có?",
       "clearSourceArtifacts": "Lưu thiết lập video gốc sẽ xóa bản mô phỏng, quy tắc chuyển thể và các video mẫu đã tạo trong bản nháp này.",
       "clearRuleArtifacts": "Thay đổi quy tắc chuyển thể sẽ xóa toàn bộ video mẫu đã tạo, kể cả các mẫu đã được duyệt.",
@@ -700,6 +708,15 @@
         "source_url_expired": "Liên kết tải đoạn gốc đã hết hạn.",
         "provider_output_unavailable": "Dịch vụ video không thể cung cấp đoạn gốc."
       }
+    },
+    "assemblyRetry": {
+      "continue": "Tiếp tục ghép video",
+      "title": "Ghép lại video",
+      "empty": "Hiện không có lô nào cần ghép lại.",
+      "reuse": "Video sẽ được ghép lại từ các đoạn đã thanh toán.",
+      "confirm": "Xác nhận ghép lại",
+      "queued": "Đã lên lịch ghép lại video.",
+      "alreadyQueued": "Lô này đã được lên lịch hoặc đã hoàn tất."
     },
     "adminTrial": "Quản trị viên chạy thử",
     "startAdminTrial": "Thử phiên bản này",

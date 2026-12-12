@@ -183,7 +183,7 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
     from core.config import get_config
     from core.ui_language import ui_language_for
     from db.base import get_db_session
-    from light import motion_batch, motion_render, production
+    from light import motion_batch, motion_render, motion_voice, production
     from tool.video_model_card import unattended
     from tool.video_production import MotionTake, content_hash, validate_motion
 
@@ -197,6 +197,12 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
             motion_admissions.require_open()
             if unattended(row, ctx.session_id) or row.parent_id:
                 raise LightError("MOTION_CONFIRMATION_REQUIRED", "动作参考模板需要商家在当前会话中确认。", 409)
+            if edition["motion_spec"].get("use_original_soundtrack") and await motion_voice.selected_upload(
+                db, user_id=ctx.user_id, workspace_id=ctx.workspace_id, form=form,
+            ):
+                from light.motion_soundtrack import VOICE_ERROR
+
+                raise VideoRequestError(VOICE_ERROR)
             current = motion.state(form)
             offer = {**_offer(form, edition), "choice": motion.choice(current)}
             previous = current.get("approved_request")

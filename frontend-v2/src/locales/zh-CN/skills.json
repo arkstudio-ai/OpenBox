@@ -439,6 +439,14 @@
         "draft_rules": "正在起草规则",
         "transcribe_sample": "正在转写样片"
       },
+      "originalSoundtrack": {
+        "sampleReview": "请观看样片，人工确认画面中无人开口。系统会跳过自动对白转写。",
+        "unavailable": "这条样片未能替换声音。请检查所选时间段后重新生成样片。",
+        "label": "成片使用原片声音",
+        "hint": "仅适用于无对白模板。原片声音可能含有版权音乐或他人声音，请确认有权商用。",
+        "clearSamples": "更改原片声音选项会清空已有样片，需重新生成并检查。",
+        "review": "样片使用原片声音。请在审核时核对版权音乐和声音的商用授权。"
+      },
       "clearArtifactsTitle": "确认清空已有产物",
       "clearSourceArtifacts": "保存原片设置会清空当前白模、改编规则和已生成的样片。",
       "clearRuleArtifacts": "改编规则变更后会清空已生成的样片，包括已通过检查的样片。",
@@ -700,6 +708,15 @@
         "source_url_expired": "原片下载地址已失效。",
         "provider_output_unavailable": "视频服务暂时无法提供原片。"
       }
+    },
+    "assemblyRetry": {
+      "continue": "继续拼接",
+      "title": "重新拼接",
+      "empty": "当前没有需要重新拼接的批次。",
+      "reuse": "重新拼接会沿用已付费的片段。",
+      "confirm": "确认重新拼接",
+      "queued": "已安排重新拼接。",
+      "alreadyQueued": "该批次已安排重新拼接或已经完成。"
     },
     "adminTrial": "管理员试做",
     "startAdminTrial": "试做本版本",

@@ -15,6 +15,15 @@ vi.mock("@/shared/api/http", async (importOriginal) => ({
 }))
 
 const base = "/api/media-templates/admin/motion/clip-reviews"
+const assemblyBase = "/api/media-templates/admin/motion/assembly-retries"
+const failedAssembly = {
+  job_id: "render-paid",
+  workspace_id: "workspace-1",
+  session_id: "merchant-session",
+  status: "failed",
+  failed_at: "2026-12-12T00:05:00Z",
+  failure_code: "MOTION_ASSEMBLY_UNAVAILABLE",
+}
 const entry = {
   review_id: "review-1",
   job_id: "job-1",
@@ -52,6 +61,61 @@ beforeEach(async () => {
 })
 
 afterEach(cleanup)
+
+async function openAssemblyRetry() {
+  mount()
+  const navigation = within(await screen.findByRole("navigation", { name: "审核" }))
+  expect(navigation.getByRole("button", { name: "片段人工核验" })).toBeVisible()
+  fireEvent.click(navigation.getByRole("button", { name: "重新拼接" }))
+  const queue = within(screen.getByRole("region", { name: "重新拼接" }))
+  fireEvent.click(await queue.findByRole("button", { name: "重新拼接" }))
+  return within(screen.getByRole("dialog", { name: "重新拼接" }))
+}
+
+it("schedules reassembly with an audit reason and the selected failure version", async () => {
+  let reopened = false
+  vi.mocked(http.get).mockImplementation(async (path) =>
+    path.startsWith(`${assemblyBase}?`)
+      ? { items: reopened ? [] : [failedAssembly], total: reopened ? 0 : 1 }
+      : { items: [], entries: [] },
+  )
+  vi.mocked(http.post).mockImplementation(async () => {
+    reopened = true
+    return { reopened: true }
+  })
+  const dialog = await openAssemblyRetry()
+  expect(dialog.getByText(/沿用已付费的片段/)).toBeVisible()
+  const confirm = dialog.getByRole("button", { name: "确认重新拼接" })
+  expect(confirm).toBeDisabled()
+  fireEvent.change(dialog.getByRole("textbox"), { target: { value: "  存储已恢复  " } })
+  fireEvent.click(confirm)
+  await waitFor(() =>
+    expect(http.post).toHaveBeenCalledExactlyOnceWith(`${assemblyBase}/render-paid/retry`, {
+      failed_at: failedAssembly.failed_at,
+      reason: "存储已恢复",
+    }),
+  )
+  await screen.findByText("已安排重新拼接。")
+  await screen.findByText("当前没有需要重新拼接的批次。")
+  expect(screen.queryByRole("dialog")).toBeNull()
+})
+
+it("shows a stale failure and refreshes the queue before allowing another selection", async () => {
+  vi.mocked(http.get).mockImplementation(async (path) =>
+    path.startsWith(`${assemblyBase}?`) ? { items: [failedAssembly], total: 1 } : { items: [], entries: [] },
+  )
+  vi.mocked(http.post).mockRejectedValue(new ApiError(409, "MOTION_BATCH_RETRY_STALE", ""))
+  const dialog = await openAssemblyRetry()
+  fireEvent.change(dialog.getByRole("textbox"), { target: { value: "检查原片" } })
+  fireEvent.click(dialog.getByRole("button", { name: "确认重新拼接" }))
+  expect(await dialog.findByRole("alert")).toHaveTextContent("这条拼接记录已变化")
+  expect(dialog.queryByRole("button", { name: "确认重新拼接" })).toBeNull()
+  await waitFor(() =>
+    expect(
+      vi.mocked(http.get).mock.calls.filter(([path]) => path.startsWith(`${assemblyBase}?`)),
+    ).toHaveLength(2),
+  )
+})
 
 it("requires a reason and posts the pending review identity with the bad-clip decision", async () => {
   vi.mocked(http.post).mockResolvedValue({})

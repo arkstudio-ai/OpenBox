@@ -630,11 +630,14 @@ async def _views(db, rows: list[Session], *, include_shots: bool = False, includ
             }},
             **_work_view(row, receipts.get((form.get("run") or {}).get("id")), guide_jobs, output,
                          row.id in questions),
+            "assembly_retry_available": row.light_entry == "video" and _assembly_retry_available(form, guide_jobs),
             **({"template_duration": forms.template_duration(form, has_reference=bool(row.light_example_id)),
                 "duration_source": forms.duration_source(form, has_template=bool(form.get("template") or row.light_example_id)),
                 "template_duration_locked": forms.duration_locked(form),
                 **({"music_style": production_music.preference(form)} if spec else {}),
                 **({"template_mode": "motion"} if spec.get("mode") == "motion" else {}),
+                **({"template_uses_original_soundtrack": True}
+                   if (media_pin or {}).get("motion_spec", {}).get("use_original_soundtrack") else {}),
                 "template_aspect_ratio": spec.get("aspect_ratio"),
                 "template_requires_original": spec.get("mode") == "replace",
                 "template_script_review": _review_old_script(form)}
@@ -1323,6 +1326,48 @@ def _review_old_script(form):
                 and (previous.get("target_duration") != forms.target_duration(form) or spec.get("mode") == "replace"))
 
 
+def _motion_batch_prefix(form: dict) -> str | None:
+    from light import motion_batch, motion_render
+
+    return form["run"]["job_prefix"] if motion_batch.is_batch(motion_render.current_pin(form)) else None
+
+
+def _assembly_retry_available(form: dict, jobs: list[VideoJob]) -> bool:
+    from light.motion_batch import final_key
+
+    prefix = _motion_batch_prefix(form)
+    return bool(prefix and any(
+        job.kind == "render" and job.status == "failed" and job.idempotency_key == final_key(prefix)
+        and (job.request_data or {}).get("motion_batch") == prefix
+        and (job.result_data or {}).get("assembly_delivery_failure")
+        for job in jobs
+    ))
+
+
+async def _current_motion_parent(db, row: Session, form: dict) -> VideoJob | None:
+    from light import motion_batch
+
+    if row.light_entry == "video" and (prefix := _motion_batch_prefix(form)):
+        return await motion_batch.parent_for(db, row.id, row.user_id, prefix, lock=True)
+    return None
+
+
+async def _resume_motion_delivery(db, row: Session, form: dict) -> bool:
+    from light import motion_batch
+
+    parent = await _current_motion_parent(db, row, form)
+    if parent is None:
+        return False
+    if parent.status == "completed" and parent.output_asset_id:
+        return True
+    data = parent.result_data or {}
+    if ((parent.status == "failed" and data.get("assembly_delivery_failure"))
+            or (parent.status == "in_progress" and (data.get("soundtrack_processing") or {}).get("asset_ids"))):
+        await motion_batch.reset_delivery_retry(db, row, parent, now=_now())
+        return True
+    return False
+
+
 async def _retry_failed_motion(db, row: Session, form: dict) -> dict:
     from light import motion_render
 
@@ -1498,6 +1543,10 @@ async def action(user_id: str, workspace_id: str, session_id: str, body: forms.F
             queued = True
         else:
             _check_revision(form, body.revision)
+            if body.action == "render" and await _resume_motion_delivery(db, row, form):
+                # The failed page's Retry button can continue this paid batch.
+                # Keep the original approval and do not enqueue a generation turn.
+                return (await _views(db, [row], include_shots=True))[0]
             if motion_adaptation.pinned(form):
                 motion_admissions.require_open()
             view = (await _views(db, [row], include_shots=body.action == "edit"))[0]

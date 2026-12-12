@@ -117,6 +117,8 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
         valid = (key.startswith(prefix + "sample:") and args.generate_audio is True
                  and args.resolution in LIMITS[METASO_MODEL] and roles[:1] == ["reference_video"]
                  and len(picture_roles) <= MAX_REFERENCE_IMAGES and all(role == "reference_image" for role in picture_roles))
+    if args.soundtrack and (model != METASO_MODEL or not args.no_speech or "reference_audio" in roles):
+        raise VideoRequestError("成片使用原片声音仅适用于无对白、无音色参考的工坊样片。")
     if (not valid or args.model != model or args.watermark is not False
             or not 4 <= (args.duration or 0) <= 15 or args.ratio not in RATIOS):
         raise VideoRequestError("请从工坊按已配置的单段规格提交生成。")
@@ -355,6 +357,8 @@ async def _job_view(ctx: ToolContext, job: VideoJob) -> dict:
         if asset.session_id != ctx.session_id:
             raise LightError("MOTION_WORKSHOP_JOB", "作业结果不属于当前草稿。", 409)
         views["asset_id"] = asset.id
+        if (job.result_data or {}).get("soundtrack_fallback"):
+            views["soundtrack_fallback"] = True
     if status == "outcome_unknown":
         views.update(error="暂未确认服务商是否受理，请先检查原作业。", failure_code="MOTION_WORKSHOP_UNKNOWN_OUTCOME")
     elif job.status in {"failed", "cancelled"}:
@@ -437,6 +441,10 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
 
         await motion_voice.workshop_voice_facts(await _asset(ctx, voice_asset_id, "audio"))
         prompt = motion_voice.with_voice_prompt(prompt, no_speech=no_speech)
+    if spec.use_original_soundtrack and len(spec.segments) > 1:
+        from light.motion_soundtrack import SILENT_PERFORMANCE
+
+        prompt = f"{prompt}\n{SILENT_PERFORMANCE}"
     if len(prompt) > 7000:
         raise LightError("MOTION_WORKSHOP_SAMPLE_SPEC", "秘塔 H3 提示词不得超过 7000 字。", 422)
     try:
@@ -461,7 +469,8 @@ async def validate_sample(ctx: ToolContext, whitebox_asset_id: str, spec: Motion
 async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpec, prompt: str,
                        mapping: dict[str, str], spoken_lines: list[MotionSpokenLine], image_inputs: dict,
                        request_key: str, *, no_speech: bool = False, resolution: str = "768p",
-                       segment: int = 1, peers=(), voice_asset_id: str | None = None) -> dict:
+                       segment: int = 1, peers=(), voice_asset_id: str | None = None,
+                       soundtrack: dict | None = None) -> dict:
     from tool.video_production import VideoInputRef, WorkshopTake
 
     options = {"segment": segment, "peers": peers} if len(spec.segments) > 1 else {}
@@ -479,7 +488,7 @@ async def start_sample(ctx: ToolContext, whitebox_asset_id: str, spec: MotionSpe
         refs.append(VideoInputRef(asset_id=voice_asset_id, role="reference_audio"))
     result = await _submit(ctx, WorkshopTake(action="submit", idempotency_key=_key(ctx, "sample", request_key), prompt=prompt,
         model=METASO_MODEL, resolution=resolution, ratio=take.aspect_ratio, duration=take.duration_sec,
-        generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs))
+        generate_audio=True, no_speech=no_speech, watermark=False, input_assets=refs, soundtrack=soundtrack))
     return {**result, **{role.field: image_inputs.get(key, {}).get("asset_id") for key, role in SAMPLE_IMAGE_ROLES.items()},
             "image_sources": {key: source["source"] for key, source in image_inputs.items() if source.get("asset_id")},
             "prompt": prompt}

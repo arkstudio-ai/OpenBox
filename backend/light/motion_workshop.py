@@ -5,17 +5,18 @@ import asyncio
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import zip_longest
 from typing import Annotated, Literal, TypeVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import JSON, and_, or_, select, type_coerce
 
 from assets.service import owned_ready_query
 from billing.creative_team import is_creative_team
 from core.identifier import ascending
+from core.log import create_logger
 from core.oss import OssNotConfigured, get_oss
 from db.base import get_db_session
 from db.models.file_asset import FileAsset
@@ -46,6 +47,11 @@ GENERATION_RESERVATION_GRACE_SECONDS = 60
 IMAGE_WAIT_SECONDS = 10 * 60
 IMAGE_POLL_LEASE_SECONDS = 60
 IMAGE_POLL_TIMEOUT_SECONDS = 45
+_SOUNDTRACK_SCAN_LIMIT = 10
+_SOUNDTRACK_WORKER_LIMIT = 2
+_soundtrack_scan_after: tuple[datetime, str] | None = None
+_soundtrack_workers: dict[str, asyncio.Task] = {}
+log = create_logger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
 SOURCE_FIELDS = {"source_asset_id", "whitebox_prompt", "start_sec", "duration_sec", "aspect_ratio", "segment_starts", "retain_source_audio"}
 AUTHORED_RULE_FIELDS = {"directions", "scope", "industry_hints", "needs", "need_names"}
@@ -215,6 +221,7 @@ class EditDraft(WorkshopFields):
     source_asset_id: AssetId | None = None
     whitebox_prompt: str | None = Field(default=None, max_length=12000)
     start_sec: float | None = Field(default=None, ge=0, le=3600)
+    use_original_soundtrack: bool | None = None
     duration_sec: int | None = Field(default=None, strict=True, ge=4, le=TEMPLATE_DURATIONS[-1])
     segment_starts: list[Annotated[float, Field(ge=0, le=3600)]] | None = Field(default=None, max_length=MAX_SEGMENTS)
     aspect_ratio: Ratio | None = None
@@ -342,7 +349,10 @@ async def _show(db, row) -> dict:
         return {**record, "media_url": signed.get(record.get("asset_id"))}
 
     def sample_preview(sample_id, record):
-        if sample_id in silent_samples and (record.get("transcript") or "").strip():
+        if data.get("use_original_soundtrack"):
+            record = {key: value for key, value in record.items()
+                      if key not in {"transcript", "dialogue_matches", "dialogue_override", "transcription_error"}}
+        elif sample_id in silent_samples and (record.get("transcript") or "").strip():
             record = {**record, "dialogue_matches": False,
                       "approved": bool(record.get("approved") and record.get("dialogue_override"))}
         return {"sample_id": sample_id, **preview(record)}
@@ -361,7 +371,7 @@ async def _show(db, row) -> dict:
         **{key: value for key, value in data.items() if key not in {
             "active", "last_request", "reopened", "samples", "whitebox", "whitebox_fallback", "sample_fallbacks",
             "sample_image_attempts", "generated_sample_images", "whiteboxes", "whitebox_fallbacks",
-            "sample_segment_attempts",
+            "sample_segment_attempts", "suggested_speech",
         }},
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
@@ -482,7 +492,9 @@ def _completed_transcript(record) -> bool:
     return isinstance(record.get("transcript"), str) and not record.get("transcription_error")
 
 
-def dialogue_passed(plan: SamplePlan, record: dict) -> bool:
+def dialogue_passed(plan: SamplePlan, record: dict, *, original_soundtrack=False) -> bool:
+    if original_soundtrack:
+        return plan.is_silent() and not record.get("soundtrack_fallback")
     if record.get("dialogue_matches") is True and not (plan.is_silent() and (record.get("transcript") or "").strip()):
         return True
     override = record.get("dialogue_override") or {}
@@ -542,8 +554,33 @@ def _sample_spec(plan, key) -> dict:
     return {"output_key": key, "prompt": plan.prompt, "mapping": plan.mapping, "model": METASO_MODEL}
 
 
+def _check_original_soundtrack(data, plans: list[SamplePlan]) -> bool:
+    from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR, check_contiguous
+
+    if not data.get("use_original_soundtrack"):
+        return False
+    if data.get("voice_reference"):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_VOICE", VOICE_ERROR, 422)
+    rules = data.get("rules") or {}
+    if (rules.get("speech") or any(part.get("speech") for part in rules.get("segments", []))
+            or any(not plan.is_silent() for plan in plans)):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_DIALOGUE", DIALOGUE_ERROR, 422)
+    if not data.get("source_asset_id"):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_SOURCE", SOURCE_ERROR, 422)
+    try:
+        check_contiguous(segment_starts(data))
+    except ValueError as exc:
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_CONTIGUOUS", str(exc), 422) from None
+    return True
+
+
 def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) -> MotionSpec:
     rules = _parse(Rules, data.get("rules"))
+    soundtrack = _check_original_soundtrack(data, plans)
+    source = dict((keys or {}).get("source") or {})
+    if soundtrack:
+        source.update(original_key=source.get("original_key", "media-templates/motion/workshop/source"),
+                      soundtrack_start_sec=segment_starts(data)[0])
     count = segment_count(data)
     if count > 1 and len(rules.segments) != count:
         raise _error("请为每个片段保存动作与台词时间段。", 422)
@@ -567,18 +604,24 @@ def specification(data, plans: list[SamplePlan], *, keys: dict | None = None) ->
             )
         ],
         "samples": [_sample_spec(plan, keys["samples"][plan.id]) for plan in plans],
-        **({"source": keys["source"]} if "source" in keys else {}),
+        **({"source": source} if source else {}),
+        "use_original_soundtrack": soundtrack,
         **({"voice_reference": keys["voice_reference"]} if "voice_reference" in keys else {}),
     })
 
 
 async def _voice_change(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
     from light import motion_voice
+    from light.motion_soundtrack import VOICE_ERROR
 
     selection = body.voice_reference
     async with get_db_session() as db:
         row = await _owned(db, user_id, workspace_id, draft_id)
         await _require_editable(db, row, body.revision)
+        original_soundtrack = (body.use_original_soundtrack if "use_original_soundtrack" in body.model_fields_set
+                               else row.data.get("use_original_soundtrack"))
+        if original_soundtrack:
+            raise LightError("MOTION_WORKSHOP_SOUNDTRACK_VOICE", VOICE_ERROR, 422)
         if isinstance(selection, VoiceUpload):
             asset = (await _assets(db, row, {selection.asset_id: "audio"}))[selection.asset_id]
         else:
@@ -621,6 +664,8 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             changes.pop("rules")
         if changes.get("retain_source_audio") is False and "retain_source_audio" not in row.data:
             changes.pop("retain_source_audio")
+        if changes.get("use_original_soundtrack") is False and "use_original_soundtrack" not in row.data:
+            changes.pop("use_original_soundtrack")
         if changes.get("source_asset_id"):
             await _assets(db, row, {changes["source_asset_id"]: "video"})
         source_id = changes.get("source_asset_id", row.data.get("source_asset_id"))
@@ -632,6 +677,9 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
             if previous_voice.get("kind") == "source" and previous_voice.get("source_asset_id") != source_id:
                 changes["voice_reference"] = None
         data = {**row.data, **changes}
+        if ("source_asset_id" in changes and not data.get("source_asset_id") and data.get("use_original_soundtrack")
+                and "use_original_soundtrack" not in changes):
+            data["use_original_soundtrack"] = False
         if data["duration_sec"] not in TEMPLATE_DURATIONS and data["duration_sec"] != row.data.get("duration_sec"):
             raise _error("新模板时长请选择 15、30、45 或 60 秒。", 422)
         count = segment_count(data)
@@ -661,18 +709,40 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
                     raise _error("请为样片填写各片段的提示词和台词。", 422)
                 if count == 1 and plan.segments:
                     raise _error("单段模板请仅填写一组规则和样片。", 422)
+        rules = data.get("rules") or {}
+        if data.get("suggested_speech") != rules.get("speech"):
+            data.pop("suggested_speech", None)
+        if data.get("use_original_soundtrack") and data.get("suggested_speech"):
+            data["rules"] = {**rules, "speech": []}
+            data.pop("suggested_speech")
+
         changed = {key for key in set(data) | set(row.data) if data.get(key) != row.data.get(key)}
+        if data.get("use_original_soundtrack"):
+            _check_original_soundtrack(data, [_parse(SamplePlan, plan) for plan in data.get("sample_plans", [])])
+            if changed & {"use_original_soundtrack", "source_asset_id", "start_sec", "duration_sec", "segment_starts"}:
+                ctx = await _ctx(db, row)
+                # Audio extraction can take seconds. Drop the read-only lock
+                # and compare the revision again before saving the checked window.
+                await db.commit()
+                await _inspect_soundtrack(ctx, data)
+                await db.refresh(row, with_for_update=True)
+                await _permit(db, workspace_id)
+                if row.deleted_at:
+                    raise _error("请先完成或取消当前步骤，再修改草稿。")
+                await _require_editable(db, row, body.revision)
         pending_box_review = data.get("whitebox_fallback") or data.get("whitebox_fallbacks")
-        if pending_box_review and changed & {"rules", "sample_plans", "voice_reference"} and not changed & SOURCE_FIELDS:
+        sample_fields = {"rules", "sample_plans", "voice_reference", "use_original_soundtrack"}
+        if pending_box_review and changed & sample_fields and not changed & SOURCE_FIELDS:
             raise _error("请先确认或拒绝新白模，再修改规则和样片。")
         if changed & SOURCE_FIELDS:
             data.update(whitebox=None, rules=None, samples={})
+            data.pop("suggested_speech", None)
             data.pop("whitebox_fallback", None)
             data.pop("whitebox_fallbacks", None)
             data.pop("whiteboxes", None)
             data.pop("sample_fallbacks", None)
             data.pop("sample_segment_attempts", None)
-        elif changed & {"rules", "voice_reference"}:
+        elif changed & {"rules", "voice_reference", "use_original_soundtrack"}:
             data["samples"] = {}
             data.pop("sample_fallbacks", None)
         elif "sample_plans" in changed:
@@ -704,6 +774,28 @@ async def edit(user_id, workspace_id, draft_id, body: EditDraft) -> dict:
                 row.updated_at = datetime.now(timezone.utc)
         _save(row, data)
         return await _show(db, row)
+
+
+async def _inspect_soundtrack(ctx, data) -> None:
+    from light import motion_workshop_media as media
+
+    asset = await media._asset(ctx, data["source_asset_id"], "video")
+    await _check_soundtrack_asset(asset.oss_key, data)
+
+
+async def _check_soundtrack_asset(oss_key, data) -> None:
+    from core.oss import OssError, OssNotConfigured
+    from light import motion_soundtrack
+
+    track = motion_soundtrack.Soundtrack(oss_key, segment_starts(data)[0])
+    try:
+        await motion_soundtrack.validate_source(get_oss(), track, data["duration_sec"])
+    except motion_soundtrack.UnavailableSoundtrack as exc:
+        code = ("MOTION_WORKSHOP_SOUNDTRACK_WINDOW" if str(exc) == motion_soundtrack.WINDOW_ERROR
+                else "MOTION_WORKSHOP_SOUNDTRACK_SOURCE")
+        raise LightError(code, str(exc), 422) from None
+    except (motion_soundtrack.SoundtrackError, OssError, OssNotConfigured, TimeoutError):
+        raise LightError("MOTION_WORKSHOP_SOUNDTRACK_PROBE", "暂时无法检查原片音轨，可以重试。", 503) from None
 
 
 async def _ctx(db, row) -> ToolContext:
@@ -1075,11 +1167,13 @@ def _part_fingerprint(data, plan, operation, number, spec):
         [item.model_dump(mode="json") for item in rules_for_segment(spec.skeleton, number)],
         prompt, mapping, [line.model_dump(mode="json") for line in lines],
         plan.segments[number - 1].no_speech, plan.resolution, data.get("voice_reference"),
+        *([True] if data.get("use_original_soundtrack") else []),
     ])
 
 
 async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cancel):
-    from light import motion_assembly, motion_workshop_media as media
+    from light import motion_assembly, motion_soundtrack, motion_workshop_media as media
+    from session.internal_parts import begin_session_write
 
     sample_id = operation["sample_id"]
     plan = _plan(data, sample_id)
@@ -1152,19 +1246,92 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
     result = {"status": status, "parts": [_part_view(part) for part in parts], **_sample_assets(operation)}
     histories = dict(data.get("sample_segment_attempts", {}))
     if status == "completed":
+        attempts = dict(operation.get("soundtrack_processing") or {})
+        if not attempts and prior.get("identity") == identity and prior.get("parts") == parts:
+            attempts = dict(prior.get("soundtrack_processing") or {})
+            attempts.pop("delivery_failures", None)
+        if cancel and attempts:
+            attempts.pop("lease", None)
+            attempts.pop("lease_until", None)
+            histories[sample_id] = {"identity": identity, "parts": parts, "soundtrack_processing": attempts}
+            data["sample_segment_attempts"] = histories
+            _result(data, operation, {**result, "status": "cancelled"})
+            _finish(data, operation["request_id"])
+            _save(row, data)
+            return
+        if not motion_soundtrack.retry_due(attempts):
+            return
+
+        lease = None
+        if data.get("use_original_soundtrack"):
+            now = datetime.now(timezone.utc)
+            lease = uuid4().hex
+            attempts.update(lease=lease, lease_until=(now + motion_soundtrack.MIX_LEASE).isoformat())
+            operation = {**operation, "parts": parts, "soundtrack_processing": attempts}
+            _result(data, operation, {**result, "status": "in_progress"})
+            _save(row, data)
+            await db.commit()
+
+        def matches(current):
+            return (current.get("key") == operation["key"]
+                    and (current.get("soundtrack_processing") or {}).get("lease") == lease)
+
+        async def assert_current():
+            async with get_db_session() as current_db:
+                current = await _owned(current_db, ctx.user_id, ctx.workspace_id, row.id)
+                if not matches(current.data.get("active") or {}):
+                    raise _error("当前样片操作已变化，请刷新。")
+
+        async def record_failure(error):
+            return motion_soundtrack.schedule_mix_retry(attempts, error, datetime.now(timezone.utc))
+
         try:
+            track = {}
+            if data.get("use_original_soundtrack"):
+                source = await media._asset(ctx, data["source_asset_id"], "video")
+                track = {"soundtrack": motion_soundtrack.Soundtrack(source.oss_key, segment_starts(data)[0]),
+                         "on_soundtrack_failure": record_failure, "soundtrack_fallback": attempts.get("use_native", False),
+                         "assert_current": assert_current}
             asset = await motion_assembly.assemble(ctx, [part["asset_id"] for part in parts],
                                                    identity=operation["key"], duration=data["duration_sec"],
-                                                   ratio=data["aspect_ratio"], private=True)
+                                                   ratio=data["aspect_ratio"], private=True, **track)
         except LightError as exc:
-            result.update(status="failed", error=str(exc), failure_code=exc.code)
+            if exc.code == "MOTION_ASSEMBLY_SOUNDTRACK":
+                result.update(status="in_progress", error=str(exc))
+            elif lease and exc.code.startswith("MOTION_ASSEMBLY_") and exc.status in {503, 504}:
+                failures = attempts.get("delivery_failures", 0) + 1
+                attempts["delivery_failures"] = failures
+                delays = motion_soundtrack.MIX_RETRY_DELAYS
+                if failures <= len(delays):
+                    attempts["next_retry_at"] = (datetime.now(timezone.utc)
+                                                 + timedelta(seconds=delays[failures - 1])).isoformat()
+                    result.update(status="in_progress", error="暂时无法完成样片，系统会使用原片段重试。")
+                else:
+                    attempts.pop("next_retry_at", None)
+                    result.update(status="failed", error=str(exc), failure_code=exc.code)
+            else:
+                result.update(status="failed", error=str(exc), failure_code=exc.code)
+                if attempts:
+                    operation = {**operation, "soundtrack_processing": attempts}
         else:
             result["asset_id"] = asset.id
+            if (getattr(asset, "meta", None) or {}).get("soundtrack_fallback"):
+                result["soundtrack_fallback"] = True
+        if lease:
+            await begin_session_write(db)
+            await db.refresh(row, with_for_update=True)
+            if row.deleted_at or not matches(row.data.get("active") or {}):
+                return
+            data = dict(row.data)
+            attempts.pop("lease", None)
+            attempts.pop("lease_until", None)
     if result["status"] in TERMINAL:
         if result["status"] == "completed":
             histories.pop(sample_id, None)
         else:
-            histories[sample_id] = {"identity": identity, "parts": parts}
+            histories[sample_id] = {"identity": identity, "parts": parts,
+                                    **({"soundtrack_processing": operation["soundtrack_processing"]}
+                                       if "soundtrack_processing" in operation else {})}
             bad = next((part for part in parts if part["status"] == "failed"), None)
             if bad:
                 result.update(error=f"第 {bad['segment']} 段生成失败：{bad.get('error') or '本次生成未完成。'}",
@@ -1175,6 +1342,87 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
     else:
         _result(data, {**operation, "parts": parts}, result)
     _save(row, data)
+
+
+def _soundtrack_operation(data: dict, now: datetime) -> dict | None:
+    from light.motion_soundtrack import retry_due
+
+    active = data.get("active") or {}
+    parts = active.get("parts") or []
+    if (not data.get("use_original_soundtrack") or active.get("action") != "start_sample"
+            or active.get("status") != "in_progress" or not active.get("key")
+            or not 2 <= len(parts) <= MAX_SEGMENTS or len(parts) != segment_count(data)
+            or any(part.get("status") != "completed" or not part.get("asset_id") for part in parts)
+            or not retry_due(active.get("soundtrack_processing") or {}, now)):
+        return None
+    return active
+
+
+async def _recover_soundtrack_sample(candidate, key: str) -> None:
+    from session.internal_parts import begin_session_write
+
+    try:
+        async with get_db_session() as db:
+            await begin_session_write(db)
+            row = await _owned(db, candidate.owner_id, candidate.workspace_id, candidate.id, lock=True)
+            operation = _soundtrack_operation(row.data, datetime.now(timezone.utc))
+            if operation and operation["key"] == key and await _edition_status(db, row) == "draft":
+                # The scan can reach assembly only through already completed parts.
+                await _run(db, row, operation, dispatch=False, cancel=False)
+    except Exception as exc:
+        log.warning("Workshop soundtrack recovery failed draft=%s error=%s", candidate.id, type(exc).__name__)
+
+
+async def sweep_soundtrack_samples() -> int:
+    """Schedule due assembly without keeping the public video recovery scan waiting."""
+    global _soundtrack_scan_after
+
+    if len(_soundtrack_workers) >= _SOUNDTRACK_WORKER_LIMIT:
+        return 0
+    now = datetime.now(timezone.utc)
+    data = type_coerce(MotionWorkshop.data, JSON)
+    active = data["active"]
+    processing = active["soundtrack_processing"]
+    due = [processing[name].as_string() for name in ("next_retry_at", "lease_until")]
+    conditions = [
+        MotionWorkshop.deleted_at.is_(None), data["use_original_soundtrack"].as_boolean().is_(True),
+        active["action"].as_string() == "start_sample", active["status"].as_string() == "in_progress",
+        active["parts"][0]["status"].as_string() == "completed", active["parts"][1]["status"].as_string() == "completed",
+        *(or_(field.is_(None), field <= now.isoformat()) for field in due),
+    ]
+    if _soundtrack_scan_after is not None:
+        stamp, draft_id = _soundtrack_scan_after
+        conditions.append(or_(MotionWorkshop.updated_at > stamp,
+                              and_(MotionWorkshop.updated_at == stamp, MotionWorkshop.id > draft_id)))
+    async with get_db_session() as db:
+        worker_limit = 1 if db.get_bind().dialect.name == "sqlite" else _SOUNDTRACK_WORKER_LIMIT
+        if len(_soundtrack_workers) >= worker_limit:
+            return 0
+        candidates = (await db.scalars(select(MotionWorkshop).where(*conditions)
+                                      .order_by(MotionWorkshop.updated_at, MotionWorkshop.id)
+                                      .limit(_SOUNDTRACK_SCAN_LIMIT))).all()
+    scheduled = 0
+    for candidate in candidates:
+        if len(_soundtrack_workers) >= worker_limit:
+            break
+        _soundtrack_scan_after = (candidate.updated_at, candidate.id)
+        if candidate.id in _soundtrack_workers:
+            continue
+        try:
+            operation = _soundtrack_operation(candidate.data, now)
+        except (AttributeError, TypeError, ValueError) as exc:
+            log.warning("Invalid workshop soundtrack state draft=%s error=%s", candidate.id, type(exc).__name__)
+            continue
+        if not operation:
+            continue
+        task = asyncio.create_task(_recover_soundtrack_sample(candidate, operation["key"]))
+        _soundtrack_workers[candidate.id] = task
+        task.add_done_callback(lambda _task, draft_id=candidate.id: _soundtrack_workers.pop(draft_id, None))
+        scheduled += 1
+    else:
+        if len(candidates) < _SOUNDTRACK_SCAN_LIMIT:
+            _soundtrack_scan_after = None
+    return scheduled
 
 
 async def _abandon_sample_segments(db, ctx, data, operation, resolution, request_id):
@@ -1240,8 +1488,11 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                                                 retain_source_audio=data.get("retain_source_audio", False))
         else:
             plan = _plan(data, sample_id)
+            track = {}
+            if data.get("use_original_soundtrack"):
+                track["soundtrack"] = {"asset_id": data["source_asset_id"], "start_sec": data["start_sec"]}
             result = await media.start_sample(ctx, *_video_sample_args(data, plan, operation),
-                                              **_sample_kwargs(data, plan, operation))
+                                              **_sample_kwargs(data, plan, operation), **track)
         operation = {key: value for key, value in operation.items() if key != "dispatch_deferred"}
         if name == "start_sample" and "image_tasks" in operation:
             result = {**result, **_sample_assets(operation)}
@@ -1263,11 +1514,15 @@ async def _run(db, row, operation, *, dispatch=False, cancel=False) -> None:
                 return
             current = data.get("rules") or {}
             suggested = {**suggested, **{key: current[key] for key in AUTHORED_RULE_FIELDS if key in current}}
-            _replace_rules(data, _parse(Rules, suggested).model_dump(mode="json"))
+            if data.get("use_original_soundtrack"):
+                suggested["speech"] = []
+            rules = _parse(Rules, suggested).model_dump(mode="json")
+            _replace_rules(data, rules)
+            data["suggested_speech"] = rules["speech"]
         _finish(data, operation["request_id"])
     elif name == "transcribe_sample":
         record = data["samples"][sample_id]
-        if not cancel:
+        if not cancel and not data.get("use_original_soundtrack"):
             if motion_admissions.paused():
                 return
             transcript = await media.transcribe(ctx, record["asset_id"])
@@ -1345,11 +1600,12 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             if _request_seen(row.data, body.request_id):
                 return await _show(db, row)
         motion_admissions.require_open()
-    voice_archive = None
+    voice_archive, soundtrack_check = None, None
     if body.action == "submit":
-        from light.motion_workshop_publish import prepare_voice_archive
+        from light.motion_workshop_publish import prepare_soundtrack_check, prepare_voice_archive
 
         voice_archive = await prepare_voice_archive(user_id, workspace_id, draft_id, body)
+        soundtrack_check = await prepare_soundtrack_check(user_id, workspace_id, draft_id, body)
     # Reserve an operation before contacting a provider. A crash between its
     # receipt and the draft write can resume the same persisted idempotency key.
     async with get_db_session() as db:
@@ -1452,7 +1708,12 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
             if not record.get("asset_id") or body.approved is None:
                 raise _error("请先等待样片并确认人工检查结果。")
             plan = _plan(data, body.sample_id)
-            if body.approved and not dialogue_passed(plan, record):
+            original_soundtrack = bool(data.get("use_original_soundtrack"))
+            if body.approved and not dialogue_passed(plan, record, original_soundtrack=original_soundtrack):
+                if original_soundtrack:
+                    from light.motion_soundtrack import SOURCE_ERROR
+
+                    raise LightError("MOTION_WORKSHOP_SOUNDTRACK_SOURCE", SOURCE_ERROR, 422)
                 if not _completed_transcript(record):
                     raise LightError("MOTION_WORKSHOP_DIALOGUE_NOT_READY", "请先完成样片转写。", 409)
                 if not body.override_reason:
@@ -1473,7 +1734,7 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         elif name == "submit":
             from light.motion_workshop_publish import submit
 
-            row.edition_id = await submit(db, row, data, voice_archive=voice_archive)
+            row.edition_id = await submit(db, row, data, voice_archive=voice_archive, soundtrack_check=soundtrack_check)
             data.pop("reopened", None)
             _finish(data, body.request_id)
         else:
@@ -1497,6 +1758,10 @@ async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
         dispatch = True
 
     async with get_db_session() as db:
+        if current["action"] == "start_sample":
+            from session.internal_parts import begin_session_write
+
+            await begin_session_write(db)
         row = await _owned(db, user_id, workspace_id, draft_id, lock=True)
         if row.data.get("active") == current:
             try:

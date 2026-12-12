@@ -151,6 +151,7 @@ class Source(_Spec):
     original_key: ObjectKey | None = None
     whitebox_prompt: str | None = Field(default=None, min_length=1, max_length=12000)
     whitebox_model: str | None = Field(default=None, min_length=1, max_length=120)
+    soundtrack_start_sec: float | None = Field(default=None, ge=0, le=3600, exclude_if=lambda value: value is None)
     segment_starts: list[Annotated[float, Field(ge=0, le=3600)]] = Field(
         default_factory=list, max_length=MAX_SEGMENTS, exclude_if=lambda value: not value,
     )
@@ -178,6 +179,7 @@ class MotionSpec(_Spec):
     handheld_shape: HandheldShape | None = Field(default=None, exclude_if=lambda value: value is None)
     samples: list[Sample] = Field(min_length=1, max_length=16)
     source: Source | None = None
+    use_original_soundtrack: bool = Field(default=False, exclude_if=lambda value: not value)
     voice_reference: VoiceReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
@@ -197,6 +199,20 @@ class MotionSpec(_Spec):
         if any(item.segment is not None and item.segment > count for item in self.skeleton):
             raise ValueError("a skeleton item refers to a nonexistent segment")
         starts = self.source.segment_starts if self.source else []
+        if self.use_original_soundtrack:
+            from light.motion_soundtrack import DIALOGUE_ERROR, SOURCE_ERROR, VOICE_ERROR, check_contiguous
+            from video.minimax_h3 import dialogue
+
+            if self.voice_reference:
+                raise ValueError(VOICE_ERROR)
+            prompts = (text for sample in self.samples
+                       for text in (sample.prompt, sample.continuity or "", *(part.prompt for part in sample.segments)))
+            if any(segment.speech for segment in self.segments) or any(dialogue(prompt) for prompt in prompts):
+                raise ValueError(DIALOGUE_ERROR)
+            if (not self.source or not self.source.original_key or self.source.soundtrack_start_sec is None
+                    or (starts and self.source.soundtrack_start_sec != starts[0])):
+                raise ValueError(SOURCE_ERROR)
+            check_contiguous(starts)
         if starts and (len(starts) != count or starts != sorted(set(starts))):
             raise ValueError("source segment starts must be distinct and ordered")
         expected_keys = [{item.key for item in rules_for_segment(self.skeleton, number)}

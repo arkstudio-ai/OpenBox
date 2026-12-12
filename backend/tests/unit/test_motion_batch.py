@@ -15,15 +15,17 @@ from db.models.media_template import MediaTemplateEdition
 from db.models.part import Part
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light import motion_assembly, motion_batch, motion_render, motion_voice
+from light import motion_assembly, motion_batch, motion_render, motion_soundtrack, motion_voice
 from light.media_motion_spec import MotionSpec
+from light.mode import LightError
+from light.motion_soundtrack import SILENT_PERFORMANCE, Soundtrack
 from question.question import QuestionSuspended
 from session.session import create_assistant_message, create_user_message
-from tests.unit.test_motion_render import motion  # noqa: F401
+from tests.unit.test_motion_render import _merchant_recording, motion  # noqa: F401
 from tool import motion_adapt, video_production as video
 
 
-async def _extend(motion, *, voice=False):
+async def _extend(motion, *, voice=False, soundtrack=False):
     async with get_db_session() as db:
         edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
         raw = edition.motion_spec
@@ -34,6 +36,8 @@ async def _extend(motion, *, voice=False):
         sample = {**raw["samples"][0], "continuity": "Same person, apron and street.",
                   "segments": [{"prompt": prompt, "mapping": mapping},
                                {"prompt": prompt, "mapping": {"speech": mapping["speech"]}}]}
+        if soundtrack:
+            raw = {**raw, "use_original_soundtrack": True, "source": {**raw["source"], "soundtrack_start_sec": 3}}
         if voice:
             voice_key = "media-templates/motion/test/voice.wav"
             raw = {**raw, "voice_reference": {"key": voice_key, "mime": "audio/wav", "duration_sec": 5}}
@@ -85,10 +89,14 @@ async def _settle(job, state):
         asset.status, asset.size = ("ready", 500) if state == "completed" else ("failed", 0)
 
 
-async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, monkeypatch):
+@pytest.mark.parametrize("soundtrack_mode", ["off", "mixed", "recovered", "timeout"])
+async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, monkeypatch, soundtrack_mode):
+    soundtrack = soundtrack_mode != "off"
+    fallback = soundtrack_mode == "timeout"
+    retries = motion_soundtrack.MAX_MIX_FAILURES - 1 if fallback else 1 if soundtrack_mode == "recovered" else 0
     monkeypatch.setattr(motion.objects, "head_object_info", motion.objects.head, raising=False)
     monkeypatch.setattr(motion_voice, "get_oss", lambda: motion.objects)
-    pin = await _extend(motion, voice=True)
+    pin = await _extend(motion, voice=not soundtrack, soundtrack=soundtrack)
     draft = {
         "continuity": "Same baker wearing a green apron in the same street.",
         "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
@@ -98,14 +106,35 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
             {"shot": 2, "prompt": "The baker turns toward the camera.", "mapping": {"speech": "baker"}, "no_speech": True},
         ],
     }
+    if soundtrack:
+        draft["segments"][0].update(prompt="The baker runs around a corner.", no_speech=True, spoken_lines=[])
+        own = await _merchant_recording(motion)
+        async with get_db_session() as db:
+            session = await db.get(Session, motion.ctx.session_id)
+            session.light_production = {**session.light_production, "asset_ids": [own]}
+        with monkeypatch.context() as scoped:
+            ensure = AsyncMock(side_effect=AssertionError("original soundtrack must reject before opening audio"))
+            scoped.setattr(motion_voice, "ensure", ensure)
+            conflict = await motion_adapt.execute(
+                motion_adapt.Args(action="confirm", **draft), motion.ctx,
+            )
+            assert "只能选一项" in conflict.output
+            ensure.assert_not_awaited()
+        async with get_db_session() as db:
+            session = await db.get(Session, motion.ctx.session_id)
+            session.light_production = {**session.light_production, "asset_ids": []}
     offer = await _offer(draft, motion, monkeypatch)
     quote = await motion_render.quote(motion.ctx.session_id, pin, "768p", 2)
     total = quote.credits * 2
     assert total == Decimal(offer["payload"]["credits"]) > 0
     assert motion_adapt._display_credits(str(total)) in offer["question"]
-    assert "模板音色" in offer["question"]
+    assert ("本次无对白" if soundtrack else "模板音色") in offer["question"]
     assert "asset_motion_voice_" not in repr(offer["payload"])
-    assert offer["payload"]["request"]["takes"][0]["request"]["input_assets"][-1]["asset_id"] == motion_voice.TEMPLATE_VOICE
+    first_request = offer["payload"]["request"]["takes"][0]["request"]
+    if soundtrack:
+        assert not any(asset["role"] == "reference_audio" for asset in first_request["input_assets"])
+    else:
+        assert first_request["input_assets"][-1]["asset_id"] == motion_voice.TEMPLATE_VOICE
     assert motion.provider.await_count == 0
     await _answer(motion, offer)
 
@@ -128,15 +157,18 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert all(job.request_data["billing_quote"]["snapshot"]["inputs"]["video_seconds"] == 15 for job in children)
     request_prompts = [call.args[2]["content"][0]["text"] for call in motion.provider.await_args_list]
     assert all(draft["continuity"] in prompt for prompt in request_prompts)
-    assert ["<Audio 1>" in prompt for prompt in request_prompts if "runs around" in prompt] == [True]
+    assert all((SILENT_PERFORMANCE in prompt) is soundtrack for prompt in request_prompts)
+    assert all("motion_soundtrack" not in child.request_data for child in children)
+    assert ["<Audio 1>" in prompt for prompt in request_prompts if "runs around" in prompt] == [not soundtrack]
     assert ["<Audio 1>" in prompt for prompt in request_prompts if "turns toward" in prompt] == [False]
     assert all(motion.original not in prompt and motion.conversion not in prompt for prompt in request_prompts)
     from light.media_motion_spec import WHITEBOX_AUDIO_GUIDANCE
     asserts = [WHITEBOX_AUDIO_GUIDANCE in prompt for prompt in request_prompts]
     assert asserts.count(True) == 1
-    voice_id = children[0].request_data["input_asset_ids"][-1]
-    assert voice_id.startswith("asset_motion_voice_") and "reference_audio" not in children[1].request_data["roles"]
-    assert [key for key, _ in motion.objects.copies].count("media-templates/motion/test/voice.wav") == 1
+    if not soundtrack:
+        voice_id = children[0].request_data["input_asset_ids"][-1]
+        assert voice_id.startswith("asset_motion_voice_") and "reference_audio" not in children[1].request_data["roles"]
+        assert [key for key, _ in motion.objects.copies].count("media-templates/motion/test/voice.wav") == 1
 
     await _settle(children[0], "completed")
     assert await motion_batch.recovery_child(children[0]) is None
@@ -161,10 +193,13 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert "服务拒绝" in failed.output
     same = await motion_adapt.execute(motion_adapt.Args(action="confirm", segments=[draft["segments"][1]]), motion.ctx)
     assert "先根据退回原因调整第 2 段" in same.output
-    ready = await _offer({"segments": [{**draft["segments"][1], "no_speech": False,
-                                        "prompt": "The baker steadies the tray. (S1) says <d>[Chinese] 请坐</d>",
-                                        "spoken_lines": [{"speaker": "hero", "text": "请坐"}]}]}, motion, monkeypatch)
-    assert "模板音色" in ready["question"] and "asset_motion_voice_" not in repr(ready["payload"])
+    adjusted = {**draft["segments"][1], "prompt": "The baker steadies the tray."}
+    if not soundtrack:
+        adjusted.update(no_speech=False, prompt="The baker steadies the tray. (S1) says <d>[Chinese] 请坐</d>",
+                        spoken_lines=[{"speaker": "hero", "text": "请坐"}])
+    ready = await _offer({"segments": [adjusted]}, motion, monkeypatch)
+    assert ("本次无对白" if soundtrack else "模板音色") in ready["question"]
+    assert "asset_motion_voice_" not in repr(ready["payload"])
     assert Decimal(ready["payload"]["credits"]) == quote.credits
     await _answer(motion, ready)
     assert (await video.execute_generate(command, motion.ctx)).metadata["job_id"] == first.metadata["job_id"]
@@ -173,48 +208,108 @@ async def test_batch_one_card_per_approval_retries_only_failed_segment(motion, m
     assert (old_first.id, old_second.id) == (children[0].id, children[1].id)
     assert retry.idempotency_key.endswith(":motion:2:2")
     assert draft["continuity"] in motion.provider.await_args.args[2]["content"][0]["text"]
-    assert retry.request_data["input_asset_ids"][-1] == voice_id
+    if soundtrack:
+        assert "reference_audio" not in retry.request_data["roles"]
+    else:
+        assert retry.request_data["input_asset_ids"][-1] == voice_id
     await _settle(retry, "completed")
 
     now = datetime.now(timezone.utc)
-    asset = FileAsset(id="batch-final", user_id=motion.ctx.user_id, workspace_id=motion.ctx.workspace_id,
+    asset = FileAsset(id=f"batch-final-{motion.ctx.session_id}", user_id=motion.ctx.user_id, workspace_id=motion.ctx.workspace_id,
                       session_id=motion.ctx.session_id, name="assembled.mp4", mime="video/mp4", oss_key="test/assembled.mp4",
                       size=500, status="ready", created_at=now)
     async with get_db_session() as db:
         db.add(asset)
-    assemble = AsyncMock(return_value=asset)
+
+    mix_started, finish_mix = asyncio.Event(), asyncio.Event()
+
+    async def assemble_result(_ctx, _assets, **options):
+        if retries:
+            if assemble.await_count == 2:
+                mix_started.set()
+                await asyncio.wait_for(finish_mix.wait(), timeout=5)
+            if fallback or assemble.await_count == 1:
+                error = motion_soundtrack.SoundtrackError("soundtrack processing timed out")
+                if not await options["on_soundtrack_failure"](error):
+                    raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
+                asset.meta = {"soundtrack_fallback": True}
+        return asset
+
+    assemble = AsyncMock(side_effect=assemble_result)
     monkeypatch.setattr(motion_assembly, "assemble", assemble)
     human = await create_user_message(session_id=motion.ctx.session_id, text="生成", user_id=motion.ctx.user_id)
     assistant = await create_assistant_message(motion.ctx.session_id, human.id, model_id=None, agent="build",
                                                user_id=motion.ctx.user_id)
     motion.ctx.message_id = assistant.id
-    with monkeypatch.context() as patch:
-        patch.setattr(video, "_attach_completed", AsyncMock(side_effect=RuntimeError("lost after assembly")))
-        with pytest.raises(RuntimeError, match="lost after assembly"):
-            await video.execute_generate(await_command, motion.ctx)
+    if retries:
+        interim = await video.execute_generate(await_command, motion.ctx)
+        assert interim.metadata["still_running"]
+        for failures in range(1, retries + 1):
+            assert (await video.execute_generate(await_command, motion.ctx)).metadata["still_running"]
+            await motion_batch.recover_soundtracks()
+            assert not motion_batch._soundtrack_recoveries and assemble.await_count == failures
+            async with get_db_session() as db:
+                parent = await db.get(VideoJob, first.metadata["job_id"])
+                processing = parent.result_data["soundtrack_processing"]
+                assert processing["soundtrack_failures"] == failures and not processing["use_native"]
+                assert not parent.output_asset_id and parent.status == "in_progress"
+                now = datetime.now(timezone.utc)
+                scheduled = datetime.fromisoformat(processing["next_retry_at"])
+                assert scheduled - now > timedelta(seconds=motion_soundtrack.MIX_RETRY_DELAYS[failures - 1] - 10)
+                parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                    **processing, "next_retry_at": (now - timedelta(seconds=1)).isoformat(),
+                }}
+            await motion_batch.recover_soundtracks()
+            [background] = motion_batch._soundtrack_recoveries.values()
+            if failures == 1:
+                await asyncio.wait_for(mix_started.wait(), timeout=5)
+                # A separate direct request uses the same database lease,
+                # rather than the recovery task's in-process registry.
+                assert (await video.execute_generate(await_command, motion.ctx)).metadata["still_running"]
+                assert assemble.await_count == 2
+                finish_mix.set()
+            await background
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(video, "_attach_completed", AsyncMock(side_effect=RuntimeError("lost after assembly")))
+            with pytest.raises(RuntimeError, match="lost after assembly"):
+                await video.execute_generate(await_command, motion.ctx)
     async with get_db_session() as db:
         parent = await db.get(VideoJob, first.metadata["job_id"])
         assert parent.status == "completed" and parent.result_data["completion_delivery_pending"]
         assert parent.attached_message_id is None
     result = await video.execute_generate(await_command, motion.ctx)
     assert result.metadata["delivered_as"] == "final"
+    assert bool(result.metadata.get("soundtrack_fallback")) is fallback
     assert assemble.await_args.args[1] == [old_first.output_asset_id, retry.output_asset_id]
     assert assemble.await_args.kwargs["duration"] == 30
+    assert assemble.await_args.kwargs.get("soundtrack") == (Soundtrack(motion.original, 3) if soundtrack else None)
     assert (await video.execute_generate(await_command, motion.ctx)).metadata["asset_id"] == asset.id
-    assemble.assert_awaited_once()
+    assert assemble.await_count == retries + 1
+    assert motion.provider.await_count == 3
     async with get_db_session() as db:
         all_parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))
         [card] = [part.data for part in all_parts if part.data.get("asset_id")]
         assert card["asset_id"] == asset.id and card["relation"]["role"] == "final"
+        if fallback:
+            assert "模型生成" in card["relation"]["caption"]
 
     from video import motion_dialogue
 
-    read = AsyncMock(return_value=("", "stub-asr", "stub-asr"))
+    read = AsyncMock(return_value=("音乐里的歌词" if soundtrack else "", "stub-asr", "stub-asr"))
     monkeypatch.setattr(motion_dialogue, "_read", read)
-    assert await motion_dialogue.sweep() == 1
+    assert await motion_dialogue.sweep() == (0 if soundtrack and not fallback else 1)
     assert await motion_dialogue.sweep() == 0
-    assert read.await_args.args[0].id == first.metadata["job_id"]
-    assert read.await_args.args[1].id == asset.id
+    if soundtrack and not fallback:
+        read.assert_not_awaited()
+    else:
+        assert read.await_args.args[0].id == first.metadata["job_id"]
+        assert read.await_args.args[1].id == asset.id
+        if fallback:
+            async with get_db_session() as db:
+                parent = await db.get(VideoJob, first.metadata["job_id"])
+                report = parent.result_data[motion_dialogue.KEY]
+                assert report["state"] == "mismatch" and report["expected_lines"] == 0
 
 
 async def test_only_pending_segments_can_use_current_approval(motion, monkeypatch):
@@ -268,8 +363,8 @@ async def test_cancelled_parent_will_not_submit_its_saved_approval_again(motion,
     assert all(job.status == "cancelled" for job in children)
 
 
-async def _confirmed_two(motion, monkeypatch):
-    await _extend(motion)
+async def _confirmed_two(motion, monkeypatch, *, soundtrack=False):
+    await _extend(motion, soundtrack=soundtrack)
     draft = {
         "continuity": "Baker, green apron, street.",
         "hero_image_id": motion.assets["hero"], "product_image_id": motion.assets["product"],
@@ -281,6 +376,634 @@ async def _confirmed_two(motion, monkeypatch):
     offer = await _offer(draft, motion, monkeypatch)
     await _answer(motion, offer)
     return draft, offer["payload"]
+
+
+@pytest.mark.parametrize("case,stages", [
+    ("storage", ["storage", "deliver"]),
+    ("timeout", ["timeout", "deliver"]),
+    ("missing_asset", ["asset", "deliver"]),
+    ("assembly_conflict", ["conflict", "deliver"]),
+    ("assembly_plan", ["plan", "deliver"]),
+    ("exhausted_after_fallback", ["soundtrack", "soundtrack", "fallback_watermark", "watermark", "watermark", "watermark"]),
+    ("bad_after_retry", ["storage", "bad"]),
+    ("ordinary_recovered", ["ordinary", "deliver"]),
+    ("ordinary_exhausted", ["ordinary", "ordinary", "ordinary", "ordinary"]),
+])
+async def test_batch_delivery_recovers_paid_assets_and_reports_the_limit(motion, monkeypatch, case, stages):
+    from db.models.agent_inbox import AgentInboxItem
+    from video import job_recovery
+
+    native = case == "exhausted_after_fallback"
+    exhausted = native or case == "ordinary_exhausted"
+    await _confirmed_two(motion, monkeypatch, soundtrack=case in {"storage", "exhausted_after_fallback"})
+    submitted = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = submitted.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+    async with get_db_session() as db:
+        initial = await db.get(VideoJob, parent_id)
+        old_wake_key = job_recovery._wake_key_base(initial)
+        delivered_asset = await db.get(FileAsset, first.output_asset_id)
+
+    async def assemble(_ctx, parts, **options):
+        assert parts == [first.output_asset_id, second.output_asset_id]
+        stage = stages[work.await_count - 1]
+        if stage in {"soundtrack", "fallback_watermark"}:
+            error = motion_soundtrack.SoundtrackError("fixture audio tool load")
+            assert await options["on_soundtrack_failure"](error) is (stage == "fallback_watermark")
+            if stage == "soundtrack":
+                raise LightError("MOTION_ASSEMBLY_SOUNDTRACK", str(error), 503)
+            stage = "watermark"
+        elif stage == "watermark":
+            assert options["soundtrack_fallback"] is True
+        if stage == "bad":
+            raise motion_assembly.BadSegment(2)
+        if stage == "ordinary":
+            raise ConnectionError("private database connection failure")
+        if stage != "deliver":
+            status = {"timeout": 504, "asset": 404, "conflict": 409, "plan": 422}.get(stage, 503)
+            raise LightError(f"MOTION_ASSEMBLY_{stage.upper()}", "本地处理暂未完成。", status)
+        return delivered_asset
+
+    work = AsyncMock(side_effect=assemble)
+    monkeypatch.setattr(motion_assembly, "assemble", work)
+    monkeypatch.setattr(motion_batch, "_soundtrack_scan_after", None)
+    wait = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    assert (await video.execute_generate(wait, motion.ctx)).metadata["still_running"]
+    assembly_failures = 0
+    for index, stage in enumerate(stages[:-1], 1):
+        assert (await video.execute_generate(wait, motion.ctx)).metadata["still_running"]
+        await motion_batch.recover_soundtracks()
+        assert not motion_batch._soundtrack_recoveries and work.await_count == index
+        async with get_db_session() as db:
+            stored = await db.get(VideoJob, parent_id)
+            state = stored.result_data["soundtrack_processing"]
+            now = datetime.now(timezone.utc)
+            if stage == "soundtrack":
+                delay = motion_soundtrack.MIX_RETRY_DELAYS[index - 1]
+            else:
+                assembly_failures += 1
+                delay = [120, 300, 3600][assembly_failures - 1]
+                assert state["delivery_failures"] == assembly_failures
+            assert datetime.fromisoformat(state["next_retry_at"]) > now + timedelta(seconds=delay - 10)
+            assert not stored.result_data.get("completion_delivery_pending") and stored.status == "in_progress"
+            state = {**state, "next_retry_at": (now - timedelta(seconds=1)).isoformat()}
+            if assembly_failures == 3:
+                assert datetime.fromisoformat(state["delivery_retry_deadline"]) > now + timedelta(hours=23, minutes=59)
+                state["delivery_retry_deadline"] = (now - timedelta(seconds=1)).isoformat()
+            stored.result_data = {**stored.result_data, "soundtrack_processing": state}
+        await motion_batch.recover_soundtracks()
+        [recovery] = motion_batch._soundtrack_recoveries.values()
+        await recovery
+    async with get_db_session() as db:
+        stored = await db.get(VideoJob, parent_id)
+        state = stored.result_data["soundtrack_processing"]
+        assert not state.get("next_retry_at") and stored.result_data["completion_delivery_pending"]
+        assert state.get("soundtrack_failures", 0) == (motion_soundtrack.MAX_MIX_FAILURES if native else 0)
+        if exhausted:
+            error_code = "MOTION_ASSEMBLY_WATERMARK" if native else "MOTION_ASSEMBLY_UNAVAILABLE"
+            assert stored.status == "failed" and state.get("use_native", False) is native and state["delivery_failures"] == 4
+            assert stored.result_data["assembly_delivery_failure"]["code"] == error_code
+            assert "private database connection failure" not in stored.error
+            assert job_recovery._wake_key_base(stored) != old_wake_key
+            stored.completed_at -= timedelta(seconds=job_recovery.STALE_AFTER_SECONDS + 1)
+        elif case == "bad_after_retry":
+            assert stored.status == "failed" and stored.result_data["bad_clip_ids"] == [second.id]
+            assert "assembly_delivery_failure" not in stored.result_data
+        else:
+            assert stored.status == "completed" and stored.output_asset_id == delivered_asset.id
+
+    if exhausted:
+        wake = AsyncMock()
+        monkeypatch.setattr("agent.inbox.wake_inbox_session", wake)
+        original_resume = job_recovery.resume_conversation
+
+        async def resume_our_job(job, prompt=job_recovery.RESUME_PROMPT):
+            if job.id == parent_id:
+                return await original_resume(job, prompt)
+            return False
+
+        monkeypatch.setattr(job_recovery, "resume_conversation", resume_our_job)
+        monkeypatch.setattr(job_recovery, "_completion_scan_after", None)
+        monkeypatch.setattr(job_recovery, "MAX_JOBS_PER_SWEEP", 500)
+        await job_recovery.resume_unattached_completions()
+        await job_recovery.resume_unattached_completions()
+        wake.assert_awaited_once()
+        async with get_db_session() as db:
+            inbox = await db.scalar(select(AgentInboxItem).where(AgentInboxItem.client_id == job_recovery._wake_key_base(stored)))
+            assert 'action="status"' in inbox.prompt and 'action="retry_assembly"' in inbox.prompt
+            assert "原片段" in inbox.prompt
+        assert (await video.execute_generate(wait, motion.ctx)).metadata["status"] == "failed"
+        status = await video.execute_generate(video.VideoGenerateArgs(action="status", job_id=parent_id), motion.ctx)
+        assert status.metadata["failure_code"] == error_code and "已保留" in status.output
+        async with get_db_session() as db:
+            assert not (await db.get(VideoJob, parent_id)).result_data["completion_delivery_pending"]
+    assert work.await_count == len(stages) and motion.provider.await_count == 2
+
+
+@pytest.mark.parametrize("previous_fast_budget", [False, True])
+async def test_slow_assembly_survives_restart_and_uses_a_full_day(motion, monkeypatch, previous_fast_budget):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+
+    clock = datetime.now(timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
+
+    monkeypatch.setattr(motion_batch, "datetime", Clock)
+    work = AsyncMock(side_effect=ConnectionError("database unavailable in fixture"))
+    monkeypatch.setattr(motion_assembly, "assemble", work)
+    if previous_fast_budget:
+        async with get_db_session() as db:
+            stored = await db.get(VideoJob, parent_id)
+            old_lease = clock - timedelta(seconds=1)
+            stored.result_data = {**stored.result_data, "soundtrack_processing": {
+                "asset_ids": [first.output_asset_id, second.output_asset_id], "delivery_failures": 3,
+                "lease": uuid4().hex, "lease_until": old_lease.isoformat(), "next_retry_at": old_lease.isoformat(),
+            }}
+    wait = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    assert (await video.execute_generate(wait, motion.ctx)).metadata["still_running"]
+    if not previous_fast_budget:
+        for seconds in (120, 300):
+            clock += timedelta(seconds=seconds)
+            assert (await video.execute_generate(wait, motion.ctx)).metadata["still_running"]
+    else:
+        work.assert_not_awaited()
+    start = clock
+    for hour in range(1, 25):
+        due = start + timedelta(hours=hour)
+        async with get_db_session() as db:
+            stored = await db.get(VideoJob, parent_id)
+            attempts = stored.result_data["soundtrack_processing"]
+            assert attempts["delivery_retry_deadline"] == (start + timedelta(hours=24)).isoformat()
+            assert attempts["next_retry_at"] == due.isoformat()
+            assert stored.status == "in_progress" and "assembly_delivery_failure" not in stored.result_data
+        clock = due - timedelta(seconds=1)
+        previous_count = work.await_count
+        assert (await video.execute_generate(wait, motion.ctx)).metadata["still_running"]
+        assert work.await_count == previous_count
+        # Recreate the recovery worker from its persisted job at each hour.
+        clock = due
+        await motion_batch._resume_soundtrack(stored, motion.ctx.workspace_id)
+        assert work.await_count == previous_count + 1
+    async with get_db_session() as db:
+        stored = await db.get(VideoJob, parent_id)
+        assert stored.status == "failed" and stored.result_data["completion_delivery_pending"]
+        assert stored.result_data["soundtrack_processing"]["delivery_exhausted_at"] == clock.isoformat()
+    assert motion.provider.await_count == 2
+
+
+async def _reset_assembly_for_test(motion, parent_id, now):
+    from session.internal_parts import begin_session_write
+
+    async with get_db_session() as db:
+        await begin_session_write(db)
+        owner = await db.get(Session, motion.ctx.session_id, with_for_update=True)
+        parent = await db.get(VideoJob, parent_id, with_for_update=True)
+        return await motion_batch.reset_delivery_retry(db, owner, parent, now=now)
+
+
+async def test_reopen_paid_assembly_clears_its_failure_wake_and_delivers_once(motion, monkeypatch):
+    from agent.inbox import accept_inbox_item
+    from billing.service import lock_balance
+    from billing.subscriptions import ensure_period_allowance
+    from db.models.agent_inbox import AgentInboxItem
+    from db.models.billing import CreditBalance, UsageEvent
+    from video.job_recovery import _wake_key_base
+
+    await _confirmed_two(motion, monkeypatch)
+    monkeypatch.setenv("BILLING_MODE", "enforce")
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "0")
+    workspace_id = motion.ctx.workspace_id
+    now = datetime.now(timezone.utc)
+    async with get_db_session() as db:
+        account = await lock_balance(db, workspace_id)
+        await ensure_period_allowance(db, account, now)
+        account.balance = Decimal(100_000)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    monkeypatch.setattr(video, "_copy_provider_video_to_oss", AsyncMock(return_value=500))
+    monkeypatch.setattr(motion_assembly, "probe_clip", AsyncMock())
+    for child in (first, second):
+        stored = await video._finalize_segment(child, {"video_url": "https://fixture.invalid/clip.mp4"}, motion.ctx,
+                                               SimpleNamespace(max_provider_output_bytes=10_000))
+        assert stored.status == "completed"
+
+    async with get_db_session() as db:
+        paid = (await db.scalars(select(UsageEvent).where(UsageEvent.workspace_id == workspace_id))).all()
+        assert len(paid) == 2 and all(row.status == "charged" and row.credits > 0 for row in paid)
+        charges = {row.id: row.credits for row in paid}
+        before = (await db.get(CreditBalance, (workspace_id, "video"))).balance
+        parent = await db.get(VideoJob, parent_id)
+        saved_quote = parent.request_data["billing_quote"]
+        parent.status, parent.error, parent.completed_at = "failed", "assembly failed", now
+        failed_wake = motion_batch._wake_key(parent_id, uuid4().hex)
+        parent.result_data = {**parent.result_data, "dispatching": False, "completion_delivery_pending": True,
+                              "delivery_wake_key": failed_wake, "assembly_delivery_failure": {"code": "failed"},
+                              "soundtrack_processing": {
+                                  "asset_ids": [first.output_asset_id, second.output_asset_id], "delivery_failures": 27,
+                                  "delivery_retry_deadline": now.isoformat(), "delivery_exhausted_at": now.isoformat(),
+                              }}
+        final = FileAsset(id=uuid4().hex, user_id=motion.ctx.user_id, workspace_id=workspace_id,
+                          session_id=motion.ctx.session_id, name="assembled.mp4", mime="video/mp4", size=500,
+                          oss_key="test/assembled-final", status="ready", created_at=now)
+        db.add(final)
+        concurrent = db.get_bind().dialect.name == "postgresql"
+    stale, unrelated = [await accept_inbox_item(session_id=motion.ctx.session_id, user_id=motion.ctx.user_id,
+                                                delivery="followup", prompt="fixture completion", client_id=key, system=True)
+                        for key in (failed_wake + ":1", "vjob:still-relevant")]
+
+    now = datetime.now(timezone.utc)
+    if concurrent:
+        outcomes = await asyncio.gather(*(_reset_assembly_for_test(motion, parent_id, now) for _ in range(2)))
+        assert sorted(outcomes) == [False, True]
+    else:
+        assert await _reset_assembly_for_test(motion, parent_id, now) is True
+        assert await _reset_assembly_for_test(motion, parent_id, now) is False
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        assert parent.status == "in_progress" and parent.completed_at is None and parent.error is None
+        assert not parent.result_data["completion_delivery_pending"]
+        assert "assembly_delivery_failure" not in parent.result_data and "delivery_wake_key" not in parent.result_data
+        assert parent.result_data["soundtrack_processing"] == {
+            "asset_ids": [first.output_asset_id, second.output_asset_id], "next_retry_at": now.isoformat(),
+        }
+        assert (await db.get(AgentInboxItem, stale.id)).state == "canceled"
+        assert (await db.get(AgentInboxItem, unrelated.id)).state == "accepted"
+    work = AsyncMock(return_value=final)
+    monkeypatch.setattr(motion_assembly, "assemble", work)
+    await motion_batch._resume_soundtrack(parent, workspace_id)
+    assert await _reset_assembly_for_test(motion, parent_id, datetime.now(timezone.utc)) is False
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        assert parent.status == "completed" and parent.output_asset_id == final.id
+        assert parent.result_data["completion_delivery_pending"] and _wake_key_base(parent) != failed_wake
+        assert parent.request_data["billing_quote"] == saved_quote
+        paid = (await db.scalars(select(UsageEvent).where(UsageEvent.workspace_id == workspace_id))).all()
+        assert {row.id: row.credits for row in paid if row.status == "charged"} == charges
+        assert (await db.get(CreditBalance, (workspace_id, "video"))).balance == before
+    work.assert_awaited_once()
+    assert work.await_args.args[1] == [first.output_asset_id, second.output_asset_id]
+    assert motion.provider.await_count == 2
+
+
+@pytest.mark.parametrize("active_lease", [False, True])
+async def test_continue_assembly_can_only_advance_idle_backoff(motion, monkeypatch, active_lease):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+    now = datetime.now(timezone.utc)
+    expected = {"asset_ids": [first.output_asset_id, second.output_asset_id], "delivery_failures": 5,
+                "delivery_retry_deadline": (now + timedelta(hours=22)).isoformat(),
+                "next_retry_at": (now + timedelta(hours=1)).isoformat()}
+    if active_lease:
+        expected.update(lease=uuid4().hex, lease_until=(now + timedelta(minutes=5)).isoformat())
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        parent.result_data = {**parent.result_data, "soundtrack_processing": expected}
+        delivered = await db.get(FileAsset, first.output_asset_id)
+
+    assert await _reset_assembly_for_test(motion, parent_id, now) is (not active_lease)
+    assert await _reset_assembly_for_test(motion, parent_id, now) is False
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        if not active_lease:
+            expected = {**expected, "next_retry_at": now.isoformat()}
+        assert parent.result_data["soundtrack_processing"] == expected
+    if active_lease:
+        await motion_batch._release_assembly(parent_id, expected["lease"], pending=True)
+        assert await _reset_assembly_for_test(motion, parent_id, now) is True
+    work = AsyncMock(return_value=delivered)
+    monkeypatch.setattr(motion_assembly, "assemble", work)
+    wait = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    assert (await video.execute_generate(wait, motion.ctx)).metadata["asset_id"] == delivered.id
+    work.assert_awaited_once()
+    assert motion.provider.await_count == 2
+
+
+@pytest.mark.parametrize("write_failure", ["retry_state", "ambiguous_commit", "terminal_receipt"])
+async def test_assembly_recovers_after_retry_state_cannot_be_written(motion, monkeypatch, write_failure):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+
+    db_error = ConnectionError("database unavailable in fixture")
+    media_work = AsyncMock(side_effect=db_error)
+    monkeypatch.setattr(motion_assembly, "assemble", media_work)
+    monkeypatch.setattr(motion_batch, "_soundtrack_scan_after", None)
+    monkeypatch.setattr(motion_batch, "_pending_delivery_writes", {})
+    command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    terminal = write_failure == "terminal_receipt"
+
+    if terminal:
+        for index in range(3):
+            assert (await video.execute_generate(command, motion.ctx)).metadata["still_running"]
+            async with get_db_session() as db:
+                parent = await db.get(VideoJob, parent_id)
+                processing = parent.result_data["soundtrack_processing"]
+                assert processing["delivery_failures"] == index + 1
+                past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+                if index == 2:
+                    processing = {**processing, "delivery_retry_deadline": past}
+                parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                    **processing, "next_retry_at": past,
+                }}
+    real_retry = motion_batch._retry_assembly_delivery
+
+    async def lost_commit_response(*args):
+        await real_retry(*args)
+        raise db_error
+
+    with monkeypatch.context() as outage:
+        writer = "_finish" if terminal else "_retry_assembly_delivery"
+        outage.setattr(motion_batch, writer, AsyncMock(
+            side_effect=lost_commit_response if write_failure == "ambiguous_commit" else db_error,
+        ))
+        assert (await video.execute_generate(command, motion.ctx)).metadata["still_running"]
+    previous_calls = 4 if terminal else 1
+    assert (await video.execute_generate(command, motion.ctx)).metadata["still_running"]
+
+    with monkeypatch.context() as outage:
+        outage.setattr(motion_batch, "_write_delivery_failure", AsyncMock(side_effect=db_error))
+        await motion_batch.recover_soundtracks()
+        assert not motion_batch._soundtrack_recoveries and media_work.await_count == previous_calls
+
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        processing = parent.result_data["soundtrack_processing"]
+        assert processing["lease"] and datetime.fromisoformat(processing["lease_until"]) > datetime.now(timezone.utc)
+        initial_count = {"retry_state": 0, "ambiguous_commit": 1, "terminal_receipt": 4}[write_failure]
+        assert processing.get("delivery_failures", 0) == initial_count
+        if terminal:
+            past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                **processing, "lease_until": past, "next_retry_at": past,
+            }}
+    await motion_batch.recover_soundtracks()
+    if terminal:
+        [recovery] = motion_batch._soundtrack_recoveries.values()
+        await recovery
+    assert not motion_batch._soundtrack_recoveries and not motion_batch._pending_delivery_writes
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        processing = parent.result_data["soundtrack_processing"]
+        assert not processing.get("lease")
+        if terminal:
+            assert parent.status == "failed" and parent.result_data["completion_delivery_pending"]
+            assert processing["delivery_failures"] == 4 and "next_retry_at" not in processing
+        else:
+            assert parent.status == "in_progress" and processing["delivery_failures"] == 1
+            assert datetime.fromisoformat(processing["next_retry_at"]) > datetime.now(timezone.utc)
+            parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                **processing, "next_retry_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+            }}
+            delivered = await db.get(FileAsset, first.output_asset_id)
+    assert media_work.await_count == previous_calls
+    if not terminal:
+        media_work.side_effect, media_work.return_value = None, delivered
+        await motion_batch.recover_soundtracks()
+        [recovery] = motion_batch._soundtrack_recoveries.values()
+        await recovery
+        async with get_db_session() as db:
+            assert (await db.get(VideoJob, parent_id)).status == "completed"
+        assert media_work.await_count == 2
+    assert motion.provider.await_count == 2
+
+
+@pytest.mark.parametrize("mode", ["front", "background"])
+@pytest.mark.parametrize("signal", ["revoked", "lease_lost", "cancelled"])
+@pytest.mark.parametrize("repeat_stop", [False, True])
+async def test_cancelled_motion_assembly_releases_its_own_lease_without_using_budget(
+    motion, monkeypatch, mode, signal, repeat_stop,
+):
+    from agent.driver import LeaseLostError
+    from question.runtime import RunRevoked, RunTicket
+
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+    monkeypatch.setattr(motion_batch, "_soundtrack_scan_after", None)
+    monkeypatch.setattr(motion_batch, "_pending_delivery_writes", {})
+    failure_write = AsyncMock()
+    monkeypatch.setattr(motion_batch, "_retry_assembly_delivery", failure_write)
+
+    release_started = asyncio.Event()
+    continue_release = asyncio.Event()
+    release_done = asyncio.Event()
+    real_release = motion_batch._release_assembly
+
+    async def delay_release(*args, **kwargs):
+        release_started.set()
+        await asyncio.wait_for(continue_release.wait(), timeout=5)
+        await real_release(*args, **kwargs)
+        release_done.set()
+
+    if repeat_stop:
+        monkeypatch.setattr(motion_batch, "_release_assembly", delay_release)
+
+    entry = asyncio.Event()
+    failure = (RunRevoked(RunTicket(motion.ctx.session_id, motion.ctx.user_id, 1, uuid4().hex), "revoked", "fixture")
+               if signal == "revoked" else LeaseLostError("fixture lease lost"))
+
+    async def interrupt(*_args, **_kwargs):
+        if signal == "cancelled":
+            entry.set()
+            await asyncio.Future()
+        raise failure
+
+    media_work = AsyncMock(side_effect=interrupt)
+    monkeypatch.setattr(motion_assembly, "assemble", media_work)
+    if mode == "background":
+        async with get_db_session() as db:
+            parent = await db.get(VideoJob, parent_id)
+            parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                "asset_ids": [first.output_asset_id, second.output_asset_id],
+                "next_retry_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+            }}
+        await motion_batch.recover_soundtracks()
+        [run] = motion_batch._soundtrack_recoveries.values()
+    else:
+        command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+        run = asyncio.create_task(video.execute_generate(command, motion.ctx))
+    if signal == "cancelled":
+        await asyncio.wait_for(entry.wait(), timeout=5)
+        run.cancel("fixture cancellation")
+    if repeat_stop:
+        await asyncio.wait_for(release_started.wait(), timeout=5)
+        run.cancel("second stop")
+    try:
+        if signal == "cancelled":
+            with pytest.raises(asyncio.CancelledError, match="fixture cancellation"):
+                await run
+        else:
+            with pytest.raises(type(failure)) as stopped:
+                await run
+            assert stopped.value is failure
+    finally:
+        if repeat_stop:
+            continue_release.set()
+            await asyncio.wait_for(release_done.wait(), timeout=5)
+    failure_write.assert_not_awaited()
+    assert not motion_batch._pending_delivery_writes and not motion_batch._soundtrack_recoveries
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        processing = parent.result_data["soundtrack_processing"]
+        assert "lease" not in processing and "delivery_failures" not in processing
+        assert datetime.fromisoformat(processing["next_retry_at"]) <= datetime.now(timezone.utc)
+        delivered = await db.get(FileAsset, first.output_asset_id)
+
+    media_work.side_effect, media_work.return_value = None, delivered
+    await motion_batch.recover_soundtracks()
+    [recovery] = motion_batch._soundtrack_recoveries.values()
+    await recovery
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        assert parent.status == "completed" and parent.output_asset_id == delivered.id
+        assert "delivery_failures" not in parent.result_data["soundtrack_processing"]
+    assert media_work.await_count == motion.provider.await_count == 2
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_stop_before_assembly_claim_returns_only_releases_its_own_token(motion, monkeypatch, committed):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+    prior_lease = uuid4().hex
+    if not committed:
+        async with get_db_session() as db:
+            parent = await db.get(VideoJob, parent_id)
+            parent.result_data = {**parent.result_data, "soundtrack_processing": {
+                "asset_ids": [first.output_asset_id, second.output_asset_id], "lease": prior_lease,
+                "lease_until": (datetime.now(timezone.utc) + motion_soundtrack.MIX_LEASE).isoformat(),
+            }}
+    claiming = asyncio.Event()
+    real_claim = motion_batch._claim_assembly
+
+    async def stop_before_return(ctx, job_id, approved, asset_ids, token):
+        assert token != prior_lease
+        if committed:
+            attempts, _ = await real_claim(ctx, job_id, approved, asset_ids, token)
+            assert attempts["lease"] == token
+            async with get_db_session() as db:
+                stored = await db.get(VideoJob, job_id)
+                assert stored.result_data["soundtrack_processing"]["lease"] == token
+        claiming.set()
+        await asyncio.Future()
+
+    media_work = AsyncMock()
+    monkeypatch.setattr(motion_assembly, "assemble", media_work)
+    monkeypatch.setattr(motion_batch, "_claim_assembly", stop_before_return)
+    command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    run = asyncio.create_task(video.execute_generate(command, motion.ctx))
+    await asyncio.wait_for(claiming.wait(), timeout=5)
+    run.cancel("stop before claim returns")
+    with pytest.raises(asyncio.CancelledError, match="stop before claim returns"):
+        await run
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        processing = parent.result_data["soundtrack_processing"]
+        assert processing.get("lease") == (None if committed else prior_lease)
+        assert "delivery_failures" not in processing
+        delivered = await db.get(FileAsset, first.output_asset_id)
+    media_work.assert_not_awaited()
+    if not committed:
+        await motion_batch._release_assembly(parent_id, prior_lease, pending=True)
+    monkeypatch.setattr(motion_batch, "_claim_assembly", real_claim)
+    media_work.return_value = delivered
+    assert (await video.execute_generate(command, motion.ctx)).metadata["asset_id"] == delivered.id
+    assert motion.provider.await_count == 2
+
+
+async def test_stop_during_normal_assembly_cleanup_preserves_the_recorded_backoff(motion, monkeypatch):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    for child in await _children(motion):
+        await _settle(child, "completed")
+    media_work = AsyncMock(side_effect=ConnectionError("database unavailable in fixture"))
+    monkeypatch.setattr(motion_assembly, "assemble", media_work)
+    release_started = asyncio.Event()
+    continue_release = asyncio.Event()
+    release_done = asyncio.Event()
+    real_release = motion_batch._release_assembly
+
+    async def delay_release(*args, **kwargs):
+        release_started.set()
+        await asyncio.wait_for(continue_release.wait(), timeout=5)
+        await real_release(*args, **kwargs)
+        release_done.set()
+
+    monkeypatch.setattr(motion_batch, "_release_assembly", delay_release)
+    command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
+    run = asyncio.create_task(video.execute_generate(command, motion.ctx))
+    await asyncio.wait_for(release_started.wait(), timeout=5)
+    run.cancel("stop during cleanup")
+    try:
+        with pytest.raises(asyncio.CancelledError, match="stop during cleanup"):
+            await run
+    finally:
+        continue_release.set()
+        await asyncio.wait_for(release_done.wait(), timeout=5)
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        processing = parent.result_data["soundtrack_processing"]
+        assert "lease" not in processing and processing["delivery_failures"] == 1
+        assert datetime.fromisoformat(processing["next_retry_at"]) > datetime.now(timezone.utc) + timedelta(seconds=110)
+    assert (await video.execute_generate(command, motion.ctx)).metadata["still_running"]
+    media_work.assert_awaited_once()
+    assert motion.provider.await_count == 2
+
+
+async def test_restarted_assembly_reclaims_an_expired_lease_without_inventing_a_failure(motion, monkeypatch):
+    await _confirmed_two(motion, monkeypatch)
+    receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    parent_id = receipt.metadata["job_id"]
+    first, second = await _children(motion)
+    for child in (first, second):
+        await _settle(child, "completed")
+    past = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        parent.result_data = {**parent.result_data, "soundtrack_processing": {
+            "asset_ids": [first.output_asset_id, second.output_asset_id], "delivery_failures": 2,
+            "lease": uuid4().hex, "lease_until": past, "next_retry_at": past,
+        }}
+        delivered = await db.get(FileAsset, first.output_asset_id)
+    media_work = AsyncMock(return_value=delivered)
+    monkeypatch.setattr(motion_assembly, "assemble", media_work)
+    monkeypatch.setattr(motion_batch, "_soundtrack_scan_after", None)
+    monkeypatch.setattr(motion_batch, "_pending_delivery_writes", {})
+    await motion_batch.recover_soundtracks()
+    [recovery] = motion_batch._soundtrack_recoveries.values()
+    await recovery
+    async with get_db_session() as db:
+        parent = await db.get(VideoJob, parent_id)
+        assert parent.status == "completed" and parent.output_asset_id == delivered.id
+        assert parent.result_data["soundtrack_processing"]["delivery_failures"] == 2
+        assert "assembly_delivery_failure" not in parent.result_data
+    media_work.assert_awaited_once()
+    assert motion.provider.await_count == 2
 
 
 @pytest.mark.parametrize("existing", ["none", "admitted", "complete", "partial", "redo"])
@@ -831,14 +1554,20 @@ async def test_bad_completed_clip_reverses_only_its_debit(motion, monkeypatch, h
     parent_id = submitted.metadata["job_id"]
     command = video.VideoGenerateArgs(action="await_ready", job_id=parent_id)
     transient = await video.execute_generate(command, motion.ctx)
-    assert transient.metadata["retry_assembly"] is True
+    assert transient.metadata["still_running"] is True
     async with get_db_session() as db:
         parent = await db.get(VideoJob, parent_id)
         assert not parent.result_data.get("bad_clip_ids")
+        processing = parent.result_data["soundtrack_processing"]
+        parent.result_data = {**parent.result_data, "soundtrack_processing": {
+            **processing, "next_retry_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
+        }}
         account = await db.get(CreditBalance, (workspace_id, "video"))
         assert account.balance == (initial - sum(charges.values())) * multiplier
     result = await video.execute_generate(command, motion.ctx)
-    assert assemble.await_args_list[0] == assemble.await_args_list[1]
+    first_assembly, second_assembly = assemble.await_args_list
+    assert first_assembly.args == second_assembly.args
+    assert (first_assembly.kwargs | {"assert_current": None}) == (second_assembly.kwargs | {"assert_current": None})
     assert motion.provider.await_count == 2
     assert result.metadata["segments"][0]["shot"] == 2
     async with get_db_session() as db:
@@ -1093,18 +1822,62 @@ async def test_admission_recovery_pages_past_failed_candidates(motion, monkeypat
             await db.delete(await db.get(VideoJob, job_id))
 
 
-@pytest.mark.parametrize("failure", ["query", "wake"])
+async def test_soundtrack_recovery_pages_by_due_and_job_past_errors_and_early_returns(motion, monkeypatch):
+    now = datetime.now(timezone.utc)
+    due = now - timedelta(minutes=2)
+    ids = [f"due-motion-{index}-{uuid4().hex[:10]}" for index in range(3)]
+    async with get_db_session() as db:
+        for job_id in ids:
+            db.add(VideoJob(id=job_id, user_id=motion.ctx.user_id, session_id=motion.ctx.session_id,
+                            kind="render", idempotency_key=job_id, model="test-video", status="in_progress",
+                            request_data={"motion_batch": motion.prefix}, result_data={"soundtrack_processing": {
+                                "next_retry_at": due.isoformat(),
+                            }}, created_at=due, updated_at=due))
+
+    resumed = []
+
+    async def recover(ctx, candidate, *, background):
+        assert background and ctx.workspace_id == motion.ctx.workspace_id
+        resumed.append(candidate.id)
+        if candidate.id == ids[0]:
+            raise RuntimeError("this batch cannot be loaded")
+        # Deliberately leave the second job due, as an active child would do.
+
+    monkeypatch.setattr(motion_batch, "_soundtrack_recoveries", {})
+    monkeypatch.setattr(motion_batch, "_soundtrack_scan_after", None)
+    monkeypatch.setattr(motion_batch, "await_result", recover)
+    try:
+        for expected in (ids[:2], ids[2:], ids[1:]):
+            resumed.clear()
+            await motion_batch.recover_soundtracks()
+            await asyncio.gather(*list(motion_batch._soundtrack_recoveries.values()))
+            assert resumed == expected and not motion_batch._soundtrack_recoveries
+        async with get_db_session() as db:
+            attempts = (await db.get(VideoJob, ids[0])).result_data["soundtrack_processing"]
+            assert attempts["delivery_failures"] == 1 and attempts["next_retry_at"] > now.isoformat()
+    finally:
+        async with get_db_session() as db:
+            for job_id in ids:
+                await db.delete(await db.get(VideoJob, job_id))
+
+
+@pytest.mark.parametrize("failure", ["query", "wake", "soundtrack", "workshop"])
 async def test_batch_recovery_error_does_not_stop_other_delivery(motion, monkeypatch, failure):
+    from light import motion_workshop
     from video import job_recovery
 
     parents = [SimpleNamespace(id="broken"), SimpleNamespace(id="next")]
     scan = AsyncMock(return_value=parents)
     wake = AsyncMock(side_effect=[RuntimeError("wake unavailable"), True])
+    soundtrack = AsyncMock(side_effect=RuntimeError("soundtrack scan unavailable") if failure == "soundtrack" else None)
+    workshop = AsyncMock(side_effect=RuntimeError("workshop scan unavailable") if failure == "workshop" else None)
     if failure == "query":
         scan.side_effect = RuntimeError("batch scan unavailable")
     retry_delivery = AsyncMock()
     first = AsyncMock()
     monkeypatch.setattr(motion_batch, "recover_stale_admissions", scan)
+    monkeypatch.setattr(motion_batch, "recover_soundtracks", soundtrack)
+    monkeypatch.setattr(motion_workshop, "sweep_soundtrack_samples", workshop, raising=False)
     monkeypatch.setattr(job_recovery, "resume_conversation", wake)
     monkeypatch.setattr(job_recovery, "resume_unattached_completions", retry_delivery)
     monkeypatch.setattr(job_recovery.first_video, "sweep_unfinished", first)
@@ -1115,6 +1888,8 @@ async def test_batch_recovery_error_does_not_stop_other_delivery(motion, monkeyp
         assert [call.args[0].id for call in wake.await_args_list] == ["broken", "next"]
     retry_delivery.assert_awaited_once()
     first.assert_awaited_once()
+    soundtrack.assert_awaited_once()
+    workshop.assert_awaited_once()
 
 
 @pytest.mark.parametrize("late_status", ["processing", "completed"])

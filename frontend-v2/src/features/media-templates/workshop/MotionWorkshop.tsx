@@ -36,6 +36,7 @@ import {
 } from "./fields"
 import { SourceStage } from "./SourceStage"
 import { RulesStage } from "./RulesStage"
+import { OriginalSoundtrackSetting } from "./OriginalSoundtrackSetting"
 import { VoiceReferenceStage } from "./VoiceReferenceStage"
 import { SamplesStage } from "./SamplesStage"
 import { PublishStage } from "./PublishStage"
@@ -566,7 +567,8 @@ function DraftStages({
                   key={JSON.stringify([draft.duration_sec, draft.rules])}
                   {...stage(currentStep === "rules")}
                 />
-                {currentStep === "rules" && whiteboxesReady(draft) && (
+                {currentStep === "rules" && <OriginalSoundtrackSetting {...stage(true)} />}
+                {currentStep === "rules" && whiteboxesReady(draft) && !draft.use_original_soundtrack && (
                   <VoiceReferenceStage
                     key={JSON.stringify(draft.voice_reference)}
                     draft={draft}

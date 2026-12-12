@@ -4,12 +4,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from api.light import _raise, _scope
 from auth.middleware import get_current_user
 from auth.workspace import get_workspace
-from light import media_templates as library, motion_clip_review, taxonomy
+from light import media_templates as library, motion_assembly_admin, motion_clip_review, taxonomy
 from light.mode import LightError
 from light.motion_recommend import MotionFilters
 from light.production_form import EntryId
@@ -83,6 +83,12 @@ class ClipReviewDecision(BaseModel):
     review_id: str = Field(min_length=1, max_length=80)
     decision: Literal["bad", "retry"]
     reason: str = Field(min_length=1, max_length=1000)
+
+
+class AssemblyRetry(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str = Field(min_length=1, max_length=1000)
+    failed_at: AwareDatetime
 
 
 async def checked(operation):
@@ -186,6 +192,20 @@ async def clip_review_preview(job_id: str):
 async def decide_clip_review(job_id: str, body: ClipReviewDecision, request: Request, user=Depends(live_admin)):
     return await checked(motion_clip_review.decide(
         job_id, body.review_id, body.decision, body.reason, user["user_id"],
+        ip_address=request.client.host if request.client else None,
+        user_agent=(request.headers.get("user-agent") or "")[:512] or None,
+    ))
+
+
+@admin.get("/motion/assembly-retries")
+async def assembly_retries(limit: int = Query(50, ge=1, le=50), offset: int = Query(0, ge=0, le=10000)):
+    return await motion_assembly_admin.list_retries(limit, offset)
+
+
+@admin.post("/motion/assembly-retries/{job_id}/retry")
+async def retry_assembly(job_id: str, body: AssemblyRetry, request: Request, user=Depends(live_admin)):
+    return await checked(motion_assembly_admin.retry(
+        job_id, body.failed_at, body.reason, user["user_id"],
         ip_address=request.client.host if request.client else None,
         user_agent=(request.headers.get("user-agent") or "")[:512] or None,
     ))

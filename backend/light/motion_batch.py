@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from sqlalchemy import JSON, and_, or_, select, type_coerce
 
+from agent.driver import LeaseLostError
 from core.log import create_logger
 from db.base import get_db_session
 from db.models.video_job import VideoJob
@@ -17,6 +18,7 @@ from light import motion_adaptation as motion
 from light import motion_voice
 from light.media_motion_spec import motion_segment_prompt, whitebox_prompt_with_rhythm
 from light.mode import LightError
+from question.runtime import RunRevoked
 from tool.tool import ToolContext, ToolResult
 from video import ready
 
@@ -30,6 +32,9 @@ _ADMISSIONS_PER_SWEEP = 10
 _SOUNDTRACK_RECOVERY_LIMIT = 2
 _soundtrack_recoveries: dict[str, asyncio.Task] = {}
 _soundtrack_scan_after: tuple[str, str] | None = None
+_pending_delivery_writes: dict[str, tuple[str, str]] = {}
+_assembly_lease_releases: set[asyncio.Task] = set()
+_ASSEMBLY_CONTROL = (RunRevoked, LeaseLostError, asyncio.CancelledError)
 _ASSEMBLY_RETRY_SECONDS = (120, 300)
 _ASSEMBLY_INTERRUPTED = "MOTION_ASSEMBLY_UNAVAILABLE"
 _DELIVERY_FAILED = "已生成的片段已保留，但暂未能交付整条成片。请联系支持检查原任务，无需重新付费生成。"
@@ -373,15 +378,8 @@ async def _claim_assembly(ctx, parent_id, approved, asset_ids):
         now = datetime.now(timezone.utc)
         if not motion_soundtrack.retry_due(attempts, now):
             return None, parent
-        previous_lease = attempts.pop("lease", None)
-        attempts.pop("lease_until", None)
-        previous_outcome = attempts.pop("lease_outcome", None)
-        if previous_lease and not previous_outcome and not _delivery_exhausted(attempts):
-            # The previous worker could not save an outcome. Count its local
-            # delivery attempt once, even when it disappeared with the DB down.
-            if _schedule_delivery_failure(attempts, _ASSEMBLY_INTERRUPTED, now):
-                _save_assembly_attempts(parent, attempts)
-                return None, parent
+        # An expired claim alone says nothing about the last render outcome.
+        attempts.pop("lease_outcome", None)
         attempts.update(lease=uuid4().hex, lease_until=(now + motion_soundtrack.MIX_LEASE).isoformat(),
                         next_retry_at=now.isoformat())
         _save_assembly_attempts(parent, attempts)
@@ -401,28 +399,61 @@ async def _record_soundtrack_failure(ctx, parent_id: str, asset_ids: list[str], 
         if attempts.get("lease") != lease or parent.status != "in_progress":
             raise LightError("MOTION_BATCH_STALE", "制作已变更，请继续当前制作。", 409)
         fallback = schedule_mix_retry(attempts, error, datetime.now(timezone.utc))
-        if not fallback:
-            attempts["lease_outcome"] = "soundtrack"
         _save_assembly_attempts(parent, attempts)
         return fallback
 
 
-async def _retry_assembly_delivery(ctx, parent_id, asset_ids, lease, code):
+async def _retry_assembly_delivery(ctx, parent_id, lease, code):
     """Keep delivery retry accounting separate from the original-audio policy."""
+    await ctx.assert_run_current()
+    parent = await _write_delivery_failure(parent_id, lease, code)
+    if parent is None:
+        raise LightError("MOTION_BATCH_STALE", "制作已变更，请继续当前制作。", 409)
+    return parent
+
+
+async def _write_delivery_failure(parent_id, lease, code, *, release=False):
     from session.internal_parts import begin_session_write
 
-    await ctx.assert_run_current()
     async with get_db_session() as db:
         await begin_session_write(db)
         parent = await db.get(VideoJob, parent_id, with_for_update=True)
-        attempts = _assembly_attempts(parent, asset_ids)
+        if parent is None:
+            return None
+        attempts = dict((parent.result_data or {}).get("soundtrack_processing") or {})
         if attempts.get("lease") != lease or parent.status != "in_progress":
-            raise LightError("MOTION_BATCH_STALE", "制作已变更，请继续当前制作。", 409)
-        if attempts.get("lease_outcome") != "delivery" or _delivery_exhausted(attempts):
+            return None
+        if attempts.get("lease_outcome") != "delivery" or (_delivery_exhausted(attempts) and not release):
             _schedule_delivery_failure(attempts, code, datetime.now(timezone.utc))
-        attempts["lease_outcome"] = "delivery"
+        if release:
+            for field in ("lease", "lease_until", "lease_outcome"):
+                attempts.pop(field, None)
+        else:
+            attempts["lease_outcome"] = "delivery"
         _save_assembly_attempts(parent, attempts)
         return parent
+
+
+async def _flush_pending_delivery_writes() -> None:
+    # Only an observed error writes this queue. Persist it against the same
+    # claim before counting, so a restarted or superseding worker cannot guess.
+    pending = list(_pending_delivery_writes.items())[:_SOUNDTRACK_RECOVERY_LIMIT]
+    for parent_id, evidence in pending:
+        if _pending_delivery_writes.get(parent_id) != evidence:
+            continue
+        try:
+            await _write_delivery_failure(parent_id, *evidence, release=True)
+        except _ASSEMBLY_CONTROL:
+            raise
+        except Exception as exc:
+            if _pending_delivery_writes.get(parent_id) == evidence:
+                # Rotate an unavailable row so other writes still get a turn.
+                del _pending_delivery_writes[parent_id]
+                _pending_delivery_writes[parent_id] = evidence
+            log.warning(f"Motion batch assembly {parent_id} failure write still unavailable: {type(exc).__name__}")
+        else:
+            if _pending_delivery_writes.get(parent_id) == evidence:
+                del _pending_delivery_writes[parent_id]
 
 
 async def _require_assembly_current(ctx, parent_id, approved, lease):
@@ -455,6 +486,28 @@ async def _release_assembly(parent_id, lease, *, pending):
             if not pending:
                 attempts.pop("next_retry_at", None)
             _save_assembly_attempts(parent, attempts)
+
+
+async def _release_assembly_with_logging(parent_id, lease, *, pending) -> None:
+    try:
+        await _release_assembly(parent_id, lease, pending=pending)
+    except _ASSEMBLY_CONTROL:
+        raise
+    except Exception as exc:
+        log.warning(f"Motion batch assembly {parent_id} lease release failed: {type(exc).__name__}")
+
+
+async def _release_interrupted_assembly(parent_id, lease) -> None:
+    release = asyncio.create_task(_release_assembly_with_logging(parent_id, lease, pending=True))
+    _assembly_lease_releases.add(release)
+    release.add_done_callback(_assembly_lease_releases.discard)
+    release.add_done_callback(_observe_recovery_task)
+    try:
+        await asyncio.shield(release)
+    except _ASSEMBLY_CONTROL:
+        # Another stop can interrupt the wait, but must not stop the CAS or
+        # replace the control exception already being propagated to the caller.
+        pass
 
 
 def _assembly_waiting(parent, *, retained_lease=False) -> ToolResult:
@@ -565,7 +618,7 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
             message = "\n".join(f"第 {item['shot']} 段：{item['reason']}" for item in failures)
             return ToolResult.failure("部分片段未完成", message, "motion_segments_failed", preserve_output=True,
                                       job_id=parent.id, segments=failures)
-        lease, pending, release = None, False, True
+        lease, pending, release, interrupted = None, False, True, False
         try:
             try:
                 attempts, parent = await _claim_assembly(ctx, parent.id, approved, ordered_assets)
@@ -617,7 +670,7 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                 retryable = (isinstance(exc, LightError) and code.startswith("MOTION_ASSEMBLY_")
                              and exc.status in {503, 504})
                 if lease and retryable:
-                    retry = await _retry_assembly_delivery(ctx, parent.id, ordered_assets, lease, code)
+                    retry = await _retry_assembly_delivery(ctx, parent.id, lease, code)
                     if not _delivery_exhausted(_assembly_attempts(retry, ordered_assets)):
                         return _assembly_waiting(retry)
                 pending = False
@@ -631,13 +684,17 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
             else:
                 parent = await _finish(ctx, parent, approved, jobs, asset=asset, soundtrack_lease=lease)
                 pending = False
+        except _ASSEMBLY_CONTROL:
+            interrupted, release = True, True
+            raise
         except Exception as exc:
             if not lease:
                 raise
             log.warning(f"Motion batch assembly {parent.id} interrupted: {type(exc).__name__}")
             release, pending = False, True
+            updated = None
             try:
-                updated = await _retry_assembly_delivery(ctx, parent.id, ordered_assets, lease, _ASSEMBLY_INTERRUPTED)
+                updated = await _retry_assembly_delivery(ctx, parent.id, lease, _ASSEMBLY_INTERRUPTED)
                 processing = _assembly_attempts(updated, ordered_assets)
                 if not _delivery_exhausted(processing):
                     release = True
@@ -647,17 +704,22 @@ async def await_result(ctx, parent: VideoJob, *, background: bool = False) -> To
                                          delivery_error_code=processing.get("delivery_error", _ASSEMBLY_INTERRUPTED))
                 release, pending = True, False
                 return _receipt(terminal)
+            except _ASSEMBLY_CONTROL:
+                interrupted, release = True, True
+                raise
             except Exception as recovery_error:
-                # A fresh transaction also failed. The original persisted
-                # lease keeps all workers out until it can be recovered.
+                # A failed write is not a durable verdict. Let a later scan
+                # write this observed failure while its original lease owns it.
+                if updated is None:
+                    _pending_delivery_writes[parent.id] = lease, _ASSEMBLY_INTERRUPTED
                 log.warning(f"Motion batch assembly {parent.id} retry state unavailable: {type(recovery_error).__name__}")
                 return _assembly_waiting(parent, retained_lease=True)
         finally:
             if lease and release:
-                try:
-                    await _release_assembly(parent.id, lease, pending=pending)
-                except Exception as exc:
-                    log.warning(f"Motion batch assembly {parent.id} lease release failed: {type(exc).__name__}")
+                if interrupted:
+                    await _release_interrupted_assembly(parent.id, lease)
+                else:
+                    await _release_assembly_with_logging(parent.id, lease, pending=pending)
         if parent.status == "cancelled":
             return _receipt(parent)
     if not background:
@@ -1094,14 +1156,24 @@ async def _resume_soundtrack(parent: VideoJob, workspace_id: str) -> None:
     try:
         ctx = ToolContext(session_id=parent.session_id, user_id=parent.user_id, workspace_id=workspace_id)
         await await_result(ctx, parent, background=True)
+    except _ASSEMBLY_CONTROL:
+        raise
     except Exception as exc:
         log.warning(f"Motion batch soundtrack recovery for {parent.id} failed: {type(exc).__name__}")
         try:
             await _defer_unclaimed_recovery(parent)
+        except _ASSEMBLY_CONTROL:
+            raise
         except Exception as persistence_error:
             log.warning(f"Motion batch recovery {parent.id} retry state unavailable: {type(persistence_error).__name__}")
     finally:
         _soundtrack_recoveries.pop(parent.id, None)
+
+
+def _observe_recovery_task(task: asyncio.Task) -> None:
+    # Control exceptions remain on the task for callers that await it.
+    if not task.cancelled():
+        task.exception()
 
 
 async def _defer_unclaimed_recovery(candidate: VideoJob) -> None:
@@ -1132,6 +1204,7 @@ async def recover_soundtracks() -> None:
     from db.models.session import Session
     from session.policy import active_membership
 
+    await _flush_pending_delivery_writes()
     capacity = _SOUNDTRACK_RECOVERY_LIMIT - len(_soundtrack_recoveries)
     if capacity <= 0:
         return
@@ -1157,7 +1230,9 @@ async def recover_soundtracks() -> None:
     _soundtrack_scan_after = ((due_jobs[-1][2], due_jobs[-1][0].id) if len(due_jobs) == capacity else None)
     for parent, workspace_id, _ in due_jobs:
         if parent.id not in _soundtrack_recoveries:
-            _soundtrack_recoveries[parent.id] = asyncio.create_task(_resume_soundtrack(parent, workspace_id))
+            task = asyncio.create_task(_resume_soundtrack(parent, workspace_id))
+            _soundtrack_recoveries[parent.id] = task
+            task.add_done_callback(_observe_recovery_task)
 
 
 async def recovery_child(trigger: VideoJob) -> VideoJob | None:

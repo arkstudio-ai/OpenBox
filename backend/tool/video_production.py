@@ -120,7 +120,8 @@ class VideoInputRef(BaseModel):
 
 
 class VideoGenerateArgs(BaseModel):
-    action: Literal["models", "prepare_template", "validate", "submit", "submit_motion", "retry_rejected", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
+    action: Literal["models", "prepare_template", "validate", "submit", "submit_motion", "retry_rejected",
+                    "retry_assembly", "status", "await_ready", "wait", "cancel", "fetch", "attach"]
     template_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, max_length=96)
     job_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=96)]] = Field(
@@ -3329,7 +3330,34 @@ async def _existing_submission_result(job, asset, ctx) -> ToolResult:
     )
 
 
+async def _execute_retry_assembly(args: VideoGenerateArgs, ctx: ToolContext) -> ToolResult:
+    from db.base import get_db_session
+    from light import motion_batch, production
+    from light.mode import LightError
+
+    if args.model_dump(exclude={"action", "job_id"}, exclude_defaults=True):
+        return ToolResult.failure("无法重新拼接", "重新拼接只需要当前成片任务编号。", "motion_batch_retry_inputs")
+    await ctx.assert_run_current()
+    try:
+        async with get_db_session() as db:
+            session = await production._lock(db, ctx.session_id, ctx.user_id, ctx.workspace_id, run_fence=ctx.run_fence)
+            parent = await production._current_motion_parent(db, session, session.light_production)
+            if not parent or parent.id != args.job_id:
+                raise LightError("MOTION_BATCH_RETRY_UNAVAILABLE", "请使用当前动作模板制作的成片任务编号。", 409)
+            reset = await motion_batch.reset_delivery_retry(db, session, parent, now=datetime.now(timezone.utc))
+    except LightError as exc:
+        return ToolResult.failure("无法重新拼接", str(exc), exc.code)
+    receipt = motion_batch._receipt(parent)
+    if parent.status != "completed":
+        receipt.title = "已安排重新拼接" if reset else "重新拼接已在处理"
+        receipt.output += "\n这次拼接沿用已生成的片段。"
+    receipt.metadata["assembly_retry_scheduled"] = reset
+    return receipt
+
+
 async def execute_generate(args: VideoGenerateArgs, ctx: ToolContext, *, batch_cancel: bool = False) -> ToolResult:
+    if args.action == "retry_assembly":
+        return await _execute_retry_assembly(args, ctx)
     if args.action == "submit_motion":
         if args.model_dump(exclude={"action"}, exclude_defaults=True):
             return ToolResult.failure("无法提交动作模板", "只需调用 video_generate(action=submit_motion)。",
@@ -4698,7 +4726,7 @@ Generate video. Use models for capabilities, validate for a free check, and prep
 Submit approved shots with stable keys, without a separate fee confirmation. Honor the selected model and input roles. \
 Use exact spoken_line or native H3 <d>[Chinese] …</d>; set no_speech for silent shots. Status without job_id recovers chat jobs. \
 Use await_ready for all outstanding jobs and reviews. A requested fresh take uses a new key. \
-retry_rejected requires explicit App authorization. fetch materializes an owned video; attach displays it. \
+retry_rejected requires App authorization. On request, retry_assembly reuses a motion batch's paid clips. fetch or attach delivers an owned asset. \
 For fixed templates follow the workflow skill. Use submit_motion alone for the confirmed motion take."""
 
 VIDEO_TRANSCRIBE_DESCRIPTION = """\

@@ -15,7 +15,6 @@ import {
   type StageProps,
 } from "./fields"
 import { useCategories } from "../api"
-import { RewriteButton } from "./AssistPanel"
 import {
   SEGMENT_SECONDS,
   segmentSeconds,
@@ -53,9 +52,8 @@ function SkeletonEditor({
   value,
   change,
   add,
-  draftId,
   count,
-}: RowsEditorProps<SkeletonItem> & { add: () => void; draftId: string; count: number }) {
+}: RowsEditorProps<SkeletonItem> & { add: () => void; count: number }) {
   const t = useWorkshopText()
   const edit = (index: number, patch: Partial<SkeletonItem>) =>
     change(value.map((row, offset) => (offset === index ? { ...row, ...patch } : row)))
@@ -106,13 +104,6 @@ function SkeletonEditor({
               />
             </label>
           )}
-          <RewriteButton
-            draftId={draftId}
-            part="point"
-            current={row.fact}
-            disabled={false}
-            apply={(fact) => typeof fact === "string" && edit(index, { fact })}
-          />
           <button
             type="button"
             className={`${button} justify-self-start`}
@@ -513,18 +504,10 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                   required
                   rows={3}
                 />
-                <RewriteButton
-                  draftId={draft.id}
-                  part="core"
-                  current={rules.core}
-                  disabled={!editing}
-                  apply={(core) => typeof core === "string" && change({ core })}
-                />
                 <SkeletonEditor
                   value={rules.skeleton}
                   change={(skeleton) => change({ skeleton })}
                   add={addPoint}
-                  draftId={draft.id}
                   count={count}
                 />
               </Block>

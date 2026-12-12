@@ -5,7 +5,6 @@ import { Plus, Sparkles, X } from "lucide-react"
 import { cn } from "@/shared/lib/cn"
 import { useAssetUrl } from "@/shared/api/assets"
 import { button, field, Preview, useMediaText } from "../shared"
-import { RewriteButton, type FilledSample } from "./AssistPanel"
 import {
   Busy,
   doing,
@@ -220,11 +219,9 @@ function SampleEditor({
   update,
   upload,
   disabled,
-  rewrite,
   side,
   fresh,
 }: {
-  rewrite: ReactNode
   side: ReactNode
   fresh: boolean
   plan: SamplePlan
@@ -279,7 +276,6 @@ function SampleEditor({
         ) : (
           <SamplePartFields part={plan} keys={skeleton} update={update} />
         )}
-        {rewrite}
       </Block>
       <div className="grid min-w-0 content-start gap-4">
         <Block title={t("blockSampleImages")} hint={t("blockSampleImagesHint")}>
@@ -527,7 +523,8 @@ export function SamplesStage({
   const t = useWorkshopText()
   const count = segmentCount(draft.duration_sec)
   const [plans, setPlans] = useState(() => draft.sample_plans.map((plan) => sampleParts(plan, count)))
-  const [rewrites, setRewrites] = useState<Record<string, number>>({})
+  // The editor keeps the spoken lines as typed text; a fill from the assistant remounts it on the new content.
+  const [fills, setFills] = useState<Record<string, number>>({})
   const [filled, setFilled] = useState<string[]>([])
   const form = useRef<HTMLFormElement>(null)
   const editing =
@@ -548,6 +545,7 @@ export function SamplesStage({
               shown ? current.map((item) => (item.id === shown.id ? plan : item)) : [...current, plan],
             )
             setFilled((existing) => [...existing, plan.id])
+            setFills((existing) => ({ ...existing, [plan.id]: (existing[plan.id] ?? 0) + 1 }))
             select(plan.id)
           },
         }
@@ -671,7 +669,7 @@ export function SamplesStage({
             >
               <h3 className="sr-only">{t("sampleNumber", { number: index + 1 })}</h3>
               <SampleEditor
-                key={rewrites[plan.id] ?? 0}
+                key={fills[plan.id] ?? 0}
                 plan={plan}
                 rules={draft.rules}
                 images={draft.sample_images?.[plan.id]}
@@ -679,22 +677,6 @@ export function SamplesStage({
                 upload={upload}
                 disabled={!editing}
                 fresh={filled.includes(plan.id)}
-                rewrite={
-                  count === 1 && (
-                    <RewriteButton
-                      draftId={draft.id}
-                      part="sample"
-                      current={plan satisfies FilledSample}
-                      disabled={!editing}
-                      apply={(written) => {
-                        if (typeof written === "string") return
-                        update(plan.id, written)
-                        // The editor keeps the spoken lines as typed text; remount it on the new content.
-                        setRewrites((existing) => ({ ...existing, [plan.id]: (existing[plan.id] ?? 0) + 1 }))
-                      }}
-                    />
-                  )
-                }
                 side={
                   <Block
                     title={t("blockSampleRun")}

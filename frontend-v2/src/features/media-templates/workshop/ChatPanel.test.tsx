@@ -368,4 +368,103 @@ describe("Workshop chat", () => {
     expect(await screen.findByText("Got the screenshot.")).toBeVisible()
     expect(sent[0].messages[0].attachments).toEqual(["asset-shot"])
   })
+
+  it("shows the lines it fills into a sample already on screen", () => {
+    const box = { asset_id: "box", status: "completed", approved: true } as const
+    const segment = { action: "", speech: [] }
+    const said = (text: string) => [{ speaker: "hero", text }]
+    const part = (prompt: string, line: string) => ({
+      prompt,
+      mapping: { k1: "tray" },
+      spoken_lines: said(line),
+      no_speech: false,
+    })
+    const segmented = {
+      id: "mw_lines",
+      session_id: "s",
+      revision: 2,
+      status: "draft",
+      title: "Two parts",
+      source_asset_id: "source",
+      start_sec: 0,
+      duration_sec: 28,
+      segment_starts: [0, 15],
+      aspect_ratio: "9:16",
+      whitebox_prompt: "Gray mannequins",
+      whiteboxes: [box, box],
+      rules: {
+        core: "Carry it",
+        skeleton: [{ key: "k1", fact: "Carries a tray" }],
+        segments: [segment, segment],
+        action: "",
+        speech: [],
+        directions: [],
+        industry_hints: {},
+        needs: {},
+        scope: "general",
+      },
+      sample_plans: [
+        {
+          id: "take",
+          idea: "Old idea",
+          continuity: "A waiter.",
+          prompt: "",
+          mapping: {},
+          spoken_lines: [],
+          no_speech: false,
+          segments: [
+            part("First part follows Video 1.", "Old one"),
+            part("Second part follows Video 1.", "Old two"),
+          ],
+        },
+      ],
+      samples: [],
+      industries: [],
+      tags: [],
+    } as unknown as Draft
+    localStorage.setItem(
+      "workshop-chat:mw_lines",
+      JSON.stringify([
+        {
+          role: "assistant",
+          content: "Now it talks",
+          sample: {
+            idea: "Talking relay",
+            continuity: "A waiter.",
+            prompt: "",
+            mapping: {},
+            spoken_lines: [],
+            no_speech: false,
+            segments: [
+              part("First part follows Video 1.", "Welcome in"),
+              part("Second part follows Video 1.", "Enjoy"),
+            ],
+          },
+        },
+      ]),
+    )
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <SamplesStage
+            draft={segmented}
+            busy={false}
+            save={vi.fn()}
+            run={vi.fn()}
+            commit={vi.fn()}
+            current
+            upload={vi.fn()}
+            selected="take"
+            select={vi.fn()}
+          />
+          <ChatPanel draft={segmented} step="samples" />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    expect(screen.getByDisplayValue("Old one")).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Put into this sample" }))
+    expect(screen.getByDisplayValue("Welcome in")).toBeVisible()
+    expect(screen.getByDisplayValue("Enjoy")).toBeVisible()
+    expect(screen.queryByDisplayValue("Old one")).toBeNull()
+  })
 })

@@ -357,7 +357,9 @@ async def _show(db, row) -> dict:
         elif sample_id in silent_samples and (record.get("transcript") or "").strip():
             record = {**record, "dialogue_matches": False,
                       "approved": bool(record.get("approved") and record.get("dialogue_override"))}
-        return {"sample_id": sample_id, **preview(record)}
+        # A segmented sample whose parts were kept can have a single segment made again.
+        kept = sample_id in data.get("sample_segment_results", {}) and record.get("asset_id")
+        return {"sample_id": sample_id, **preview(record), **({"segments_kept": True} if kept else {})}
 
     active = data.get("active")
     sample_images = {}
@@ -373,7 +375,7 @@ async def _show(db, row) -> dict:
         **{key: value for key, value in data.items() if key not in {
             "active", "last_request", "reopened", "samples", "whitebox", "whitebox_fallback", "sample_fallbacks",
             "sample_image_attempts", "generated_sample_images", "whiteboxes", "whitebox_fallbacks",
-            "sample_segment_attempts", "suggested_speech",
+            "sample_segment_attempts", "sample_segment_results", "suggested_speech",
         }},
         "id": row.id, "session_id": row.session_id, "revision": row.revision, "title": row.title,
         "status": status, "edition_id": row.edition_id, "rejection_reason": rejection_reason,
@@ -1187,6 +1189,25 @@ def _part_fingerprint(data, plan, operation, number, spec):
     ])
 
 
+def _kept_parts(data, plan, sample_id, only: int) -> dict[int, dict]:
+    """The finished parts of the last sample that can stay while segment `only` is made again."""
+    results = data.get("sample_segment_results", {}).get(sample_id)
+    if not results:
+        raise _error("这条样片还没有可沿用的分段结果，请整条生成一次。")
+    spec = specification(data, [plan])
+    probe = {"key": "", "image_tasks": {}}
+    done = {part["segment"]: part for part in results["parts"] if part.get("status") == "completed" and part.get("asset_id")}
+    kept = {}
+    for number in range(1, len(plan.segments) + 1):
+        if number == only:
+            continue
+        part = done.get(number)
+        if not part or part.get("fingerprint") != _part_fingerprint(data, plan, probe, number, spec):
+            raise _error(f"第 {number} 段的提示词、台词或设置改过了，不能沿用，请整条重新生成。")
+        kept[number] = part
+    return kept
+
+
 async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cancel):
     from light import motion_assembly, motion_soundtrack, motion_workshop_media as media
     from session.internal_parts import begin_session_write
@@ -1202,7 +1223,24 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
         numbers = range(1, len(plan.segments) + 1)
         fingerprints = {number: _part_fingerprint(data, plan, operation, number, spec) for number in numbers}
         recovered = {}
-        if prior.get("identity") == identity:
+        if only := operation.get("only_segment"):
+            try:
+                kept = _kept_parts(data, plan, sample_id, only)
+                if data["sample_segment_results"][sample_id].get("identity") != identity:
+                    raise _error("这条样片的配图变了，其他段不能沿用，请整条重新生成。")
+                ready = {asset.id for asset in await db.scalars(owned_ready_query(ctx.user_id, ctx.workspace_id).where(
+                    FileAsset.id.in_([part["asset_id"] for part in kept.values()]),
+                    FileAsset.session_id == ctx.session_id, FileAsset.mime.startswith("video/")))}
+                if missing := [number for number, part in kept.items() if part["asset_id"] not in ready]:
+                    raise _error(f"第 {missing[0]} 段的成片已不可用，请整条重新生成。")
+            except LightError as exc:
+                _result(data, operation, {"status": "failed", "error": str(exc), "failure_code": exc.code,
+                                          **_sample_assets(operation)})
+                _finish(data, operation["request_id"])
+                _save(row, data)
+                return
+            recovered = kept
+        elif prior.get("identity") == identity:
             completed = {part["asset_id"]: part for part in prior["parts"]
                          if part["status"] == "completed" and part.get("asset_id")
                          and fingerprints.get(part["segment"]) == part.get("fingerprint")}
@@ -1345,6 +1383,9 @@ async def _run_sample_segments(db, row, ctx, data, operation, *, dispatch, cance
     if result["status"] in TERMINAL:
         if result["status"] == "completed":
             histories.pop(sample_id, None)
+            if result.get("asset_id"):
+                data["sample_segment_results"] = {**data.get("sample_segment_results", {}),
+                                                  sample_id: {"identity": identity, "parts": parts}}
         else:
             histories[sample_id] = {"identity": identity, "parts": parts,
                                     **({"soundtrack_processing": operation["soundtrack_processing"]}
@@ -1603,8 +1644,15 @@ def _prepare(row, data, body):
         if not data.get("samples", {}).get(sample_id, {}).get("asset_id"):
             raise _error("样片生成完成后才能转写。")
     number = _segment_number(data, body.segment) if name == "start_whitebox" else None
+    only = None
+    if name == "start_sample" and body.segment is not None:
+        if segment_count(data) == 1:
+            raise _error("单段模板请整条重新生成。", 422)
+        only = _segment_number(data, body.segment)
+        _kept_parts(data, _plan(data, sample_id), sample_id, only)
     return {"action": name, "request_id": body.request_id, "sample_id": sample_id,
             **({"segment": number} if number is not None and segment_count(data) > 1 else {}),
+            **({"only_segment": only} if only else {}),
             "key": f"motion-workshop:{row.id}:{row.revision}:{body.request_id}",
             **({"reserved_at": datetime.now(timezone.utc).isoformat()} if name in GENERATION else {})}
 

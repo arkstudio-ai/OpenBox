@@ -326,7 +326,9 @@
         "continuity": "Character, clothing, and location used throughout",
         "continuityHelp": "Every segment uses this description. Use its own prompt for its actions and dialogue.",
         "progress": "Segment progress",
-        "retry": "Retry unfinished segments"
+        "retry": "Retry unfinished segments",
+        "rerunOne": "Remake segment {{number}} only",
+        "rerunOneHint": "Keep the other segments as they are, make this one again and join the sample anew."
       },
       "sourceDetected": "Source detected: {{seconds}} seconds, {{ratio}}. Choose a template length that fits the source.",
       "assetUploadedNamed": "Uploaded: {{name}}",

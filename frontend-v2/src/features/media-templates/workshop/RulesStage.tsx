@@ -18,6 +18,7 @@ import { useCategories } from "../api"
 import { RewriteButton } from "./AssistPanel"
 import {
   SEGMENT_SECONDS,
+  segmentSeconds,
   segmentCount,
   whiteboxesReady,
   type Direction,
@@ -557,7 +558,7 @@ export function RulesStage({ draft, busy, save, run, commit, current, saving, ru
                         />
                         <SpeechEditor
                           value={part.speech}
-                          duration={SEGMENT_SECONDS}
+                          duration={segmentSeconds(draft.duration_sec)[index] ?? SEGMENT_SECONDS}
                           change={(speech) => changePart(index, { speech })}
                         />
                       </fieldset>

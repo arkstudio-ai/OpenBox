@@ -5,8 +5,11 @@ import type { HandheldShape } from "../motion-filters"
 
 export const WORKSHOP = `${MEDIA}/workshop`
 export const RESOLUTIONS = ["480p", "768p", "1080p", "2k"] as const
-export const TEMPLATE_DURATIONS = [15, 30, 45, 60] as const
+// One whitebox can drive at most 15 seconds: both video models reject a longer reference.
 export const SEGMENT_SECONDS = 15
+export const MIN_SEGMENT_SECONDS = 4
+export const MAX_TEMPLATE_SECONDS = 75
+export const WHITEBOX_MODELS = ["wan3.0-video", "Metaso-MiniMax-H3"] as const
 export const RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const
 
 export type Resolution = (typeof RESOLUTIONS)[number]
@@ -162,6 +165,7 @@ export interface Draft extends DraftSummary {
   source_asset_id?: string | null
   source_media_url?: string | null
   whitebox_prompt?: string | null
+  whitebox_model?: (typeof WHITEBOX_MODELS)[number]
   retain_source_audio?: boolean
   start_sec?: number | null
   use_original_soundtrack?: boolean
@@ -203,6 +207,7 @@ export type DraftPatch = Partial<
     | "title"
     | "source_asset_id"
     | "whitebox_prompt"
+    | "whitebox_model"
     | "retain_source_audio"
     | "start_sec"
     | "use_original_soundtrack"
@@ -219,8 +224,32 @@ export type DraftPatch = Partial<
   >
 > & { voice_reference?: VoiceSelection | null }
 
+/** Full 15-second segments, then one shorter segment for what is left. */
+export function segmentSeconds(duration?: number | null) {
+  const total = Math.max(0, Math.floor(duration ?? SEGMENT_SECONDS))
+  const full = Math.floor(total / SEGMENT_SECONDS)
+  const rest = total % SEGMENT_SECONDS
+  return [...Array<number>(full).fill(SEGMENT_SECONDS), ...(rest || !full ? [rest] : [])]
+}
+
 export function segmentCount(duration?: number | null) {
-  return Math.max(1, Math.floor((duration ?? SEGMENT_SECONDS) / SEGMENT_SECONDS))
+  return segmentSeconds(duration).length
+}
+
+export function validTemplateDuration(duration: number) {
+  return (
+    Number.isInteger(duration) &&
+    duration >= MIN_SEGMENT_SECONDS &&
+    duration <= MAX_TEMPLATE_SECONDS &&
+    segmentSeconds(duration).at(-1)! >= MIN_SEGMENT_SECONDS
+  )
+}
+
+/** The longest valid template that fits in a source of this many seconds. */
+export function fittingDuration(seconds: number) {
+  let total = Math.min(MAX_TEMPLATE_SECONDS, Math.floor(seconds))
+  while (total > MIN_SEGMENT_SECONDS && !validTemplateDuration(total)) total -= 1
+  return Math.max(MIN_SEGMENT_SECONDS, total)
 }
 
 export function whiteboxesReady(draft: Draft) {

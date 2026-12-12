@@ -31,9 +31,20 @@ from tool.video_providers import VideoRequestError
 SESSION_ENTRY = "motion_workshop"
 KEY_PREFIX = "motion-workshop:"
 WAN_MODEL = "wan3.0-video"
+#: Models a draft may use to turn its source into a whitebox. Both take at most
+#: 15 seconds of reference video, so neither changes how a template is segmented.
+WHITEBOX_MODELS = (WAN_MODEL, METASO_MODEL)
+WHITEBOX_CHANNELS = {WAN_MODEL: "dashscope", METASO_MODEL: "jusuanhub"}
 _DURATION_TOLERANCE = 0.15
 _ASPECT_TOLERANCE = 0.02
 _VIDEO_CONTAINERS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mpegts,avi"
+# H3 reads English direction and names its reference <Video 1>. It always voices its output.
+_H3_WHITEBOX_PROMPT = (
+    "Convert <Video 1> into a grey-model previs. Replace every person with a faceless plain white mannequin. "
+    "Keep the camera, cuts, action timing, camera moves, framing, prop outlines and spatial layout exactly as in "
+    "<Video 1>. Remove all subtitles, watermarks, logos and on-screen text. Untextured matte grey-white 3D render, "
+    "no colour, no speech."
+)
 _WAN_PROMPT = (
     "将参考视频转换成灰模预演。所有人物换成无脸纯白人偶。保持镜头、切镜、动作时间、运镜、构图、"
     "道具轮廓与空间结构完全一致。去掉原片字幕、水印、标志及画面中的文字"
@@ -109,8 +120,10 @@ def check_submission(ctx: ToolContext, args, config) -> tuple[str, str]:
     key = args.idempotency_key or ""
     roles = [ref.role for ref in args.input_assets]
     if key.startswith(prefix + "whitebox:"):
-        model, channel = WAN_MODEL, "dashscope"
-        valid = args.resolution == "480p" and args.generate_audio is not None and roles == ["reference_video"]
+        model = args.model if args.model in WHITEBOX_MODELS else WAN_MODEL
+        channel = WHITEBOX_CHANNELS[model]
+        valid = (args.resolution == "480p" and roles == ["reference_video"]
+                 and (args.generate_audio is True if model == METASO_MODEL else args.generate_audio is not None))
     else:
         model, channel = METASO_MODEL, "jusuanhub"
         picture_roles = roles[1:-1] if roles and roles[-1] == "reference_audio" else roles[1:]
@@ -168,7 +181,7 @@ async def _generated_whitebox(ctx: ToolContext, asset_id: str) -> FileAsset:
     async with get_db_session() as db:
         job = await db.scalar(select(VideoJob).where(
             VideoJob.kind == "segment", VideoJob.user_id == ctx.user_id, VideoJob.session_id == ctx.session_id,
-            VideoJob.output_asset_id == asset_id, VideoJob.model == WAN_MODEL, VideoJob.status == "completed",
+            VideoJob.output_asset_id == asset_id, VideoJob.model.in_(WHITEBOX_MODELS), VideoJob.status == "completed",
             VideoJob.idempotency_key.startswith(f"{KEY_PREFIX}{ctx.session_id}:whitebox:", autoescape=True),
         ).limit(1))
     if not job:
@@ -270,10 +283,11 @@ def _check_cut(facts: dict, duration_sec: int, ratio: str, start_sec: float) -> 
         raise LightError("MOTION_WORKSHOP_ASPECT", "请选择与原片一致且模型支持的画幅。", 422)
 
 
-async def validate_source_segments(ctx: ToolContext, asset_id: str, starts: list[float], ratio: str) -> None:
+async def validate_source_segments(ctx: ToolContext, asset_id: str, starts: list[float], seconds: list[int],
+                                   ratio: str) -> None:
     facts = await source_info(ctx, asset_id)
-    for start in starts:
-        _check_cut(facts, 15, ratio, start)
+    for start, duration in zip(starts, seconds, strict=True):
+        _check_cut(facts, duration, ratio, start)
 
 
 async def _prepare(ctx: ToolContext, source: FileAsset, duration_sec: int, ratio: str, start_sec: float,
@@ -383,27 +397,39 @@ async def _submit(ctx: ToolContext, args) -> dict:
     raise LightError("MOTION_WORKSHOP_VIDEO_REFUSED", "视频服务暂不能接受这次工坊生成。请检查模型配置或素材。", 409)
 
 
+def whitebox_has_audio(model: str | None, retain_source_audio: bool) -> bool:
+    """H3 cannot render a silent clip, so its whitebox always carries a track."""
+    return retain_source_audio or model == METASO_MODEL
+
+
 async def start_whitebox(ctx: ToolContext, source_asset_id: str, prompt: str, duration_sec: int,
-                         ratio: str, request_key: str, *, start_sec: float = 0, retain_source_audio: bool = False) -> dict:
+                         ratio: str, request_key: str, *, start_sec: float = 0, retain_source_audio: bool = False,
+                         model: str = WAN_MODEL) -> dict:
     from core.config import get_config
     from tool.video_production import VideoInputRef, WorkshopTake
 
     await _scope(ctx)
     prompt = prompt.strip()
-    audio_instruction = "。保留参考视频的声音和节奏。" if retain_source_audio else "，保持全程无声。"
-    wan_prompt = f"{_WAN_PROMPT}{audio_instruction}\n{prompt}"
-    if not prompt or len(wan_prompt) > 20_000:
-        raise LightError("MOTION_WORKSHOP_PROMPT", "请填写符合 Wan 3.0 长度要求的具体动作转换提示词。", 422)
+    if model not in WHITEBOX_MODELS:
+        raise LightError("MOTION_WORKSHOP_WHITEBOX_MODEL", "请选择可用的转白模模型。", 422)
+    if model == METASO_MODEL:
+        wan_prompt, limit = f"{_H3_WHITEBOX_PROMPT}\n{prompt}", 7000
+    else:
+        audio_instruction = "。保留参考视频的声音和节奏。" if retain_source_audio else "，保持全程无声。"
+        wan_prompt, limit = f"{_WAN_PROMPT}{audio_instruction}\n{prompt}", 20_000
+    if not prompt or len(wan_prompt) > limit:
+        raise LightError("MOTION_WORKSHOP_PROMPT", "请填写具体的动作转换提示词，长度不要超过所选模型的上限。", 422)
     key = _key(ctx, "whitebox", request_key)
     await _require_no_unresolved_take(ctx, key)
     source = await _asset(ctx, source_asset_id, "video")
     try:
-        _require_route(WAN_MODEL, "dashscope", get_config())
+        _require_route(model, WHITEBOX_CHANNELS[model], get_config())
     except VideoRequestError as exc:
         raise LightError("MOTION_WORKSHOP_VIDEO_REFUSED", str(exc), 409) from exc
     prepared = await _prepare(ctx, source, duration_sec, ratio, start_sec, retain_source_audio=retain_source_audio)
     return await _submit(ctx, WorkshopTake(action="submit", idempotency_key=key, prompt=wan_prompt,
-        model=WAN_MODEL, resolution="480p", ratio=ratio, duration=duration_sec, generate_audio=retain_source_audio,
+        model=model, resolution="480p", ratio=ratio, duration=duration_sec,
+        generate_audio=whitebox_has_audio(model, retain_source_audio),
         no_speech=True, watermark=False, input_assets=[VideoInputRef(asset_id=prepared, role="reference_video")]))
 
 

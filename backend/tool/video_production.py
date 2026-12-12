@@ -1698,7 +1698,8 @@ async def _finalize_segment(
         )
         if motion_clip:
             await motion_assembly.probe_clip(oss, output_key, settings.max_provider_output_bytes,
-                                             number=stored.request_data["shot"], expected_size=size)
+                                             number=stored.request_data["shot"], expected_size=size,
+                                             seconds=int(stored.request_data.get("duration") or 15))
         if watermark:
             size = await publish_video(oss, watermark, settings.max_provider_output_bytes)
     except motion_assembly.BadSegment as exc:

@@ -47,7 +47,7 @@ def settings(config, edition: dict, resolution: str | None = None) -> tuple[str,
         route = None
     if not entry or not route or not route.allow_submit or route.channel != "jusuanhub":
         raise LightError("MOTION_MODEL_UNAVAILABLE", "当前无法使用这条动作参考模板的视频模型。", 409)
-    seconds = edition["motion_spec"]["segments"][0]["duration_sec"]
+    seconds = max(part["duration_sec"] for part in edition["motion_spec"]["segments"])
     limits = LIMITS.get(model, {})
     offered = [res for res in (entry.resolutions or limits)
                if res in limits and limits[res][0] <= seconds <= limits[res][1]]
@@ -103,7 +103,8 @@ def instruction(form: dict) -> str:
     )
     if multi and (idea := current.get("idea")):
         step = (
-            f"Develop the selected idea into {len(spec['segments'])} consecutive 15-second shots. "
+            f"Develop the selected idea into {len(spec['segments'])} consecutive shots "
+            f"({', '.join(str(part['duration_sec']) for part in spec['segments'])} seconds in order). "
             "Call motion_adapt(action=confirm) once with continuity (one description of the hero, clothing, and setting "
             "shared by all shots), current image asset IDs, and segments in order. In each segment put the shot number, "
             "the H3 prompt for that shot's actions, mapping entries for unscoped points and points assigned to that shot, "

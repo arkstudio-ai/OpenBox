@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { useMutation } from "@tanstack/react-query"
 import { Sparkles } from "lucide-react"
 import { http } from "@/shared/api/http"
 import { cn } from "@/shared/lib/cn"
 import { button, field, primary } from "../shared"
-import { workshopPath, type Draft, type Rules, type SamplePlan } from "./api"
+import { segmentCount, workshopPath, type Draft, type Rules, type SamplePlan } from "./api"
 import type { FilledSample } from "./AssistPanel"
 import { Waiting } from "./fields"
 import { useWorkshopErrorMessage, useWorkshopText } from "./text"
@@ -16,16 +16,33 @@ interface Targets {
 }
 // One workshop dialog is open at a time, so the step on screen registers here.
 const targets: Targets = {}
+// The panel re-renders when a form comes or goes, so its fill buttons follow the form.
+let presence = 0
+const listeners = new Set<() => void>()
+function announce() {
+  presence++
+  listeners.forEach((listener) => listener())
+}
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
 
 /** A step offers its form to the conversation while it is on screen and editable. */
 export function useChatTarget<K extends keyof Targets>(kind: K, target: Targets[K] | null) {
+  const offered = target !== null
+  // The latest closures, every render.
   useEffect(() => {
-    if (!target) return
-    targets[kind] = target
+    if (target) targets[kind] = target
+  })
+  useEffect(() => {
+    if (!offered) return
+    announce()
     return () => {
       delete targets[kind]
+      announce()
     }
-  })
+  }, [kind, offered])
 }
 
 interface Turn {
@@ -55,6 +72,7 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
   const t = useWorkshopText()
   const message = useWorkshopErrorMessage()
   const [turns, setTurns] = useState(() => stored(draft.id))
+  useSyncExternalStore(subscribe, () => presence)
   const [words, setWords] = useState("")
   const end = useRef<HTMLDivElement>(null)
   const kind = step === "rules" ? "rules" : step === "samples" ? "sample" : null
@@ -84,8 +102,9 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
   }
   const apply = (index: number) => {
     const turn = turns[index]
-    if (turn.rules) targets.rules?.fill(turn.rules)
-    else if (turn.sample) targets.sample?.fill(turn.sample)
+    if (turn.rules && targets.rules) targets.rules.fill(turn.rules)
+    else if (turn.sample && targets.sample) targets.sample.fill(turn.sample)
+    else return
     setTurns((existing) => existing.map((item, at) => (at === index ? { ...item, applied: true } : item)))
   }
   return (
@@ -107,7 +126,9 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
       <div className="scr grid min-h-0 flex-1 content-start gap-3 overflow-y-auto px-4 py-3" role="log">
         {!turns.length && <p className="text-n600 text-sm leading-relaxed">{t("chatEmpty")}</p>}
         {turns.map((turn, index) => {
-          const fits = turn.rules ? kind === "rules" : turn.sample ? kind === "sample" : false
+          const onStep = turn.rules ? kind === "rules" : turn.sample ? kind === "sample" : false
+          // On the right step the form may still refuse: a job is running, or the sample is split into segments.
+          const fits = onStep && !!(turn.rules ? targets.rules : targets.sample)
           return (
             <div
               key={index}
@@ -135,9 +156,13 @@ export function ChatPanel({ draft, step, sampleId }: { draft: Draft; step: strin
                         ? "chatApplied"
                         : fits
                           ? "chatApplyHint"
-                          : turn.rules
-                            ? "chatGoRules"
-                            : "chatGoSamples",
+                          : onStep
+                            ? turn.sample && segmentCount(draft.duration_sec) > 1
+                              ? "chatSampleSegments"
+                              : "chatNotEditable"
+                            : turn.rules
+                              ? "chatGoRules"
+                              : "chatGoSamples",
                     )}
                   </span>
                 </div>

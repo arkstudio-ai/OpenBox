@@ -489,6 +489,8 @@
       "chatApplied": "Đã điền. Hãy kiểm tra rồi lưu.",
       "chatGoRules": "Chuyển sang bước quy tắc chuyển thể để điền.",
       "chatGoSamples": "Chuyển sang bước video mẫu để điền.",
+      "chatSampleSegments": "Video mẫu của mẫu chia đoạn cần điền từng đoạn trong biểu mẫu; bạn có thể chép theo nội dung ở trên.",
+      "chatNotEditable": "Bước này hiện chưa chỉnh sửa được (có thể đang có tác vụ chạy). Hãy điền sau khi tác vụ xong.",
       "chatDropped": "Nội dung lần này không đúng định dạng nên không điền được. Hãy nhờ viết lại.",
       "imageNeeds": "Ảnh tham chiếu thương gia cần cung cấp",
       "imageNeedsHelp": "Liệt kê từng người hoặc vật mà mẫu này thay bằng của thương gia, ví dụ \"nhân vật chính\", \"người đuổi theo\", \"đồ uống thứ nhất\". Có thể không cần ảnh nào, một ảnh hoặc nhiều ảnh, tối đa 8.",

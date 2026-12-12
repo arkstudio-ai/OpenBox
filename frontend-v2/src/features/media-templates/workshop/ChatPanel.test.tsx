@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import i18n from "@/shared/i18n"
 import type { Draft, Rules } from "./api"
 import { ChatPanel, useChatTarget } from "./ChatPanel"
+import { RulesStage } from "./RulesStage"
 
 beforeAll(async () => {
   await i18n.changeLanguage("en-US")
@@ -92,5 +93,82 @@ describe("Workshop chat", () => {
     expect(screen.getByText("Go to the adaptation rules step to put this in.")).toBeVisible()
     fireEvent.click(screen.getByRole("button", { name: "Clear conversation" }))
     expect(screen.queryByText("Earlier request")).toBeNull()
+  })
+
+  it("does not claim a fill when the form on screen cannot take it", () => {
+    localStorage.setItem(
+      "workshop-chat:mw_chat",
+      JSON.stringify([{ role: "assistant", content: "Written", rules }]),
+    )
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ChatPanel draft={draft} step="rules" />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    const put = screen.getByRole("button", { name: "Put into adaptation rules" })
+    expect(put).toBeDisabled()
+    fireEvent.click(put)
+    expect(screen.getByText(/can't be edited right now/)).toBeVisible()
+    expect(screen.queryByText("Put in. Check it, then save.")).toBeNull()
+  })
+
+  it("fills the rules of a template split into segments", () => {
+    const box = { asset_id: "box", status: "completed", approved: true } as const
+    const segmented = {
+      id: "mw_chat",
+      session_id: "s",
+      revision: 2,
+      status: "draft",
+      title: "Two parts",
+      source_asset_id: "source",
+      start_sec: 0,
+      duration_sec: 28,
+      segment_starts: [0, 15],
+      aspect_ratio: "9:16",
+      whitebox_prompt: "Gray mannequins",
+      whiteboxes: [box, box],
+      sample_plans: [],
+      samples: [],
+      industries: [],
+      tags: [],
+    } as unknown as Draft
+    localStorage.setItem(
+      "workshop-chat:mw_chat",
+      JSON.stringify([
+        {
+          role: "assistant",
+          content: "Written",
+          rules: {
+            core: "Swap every dish for the merchant's own.",
+            skeleton: [{ key: "k1", fact: "Each dish keeps its plate" }],
+            segments: [
+              { action: "", speech: [] },
+              { action: "", speech: [] },
+            ],
+            action: "",
+            speech: [],
+            directions: [],
+            industry_hints: {},
+            needs: {},
+            scope: "general",
+          },
+        },
+      ]),
+    )
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={new QueryClient()}>
+          <RulesStage draft={segmented} busy={false} save={vi.fn()} run={vi.fn()} commit={vi.fn()} current />
+          <ChatPanel draft={segmented} step="rules" />
+        </QueryClientProvider>
+      </I18nextProvider>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Put into adaptation rules" }))
+    expect(screen.getByLabelText("Core story structure")).toHaveValue(
+      "Swap every dish for the merchant's own.",
+    )
+    expect(screen.getByDisplayValue("Each dish keeps its plate")).toBeVisible()
   })
 })

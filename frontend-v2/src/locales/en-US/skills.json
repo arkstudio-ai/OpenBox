@@ -489,6 +489,8 @@
       "chatApplied": "Put in. Check it, then save.",
       "chatGoRules": "Go to the adaptation rules step to put this in.",
       "chatGoSamples": "Go to the samples step to put this in.",
+      "chatSampleSegments": "A segmented template's sample is filled in segment by segment in the form; copy from the text above.",
+      "chatNotEditable": "This step can't be edited right now (a job may be running). Fill it in once that finishes.",
       "chatDropped": "This content was not in a usable shape. Ask it to write it again.",
       "imageNeeds": "Reference pictures the merchant provides",
       "imageNeedsHelp": "List each person or object this template swaps for the merchant's own, such as \"lead\", \"pursuer\" or \"first drink\". Use none, one or several, up to 8.",

@@ -161,6 +161,7 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
   }
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (current.assembly_retry_available) return
     setNotice("")
     run.mutate(requiresPlan && !prepared ? "prepare" : "render")
   }
@@ -409,21 +410,23 @@ function ProductionForm({ task, save }: { task: Production; save: (task: Product
             {tx("prepare")}
           </button>
         )}
-        <button
-          className={primary}
-          type="submit"
-          disabled={run.isPending || (task.template_script_review && !keepScript)}
-        >
-          {tx(
-            run.isPending
-              ? "saving"
-              : requiresPlan && !prepared
-                ? "prepare"
-                : task.status === "failed"
-                  ? "retryRender"
-                  : "render",
-          )}
-        </button>
+        {!current.assembly_retry_available && (
+          <button
+            className={primary}
+            type="submit"
+            disabled={run.isPending || (task.template_script_review && !keepScript)}
+          >
+            {tx(
+              run.isPending
+                ? "saving"
+                : requiresPlan && !prepared
+                  ? "prepare"
+                  : task.status === "failed"
+                    ? "retryRender"
+                    : "render",
+            )}
+          </button>
+        )}
       </div>
     </form>
   )
@@ -471,6 +474,15 @@ export function GuidedProduction({
       }),
     onSuccess: (value) => cache.setQueryData([...scope, "production", sessionId], value),
   })
+  const continueAssembly = useMutation({
+    mutationFn: (task: Production) =>
+      http.post<Production>(`/api/light/productions/${task.session_id}/actions`, {
+        revision: task.revision,
+        action: "render",
+        request_id: crypto.randomUUID(),
+      }),
+    onSuccess: (value) => cache.setQueryData([...scope, "production", sessionId], value),
+  })
   const task = get.data
   const working = task && ["working", "blocked", "review"].includes(task.status)
   return (
@@ -484,6 +496,20 @@ export function GuidedProduction({
         <p role="alert" className="text-dangerink">
           {errorMessage(get.error)}
         </p>
+      )}
+      {task?.assembly_retry_available && (
+        <div className="border-hair grid gap-2 rounded-lg border p-3 text-sm">
+          <p>{t("assemblyRetry.reuse")}</p>
+          {continueAssembly.error && <p role="alert">{errorMessage(continueAssembly.error)}</p>}
+          <button
+            type="button"
+            className={`${primary} justify-self-start`}
+            disabled={continueAssembly.isPending}
+            onClick={() => continueAssembly.mutate(task)}
+          >
+            {t("assemblyRetry.continue")}
+          </button>
+        </div>
       )}
       {task?.status === "completed" && task.output ? (
         <>

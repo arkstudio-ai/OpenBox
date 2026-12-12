@@ -709,6 +709,15 @@
         "provider_output_unavailable": "Dịch vụ video không thể cung cấp đoạn gốc."
       }
     },
+    "assemblyRetry": {
+      "continue": "Tiếp tục ghép video",
+      "title": "Ghép lại video",
+      "empty": "Hiện không có lô nào cần ghép lại.",
+      "reuse": "Video sẽ được ghép lại từ các đoạn đã thanh toán.",
+      "confirm": "Xác nhận ghép lại",
+      "queued": "Đã lên lịch ghép lại video.",
+      "alreadyQueued": "Lô này đã được lên lịch hoặc đã hoàn tất."
+    },
     "adminTrial": "Quản trị viên chạy thử",
     "startAdminTrial": "Thử phiên bản này",
     "retryAdminTrial": "Thử lại phiên bản này",

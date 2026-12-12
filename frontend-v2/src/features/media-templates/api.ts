@@ -106,6 +106,7 @@ export interface Production {
   template_aspect_ratio?: string
   template_mode?: "motion"
   template_uses_original_soundtrack?: boolean
+  assembly_retry_available?: boolean
   template_script_review?: boolean
   template_requires_original?: boolean
   media_template_trial?: boolean

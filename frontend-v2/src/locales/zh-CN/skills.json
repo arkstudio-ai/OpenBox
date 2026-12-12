@@ -709,6 +709,15 @@
         "provider_output_unavailable": "视频服务暂时无法提供原片。"
       }
     },
+    "assemblyRetry": {
+      "continue": "继续拼接",
+      "title": "重新拼接",
+      "empty": "当前没有需要重新拼接的批次。",
+      "reuse": "重新拼接会沿用已付费的片段。",
+      "confirm": "确认重新拼接",
+      "queued": "已安排重新拼接。",
+      "alreadyQueued": "该批次已安排重新拼接或已经完成。"
+    },
     "adminTrial": "管理员试做",
     "startAdminTrial": "试做本版本",
     "retryAdminTrial": "重新试做本版本",

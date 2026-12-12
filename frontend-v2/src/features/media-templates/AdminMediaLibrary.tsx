@@ -6,6 +6,7 @@ import { http } from "@/shared/api/http"
 import { useApiErrorMessage } from "@/shared/hooks/useApiErrorMessage"
 import { cn } from "@/shared/lib/cn"
 import { Dialog, DialogActions, DialogBody, DialogTitle } from "@/shared/ui/Dialog"
+import { AdminMotionAssemblyRetries } from "./AdminMotionAssemblyRetries"
 import { AdminMotionClipReviews } from "./AdminMotionClipReviews"
 import {
   MEDIA,
@@ -516,34 +517,36 @@ interface AdminMediaLibraryProps {
 export function AdminMediaLibrary(props: AdminMediaLibraryProps) {
   const { tx: t } = useMediaText()
   const [params, setParams] = useSearchParams()
-  const isClipView = params.get("view") === "clip-reviews"
-  const switchView = (showClips: boolean) => {
+  const views = [
+    { id: null, label: "review" },
+    { id: "clip-reviews", label: "clipReview.title" },
+    { id: "assembly-retries", label: "assemblyRetry.title" },
+  ] as const
+  const currentView = views.find((view) => view.id === params.get("view"))?.id ?? null
+  const switchView = (view: string | null) => {
     const next = new URLSearchParams(params)
-    if (showClips) next.set("view", "clip-reviews")
+    if (view) next.set("view", view)
     else next.delete("view")
     setParams(next)
   }
   return (
     <div className="grid min-w-0 gap-4">
       <nav aria-label={t("review")} className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={isClipView ? button : primary}
-          aria-pressed={!isClipView}
-          onClick={() => switchView(false)}
-        >
-          {t("review")}
-        </button>
-        <button
-          type="button"
-          className={isClipView ? primary : button}
-          aria-pressed={isClipView}
-          onClick={() => switchView(true)}
-        >
-          {t("clipReview.title")}
-        </button>
+        {views.map((view) => (
+          <button
+            key={view.label}
+            type="button"
+            className={currentView === view.id ? primary : button}
+            aria-pressed={currentView === view.id}
+            onClick={() => switchView(view.id)}
+          >
+            {t(view.label)}
+          </button>
+        ))}
       </nav>
-      {isClipView ? <AdminMotionClipReviews /> : <AdminTemplateReviews {...props} />}
+      {currentView === "clip-reviews" && <AdminMotionClipReviews />}
+      {currentView === "assembly-retries" && <AdminMotionAssemblyRetries />}
+      {currentView === null && <AdminTemplateReviews {...props} />}
     </div>
   )
 }

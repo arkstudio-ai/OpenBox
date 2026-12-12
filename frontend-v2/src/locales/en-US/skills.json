@@ -709,6 +709,15 @@
         "provider_output_unavailable": "The video service could not provide the original clip."
       }
     },
+    "assemblyRetry": {
+      "continue": "Continue assembly",
+      "title": "Reassemble",
+      "empty": "No batches need to be reassembled.",
+      "reuse": "Reassembly uses the clips already paid for.",
+      "confirm": "Confirm reassembly",
+      "queued": "Reassembly was scheduled.",
+      "alreadyQueued": "This batch is already scheduled or complete."
+    },
     "adminTrial": "Admin trial",
     "startAdminTrial": "Test this version",
     "retryAdminTrial": "Retest this version",

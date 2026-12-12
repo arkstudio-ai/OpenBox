@@ -13,6 +13,7 @@ from light.media_motion_spec import MOTION_OSS_PREFIX, MotionSpec
 from light.media_video_spec import VideoSpec
 from light.mode import LightError
 from tool.video_production import MotionTake, VideoInputRef, content_hash
+from video.ready import TERMINAL
 
 
 def rows(directory, name):
@@ -121,12 +122,15 @@ def check_job(row, edition_ids, segments, soundtrack):
             yield "motion batch or clip review requires segment support"
         elif (review or result.get("motion_failure") == "clip_check_unavailable") and not row["provider_task_id"]:
             yield "clip review is missing its original provider task ID"
-    # Completed/cancelled jobs can retain assembly counters as history.
-    processing = result.get("soundtrack_processing") if row["status"] in {"in_progress", "failed"} else None
-    if request.get("motion_soundtrack") or processing or result.get("soundtrack_fallback"):
-        if not soundtrack:
-            yield "soundtrack job requires soundtrack support"
-        elif processing and not valid_retry_dates(processing):
+    if row["status"] not in TERMINAL:
+        # This state also stores ordinary assembly leases and delivery failures.
+        processing = result.get("soundtrack_processing") or {}
+        uses_soundtrack = (row.get("batch_uses_original_soundtrack") or request.get("motion_soundtrack")
+                           or result.get("soundtrack_fallback") or processing.get("soundtrack_failures")
+                           or processing.get("use_native"))
+        if uses_soundtrack and not soundtrack:
+            yield "active soundtrack job requires soundtrack support"
+        elif soundtrack and processing and not valid_retry_dates(processing):
             yield "soundtrack job has invalid retry or lease dates"
     if (row["status"] == "waiting_dispatch" and request.get("motion_approval_hash")
             and not valid_queue_approval(row, request, edition_ids)):

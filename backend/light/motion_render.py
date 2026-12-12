@@ -42,6 +42,11 @@ FAILURE_MESSAGES = {
     "workspace": "视频服务的账户权限、额度或余额暂时无法支持这次生成。",
     "safety_service": "视频服务的内容检查暂时不可用，本次没有生成视频。",
     "provider": "视频服务报告本次生成失败，未给出可显示的具体原因。",
+    "not_sent": "本次生成请求没有发送，请检查素材后重新确认。",
+    "bad_segment": "这段视频不完整。请确认后只重做这一段。",
+    "clip_check_unavailable": "这一段暂时无法核验，已转后台人工处理。无需重新提交这一段。",
+    "recording_unavailable": "暂时无法读取你上传的录音，本次生成请求没有发送。请稍后重新确认。",
+    "recording_changed": "你上传的录音内容已变化，本次生成请求没有发送。请重新上传后确认。",
     "cancelled": "本次动作模板生成已取消。",
     "submission_unknown": "暂未确认视频服务是否已受理本次生成。请先核对旧任务，避免重复提交。",
 }
@@ -77,6 +82,9 @@ def provider_failure_reason(data: dict | None = None, *, rejection: dict | None 
     rejection = rejection or {}
     if rejection.get("submission_outcome") == "ambiguous":
         return "submission_unknown"
+    if rejection.get("submission_outcome") == "not_sent":
+        return {"motion_recording_unavailable": "recording_unavailable",
+                "motion_recording_changed": "recording_changed"}.get(rejection.get("code"), "not_sent")
     data = data if isinstance(data, dict) else {}
     error = data.get("error")
     code = error.get("code") if isinstance(error, dict) else data.get("error_code")
@@ -100,6 +108,9 @@ def failure_reason(job) -> str | None:
         return reason if isinstance(reason, str) and reason in FAILURE_MESSAGES else "provider"
     if rejection := data.get("submit_error"):
         return provider_failure_reason(rejection=rejection)
+    if (not job.provider_task_id and (job.request_data or {}).get("motion_dispatch_fence") is True
+            and not data.get("provider_send_started")):
+        return "not_sent"
     return "provider" if job.provider_task_id else "submission_unknown"
 
 
@@ -122,15 +133,20 @@ def guided_motion(ctx, form: dict) -> bool:
 
 def reserved_key(form: dict, key: str | None) -> bool:
     prefix = (form.get("run") or {}).get("job_prefix")
-    return bool(pin(form) and prefix and key == prefix + SUFFIX)
+    return bool(pin(form) and prefix and key and (key == prefix + SUFFIX or key.startswith(prefix + ":motion:")))
 
 
 def model(pinned: dict) -> str:
     return pinned["motion_spec"]["samples"][0]["model"]
 
 
-def segment(pinned: dict) -> dict:
-    return pinned["motion_spec"]["segments"][0]
+def segment(pinned: dict, number: int = 1) -> dict:
+    segments = pinned["motion_spec"]["segments"]
+    if not 1 <= number <= len(segments):
+        if len(segments) == 1:
+            raise VideoRequestError("该动作模板只有一镜，请使用 shot=1。")
+        raise VideoRequestError(f"请选择动作模板的第 1–{len(segments)} 段。")
+    return segments[number - 1]
 
 
 def resolution(pinned: dict, requested: str | None = None, selected: str | None = None) -> str:
@@ -146,10 +162,10 @@ def resolution(pinned: dict, requested: str | None = None, selected: str | None 
     return requested or (selected if selected in allowed else default)
 
 
-async def quote(session_id: str, pinned: dict, resolution: str, image_count: int) -> MediaQuote:
+async def quote(session_id: str, pinned: dict, resolution: str, image_count: int, number: int = 1) -> MediaQuote:
     from billing.partner import quote_generation_for_session
 
-    seconds = segment(pinned)["duration_sec"]
+    seconds = segment(pinned, number)["duration_sec"]
     price = await quote_generation_for_session(session_id, model(pinned), resolution, seconds)
     return with_input_fees(price, images=image_count, video_seconds=seconds)
 
@@ -170,11 +186,11 @@ def _copy_key(ctx, asset_id: str) -> str:
     return f"assets/{ctx.user_id}/{asset_id}/motion-reference.mp4"
 
 
-async def _sealed_spec(db, pinned: dict) -> tuple[dict, str]:
+async def _sealed_spec(db, pinned: dict, number: int = 1) -> tuple[dict, str]:
     row = await db.get(MediaTemplateEdition, pinned["id"])
     spec = row.motion_spec if row else None
     segments = (spec or {}).get("segments") or []
-    key = segments[0].get("whitebox_key", "") if len(segments) == 1 else ""
+    key = segments[number - 1].get("whitebox_key", "") if 1 <= number <= len(segments) else ""
     if not key.startswith(MOTION_OSS_PREFIX) or ".." in PurePosixPath(key).parts:
         raise VideoRequestError("找不到当前动作模板的白模，请重新选用模板。")
     return spec, key
@@ -186,7 +202,7 @@ def _matches_whitebox(ctx, row, expected_id: str) -> bool:
             and row.mime == "video/mp4" and row.transient and row.status == "ready" and not row.is_deleted)
 
 
-async def ensure_whitebox(ctx, pinned: dict) -> str:
+async def ensure_whitebox(ctx, pinned: dict, number: int = 1) -> str:
     """Copy once under the session fence, without granting access to the source key."""
     from session.agent_event_log import prepare_agent_event_write
 
@@ -197,7 +213,7 @@ async def ensure_whitebox(ctx, pinned: dict) -> str:
         current = pin(session.light_production)
         if session.workspace_id != ctx.workspace_id or not current or current["id"] != pinned["id"]:
             raise VideoRequestError("会话选用的动作模板已变更，请重新准备改编。")
-        spec, key = await _sealed_spec(db, current)
+        spec, key = await _sealed_spec(db, current, number)
         asset_id = whitebox_id(ctx, current["id"], key)
         row = await db.get(FileAsset, asset_id)
         if row and _matches_whitebox(ctx, row, asset_id):
@@ -222,8 +238,8 @@ async def ensure_whitebox(ctx, pinned: dict) -> str:
         row.size = copied["size"]
         row.is_deleted = False
         row.deleted_at = None
-        row.meta = {"duration_sec": segment(current)["duration_sec"],
-                    "has_audio": spec["segments"][0].get("has_audio", False)}
+        row.meta = {"duration_sec": segment(current, number)["duration_sec"],
+                    "has_audio": spec["segments"][number - 1].get("has_audio", False)}
         return asset_id
 
 
@@ -239,25 +255,32 @@ def request_payload(args) -> dict:
 
 
 def validate_parameters(args, pinned: dict, *, ignore_dialogue_case: bool = False) -> None:
-    take = segment(pinned)
+    number = args.shot or 0
+    take = segment(pinned, number)
     if args.model != model(pinned):
         raise VideoRequestError(f"该动作模板固定使用 {model(pinned)}，请使用模板模型。")
     if args.duration != take["duration_sec"] or args.ratio != take["aspect_ratio"]:
         raise VideoRequestError(f"该动作模板固定 {take['duration_sec']} 秒、{take['aspect_ratio']}，请使用模板规格。")
-    if args.shot != 1:
-        raise VideoRequestError("该动作模板只有一镜，请使用 shot=1。")
-    expected = {item["key"] for item in pinned["motion_spec"]["skeleton"]}
+    skeleton = [item for item in pinned["motion_spec"]["skeleton"] if item.get("segment") in (None, number)]
+    expected = {item["key"] for item in skeleton}
     if args.motion_mapping.keys() != expected or any(not value.strip() for value in args.motion_mapping.values()):
         raise VideoRequestError(f"对应表必须为每个骨架项填写非空内容，且只能包含这些键：{', '.join(sorted(expected))}。")
     if args.spoken_line or bool(args.spoken_lines) == args.no_speech:
         raise VideoRequestError("请填写主角的逐句 spoken_lines，或设置 no_speech=true，两者只能选一个。")
+    if pinned["motion_spec"].get("use_original_soundtrack"):
+        from light.motion_soundtrack import DIALOGUE_ERROR, VOICE_ERROR
+
+        if not args.no_speech:
+            raise VideoRequestError(DIALOGUE_ERROR)
+        if any(ref.role == "reference_audio" for ref in args.input_assets):
+            raise VideoRequestError(VOICE_ERROR)
     text = [line.text for line in args.spoken_lines]
     tagged = dialogue(args.prompt or "")
     if ([_words(line, ignore_case=ignore_dialogue_case) for line in tagged]
             != [_words(line, ignore_case=ignore_dialogue_case) for line in text]):
         raise VideoRequestError("提示词中的 H3 <d>[Language] 台词</d> 须与逐句 spoken_lines 内容和顺序一致（忽略标点和空格）。")
     speech = [line.get("chars") for line in take.get("speech", [])]
-    limit = next((item["max_chars"] for item in pinned["motion_spec"]["skeleton"]
+    limit = next((item["max_chars"] for item in skeleton
                   if item["key"] == "speech" and item.get("max_chars") is not None), None)
     if limit is None and speech and all(value is not None for value in speech):
         limit = sum(speech)
@@ -270,12 +293,34 @@ def approval(form: dict, args) -> dict:
     run = form.get("run") or {}
     approved = state(form)
     prefix = run.get("job_prefix")
-    if (not current_pin(form) or args.idempotency_key != prefix + SUFFIX
-            or args.allow_duplicate or not approved.get("approved_credits")):
+    if not current_pin(form) or args.allow_duplicate or not approved.get("approved_credits"):
         raise ApprovalRequired("请使用已确认的动作模板镜头和本次制作的提交键。")
-    if approved.get("approved_request") != request_payload(args):
-        raise ApprovalRequired("本次请求和已确认的动作改编不一致，请重新展示确认卡。")
-    return approved
+    if (saved := approved.get("approved_request") or {}).get("takes"):
+        from light import motion_batch
+
+        take = motion_batch.approved_take(form, args.idempotency_key)
+        if take and take["request"] == request_payload(args):
+            return {"approved_credits": take["credits"]}
+    elif args.idempotency_key == prefix + SUFFIX and saved == request_payload(args):
+        return approved
+    raise ApprovalRequired("本次请求和已确认的动作改编不一致，请重新展示确认卡。")
+
+
+def approval_matches(form: dict, key: str, fingerprint: str, credits: str | None) -> bool:
+    """Check the exact saved request and price again under the session lock."""
+    from tool.video_production import content_hash
+
+    approved = state(form)
+    request = approved.get("approved_request")
+    if not current_pin(form) or not request:
+        return False
+    if request.get("takes"):
+        from light import motion_batch
+
+        take = motion_batch.approved_take(form, key)
+        return bool(take and content_hash(take["request"]) == fingerprint and prices_equal(take["credits"], credits))
+    return (key == form["run"]["job_prefix"] + SUFFIX and content_hash(request) == fingerprint
+            and prices_equal(approved.get("approved_credits"), credits))
 
 
 _PRIVATE_FIELDS = re.compile(r"\b(?:original_key|whitebox_key|whitebox_prompt|whitebox_model)\b|转白模提示词|原片位置", re.I)
@@ -285,23 +330,36 @@ def _validate_private_data(args, spec: dict, key: str) -> None:
     payload = "\n".join([args.prompt or "", *args.motion_mapping.values(), *(line.text for line in args.spoken_lines)])
     folded = " ".join(unicodedata.normalize("NFKC", payload).casefold().split())
     source = spec.get("source") or {}
-    secrets = [key, source.get("original_key"), source.get("whitebox_prompt"), source.get("whitebox_model")]
+    secrets = [key, *(segment.get("whitebox_key") for segment in spec["segments"]),
+               source.get("original_key"), source.get("whitebox_prompt"), source.get("whitebox_model")]
     if _PRIVATE_FIELDS.search(payload) or any(
         " ".join(unicodedata.normalize("NFKC", value).casefold().split()) in folded for value in secrets if value
     ):
         raise VideoRequestError("成片提示词、对应表和台词只能使用当前改编内容，请移除模板制作资料。")
 
 
-async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
+async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> dict[str, str]:
     requested_roles = [ref.role for ref in args.input_assets]
     if any(role in {"first_frame", "last_frame"} for role in requested_roles):
         raise VideoRequestError("动作模板使用全能参考，不支持首帧或尾帧。")
     if requested_roles.count("reference_video") != 1 or roles.count("reference_video") != 1:
         raise VideoRequestError("请使用恰好一个 reference_video，并填写本会话下发的白模 ID。")
-    if set(requested_roles) - {"reference_video", "reference_image"}:
-        raise VideoRequestError("动作模板只接受白模和参考图片，请显式指定各素材角色。")
+    if set(requested_roles) - {"reference_video", "reference_image", "reference_audio"}:
+        raise VideoRequestError("请显式指定动作模板的白模、参考图片和音色参考角色。")
+    audio_count = requested_roles.count("reference_audio")
+    if audio_count > 1 or audio_count != roles.count("reference_audio"):
+        raise VideoRequestError("每条动作模板镜头最多使用一段音色参考。")
+    if args.no_speech and audio_count:
+        raise VideoRequestError("无对白的镜头无需音色参考。")
     async with get_db_session() as db:
-        spec, key = await _sealed_spec(db, pinned)
+        spec, key = await _sealed_spec(db, pinned, args.shot or 1)
+    if pinned["motion_spec"].get("use_original_soundtrack"):
+        from light.motion_soundtrack import UnavailableSoundtrack, sealed_source
+
+        try:
+            sealed_source(spec)
+        except UnavailableSoundtrack as exc:
+            raise VideoRequestError("此模板的原声已不可用，请联系模板作者。") from exc
     whitebox = inputs[roles.index("reference_video")]
     if not _matches_whitebox(ctx, whitebox, whitebox_id(ctx, pinned["id"], key)):
         raise VideoRequestError("请使用当前会话由所选动作模板下发的白模，不能换成其他参考视频。")
@@ -321,3 +379,10 @@ async def validate_inputs(ctx, args, pinned: dict, inputs, roles) -> None:
             or {row.id for row in images} != set(image_roles.values())):
         raise VideoRequestError("motion_image_roles 必须用模板的参考图位标记各自的参考图片 ID，且每个图位单独一张。")
     _validate_private_data(args, spec, key)
+    if not args.no_speech and (audio_count or spec.get("voice_reference")):
+        from light import motion_voice
+
+        audio = inputs[roles.index("reference_audio")] if audio_count else None
+        if recording_key := await motion_voice.validate_input(ctx, spec, pinned["id"], audio):
+            return {audio.id: recording_key}
+    return {}

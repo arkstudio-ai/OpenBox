@@ -54,6 +54,7 @@
   },
   "usageStatus": {
     "charged": "Đã trừ điểm",
+    "reversed": "Đã hoàn điểm",
     "shadow": "Đã ghi nhận",
     "historical": "Ước tính từ lịch sử",
     "unpriced": "Chờ định giá",
@@ -207,6 +208,7 @@
     "allowance": "Điểm theo gói",
     "topup": "Nạp điểm có thanh toán",
     "usage": "Sử dụng điểm",
+    "usage_reversal": "Hoàn điểm cho đoạn lỗi",
     "grant": "Cấp điểm",
     "signup_gift": "Điểm chào mừng"
   },

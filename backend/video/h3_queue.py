@@ -103,16 +103,13 @@ async def enqueue(db, job, ctx, *, retry_key: str = "") -> None:
 
 
 async def cancel_waiting(job_id: str, ctx) -> bool:
-    from uuid import UUID
-
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
     from db.models.video_job import VideoJob
-    from sqlalchemy import select, update
-    from task_queue.store import TaskRequest
-    from trajectory.jobs import record_job_in_tx
+    from session.internal_parts import begin_session_write
+    from sqlalchemy import select
 
     async with get_db_session() as db:
+        await begin_session_write(db)
         job = await db.scalar(
             select(VideoJob)
             .where(
@@ -123,30 +120,42 @@ async def cancel_waiting(job_id: str, ctx) -> bool:
             )
             .with_for_update()
         )
-        if job is None or not owns(job):
-            return False
-        asset = await db.get(FileAsset, job.output_asset_id)
-        if asset is None or asset.workspace_id != ctx.workspace_id:
-            return False
-        now = datetime.now(UTC)
-        await db.execute(
-            update(TaskRequest)
-            .where(
-                TaskRequest.id == UUID(_task_id(job)),
-                TaskRequest.workspace_id == ctx.workspace_id,
-                TaskRequest.business_id == job.id,
-            )
-            .values(cancelled_at=now)
+        return job is not None and await cancel_waiting_in_tx(db, job, ctx.workspace_id)
+
+
+async def cancel_waiting_in_tx(db, job, workspace_id: str) -> bool:
+    """Cancel a locked waiting video and its queue request in the same commit."""
+    from uuid import UUID
+
+    from db.models.file_asset import FileAsset
+    from sqlalchemy import update
+    from task_queue.store import TaskRequest
+    from trajectory.jobs import record_job_in_tx
+
+    task_id = _task_id(job)
+    if job.status != WAITING or job.provider_task_id or not task_id:
+        return False
+    asset = await db.get(FileAsset, job.output_asset_id)
+    if asset is None or asset.workspace_id != workspace_id:
+        return False
+    now = datetime.now(UTC)
+    await db.execute(
+        update(TaskRequest)
+        .where(
+            TaskRequest.id == UUID(task_id),
+            TaskRequest.workspace_id == workspace_id,
+            TaskRequest.business_id == job.id,
         )
-        job.status, job.updated_at, job.completed_at, job.error = (
-            "cancelled",
-            now,
-            now,
-            None,
-        )
-        asset.status = "failed"
-        await record_job_in_tx(db, job)
-        return True
+        .values(cancelled_at=now)
+    )
+    job.status, job.updated_at, job.completed_at, job.error = "cancelled", now, now, None
+    asset.status = "failed"
+    await record_job_in_tx(db, job)
+    return True
+
+
+def is_waiting_task(job, task_id: str) -> bool:
+    return job.status == WAITING and not job.provider_task_id and _task_id(job) == task_id
 
 
 def _ensure_business_database() -> None:
@@ -194,7 +203,7 @@ async def _fail(job, *, message: str, detail: dict | None = None) -> None:
         completed_at=datetime.now(UTC),
         result_data={
             "completion_delivery_pending": True,
-            **({"submit_error": detail} if detail else {}),
+            "submit_error": detail or {"submission_outcome": "not_sent"},
         },
     )
     if changed:
@@ -213,14 +222,20 @@ async def _payload(job, ctx, target, settings):
             request["input_asset_ids"], request["roles"], strict=True
         )
     ]
-    inputs, roles = await vp._resolve_open_inputs(refs, ctx)
-    await vp._prepare_provider_inputs(
-        target, {**request, "prompt": job.prompt}, inputs, roles, ctx
+    options = {}
+    if request.get("motion_approval_hash"):
+        # Reload the immutable material scope of the job that passed approval
+        # at reservation. The editable conversation may have moved on.
+        options = await _motion_inputs(job, refs, target)
+    inputs, roles = await vp._resolve_open_inputs(refs, ctx, **({"private_voice": True} if options else {}))
+    provider_keys = await vp._prepare_provider_inputs(
+        target, {**request, "prompt": job.prompt, **options}, inputs, roles, ctx
     )
     signed = vp._presigned_provider_refs(
         inputs,
         input_url_ttl_seconds=settings.provider_input_url_ttl_seconds,
         roles=roles,
+        **({"provider_image_keys": provider_keys} if provider_keys else {}),
     )
     path, body = video_providers.build_payload(
         target,
@@ -239,6 +254,30 @@ async def _payload(job, ctx, target, settings):
         body,
         {ref["url"]: row.id for ref, row in zip(signed, inputs, strict=True)},
     )
+
+
+async def _motion_inputs(job, refs, target):
+    from db.base import get_db_session
+    from db.models.media_template import MediaTemplateEdition
+    from light import motion_render
+    from light.media_motion_spec import MotionSpec
+    from tool.video_production import MotionTake, content_hash
+    from tool.video_providers import VideoRequestError
+
+    receipt = job.request_data.get("motion_queue_approval") or {}
+    snapshot = receipt.get("request")
+    if not snapshot or content_hash(snapshot) != job.request_data["motion_approval_hash"]:
+        raise VideoRequestError("排队作业缺少有效的动作模板确认记录，生成请求尚未发送，请重新确认。")
+    args = MotionTake.model_validate(snapshot)
+    if args.input_assets != refs or args.model != job.model or target.model != job.model:
+        raise VideoRequestError("排队作业与已确认的动作模板素材不符，生成请求尚未发送。")
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, receipt["edition_id"])
+    if not edition or not edition.motion_spec:
+        raise VideoRequestError("排队作业的动作模板版本不可用，生成请求尚未发送。")
+    pinned = {"id": edition.id, "motion_spec": MotionSpec.model_validate(edition.motion_spec).public_spec()}
+    motion_render.validate_parameters(args, pinned)
+    return {"motion_pin": pinned, "motion_args": args}
 
 
 async def _legacy_in_flight(job) -> bool:
@@ -274,6 +313,8 @@ async def _dispatch(
     from uuid import UUID
 
     from agent.trajectory import service_scope
+    from light import motion_batch
+    from light.motion_voice import ChangedRecording, UnavailableRecording
     from tool import video_production as vp
     from tool import video_providers
 
@@ -316,14 +357,28 @@ async def _dispatch(
 
     try:
         path, body, assets = await _payload(job, ctx, target, settings)
+    except UnavailableRecording as exc:
+        if attempt < 3:
+            return float(5 * attempt)
+        await _fail(job, message=str(exc), detail={"submission_outcome": "not_sent",
+                                                  "code": "motion_recording_unavailable"})
+        return "failed"
+    except ChangedRecording as exc:
+        await _fail(job, message=str(exc), detail={"submission_outcome": "not_sent",
+                                                  "code": "motion_recording_changed"})
+        return "failed"
     except Exception as exc:  # noqa: BLE001 - Preparation cannot charge the provider.
         log.warning("H3 preparation failed job=%s error=%s", job.id, type(exc).__name__)
         await _fail(job, message=vp._public_error(exc))
         return "failed"
 
-    if not await vp._update_job(
-        job.id, expected_statuses={WAITING}, status="submitting", error=None
-    ):
+    if motion_batch.is_child(job):
+        claimed = await motion_batch.claim_child_dispatch(ctx, job, waiting_task_id=task_id)
+    else:
+        claimed = await vp._update_job(
+            job.id, expected_statuses={WAITING}, status="submitting", error=None
+        )
+    if not claimed:
         return "cancelled"
 
     try:
@@ -413,7 +468,7 @@ async def generate(ctx: TaskContext, payload: Payload) -> dict:
         elif state == "legacy_pending":
             await DBOS.sleep_async(15)
         elif isinstance(state, float):
-            # The upstream safety check explicitly refused this request before admission.
+            # A preflight failed before POST or the upstream explicitly refused admission.
             await DBOS.sleep_async(state)
             attempt += 1
         else:

@@ -313,7 +313,20 @@
       "assistCanFill": "The model can fill this",
       "closeWorkshop": "Close",
       "stepOf": "Step {{current}} of {{total}}",
-      "sourceDetected": "Detected source: {{seconds}} s, {{ratio}}. Length and aspect ratio were filled in for you and can be changed; a segment is at most 15 s.",
+      "segments": {
+        "number": "Segment {{number}}",
+        "trimHelp": "Each segment is 15 seconds. You can move its start to a cut in the source video.",
+        "cutStart": "Segment {{number}} start (seconds)",
+        "cutRange": "Source {{start}}–{{end}} seconds",
+        "cutError": "Check the segment start times and source video length.",
+        "whole": "Whole video",
+        "pointScope": "Applies to",
+        "continuity": "Character, clothing, and location used throughout",
+        "continuityHelp": "Every segment uses this description. Use its own prompt for its actions and dialogue.",
+        "progress": "Segment progress",
+        "retry": "Retry unfinished segments"
+      },
+      "sourceDetected": "Source detected: {{seconds}} seconds, {{ratio}}. Choose a template length that fits the source.",
       "assetUploadedNamed": "Uploaded: {{name}}",
       "chooseFile": "Choose file",
       "replaceFile": "Choose another file",
@@ -324,6 +337,20 @@
       "needWhiteboxApproval": "Approve the motion reference to edit rules.",
       "actionDescription": "Action and camera movement",
       "storyCore": "Core story structure",
+      "voiceReference": {
+        "title": "Hero voice reference (optional)",
+        "rights": "Make sure you have permission to use this voice. Use a WAV, MP3, or M4A file of 2–15 seconds and up to 15 MiB.",
+        "current": "Saved voice reference",
+        "method": "Voice source",
+        "upload": "Upload audio",
+        "extract": "Extract from source video",
+        "file": "Audio file",
+        "start": "Start time (seconds)",
+        "duration": "Duration (seconds)",
+        "save": "Save voice reference",
+        "remove": "Remove voice reference",
+        "clearSamples": "Changing the voice reference will clear generated samples and their review results."
+      },
       "skeleton": "Details to preserve",
       "skeletonHelp": "These details must stay the same when merchants adapt the template, such as the camera angle, what the main character holds, or the final action. Write one detail per item.",
       "skeletonFact": "Detail",
@@ -411,6 +438,14 @@
         "start_sample": "Generating sample",
         "draft_rules": "Drafting rules",
         "transcribe_sample": "Transcribing sample"
+      },
+      "originalSoundtrack": {
+        "sampleReview": "Watch the sample and check that no one speaks. The system skips automatic dialogue transcription.",
+        "unavailable": "Sound replacement did not complete for this sample. Check the selected window and generate it again.",
+        "label": "Use original sound in the finished video",
+        "hint": "Only available for dialogue-free templates. The sound may include copyrighted music or other people's voices. Make sure you have commercial usage rights.",
+        "clearSamples": "Changing the original sound setting clears existing samples. Generate them again and review them.",
+        "review": "The samples use original sound. Verify commercial rights for the music and voices during review."
       },
       "clearArtifactsTitle": "Clear existing results?",
       "clearSourceArtifacts": "Saving the source settings will clear this draft’s whitebox, adaptation rules, and generated samples.",
@@ -628,6 +663,8 @@
     "brief": "Creative brief and copy",
     "script": "Copy",
     "referenceCopy": "Reference direction",
+    "motionVoiceHint": "To use your own voice for the hero, add one WAV, MP3, or M4A recording of 2–15 seconds.",
+    "motionVoiceRights": "Make sure you have permission to use the voice in the recording.",
     "materials": "Production materials",
     "dishes": "Dishes and prices",
     "name": "Name",
@@ -648,6 +685,39 @@
     "trialResult": "Trial result",
     "noEvidence": "This historical item has no trial evidence.",
     "authorDidNotTrial": "The author skipped the trial.",
+    "clipReview": {
+      "title": "Clip reviews",
+      "shot": "Segment {{shot}}",
+      "task": "Original job",
+      "noPreview": "The original clip could not be previewed. Use the evidence available for your decision.",
+      "alreadyHandled": "This clip has already been reviewed. Return to the list for the latest decision.",
+      "confirm": "Submit decision",
+      "empty": "There are no clip reviews with this status.",
+      "open": "View clip",
+      "status": {
+        "pending": "Awaiting review",
+        "retry_requested": "Recheck requested",
+        "bad": "Unusable clip confirmed"
+      },
+      "decision": {
+        "bad": "Confirm unusable clip",
+        "retry": "Recheck original clip"
+      },
+      "reason": {
+        "retry_limit": "The original clip reached the automatic check limit.",
+        "source_url_expired": "The original download link has expired.",
+        "provider_output_unavailable": "The video service could not provide the original clip."
+      }
+    },
+    "assemblyRetry": {
+      "continue": "Continue assembly",
+      "title": "Reassemble",
+      "empty": "No batches need to be reassembled.",
+      "reuse": "Reassembly uses the clips already paid for.",
+      "confirm": "Confirm reassembly",
+      "queued": "Reassembly was scheduled.",
+      "alreadyQueued": "This batch is already scheduled or complete."
+    },
     "adminTrial": "Admin trial",
     "startAdminTrial": "Test this version",
     "retryAdminTrial": "Retest this version",

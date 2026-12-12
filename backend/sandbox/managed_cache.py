@@ -31,6 +31,10 @@ async def command(client, action, data, *, session_id=None, user_id=None):
 
 
 async def materialize(client, asset, url):
+    from db.models.file_asset import is_private_motion_asset
+
+    if is_private_motion_asset(asset.id):
+        raise RuntimeError("Private template material is not available in the workspace")
     await command(client, "admit", {})
     item = await command(client, "asset-claim", {"asset_id": asset.id, "name": asset.name,
                                                 "size": asset.size, "oss_key": asset.oss_key})
@@ -55,7 +59,7 @@ async def rehydrate_command(client, source):
     from sqlalchemy import or_, select
     from core.oss import get_oss
     from db.base import get_db_session
-    from db.models.file_asset import FileAsset
+    from db.models.file_asset import FileAsset, public_motion_asset_filter
     from db.models.session import Session
     from sandbox.assets import deliver
     async with get_db_session() as db:
@@ -64,6 +68,7 @@ async def rehydrate_command(client, source):
             raise RuntimeError("Cache destination unavailable")
         assets = list(await db.scalars(select(FileAsset).where(FileAsset.user_id == lease.user_id,
             FileAsset.workspace_id == session.workspace_id, FileAsset.status == "ready", FileAsset.is_deleted.is_(False),
+            public_motion_asset_filter(FileAsset.id),
             or_(FileAsset.id.in_(ids), FileAsset.name.in_(names))).limit(128)))
         workspace_id = session.workspace_id
     for asset in assets:

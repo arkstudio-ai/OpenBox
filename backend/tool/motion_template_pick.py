@@ -12,7 +12,7 @@ from db.base import get_db_session
 from db.models.agent_inbox import AgentInboxItem
 from db.models.session import Session
 from db.models.video_job import VideoJob
-from light import media_templates, motion_adaptation, production
+from light import media_templates, motion_adaptation, motion_admissions, production
 from light.mode import LightError
 from light.motion_recommend import MotionFilters, recommend
 from question.cards import CardKind, CardOption, ask_card, register
@@ -23,6 +23,11 @@ _TEXT = {
     "zh-CN": ("选择动作模板", "哪个动作模板更适合这条视频？选中后会采用它的时长和画幅。", "我自己选"),
     "en-US": ("Choose a motion template", "Which template fits this video? It sets the duration and aspect ratio.", "Choose myself"),
     "vi-VN": ("Chọn mẫu chuyển động", "Mẫu nào phù hợp? Mẫu sẽ cố định thời lượng và tỷ lệ khung hình.", "Tự chọn"),
+}
+_PAUSED_TEXT = {
+    "zh-CN": ("动作模板维护中", "动作模板选择暂时暂停。你可以继续制作普通视频。"),
+    "en-US": ("Motion templates are paused", "You can continue making a standard video."),
+    "vi-VN": ("Mẫu chuyển động đang bảo trì", "Bạn có thể tiếp tục tạo video thường."),
 }
 
 
@@ -40,10 +45,17 @@ def _manual() -> ToolResult:
                       output="No compatible motion template was selected. The merchant can browse the video template library.")
 
 
+async def _paused_result(user_id: str) -> ToolResult:
+    title, output = _PAUSED_TEXT.get(await ui_language_for(user_id), _PAUSED_TEXT["zh-CN"])
+    return ToolResult.failure(title, output, motion_admissions.CODE, template_id=None)
+
+
 async def _choose(db, session, question, payload, option) -> dict:
     if option is None:
         return {"title": "继续手动选择", "output": "The merchant will choose a template manually.",
                 "metadata": {"template_id": None}}
+    if motion_admissions.paused():
+        return (await _paused_result(session.user_id)).model_dump()
     form = session.light_production or {}
     if (session.light_entry != "video" or form.get("revision") != payload.get("revision")
             or session.workspace_id != payload.get("workspace_id") or form.get("media_template_trial")):
@@ -72,6 +84,8 @@ async def _choose(db, session, question, payload, option) -> dict:
                "builtin_h3": False, "video_duration": 0, "reference_duration": pinned["video_spec"]["duration_sec"]}
     if form.get("template_first"):
         changes["template_selected"] = True
+    if motion_admissions.paused():
+        return (await _paused_result(session.user_id)).model_dump()
     production._apply(session, changes, from_agent=True)
     return {"title": f"已选模板「{pinned['title']}」",
             "output": "The selected motion template is pinned. Continue in 做一条视频. Start generation only "
@@ -88,6 +102,8 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
     if (not row or row.user_id != ctx.user_id or row.workspace_id != ctx.workspace_id or row.is_deleted
             or unattended(row, ctx.session_id)):
         return _manual()
+    if motion_admissions.paused():
+        return await _paused_result(ctx.user_id)
     cards = await recommend(ctx.user_id, args.filters, scene=args.scene, workspace_id=row.workspace_id, industry=args.industry,
                             topic_tags=args.topic_tags, exclude_ids=args.exclude_ids)
     if not cards:
@@ -106,6 +122,8 @@ async def execute(args: Args, ctx: ToolContext) -> ToolResult:
                                                  if value), recommended=number == 1)
                for number, card in enumerate(cards, 1)]
     options.append(CardOption(id="manual", label=manual, role="cancel"))
+    if motion_admissions.paused():
+        return await _paused_result(ctx.user_id)
     await ask_card(ctx, kind=KIND, header=header, question=question, options=options,
                    payload={"revision": form["revision"], "workspace_id": row.workspace_id})
 

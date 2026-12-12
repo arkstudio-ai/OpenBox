@@ -172,6 +172,10 @@ async def _ask(ctx, instruction: str, material: dict, model: type[T], messages: 
     With ``messages`` the answer continues that conversation and the material is background."""
     from agent.llm import reasoning_profile, stream_llm
 
+    if material.get("use_original_soundtrack"):
+        from light.motion_soundtrack import SILENT_PERFORMANCE
+
+        instruction += f" This template keeps the original soundtrack. {SILENT_PERFORMANCE} Use no <d> tags."
     variants = reasoning_profile(PRODUCT_CHAT_MODEL).variants
     variant = next((value for value in ("none", "off", "low") if value in variants), None)
     content = json.dumps(material, ensure_ascii=False)
@@ -206,6 +210,7 @@ def _material(data: dict, body: Assist, base: dict | None) -> dict:
         "industries": [tax.label(industry) for industry in data.get("industries") or tax.industry_ids()],
         "motion_description": rules.get("action"),
         "speaking_windows": rules.get("speech", []),
+        **({"use_original_soundtrack": True} if data.get("use_original_soundtrack") else {}),
     }
     if body.target == "sample":
         material.update(
@@ -253,11 +258,12 @@ def _sample(rules: dict, fill: _SampleFill) -> dict:
 
 
 async def assist(user_id: str, workspace_id: str, draft_id: str, body: Assist) -> dict:
-    from light import motion_workshop_media as media
+    from light import motion_admissions, motion_workshop_media as media
 
     await taxonomy.refresh()
     async with get_db_session() as db:
         row = await workshop._owned(db, user_id, workspace_id, draft_id)
+        motion_admissions.require_open()
         data = dict(row.data)
         if not (data.get("whitebox") or {}).get("approved"):
             raise workshop._error("请先通过白模检查。")

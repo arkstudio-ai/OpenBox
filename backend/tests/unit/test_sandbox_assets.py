@@ -8,6 +8,58 @@ from sandbox import assets
 
 
 @pytest.mark.asyncio
+async def test_private_motion_material_never_reaches_desktop_oss_signing(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from db.models.file_asset import MOTION_VOICE_REFERENCE_ID_PREFIX
+    from sandbox import managed_cache
+
+    private = SimpleNamespace(id=MOTION_VOICE_REFERENCE_ID_PREFIX + "test")
+    oss = SimpleNamespace(presign_get=Mock())
+    assert await assets.deliver(None, "test-fixture", oss, [private]) == []
+    oss.presign_get.assert_not_called()
+
+    command = AsyncMock()
+    monkeypatch.setattr(managed_cache, "command", command)
+    with pytest.raises(RuntimeError, match="Private template material"):
+        await managed_cache.materialize(None, private, "https://fixture.invalid")
+    command.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cache_recovery_refuses_to_issue_a_private_asset_upload_grant(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from db.models.file_asset import MOTION_VOICE_REFERENCE_ID_PREFIX
+    from sandbox import cache_recovery
+
+    status = {"protocol": "managed_cache_v1", "space": {"available_fraction": 1}, "counts": {},
+              "pending": [{"id": MOTION_VOICE_REFERENCE_ID_PREFIX + "old", "state": "uploading"}]}
+    response = SimpleNamespace(status_code=200, raise_for_status=Mock(), json=lambda: status)
+    client = SimpleNamespace(get=AsyncMock(return_value=response), post=AsyncMock())
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return client
+
+        async def __aexit__(self, *_args):
+            pass
+
+    db = Mock(side_effect=AssertionError("The private ID must be refused before loading the asset"))
+    monkeypatch.setattr("db.base.get_db_session", db)
+    monkeypatch.setattr("core.oss.get_oss", lambda: object())
+    monkeypatch.setattr("db.repository.cloud_desktop_repo._snapshot_conditions", lambda _: [])
+    monkeypatch.setattr("sandbox.channel.route_for_record", lambda _: ("test.invalid", 1, "offline"))
+    monkeypatch.setattr(cache_recovery.httpx, "AsyncClient", Client)
+    await cache_recovery.recover_desktop({"pool_state": "assigned", "tunnel_state": "up"})
+    db.assert_not_called()
+    client.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_ensure_cli_uses_a_unique_temporary_file():
     commands: list[str] = []
 

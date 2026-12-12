@@ -1,7 +1,8 @@
 """The pinned motion contract at the ordinary validate and submit entry points."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -32,10 +33,32 @@ from tool.video_jusuanhub import METASO_MODEL
 class Objects:
     def __init__(self):
         self.objects = {"media-templates/motion/test/whitebox.mp4": {"size": 500}}
+        self.blobs = {}
         self.copies = []
 
     async def head(self, key):
         return self.objects.get(key)
+
+    async def head_object_info(self, key, **_kwargs):
+        if key in self.blobs:
+            data = self.blobs[key]
+            return {"size": len(data), "etag": sha256(data).hexdigest()}
+        return await self.head(key)
+
+    async def get_object_chunks(self, key, *, if_match=None, **_kwargs):
+        from core.oss import OssError
+
+        data = self.blobs[key]
+        if if_match is not None and sha256(data).hexdigest() != if_match:
+            raise OssError(412, "PreconditionFailed", "", "")
+        yield data
+
+    async def put_object(self, key, data, *, forbid_overwrite, **_kwargs):
+        assert forbid_overwrite
+        if key in self.blobs:
+            return ""
+        self.blobs[key] = data
+        return sha256(data).hexdigest()
 
     async def copy(self, source, dest):
         self.copies.append((source, dest))
@@ -64,6 +87,7 @@ async def motion(monkeypatch):
     monkeypatch.setattr(video_providers, "submit", provider)
     objects = Objects()
     monkeypatch.setattr("core.oss.get_oss", lambda: objects)
+    monkeypatch.setattr("light.motion_voice.get_oss", lambda: objects)
     monkeypatch.setattr(motion_render, "get_oss", lambda: objects)
     user_id, workspace_id = await seed_scope()
     other_user, other_workspace = await seed_scope()
@@ -127,6 +151,61 @@ async def confirm(motion, args, credits="0"):
             "revision": motion.form["revision"], "edition_id": motion.pinned["id"],
             "approved_request": motion_render.request_payload(args), "approved_credits": credits,
         }}
+
+
+async def test_pause_freezes_merchant_form_confirmation_and_uploads(motion, monkeypatch):
+    from api import assets
+    from light import production, production_form as forms
+    from light.mode import LightError
+
+    current = {"user_id": motion.ctx.user_id, "workspace_id": motion.ctx.workspace_id}
+    receipt = {**motion.form, "run": {**motion.form["run"], "id": "previous-run"}}
+    untouched = {**receipt, "motion_adaptation": {"revision": receipt["revision"],
+                 "edition_id": motion.pinned["id"], "idea": "original", "idea_id": "1"}}
+    put = AsyncMock(side_effect=AssertionError("paused upload issued a ticket"))
+    monkeypatch.setattr(motion.objects, "presign_put", put, raising=False)
+    monkeypatch.setattr(assets, "get_oss", lambda: motion.objects)
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        row.light_production = untouched
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    with pytest.raises(LightError) as edit:
+        await production.edit(*current.values(), motion.ctx.session_id,
+                              forms.EditForm(revision=receipt["revision"], asset_ids=[motion.assets["hero"]]))
+    assert edit.value.code == "MOTION_ADMISSIONS_PAUSED"
+    refused = await motion_adapt.execute(motion_adapt.Args(action="reprice"), motion.ctx)
+    assert refused.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        result = await motion_adapt._answer(db, row, SimpleNamespace(id="new-receipt"),
+                                           {**motion_adapt._offer(receipt, motion.pinned), "choice": "1",
+                                            "ideas": {"2": "another"}}, {"id": "2"})
+        assert "暂停" in result["title"] and row.light_production == untouched
+    with pytest.raises(HTTPException) as upload:
+        await assets.create_asset(assets.CreateAssetBody(name="voice.wav", mime="audio/wav", size=1,
+                                  session_id=motion.ctx.session_id), current, {})
+    assert upload.value.detail["code"] == "MOTION_ADMISSIONS_PAUSED"
+    with pytest.raises(HTTPException) as finish:
+        await assets.complete_asset(motion.assets["hero"], current, {})
+    assert finish.value.detail["code"] == "MOTION_ADMISSIONS_PAUSED"
+    put.assert_not_called()
+
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        row.light_production = plain = forms.initial_form("video", "店", "")
+        baseline = await db.get(MediaTemplateEdition, motion.pinned["id"])
+        listed_id = media_templates.PREFIX + uuid4().hex
+        db.add(MediaTemplateEdition(id=listed_id, template_id=baseline.template_id, version=2, status="listed",
+                                    source_session_id=baseline.source_session_id, source_asset_id=baseline.source_asset_id,
+                                    title=baseline.title, recipe=baseline.recipe, motion_spec=baseline.motion_spec,
+                                    video_spec=baseline.video_spec, preview_key=motion.key, created_at=baseline.created_at))
+    with pytest.raises(LightError) as select_motion:
+        await production.edit(*current.values(), motion.ctx.session_id,
+                              forms.EditForm(revision=plain["revision"], reference_example_id=listed_id))
+    assert select_motion.value.code == "MOTION_ADMISSIONS_PAUSED"
+    edited = await production.edit(*current.values(), motion.ctx.session_id,
+                                   forms.EditForm(revision=plain["revision"], script="ordinary edit"))
+    assert edited["script"] == "ordinary edit"
 
 
 async def test_whitebox_copy_is_idempotent_and_read_only(motion):
@@ -273,6 +352,12 @@ async def test_confirmation_quote_matches_stubbed_h3_submit_and_reuses_original_
     modified = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion", prompt="Generate differently."), motion.ctx)
     assert modified.metadata["failure_code"] == "motion_use_approved_request"
     motion.provider.assert_not_awaited()
+    with monkeypatch.context() as settings:
+        settings.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        paused = await video.execute_generate(args, motion.ctx)
+        assert paused.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
+        assert paused.metadata["submission_outcome"] == "not_sent"
+        motion.provider.assert_not_awaited()
     result = await video.execute_generate(args, motion.ctx)
     assert "job_id" in result.metadata, result.output
     motion.provider.assert_awaited_once()
@@ -320,6 +405,7 @@ async def test_generic_video_remains_available_in_an_ordinary_turn_with_a_pinned
 
     ordinary_provider = AsyncMock(return_value={"id": "offline-ordinary", "status": "queued"})
     monkeypatch.setattr(video, "_provider_submit", ordinary_provider)
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
     ordinary = await video.execute_generate(submit, motion.ctx)
     assert ordinary.metadata.get("status") == "queued", ordinary.output
     ordinary_provider.assert_awaited_once()
@@ -442,3 +528,524 @@ async def test_motion_completion_attaches_once_as_a_final_video(motion, monkeypa
         [card] = [p.data for p in parts if p.data.get("asset_id") == output_id]
         assert card["relation"]["role"] == "final" and card["relation"]["kind"] == "video_final"
         assert (await db.get(VideoJob, job_id)).attached_message_id == assistant.id
+
+
+@pytest.mark.parametrize("soundtrack", ["mixed", "missing", "timeout"])
+async def test_merchant_uses_only_the_sealed_soundtrack_before_output_becomes_ready(motion, monkeypatch, soundtrack):
+    from light import motion_soundtrack, motion_voice, production
+
+    fallback = soundtrack != "mixed"
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
+        edition.motion_spec = {**edition.motion_spec, "use_original_soundtrack": True,
+                               "source": {**edition.motion_spec["source"], "soundtrack_start_sec": 4}}
+        motion.pinned["motion_spec"]["use_original_soundtrack"] = True
+        motion.pinned["title"] = edition.title
+        motion.form["run"]["id"] = "soundtrack-render"
+        session = await db.get(Session, motion.ctx.session_id)
+        session.light_production = {**production.forms.initial_form("video", "", ""), **motion.form}
+        [view] = await production._views(db, [session], include_shots=True)
+        assert view["template_uses_original_soundtrack"] is True
+    own = await _merchant_recording(motion)
+    async with get_db_session() as db:
+        session = await db.get(Session, motion.ctx.session_id)
+        session.light_production = {**session.light_production, "asset_ids": [own]}
+    with monkeypatch.context() as scoped:
+        ensure = AsyncMock(side_effect=AssertionError("original soundtrack must reject before opening audio"))
+        scoped.setattr(motion_voice, "ensure", ensure)
+        conflict = await motion_adapt.execute(motion_adapt.Args(
+            action="confirm", prompt="Silent take", mapping=motion.request["motion_mapping"],
+            no_speech=True,
+        ), motion.ctx)
+        assert "只能选一项" in conflict.output
+        ensure.assert_not_awaited()
+    async with get_db_session() as db:
+        session = await db.get(Session, motion.ctx.session_id)
+        session.light_production = {**session.light_production, "asset_ids": []}
+    refused = await video.validate_motion(video.MotionTake(**motion.request), motion.ctx)
+    assert refused.metadata["valid"] is False and "无对白" in refused.output
+    motion.provider.assert_not_awaited()
+
+    args = video.MotionTake(**{**motion.request, "prompt": "A silent scene.", "spoken_lines": [], "no_speech": True})
+    validated = await video.validate_motion(args, motion.ctx)
+    assert validated.metadata["valid"], validated.output
+    await confirm(motion, args, validated.metadata["quote"]["credits"])
+    submit = video.VideoGenerateArgs(action="submit_motion")
+    receipt = await video.execute_generate(submit, motion.ctx)
+    assert receipt.metadata.get("status") in {"queued", "in_progress"}, receipt.output
+    _, _, payload = motion.provider.await_args.args
+    assert motion_soundtrack.SILENT_PERFORMANCE in payload["content"][0]["text"]
+    assert motion.original not in str(payload)
+    job_id = receipt.metadata["job_id"]
+    async with get_db_session() as db:
+        job = await db.get(VideoJob, job_id)
+        asset = await db.get(FileAsset, job.output_asset_id)
+        assert job.request_data["motion_soundtrack"] == {"edition_id": motion.pinned["id"]}
+        assert job.request_data["motion_dialogue_check"] is False
+    assert asset.status == "pending"
+
+    async def copy(*_args, **kwargs):
+        if fallback:
+            error = (motion_soundtrack.UnavailableSoundtrack("missing") if soundtrack == "missing"
+                     else motion_soundtrack.SoundtrackError("soundtrack processing timeout"))
+            if not await kwargs["on_soundtrack_failure"](error):
+                raise error
+            async with get_db_session() as db:
+                persisted = await db.get(VideoJob, job_id)
+                assert persisted.result_data["soundtrack_fallback"] is True
+        return 144
+
+    transfer = AsyncMock(side_effect=copy)
+    watermark = AsyncMock(return_value=144)
+    monkeypatch.setattr("assets.watermark.publish_video", watermark)
+    monkeypatch.setattr(video, "_copy_provider_video_to_oss", transfer)
+    monkeypatch.setattr(video, "_provider_video_url", lambda data, route: "https://video.invalid/finished.mp4")
+    settings = video._configured_target(METASO_MODEL)[1]
+    if soundtrack == "timeout":
+        for failure in range(1, motion_soundtrack.MAX_MIX_FAILURES):
+            retry = await video._finalize_segment(job, {"status": "completed"}, motion.ctx, settings)
+            assert retry.status == "transfer_failed" and not retry.result_data.get("soundtrack_fallback")
+            async with get_db_session() as db:
+                job = await db.get(VideoJob, job_id)
+                assert job.result_data["soundtrack_failures"] == failure
+                retry_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+                job.result_data = {**job.result_data, "transfer": {**job.result_data["transfer"], "next_retry_at": retry_at}}
+    completed = await video._finalize_segment(job, {"status": "completed"}, motion.ctx, settings)
+    assert completed.status == "completed", completed.error
+    assert bool(completed.result_data.get("soundtrack_fallback")) is fallback
+    assert transfer.await_count == (motion_soundtrack.MAX_MIX_FAILURES if soundtrack == "timeout" else 1)
+    assert transfer.await_args.kwargs["soundtrack"] == motion_soundtrack.Soundtrack(motion.original, 4)
+    assert transfer.await_args.kwargs["soundtrack_window"] == args.duration
+    if asset.watermark:
+        assert transfer.await_args.args[2] == asset.watermark["original_key"]
+        assert watermark.await_args.args[1] == asset.watermark
+    else:
+        assert transfer.await_args.args[2] == asset.oss_key
+    async with get_db_session() as db:
+        asset = await db.get(FileAsset, job.output_asset_id)
+        assert asset.status == "ready" and asset.size == 144
+    replay = await video.execute_generate(submit, motion.ctx)
+    assert replay.metadata["idempotent_reuse"]
+    motion.provider.assert_awaited_once()
+
+    user = await create_user_message(session_id=motion.ctx.session_id, text="生成", user_id=motion.ctx.user_id)
+    assistant = await create_assistant_message(motion.ctx.session_id, user.id, model_id=None, agent="build",
+                                               user_id=motion.ctx.user_id)
+    motion.ctx.message_id = assistant.id
+    delivered = await video.execute_generate(video.VideoGenerateArgs(action="await_ready", job_id=job.id), motion.ctx)
+    [result] = delivered.metadata["jobs"]
+    assert result["asset_id"] == asset.id and result["delivered_as"] == "final"
+    assert bool(result.get("delivery_notice")) is fallback
+    if fallback:
+        async with get_db_session() as db:
+            parts = await db.scalars(select(Part).where(Part.message_id == assistant.id))
+            [card] = [part.data for part in parts if part.data.get("asset_id") == asset.id]
+        assert card["relation"]["caption"] in motion_soundtrack._FALLBACK_NOTICES.values()
+        assert "模型生成" in card["relation"]["caption"] and motion.original not in delivered.output
+
+    from video import motion_dialogue
+
+    read_lyrics = AsyncMock(return_value=("有歌词", "offline-asr", "offline-asr"))
+    monkeypatch.setattr(motion_dialogue, "_read", read_lyrics)
+    await motion_dialogue._process(job_id, datetime.now(timezone.utc))
+    if fallback:
+        await motion_dialogue._process(job_id, datetime.now(timezone.utc))
+        read_lyrics.assert_awaited_once()
+        async with get_db_session() as db:
+            report = (await db.get(VideoJob, job_id)).result_data[motion_dialogue.KEY]
+            assert report["state"] == "mismatch" and report["expected_lines"] == 0
+    else:
+        read_lyrics.assert_not_awaited()
+
+
+async def _template_voice(motion, monkeypatch):
+    from light import motion_voice
+
+    key = "media-templates/motion/test/character.wav"
+    motion.objects.objects[key] = {"size": 50}
+    monkeypatch.setattr(motion_voice, "get_oss", lambda: motion.objects)
+    async with get_db_session() as db:
+        edition = await db.get(MediaTemplateEdition, motion.pinned["id"])
+        edition.motion_spec = {**edition.motion_spec, "voice_reference": {"key": key, "mime": "audio/wav", "duration_sec": 5}}
+    return key
+
+
+async def _merchant_recording(motion):
+    asset_id = f"own-recording-{uuid4().hex}"
+    async with get_db_session() as db:
+        db.add(FileAsset(id=asset_id, user_id=motion.ctx.user_id, workspace_id=motion.ctx.workspace_id,
+                         name="recording.wav", oss_key="assets/" + asset_id, mime="audio/wav", status="ready",
+                         size=500, source="user", created_at=datetime.now(timezone.utc)))
+    motion.objects.blobs["assets/" + asset_id] = b"a" * 500
+    return asset_id
+
+
+async def test_managed_cache_cannot_deliver_private_voice_by_name_or_id(motion, monkeypatch):
+    from agent.driver import _current_lease
+    from light import motion_voice
+    from sandbox import assets, managed_cache
+
+    await _template_voice(motion, monkeypatch)
+    private_id = await motion_voice.ensure(motion.ctx, motion.pinned)
+    ordinary_id = await _merchant_recording(motion)
+    async with get_db_session() as db:
+        private = await db.get(FileAsset, private_id)
+        # An existing copy created before this fix still has the old fixed name.
+        private.name = "motion-voice.wav"
+
+    ordinary_path = f"/workspace/.openbox/cache/assets/{ordinary_id}/recording.wav"
+    deliver = AsyncMock(return_value=[ordinary_path])
+    monkeypatch.setattr("core.oss.get_oss", lambda: motion.objects)
+    monkeypatch.setattr(assets, "deliver", deliver)
+    monkeypatch.setenv("OPENBOX_MANAGED_CACHE", "true")
+    token = _current_lease.set(SimpleNamespace(session_id=motion.ctx.session_id, user_id=motion.ctx.user_id))
+    try:
+        client = SimpleNamespace(base_url="http://fixture.invalid")
+        private_refs = f"/workspace/uploads/motion-voice.wav /workspace/.openbox/cache/assets/{private_id}/motion-voice.wav"
+        assert await managed_cache.rehydrate_command(client, private_refs) == private_refs
+        deliver.assert_not_awaited()
+        command = f"{private_refs} /workspace/uploads/recording.wav"
+        assert await managed_cache.rehydrate_command(client, command) == f"{private_refs} {ordinary_path}"
+        assert [row.id for row in deliver.await_args.args[3]] == [ordinary_id]
+    finally:
+        _current_lease.reset(token)
+
+
+async def test_voice_defaults_to_sealed_session_copy_and_merchant_can_override(motion, monkeypatch):
+    from light import motion_voice, production
+    from light.mode import LightError
+    from tool.asset_delivery import find_owned_ready_asset
+    from tool import image_gen
+
+    voice_key = await _template_voice(motion, monkeypatch)
+    own = await _merchant_recording(motion)
+    probe = AsyncMock(return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"})
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
+
+    private_id = await motion_voice.ensure(motion.ctx, motion.pinned)
+    assert private_id == await motion_voice.ensure(motion.ctx, motion.pinned)
+    assert [source for source, _ in motion.objects.copies].count(voice_key) == 1
+    assert await find_owned_ready_asset(private_id, motion.ctx) is None
+    assert await video._find_owned_asset(private_id, motion.ctx) is None
+    async with get_db_session() as db:
+        private = await db.get(FileAsset, private_id)
+        assert private.name != "motion-voice.wav"
+        with pytest.raises(HTTPException) as failure:
+            await _owned_asset(db, private_id, motion.ctx.user_id, motion.ctx.workspace_id)
+        assert failure.value.status_code == 404
+    assert await image_gen._find_owned_asset(private.name, motion.ctx) is None
+
+    probe.assert_not_awaited()
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        checked = await motion_voice.check_merchant_upload(await db.get(FileAsset, own))
+        await production._validate_fields(db, row, {"asset_ids": [own]}, checked_recording=checked)
+        with pytest.raises(LightError, match="material"):
+            await production._validate_fields(db, row, {"asset_ids": [private_id]})
+        row.light_production = {**row.light_production, "asset_ids": [own]}
+    probe.assert_awaited_once()
+    assert await motion_voice.ensure(motion.ctx, motion.pinned) == own
+    async with get_db_session() as db:
+        row = await db.get(Session, motion.ctx.session_id)
+        row.light_production = {**row.light_production, "asset_ids": []}
+
+    request = {**motion.request, "prompt": motion_voice.with_voice_prompt(motion.request["prompt"]),
+               "input_assets": [*motion.request["input_assets"], {"asset_id": private_id, "role": "reference_audio"}]}
+    validation = await video.validate_motion(video.MotionTake(action="validate", **request), motion.ctx)
+    assert validation.metadata["valid"], validation.output
+    assert private_id not in str(validation.metadata)
+    no_voice_pin = {**motion.pinned, "motion_spec": {**motion.pinned["motion_spec"]}}
+    standard_quote = await motion_render.quote(motion.ctx.session_id, no_voice_pin, "768p", 2)
+    assert Decimal(validation.metadata["quote"]["credits"]) == standard_quote.credits
+    take = video.MotionTake(action="submit", idempotency_key=motion.prefix + ":shot1", **request)
+    await confirm(motion, take, credits=validation.metadata["quote"]["credits"])
+    result = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    assert result.metadata["job_id"]
+    body = motion.provider.await_args.args[2]
+    assert body["content"][-1]["role"] == "reference_audio"
+    assert voice_key not in str(body)
+    assert "vocal timbre only" in body["content"][0]["text"]
+
+
+@pytest.mark.parametrize("voice_case", [
+    "none", "template", "merchant", "legacy_retry", "legacy_missing_receipt",
+    "same_size_replaced", "overwrite_after_head", "head_outage",
+])
+async def test_h3_queue_restores_the_approved_motion_materials(motion, monkeypatch, voice_case):
+    from core.oss import OssError
+    from light import motion_voice, motion_render
+    from light.mode import LightError
+    from video import h3_queue
+
+    task_id = str(uuid4())
+    monkeypatch.setenv("OPENBOX_H3_QUEUE_ENABLED", "1")
+
+    async def enqueue(db, job, ctx, **kwargs):
+        job.status = h3_queue.WAITING
+        job.request_data = {**job.request_data, h3_queue.TASK_ID: task_id}
+
+    monkeypatch.setattr(h3_queue, "enqueue", enqueue)
+    monkeypatch.setattr(h3_queue, "_legacy_in_flight", AsyncMock(return_value=False))
+    request = motion.request
+    voice_id = None
+    probe = AsyncMock(return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"})
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
+    if voice_case == "template":
+        await _template_voice(motion, monkeypatch)
+        voice_id = await motion_voice.ensure(motion.ctx, motion.pinned)
+    elif voice_case in {"merchant", "legacy_retry", "same_size_replaced", "overwrite_after_head", "head_outage"}:
+        voice_id = await _merchant_recording(motion)
+        async with get_db_session() as db:
+            session = await db.get(Session, motion.ctx.session_id)
+            session.light_production = {**session.light_production, "asset_ids": [voice_id]}
+    if voice_id:
+        request = {**request, "input_assets": [*request["input_assets"],
+                                              {"asset_id": voice_id, "role": "reference_audio"}]}
+    take = video.MotionTake(**request)
+    estimate = await video.validate_motion(take, motion.ctx)
+    assert estimate.metadata["valid"], estimate.output
+    await confirm(motion, take, credits=estimate.metadata["quote"]["credits"])
+    queued = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    assert queued.metadata["status"] == h3_queue.WAITING
+    motion.provider.assert_not_awaited()
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    job_id = queued.metadata["job_id"]
+    replay = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
+    assert replay.metadata["job_id"] == job_id
+    motion.provider.assert_not_awaited()
+    if voice_case == "legacy_missing_receipt":
+        async with get_db_session() as db:
+            job = await db.get(VideoJob, job_id)
+            job.request_data = {k: v for k, v in job.request_data.items() if k != "motion_queue_approval"}
+        assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 1) == "failed"
+        motion.provider.assert_not_awaited()
+        async with get_db_session() as db:
+            job = await db.get(VideoJob, job_id)
+            assert "没有发送" in motion_render.failure_feedback(job)
+        return
+    if voice_case == "legacy_retry":
+        async with get_db_session() as db:
+            (await db.get(FileAsset, voice_id)).meta = None
+        probe.side_effect = LightError("MOTION_WORKSHOP_VOICE_UNAVAILABLE", "offline fixture", 503)
+        assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 1) == 5.0
+        motion.provider.assert_not_awaited()
+        probe.side_effect = None
+    source_key = "assets/" + voice_id if voice_id else None
+    if voice_case == "same_size_replaced":
+        motion.objects.blobs[source_key] = b"b" * 500
+        assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 1) == "failed"
+        motion.provider.assert_not_awaited()
+        probe.assert_awaited_once()
+        async with get_db_session() as db:
+            job = await db.get(VideoJob, job_id)
+        assert motion_render.failure_reason(job) == "recording_changed"
+        return
+    if voice_case in {"overwrite_after_head", "head_outage"}:
+        original_head = motion.objects.head_object_info
+
+        async def replaced(key, **kwargs):
+            info = await original_head(key, **kwargs)
+            if key == source_key:
+                if voice_case == "head_outage":
+                    raise OssError(503, "ServiceUnavailable", "", "")
+                motion.objects.blobs[key] = b"b" * 500
+            return info
+
+        monkeypatch.setattr(motion.objects, "head_object_info", replaced)
+        if voice_case == "head_outage":
+            assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 1) == 5.0
+            motion.provider.assert_not_awaited()
+            monkeypatch.setattr(motion.objects, "head_object_info", original_head)
+
+    assert await h3_queue._dispatch(task_id, motion.ctx.workspace_id, job_id, 2) == "accepted"
+    motion.provider.assert_awaited_once()
+    content = motion.provider.await_args.args[2]["content"]
+    assert sum(item.get("role") == "reference_audio" for item in content) == bool(voice_id)
+    assert sum(item.get("role") == "reference_video" for item in content) == 1
+    if voice_case in {"merchant", "overwrite_after_head", "head_outage"}:
+        probe.assert_awaited_once()
+        [ref] = [item for item in content if item.get("role") == "reference_audio"]
+        relative = ref["audio_url"]["url"].removeprefix("https://objects.invalid/")
+        assert relative.startswith(f"motion-recordings/{motion.ctx.workspace_id}/{motion.ctx.user_id}/{voice_id}/")
+        assert motion.objects.blobs[relative] == b"a" * 500
+
+
+@pytest.mark.parametrize("uploaded", [False, True])
+async def test_voice_confirmation_uses_saved_material_and_keeps_private_id_off_card(motion, monkeypatch, uploaded):
+    from light import motion_voice
+
+    await _template_voice(motion, monkeypatch)
+    private_id = await motion_voice.ensure(motion.ctx, motion.pinned)
+    own = await _merchant_recording(motion)
+    await _merchant_recording(motion)
+    probe = AsyncMock(return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"})
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
+    async with get_db_session() as db:
+        session = await db.get(Session, motion.ctx.session_id)
+        form = session.light_production
+        session.light_production = {
+            **form, "asset_ids": [own] if uploaded else [], "run": {**form["run"], "id": "run"},
+            "motion_adaptation": {"revision": form["revision"], "edition_id": motion.pinned["id"], "idea": "面包"},
+        }
+    ask = AsyncMock(side_effect=QuestionSuspended("confirmation"))
+    monkeypatch.setattr(motion_adapt, "ask_card", ask)
+    assert "voice_audio_id" not in motion_adapt.Args.model_fields
+    with pytest.raises(QuestionSuspended):
+        await motion_adapt.execute(motion_adapt.Args(
+            action="confirm", prompt=motion.request["prompt"], mapping=motion.request["motion_mapping"],
+            spoken_lines=motion.request["spoken_lines"], hero_image_id=motion.assets["hero"],
+            product_image_id=motion.assets["product"],
+        ), motion.ctx)
+    offer = ask.await_args.kwargs
+    assert ("你上传的录音" if uploaded else "模板音色") in offer["question"]
+    assert private_id not in str(offer["payload"])
+    assert offer["payload"]["request"]["input_assets"][-1]["asset_id"] == (own if uploaded else motion_voice.TEMPLATE_VOICE)
+    async with get_db_session() as db:
+        session = await db.get(Session, motion.ctx.session_id)
+        await motion_adapt._answer(db, session, SimpleNamespace(id="card"), offer["payload"], {"id": "generate"})
+        approved = session.light_production["motion_adaptation"]["approved_request"]
+        assert approved["input_assets"][-1]["asset_id"] == (own if uploaded else private_id)
+
+
+@pytest.mark.parametrize("failure", [None, "DURATION", "UNAVAILABLE", "stale"])
+async def test_merchant_recording_edit_probes_before_write_lock_once(motion, monkeypatch, failure):
+    from light import motion_voice, production
+    from light.mode import LightError
+
+    own = await _merchant_recording(motion)
+    events = []
+    original_lock = production._lock
+
+    async def lock(*args, **kwargs):
+        events.append("lock")
+        return await original_lock(*args, **kwargs)
+
+    async def probe(recording, kind):
+        events.append("probe")
+        if failure in {"DURATION", "UNAVAILABLE"}:
+            raise LightError(f"MOTION_WORKSHOP_VOICE_{failure}", "fixture only", 503 if failure == "UNAVAILABLE" else 422)
+        if failure == "stale":
+            async with get_db_session() as db:
+                session = await db.get(Session, motion.ctx.session_id)
+                session.light_production = {**session.light_production, "revision": revision + 1}
+        return {"duration_sec": 5, "mime": "audio/wav", "extension": "wav"}
+
+    monkeypatch.setattr(production, "_lock", lock)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", probe)
+    monkeypatch.setattr(production, "_views", AsyncMock(return_value=[{"status": "draft"}]))
+    monkeypatch.setattr(production, "get", AsyncMock(return_value={}))
+    async with get_db_session() as db:
+        session = await db.get(Session, motion.ctx.session_id)
+        session.light_production = {**production.forms.initial_form("video", "", ""), **session.light_production}
+        revision = session.light_production["revision"]
+
+    async def edit(revision):
+        return await production.edit(motion.ctx.user_id, motion.ctx.workspace_id, motion.ctx.session_id,
+                                     production.forms.EditForm(revision=revision, asset_ids=[own]))
+
+    if failure:
+        with pytest.raises(LightError) as exc:
+            await edit(revision)
+        expected = "LIGHT_PRODUCTION_CHANGED" if failure == "stale" else f"LIGHT_PRODUCTION_VOICE_{failure}"
+        assert exc.value.code == expected
+        assert events == (["probe", "lock"] if failure == "stale" else ["probe"])
+        return
+    await edit(revision)
+    assert events == ["probe", "lock"]
+    async with get_db_session() as db:
+        session = await db.get(Session, motion.ctx.session_id)
+        revision = session.light_production["revision"]
+        assert session.light_production["asset_ids"] == [own]
+        cache = motion_voice.merchant_facts(await db.get(FileAsset, own))
+        assert cache["etag"] and cache["sha256"] == sha256(b"a" * 500).hexdigest()
+    await edit(revision)
+    assert events == ["probe", "lock", "lock"]
+
+
+async def test_verified_merchant_recording_scope_and_deletion(motion, monkeypatch):
+    from api import assets
+    from light import motion_voice
+
+    own = await _merchant_recording(motion)
+    monkeypatch.setattr(motion_voice, "_probe_bytes", AsyncMock(
+        return_value={"duration_sec": 5, "mime": "audio/wav", "extension": "wav"},
+    ))
+    async with get_db_session() as db:
+        row = await db.get(FileAsset, own)
+    key = await motion_voice.validate_input(motion.ctx, {}, motion.pinned["id"], row)
+    assert key in motion.objects.blobs
+    other = SimpleNamespace(user_id=motion.ctx.user_id, workspace_id="another-workspace")
+    with pytest.raises(video_providers.VideoRequestError, match="工作区"):
+        await motion_voice.validate_input(other, {}, motion.pinned["id"], row)
+    delete = AsyncMock()
+    monkeypatch.setattr(motion.objects, "delete", delete, raising=False)
+    monkeypatch.setattr(assets, "get_oss", lambda: motion.objects)
+    await assets.delete_asset(own, current_user={"user_id": motion.ctx.user_id,
+                                                "workspace_id": motion.ctx.workspace_id}, _workspace={})
+    assert {call.args[0] for call in delete.await_args_list} == {row.oss_key, key}
+
+
+async def test_no_dialogue_skips_an_available_template_voice(motion, monkeypatch):
+    from light import motion_voice
+
+    await _template_voice(motion, monkeypatch)
+    assert await motion_voice.ensure(motion.ctx, motion.pinned, no_speech=True) is None
+    request = {**motion.request, "prompt": "The baker runs silently.", "spoken_lines": [], "no_speech": True}
+    result = await video.validate_motion(video.MotionTake(**request), motion.ctx)
+    assert result.metadata["valid"], result.output
+    request["input_assets"] = [*request["input_assets"], {"asset_id": await motion_voice.ensure(motion.ctx, motion.pinned),
+                                                         "role": "reference_audio"}]
+    result = await video.validate_motion(video.MotionTake(**request), motion.ctx)
+    assert result.metadata["valid"] is False and "无对白" in result.output
+
+
+async def test_private_template_voice_cannot_be_downloaded_attached_or_captured(motion, monkeypatch):
+    from agent.inbox import InboxAttachmentError, _validate_owned_attachments_locked
+    from agent.trajectory import _asset_media, _service_body
+    from api.sessions import _deliver_attachments
+    from api.v1.errors import ApiError
+    from api.v1.files import file_content
+    from api.v1.ids import public_id
+    from light import motion_voice
+    from sandbox.manager import sandbox_manager
+    from trajectory.jobs import _public_job_input
+
+    await _template_voice(motion, monkeypatch)
+    private_id = await motion_voice.ensure(motion.ctx, motion.pinned)
+    with pytest.raises(ApiError, match="File not found"):
+        await file_content(public_id(private_id), {"workspace_id": motion.ctx.workspace_id})
+    async with get_db_session() as db:
+        with pytest.raises(InboxAttachmentError):
+            await _validate_owned_attachments_locked(
+                db, user_id=motion.ctx.user_id, workspace_id=motion.ctx.workspace_id, attachment_ids=[private_id],
+            )
+    sandbox = AsyncMock()
+    monkeypatch.setattr(sandbox_manager, "get_client", sandbox)
+    await _deliver_attachments(motion.ctx.session_id, motion.ctx.user_id, [private_id], motion.ctx.workspace_id)
+    sandbox.assert_not_awaited()
+    address = f"https://objects.invalid/{private_id}/motion-voice.wav"
+    media = await _asset_media(None, {address: private_id})
+    assert _service_body({"url": address}, media) == {"url": "trajectory-media:private-motion-voice"}
+    assert private_id not in repr(list(media.values()))
+    visible = _public_job_input({"input_asset_ids": ["merchant-asset", private_id],
+                                 "motion_queue_approval": {"private": private_id}})
+    assert visible == {"input_asset_ids": ["merchant-asset", "[private template voice]"]}
+    async with get_db_session() as db:
+        (await db.get(FileAsset, private_id)).status = "failed"
+    request = {**motion.request, "input_assets": [*motion.request["input_assets"],
+                                                      {"asset_id": private_id, "role": "reference_audio"}]}
+    rejected = await video.validate_motion(video.MotionTake(**request), motion.ctx)
+    assert rejected.metadata["valid"] is False and private_id not in rejected.output
+
+
+async def test_template_voice_oss_error_is_a_readable_refusal(motion, monkeypatch):
+    from core.oss import OssError
+    from light import motion_voice
+    from light.mode import LightError
+
+    await _template_voice(motion, monkeypatch)
+    monkeypatch.setattr(motion.objects, "head_object_info",
+                        AsyncMock(side_effect=OssError(503, "Busy", "", "private-key")))
+    with pytest.raises(LightError) as exc:
+        await motion_voice.ensure(motion.ctx, motion.pinned)
+    assert exc.value.code == "MOTION_WORKSHOP_VOICE_UNAVAILABLE" and "private-key" not in str(exc.value)

@@ -13,6 +13,15 @@ import 'production_widgets.dart';
 
 String productionErrorText(I18nState i18n, Object error) {
   final api = apiErrorOf(error);
+  final motionVoiceKey = switch (api?.code) {
+    'LIGHT_PRODUCTION_VOICE_DURATION' => 'motionVoiceDurationError',
+    'LIGHT_PRODUCTION_VOICE_FORMAT' => 'motionVoiceFormatError',
+    'LIGHT_PRODUCTION_VOICE_OWNER' => 'motionVoiceOwnerError',
+    'LIGHT_PRODUCTION_VOICE_UNAVAILABLE' => 'motionVoiceUnavailableError',
+    'LIGHT_PRODUCTION_VOICE_CHANGED' => 'motionVoiceChangedError',
+    _ => null,
+  };
+  if (motionVoiceKey != null) return i18n.t('light:production.$motionVoiceKey');
   final voiceKey = switch (api?.code) {
     'PRODUCTION_VOICE_UNAVAILABLE' => 'voiceUnavailable',
     'PRODUCTION_VOICE_SAMPLE' => 'sampleError',

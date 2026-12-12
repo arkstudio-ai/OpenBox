@@ -310,8 +310,7 @@ async def test_paused_batch_returns_only_existing_receipts_and_never_adds_a_take
     validate = AsyncMock(side_effect=AssertionError("paused requests must not revalidate a take"))
     monkeypatch.setattr(video, "validate_motion", validate)
     for _ in range(2):
-        # This is the same dispatcher action=submit_motion uses to resolve a batch.
-        receipt = await video._load_motion_take(motion.ctx)
+        receipt = await video.execute_generate(video.VideoGenerateArgs(action="submit_motion"), motion.ctx)
         if admitted is None:
             assert receipt.metadata["failure_code"] == "MOTION_ADMISSIONS_PAUSED"
             assert receipt.metadata["submission_outcome"] == "not_sent" and "job_id" not in receipt.metadata

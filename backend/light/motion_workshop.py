@@ -1557,6 +1557,10 @@ def _prepare(row, data, body):
 
 
 async def action(user_id, workspace_id, draft_id, body: DraftAction) -> dict:
+    if body.action in GENERATION | {"draft_rules", "transcribe_sample", "submit"}:
+        from light import motion_admissions
+
+        motion_admissions.require_open()
     voice_archive, soundtrack_check = None, None
     if body.action == "submit":
         from light.motion_workshop_publish import prepare_soundtrack_check, prepare_voice_archive

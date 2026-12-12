@@ -853,6 +853,10 @@ async def decide(edition_id, reviewer_id, workspace_id, decision, reason, admin_
         submission = await db.get(Submission, edition.id)
         admin_trial = None
         if decision == "listed":
+            if (edition.video_spec or {}).get("mode") == "motion":
+                from light import motion_admissions
+
+                motion_admissions.require_open()
             if not edition.preview_key:
                 raise conflict("审核所需的成品已不可用。")
             admin_trial, asset = await _admin_trial_output(db, edition, family, reviewer_id, workspace_id,

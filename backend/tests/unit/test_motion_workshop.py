@@ -389,6 +389,12 @@ async def test_workshop_reviews_and_versions_real_drafts_without_revealing_sourc
     assert reopened["rejection_reason"] == current["rejection_reason"]
     again = await act(client, reopened, "submit")
     assert again["edition_id"] != edition_id and again["status"] == "pending"
+    with monkeypatch.context() as settings:
+        settings.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+        paused = await client.post(f"/api/media-templates/admin/{again['edition_id']}/decision",
+                                   headers={"X-Test-User": scenario.admin}, json={"decision": "listed"})
+        assert paused.status_code == 503, paused.text
+        assert paused.json()["detail"]["code"] == "MOTION_ADMISSIONS_PAUSED"
 
     # Start from an already published edition to exercise a concurrent public
     # listing and revision. The review queue's approval flow is tested separately.
@@ -821,6 +827,30 @@ async def test_old_accepted_image_has_safe_exit_without_resubmitting(client, sce
     assert draft["active"] is None
     images.start_image.assert_not_awaited()
     video.assert_not_awaited()
+
+
+async def test_pause_blocks_workshop_admissions_and_keeps_prior_generation_recoverable(client, scenario, monkeypatch):
+    draft, session = await setup(client, scenario, monkeypatch)
+    source, whitebox = [await asset(scenario, session, "video/mp4") for _ in range(2)]
+    start = AsyncMock(return_value={"job_id": "already-admitted", "status": "queued"})
+    poll = AsyncMock(return_value={"job_id": "already-admitted", "status": "completed", "asset_id": whitebox})
+    monkeypatch.setattr(media, "start_whitebox", start)
+    monkeypatch.setattr(media, "status", poll)
+    monkeypatch.setattr(media, "inspect_whitebox", AsyncMock(return_value=FACTS))
+    draft = await patch(client, draft, source_asset_id=source)
+    draft = await act(client, draft, "start_whitebox")
+
+    monkeypatch.setenv("OPENBOX_MOTION_ADMISSIONS_PAUSED", "1")
+    for action in ("start_whitebox", "start_sample", "draft_rules", "transcribe_sample", "submit"):
+        blocked = await act(client, draft, action, expected=503)
+        assert blocked["detail"]["code"] == "MOTION_ADMISSIONS_PAUSED"
+    current = await client_get(client, draft)
+    assert current["active"] is not None
+    poll.assert_not_awaited()
+    done = await act(client, current, "refresh")
+    assert done["active"] is None and done["whitebox"]["asset_id"] == whitebox
+    start.assert_awaited_once()
+    poll.assert_awaited_once()
 
 
 async def test_assist_lists_options_then_fills_the_picked_one(client, scenario, monkeypatch):

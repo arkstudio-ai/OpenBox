@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query"
 import { useState } from "react"
 import { Sparkles } from "lucide-react"
 import { http } from "@/shared/api/http"
-import { button, primary } from "../shared"
+import { button } from "../shared"
 import { workshopPath, type Rules, type SamplePlan } from "./api"
 import { Busy, TextField, Waiting } from "./fields"
 import { useWorkshopErrorMessage, useWorkshopText } from "./text"
@@ -173,85 +173,6 @@ export function AssistPanel<T extends "rules" | "sample">({
       )}
       <p className="text-n600 text-xs">{t("assistAfter")}</p>
     </section>
-  )
-}
-
-/** Ask for one part to be written again, optionally saying what to change. */
-export function RewriteButton({
-  draftId,
-  part,
-  current,
-  disabled,
-  apply,
-}: {
-  draftId: string
-  part: "core" | "point" | "sample"
-  current: string | FilledSample
-  disabled: boolean
-  apply: (value: string | FilledSample) => void
-}) {
-  const t = useWorkshopText()
-  const message = useWorkshopErrorMessage()
-  const [open, setOpen] = useState(false)
-  const [brief, setBrief] = useState("")
-  const rewrite = useMutation({
-    mutationFn: () =>
-      http.post<{ text?: string; sample?: FilledSample }>(`${workshopPath(draftId)}/assist`, {
-        target: "rewrite",
-        part,
-        brief: brief.trim(),
-        ...(typeof current === "string" ? { text: current } : { sample: current }),
-      }),
-    onSuccess: (result) => {
-      const value = result.text ?? result.sample
-      if (value === undefined) return
-      apply(value)
-      setOpen(false)
-      setBrief("")
-    },
-  })
-  const empty = typeof current === "string" ? !current.trim() : !current.prompt.trim()
-  if (!open)
-    return (
-      <button
-        type="button"
-        className={`${button} min-h-8 justify-self-start px-3 text-xs`}
-        disabled={disabled || empty}
-        onClick={() => setOpen(true)}
-      >
-        {t("assistRewrite")}
-      </button>
-    )
-  return (
-    <div className="border-hair bg-hairsoft/40 grid gap-2 rounded-lg border p-2">
-      <TextField name={t("assistRewriteBrief")} value={brief} onChange={setBrief} maxLength={2000} />
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          className={`${primary} min-h-8 px-3 text-xs`}
-          disabled={disabled || rewrite.isPending}
-          onClick={() => rewrite.mutate()}
-        >
-          <Busy on={rewrite.isPending} text={t("assistRewriting")}>
-            {t("assistRewriteGo")}
-          </Busy>
-        </button>
-        <button
-          type="button"
-          className={`${button} min-h-8 px-3 text-xs`}
-          disabled={rewrite.isPending}
-          onClick={() => setOpen(false)}
-        >
-          {t("assistCancel")}
-        </button>
-      </div>
-      {rewrite.isPending && <Waiting text={t("assistWaitRewrite")} />}
-      {rewrite.error && (
-        <p role="alert" className="text-dangerink text-sm">
-          {message(rewrite.error)}
-        </p>
-      )}
-    </div>
   )
 }
 

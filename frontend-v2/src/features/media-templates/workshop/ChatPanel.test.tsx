@@ -400,7 +400,7 @@ describe("Workshop chat", () => {
         speech: [],
         directions: [],
         industry_hints: {},
-        needs: {},
+        needs: { product_image: "optional" },
         scope: "general",
       },
       sample_plans: [
@@ -439,6 +439,8 @@ describe("Workshop chat", () => {
               part("First part follows Video 1.", "Welcome in"),
               part("Second part follows Video 1.", "Enjoy"),
             ],
+            product_image_mode: "model",
+            product_image_id: null,
           },
         },
       ]),
@@ -462,9 +464,15 @@ describe("Workshop chat", () => {
       </I18nextProvider>,
     )
     expect(screen.getByDisplayValue("Old one")).toBeVisible()
+    expect(screen.getByRole("button", { name: "Generate one" })).toHaveAttribute("aria-pressed", "true")
     fireEvent.click(screen.getByRole("button", { name: "Put into this sample" }))
     expect(screen.getByDisplayValue("Welcome in")).toBeVisible()
     expect(screen.getByDisplayValue("Enjoy")).toBeVisible()
     expect(screen.queryByDisplayValue("Old one")).toBeNull()
+    // The picture the assistant chose is the one the form now shows.
+    expect(screen.getByRole("button", { name: "Leave to video model" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
   })
 })

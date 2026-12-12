@@ -540,7 +540,13 @@ export function SamplesStage({
       ? {
           read: () => shown,
           fill: (written) => {
-            const plan = shown ? { ...shown, ...written } : { ...newPlan(), ...written }
+            const base = shown ?? newPlan()
+            // Pictures the assistant did not set keep what the form has.
+            const plan = {
+              ...base,
+              ...written,
+              extra_images: { ...base.extra_images, ...written.extra_images },
+            }
             setPlans((current) =>
               shown ? current.map((item) => (item.id === shown.id ? plan : item)) : [...current, plan],
             )

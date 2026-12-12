@@ -346,6 +346,11 @@
         "remakeOne": "Tạo lại ảnh này",
         "makeOneNamed": "Tạo riêng {{role}}",
         "remakeOneNamed": "Tạo lại riêng {{role}}",
+        "prompt": "Câu lệnh tạo ảnh",
+        "promptEdited": "Câu lệnh tạo ảnh (đã sửa)",
+        "promptNamed": "Câu lệnh tạo ảnh cho {{role}}",
+        "savePrompt": "Lưu câu lệnh",
+        "resetPrompt": "Về mặc định",
         "leftToModel": "Để mô hình video tự tạo: {{roles}}",
         "soundtrack": "Dùng âm thanh gốc: sau khi tạo video sẽ thay bằng âm thanh của đoạn gốc."
       },

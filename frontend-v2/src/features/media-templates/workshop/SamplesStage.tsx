@@ -611,6 +611,7 @@ export function SamplesStage({
               ...base,
               ...written,
               extra_images: { ...base.extra_images, ...written.extra_images },
+              image_prompts: { ...base.image_prompts, ...written.image_prompts },
             }
             setPlans((current) =>
               shown ? current.map((item) => (item.id === shown.id ? plan : item)) : [...current, plan],
@@ -772,6 +773,7 @@ export function SamplesStage({
                       running={running}
                       enabled={editing && !changed}
                       unsaved={changed}
+                      save={save}
                     />
                   </Block>
                 }

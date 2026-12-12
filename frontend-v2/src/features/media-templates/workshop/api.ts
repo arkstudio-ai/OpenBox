@@ -72,6 +72,8 @@ export interface SamplePlan {
   product_image_mode?: SampleImageMode
   /** Pictures for the template's own slots, keyed by slot. */
   extra_images?: Record<string, { mode: SampleImageMode; asset_id?: string | null }>
+  /** The author's own prompt for a picture the workshop generates, by slot. */
+  image_prompts?: Record<string, string>
   resolution?: Resolution
 }
 
@@ -288,6 +290,10 @@ export type PreviewInput = {
   asset_id?: string | null
   pending?: boolean
   media_url?: string | null
+  /** A picture the workshop draws: what the image model is asked, and the default it falls back to. */
+  generation_prompt?: string
+  default_prompt?: string
+  prompt_edited?: boolean
 }
 export type PreviewTake = {
   segment: number

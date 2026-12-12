@@ -346,6 +346,11 @@
         "remakeOne": "Make this one again",
         "makeOneNamed": "Make {{role}} on its own",
         "remakeOneNamed": "Make {{role}} again on its own",
+        "prompt": "Generation prompt",
+        "promptEdited": "Generation prompt (edited)",
+        "promptNamed": "Generation prompt for {{role}}",
+        "savePrompt": "Save prompt",
+        "resetPrompt": "Back to default",
         "leftToModel": "Left to the video model: {{roles}}",
         "soundtrack": "Original soundtrack: the source's audio replaces the generated sound afterwards."
       },

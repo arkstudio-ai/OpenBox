@@ -175,6 +175,9 @@ class SamplePlan(WorkshopFields):
     product_image_mode: ImageMode = "generate"
     # Pictures for the template's own slots beyond the two legacy ones, keyed by slot.
     extra_images: dict[SampleImageRole, PlanImage] = Field(default_factory=dict, max_length=8)
+    # The author's own prompt for a picture the workshop generates, by slot; empty uses the default.
+    image_prompts: dict[SampleImageRole, Annotated[str, StringConstraints(max_length=2000)]] = Field(
+        default_factory=dict, max_length=8, exclude_if=lambda value: not value)
 
     def image(self, key: str) -> PlanImage:
         if key in LEGACY_IMAGE_KEYS:
@@ -330,6 +333,15 @@ async def _signed(db, row, ids) -> dict[str, str]:
     return {asset.id: oss.presign_get(asset.oss_key) for asset in assets}
 
 
+def _prompt_view(plan, key, task) -> dict:
+    # Only a picture the workshop draws for this slot has a prompt to show and edit.
+    if task["source"] != "generated" or plan.image(key).asset_id or plan.image(key).mode != "generate":
+        return {}
+    return {"generation_prompt": _image_prompt(plan, key, task.get("name")),
+            "default_prompt": _image_prompt(plan, key, task.get("name"), default=True),
+            **({"prompt_edited": True} if (plan.image_prompts.get(key) or "").strip() else {})}
+
+
 async def preview_sample(user_id, workspace_id, draft_id, sample_id: str, segment: int | None = None) -> dict:
     """Exactly what generating this sample would send to the video model, worked out without sending anything.
 
@@ -361,7 +373,8 @@ async def preview_sample(user_id, workspace_id, draft_id, sample_id: str, segmen
             prompt = await media.validate_sample(ctx, *args, **options)
             inputs = [{"role": "reference_video", "asset_id": args[0], "slot": "whitebox"}]
             inputs += [{"role": "reference_image", "slot": key, "source": task["source"], "name": task.get("name"),
-                        "asset_id": task.get("asset_id"), **({} if task.get("asset_id") else {"pending": True})}
+                        "asset_id": task.get("asset_id"), **({} if task.get("asset_id") else {"pending": True}),
+                        **_prompt_view(plan, key, task)}
                        for key, task in operation["image_tasks"].items() if task["source"] != "none"]
             if options.get("voice_asset_id"):
                 inputs.append({"role": "reference_audio", "asset_id": options["voice_asset_id"], "slot": "voice"})
@@ -980,6 +993,16 @@ def _image_context(data, plan) -> str:
     return _fingerprint(values)
 
 
+def _image_prompt(plan: "SamplePlan", role: str, name: str | None, *, default: bool = False) -> str:
+    """What the image model is asked for this picture: the author's own prompt, or the slot's brief plus the idea."""
+    from light.motion_workshop_media import image_role
+
+    if not default and (custom := (plan.image_prompts.get(role) or "").strip()):
+        return custom
+    brief = motion_segment_prompt(plan.continuity, plan.idea) if plan.segments else plan.prompt
+    return f"{image_role(role, name).generation_prompt}\n{brief}"
+
+
 def _cached_images(data, plan) -> dict:
     cached = data.get("generated_sample_images", {}).get(plan["id"])
     # A segmented draft keeps its references under "whiteboxes"; the legacy single slot may be empty.
@@ -1036,7 +1059,7 @@ def _save_ready_image(data, operation, role, image):
     entry = cache.get(operation["sample_id"], {})
     roles = entry["roles"] if entry.get("context") == operation["image_context"] else {}
     cache[operation["sample_id"]] = {"context": operation["image_context"], "roles": {
-        **roles, role: {key: image[key] for key in ("source", "status", "asset_id")},
+        **roles, role: {key: image[key] for key in ("source", "status", "asset_id", "prompt") if key in image},
     }}
     data["generated_sample_images"] = cache
 
@@ -1133,6 +1156,10 @@ async def _prepare_sample_images(db, row, data, operation):
                                 "source": "generated" if asset_id in generated else "uploaded"}
         elif mode == "upload":
             raise LightError("MOTION_WORKSHOP_ASSET", "有参考图选了「自己上传」但还没上传。请上传，或改选其他方式。", 422)
+        elif key in cached and (cached[key].get("prompt") or _image_prompt(plan, key, names.get(key), default=True)) \
+                != _image_prompt(plan, key, names.get(key)):
+            # The author changed this picture's prompt since it was made: make it again.
+            image_tasks[key] = {"status": "queued", "source": "generated"}
         elif key in cached:
             asset_id = cached[key]["asset_id"]
             asset = await db.scalar(owned_ready_query(row.owner_id, row.workspace_id).where(
@@ -1215,7 +1242,8 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
                     "lease_at": datetime.now(timezone.utc).isoformat(),
                     "lease_seconds": IMAGE_WAIT_SECONDS if start else IMAGE_POLL_LEASE_SECONDS}
             plan = _plan(row.data, current["sample_id"])
-            prompt = motion_segment_prompt(plan.continuity, plan.idea) if plan.segments else plan.prompt
+            image_prompt = _image_prompt(plan, role, task.get("name"))
+            task["prompt"] = image_prompt
             _save(row, {**row.data, "active": _with_image_task(current, role, task)})
 
         async def record_receipt(receipt, claimed_role=role, claimed_lease=lease, claimed_key=role_key):
@@ -1248,7 +1276,6 @@ async def _advance_sample_images(user_id, workspace_id, draft_id, operation_key)
             if defer_start:
                 result = None
             elif start:
-                image_prompt = f"{media.image_role(role, task.get('name')).generation_prompt}\n{prompt}"
                 result = await images.start_image(ctx, image_prompt, role_key, record_receipt)
             else:
                 async with asyncio.timeout(IMAGE_POLL_TIMEOUT_SECONDS):

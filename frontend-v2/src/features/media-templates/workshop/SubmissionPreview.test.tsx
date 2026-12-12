@@ -14,7 +14,7 @@ const draft = {
   revision: 3,
   title: "Draft",
   status: "draft",
-  sample_plans: [],
+  sample_plans: [{ id: "one" }],
   samples: [],
   rules: { need_names: { product_image: "Signature dish" } },
 } as unknown as Draft
@@ -50,7 +50,14 @@ describe("Submission preview", () => {
                     asset_id: "box",
                     media_url: "https://media.invalid/b.mp4",
                   },
-                  { role: "reference_image", slot: "product_image", source: "generated", pending: true },
+                  {
+                    role: "reference_image",
+                    slot: "product_image",
+                    source: "generated",
+                    pending: true,
+                    generation_prompt: "Default dish prompt",
+                    default_prompt: "Default dish prompt",
+                  },
                 ],
                 left_to_model: ["hero_image"],
               },
@@ -60,10 +67,11 @@ describe("Submission preview", () => {
     )
     vi.stubGlobal("fetch", fetch)
     const run = vi.fn()
+    const save = vi.fn().mockResolvedValue(true)
     render(
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-          <SubmissionPreview draft={draft} sampleId="one" run={run} enabled unsaved={false} />
+          <SubmissionPreview draft={draft} sampleId="one" run={run} enabled unsaved={false} save={save} />
         </QueryClientProvider>
       </I18nextProvider>,
     )
@@ -80,6 +88,13 @@ describe("Submission preview", () => {
       sample_id: "one",
       images_only: true,
       image_role: "product_image",
+    })
+    fireEvent.change(take.getByRole("textbox", { name: "Generation prompt for Signature dish" }), {
+      target: { value: "A steaming wok of beef" },
+    })
+    fireEvent.click(take.getByRole("button", { name: "Save prompt" }))
+    expect(save).toHaveBeenCalledWith({
+      sample_plans: [{ id: "one", image_prompts: { product_image: "A steaming wok of beef" } }],
     })
   })
 })

@@ -118,10 +118,12 @@ CHAT = (
     "not repeat the words in prompt: the system writes them into the video prompt from lines. Only the "
     "protagonist can speak in a sample. "
     'Both sample shapes also take "pictures": null keeps the form\'s picture choices; otherwise give one '
-    '{"key":"<key>","source":"...","file":null} per picture you set, key from reference_pictures: source '
+    '{"key":"<key>","source":"...","file":null,"prompt":null} per picture you set, key from reference_pictures: source '
     '"upload" uses a picture the author attached in this conversation, with file its exact file name from '
     'attached_pictures; "generate" has the workshop draw it from the prompt before the video; "model" gives '
-    "no picture and lets the video model cast it from the whitebox and the prompt. When the author attaches a "
+    "no picture and lets the video model cast it from the whitebox and the prompt. For a generate picture, prompt is "
+    "what the image model is asked to draw (in English, one still: who or what, look, setting, framing); null keeps "
+    "the form's (each sample's image_prompts in on_screen). When the author attaches a "
     "photo of their product, a person or a place for this sample, set it as the matching picture. "
     "Never use upload without a file from attached_pictures. "
     "The form changes only through the rules or sample you give in an "
@@ -201,6 +203,8 @@ class _SamplePicture(assist._Model):
     source: Literal["upload", "generate", "model"]
     # The file name of a picture the author attached, for an upload.
     file: Heard | None = None
+    # For "generate": what the image model is asked to draw; null keeps the form's prompt.
+    prompt: Annotated[str, StringConstraints(max_length=2000)] | None = None
 
 
 class _Sample(assist._Model):
@@ -441,6 +445,7 @@ def _sample_pictures(rules: dict, pictures: list[_SamplePicture], images: dict[s
     """Plan fields for the pictures the model set; one it cannot place keeps what the form has."""
     out: dict = {}
     extra: dict = {}
+    prompts: dict = {}
     for picture in pictures:
         if picture.key not in (rules.get("needs") or {}):
             continue
@@ -451,7 +456,9 @@ def _sample_pictures(rules: dict, pictures: list[_SamplePicture], images: dict[s
             out |= {f"{picture.key}_mode": picture.source, f"{picture.key}_id": asset}
         else:
             extra[picture.key] = {"mode": picture.source, "asset_id": asset}
-    return out | ({"extra_images": extra} if extra else {})
+        if picture.source == "generate" and picture.prompt and picture.prompt.strip():
+            prompts[picture.key] = picture.prompt.strip()
+    return out | ({"extra_images": extra} if extra else {}) | ({"image_prompts": prompts} if prompts else {})
 
 
 def _suggestion(data: dict, body: Chat, answer: _Answer, images: dict[str, str] | None = None) -> dict:
